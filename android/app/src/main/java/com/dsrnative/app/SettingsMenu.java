@@ -124,7 +124,7 @@ public final class SettingsMenu {
     static native int nativeObservedCharacterSlot();
     static native byte[] nativeProfileRead(String path) throws IOException;
 
-    static final int REQ_DRIVER = 4101, REQ_FOLDER = 4102;
+    static final int REQ_DRIVER = 4101, REQ_FOLDER = 4102, REQ_GRAPHICS_IMPORT = 4103, REQ_GRAPHICS_EXPORT = 4104;
 
     private static String sSettingsPath = "", sDriversDir = "", sRunningDriver = "system", sGameDir = "",
             sDefaultGameDir = "";
@@ -248,10 +248,12 @@ public final class SettingsMenu {
 
     /** From GameActivity.onActivityResult: true if the result was for the menu. */
     static boolean onActivityResult(Activity activity, int requestCode, int resultCode, Intent data) {
-        if (requestCode != REQ_DRIVER && requestCode != REQ_FOLDER) return false;
+        if (requestCode != REQ_DRIVER && requestCode != REQ_FOLDER && requestCode != REQ_GRAPHICS_IMPORT && requestCode != REQ_GRAPHICS_EXPORT) return false;
         Uri uri = resultCode == Activity.RESULT_OK && data != null ? data.getData() : null;
         if (sOpen == null || uri == null) return true;
-        if (requestCode == REQ_DRIVER)
+        if (requestCode == REQ_GRAPHICS_IMPORT) sOpen.importGraphicsPackage(uri);
+        else if (requestCode == REQ_GRAPHICS_EXPORT) sOpen.exportGraphicsPackage(uri);
+        else if (requestCode == REQ_DRIVER)
             sOpen.importDriver(uri);
         else
             sOpen.chooseGameFolder(uri);
@@ -296,18 +298,19 @@ public final class SettingsMenu {
             }
         }
 
-        for (int i = 0; i < lines.size(); i++) {
+        for (int i = lines.size() - 1; i >= 0; i--) {
             String t = lines.get(i).trim();
             if (t.startsWith("#")) continue;
             int eq = t.indexOf('=');
             if (eq <= 0) continue;
             String key = t.substring(0, eq).trim();
             if (!values.containsKey(key)) continue;
-            lines.set(i, key + " = " + values.get(key));
+            if (values.get(key) == null) lines.remove(i);
+            else lines.set(i, key + " = " + values.get(key));
             missing.remove(key);
         }
         for (Map.Entry<String, String> entry : missing.entrySet())
-            lines.add(entry.getKey() + " = " + entry.getValue());
+            if (entry.getValue() != null) lines.add(entry.getKey() + " = " + entry.getValue());
         File tmp = null;
         try {
             tmp = File.createTempFile("settings-", ".tmp", f.getParentFile());
@@ -768,6 +771,7 @@ public final class SettingsMenu {
         mBody.addView(export);
     }
     private void buildGraphicsTab() {
+        buildGraphicsPackages();
         buildEnhancedRenderingControls();
         section(Strings.t("graphics_preset"));
         preset = chip("", false);
@@ -876,6 +880,151 @@ public final class SettingsMenu {
         toggle("late_depth", Strings.t("ldepth_t"), Strings.t("ldepth_n") + " " + Strings.t("graphics_live_note"), "1",
                 "0", "0");
         foldable(maliHeader, Strings.t("sec_mali"), maliFirst, mBody.getChildCount());
+    }
+
+
+    private static String packageExportFormat = "json";
+    private static boolean packageBusy;
+    private boolean ptPackages() { return "pt".equals(readSettings().get("language")); }
+    private String pkgText(String en, String pt) { return ptPackages() ? pt : en; }
+    private void packageButton(String label, String icon, Runnable action) {
+        TextView b = chip(label, false);
+        MenuIcons.apply(b, icon);
+        b.setOnClickListener(v -> { if (!packageBusy) action.run(); });
+        mBody.addView(b);
+    }
+    private void buildGraphicsPackages() {
+        section(pkgText("Optimization packages", "Pacotes de otimização"));
+        note(pkgText("Share graphics presets or ZIP packages with an optional external Vulkan driver.",
+                "Compartilhe presets gráficos ou pacotes ZIP com driver Vulkan externo opcional."));
+        packageButton(pkgText("Import preset / ZIP", "Importar preset / ZIP"), "download", () -> {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("*/*");
+            try { mA.startActivityForResult(i, REQ_GRAPHICS_IMPORT); }
+            catch (Exception e) { packageError(e); }
+        });
+        packageButton(pkgText("Export current graphics", "Exportar gráficos atuais"), "upload", () ->
+            GameActivity.showImmersive(new EnhancedDialog.Builder(mA)
+                .setTitle(pkgText("Export format", "Formato de exportação"))
+                .setItems(new String[]{"JSON", "TXT", "ZIP (preset)", "ZIP (preset + external driver)"}, (d, which) -> {
+                    packageExportFormat = new String[]{"json","txt","zip","zip-driver"}[which];
+                    String ext = which >= 2 ? "zip" : packageExportFormat;
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType(ext.equals("zip") ? "application/zip" : ext.equals("json") ? "application/json" : "text/plain");
+                    i.putExtra(Intent.EXTRA_TITLE, "Reforged-Graphics." + ext);
+                    try { mA.startActivityForResult(i, REQ_GRAPHICS_EXPORT); }
+                    catch (Exception e) { packageError(e); }
+                }).create()));
+        if (GraphicsPackages.backupFile(mA).isFile())
+            packageButton(pkgText("Restore previous preset", "Restaurar preset anterior"), "settings", () ->
+                GameActivity.showImmersive(new EnhancedDialog.Builder(mA)
+                    .setTitle(pkgText("Restore previous graphics?", "Restaurar gráficos anteriores?"))
+                    .setMessage(pkgText("Only settings changed by the last import will be restored.",
+                        "Somente as configurações alteradas pela última importação serão restauradas."))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok, (d,w) -> {
+                        try {
+                            Map<String,String> previous = GraphicsPackages.readBackup(mA);
+                            if (!writeSettings(previous)) { cantSave(); return; }
+                            GraphicsPackages.backupFile(mA).delete();
+                            applyPackageValues(previous);
+                        } catch (Exception e) { packageError(e); }
+                    }).create()));
+    }
+    private void packageError(Exception e) {
+        popup(pkgText("Graphics package", "Pacote gráfico"), e.getMessage() == null ? e.toString() : e.getMessage());
+    }
+    private void exportGraphicsPackage(Uri uri) {
+        if (packageBusy) return;
+        final String format = packageExportFormat;
+        final Map<String,String> values = readSettings();
+        packageBusy = true;
+        new Thread(() -> {
+            Exception error = null;
+            try { GraphicsPackages.exportPreset(mA, uri, format, values, new File(sDriversDir), sRunningDriver); }
+            catch (Exception e) { error = e; }
+            final Exception failure = error;
+            mA.runOnUiThread(() -> {
+                packageBusy = false;
+                if (sOpen != this) return;
+                if (failure != null) packageError(failure);
+                else toast(pkgText("Graphics exported", "Gráficos exportados"));
+            });
+        }, "graphics-export").start();
+    }
+    private void importGraphicsPackage(Uri uri) {
+        if (packageBusy) return;
+        packageBusy = true;
+        new Thread(() -> {
+            GraphicsPackages.Import p = null; Exception error = null;
+            try { p = GraphicsPackages.readImport(mA, uri); }
+            catch (Exception e) { error = e; }
+            final GraphicsPackages.Import result = p; final Exception failure = error;
+            mA.runOnUiThread(() -> {
+                packageBusy = false;
+                if (sOpen != this) { if (result != null) result.close(); return; }
+                if (failure != null) { packageError(failure); return; }
+                previewGraphicsPackage(result);
+            });
+        }, "graphics-import").start();
+    }
+    private boolean packageDriverAvailable(String driver) {
+        if ("system".equals(driver)) return true;
+        if ("RADV_Xclipse_cc87fdf".equals(driver) && android.os.Build.VERSION.SDK_INT < 34) return false;
+        if ("PanVK-FristOneRR-V.3.7.0".equals(driver) && android.os.Build.VERSION.SDK_INT < 28) return false;
+        return isBundledDriver(driver) ? hasBundledAsset(driver) : new File(sDriversDir, driver).isFile();
+    }
+    private void previewGraphicsPackage(GraphicsPackages.Import p) {
+        String driver = p.values.get("gpu_driver");
+        if (p.driver == null && driver != null && !packageDriverAvailable(driver)) {
+            p.close(); popup(pkgText("Driver unavailable", "Driver indisponível"), driver); return;
+        }
+        Map<String,String> old = readSettings();
+        StringBuilder msg = new StringBuilder();
+        if (!p.device.isEmpty()) msg.append(pkgText("Reference device: ", "Dispositivo de referência: ")).append(p.device).append("\n\n");
+        if (p.driver != null || (driver != null && !"system".equals(driver) && !isBundledDriver(driver))) {
+            msg.append(pkgText("External drivers contain native code. Only proceed if you trust its source. Compatibility is not guaranteed.",
+                "Drivers externos contêm código nativo. Prossiga somente se confiar na origem. A compatibilidade não é garantida.")).append("\n\n");
+        }
+        for (Map.Entry<String,String> e : p.values.entrySet()) {
+            if (!e.getValue().equals(old.get(e.getKey())))
+                msg.append(e.getKey()).append(": ").append(old.containsKey(e.getKey()) ? old.get(e.getKey()) : "(default)")
+                    .append(" → ").append(e.getValue()).append('\n');
+        }
+        if (p.ignored > 0) msg.append("\n").append(p.ignored).append(pkgText(" unsupported keys ignored.", " chaves não suportadas ignoradas."));
+        msg.append("\n").append(pkgText("Driver and startup-only changes require restarting the game.",
+            "Driver e ajustes de inicialização exigem reiniciar o jogo."));
+        Dialog dialog = new EnhancedDialog.Builder(mA)
+            .setTitle(pkgText("Apply graphics package?", "Aplicar pacote gráfico?"))
+            .setMessage(msg.toString())
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok, (d,w) -> {
+                try {
+                    if (p.driver != null) p.values.put("gpu_driver", GraphicsPackages.installDriver(p, new File(sDriversDir)));
+                    GraphicsPackages.saveBackup(mA, readSettings(), p.values);
+                    if (!writeSettings(p.values)) { cantSave(); return; }
+                    applyPackageValues(p.values);
+                } catch (Exception e) { packageError(e); }
+            }).create();
+        dialog.setOnDismissListener(d -> p.close());
+        GameActivity.showImmersive(dialog);
+    }
+    private void applyPackageValues(Map<String,String> values) {
+        boolean restart = false;
+        for (Map.Entry<String,String> e : values.entrySet()) {
+            String key = e.getKey(), value = e.getValue();
+            if (value == null || "gpu_driver".equals(key)) { restart = true; continue; }
+            try {
+                if ("fps_counter".equals(key)) FpsCounter.apply(mA, value);
+                else if ("thermal_control".equals(key)) ((GameActivity)mA).setThermalControl("1".equals(value));
+                else if (!nativeApply(key, value)) restart = true;
+            } catch (Throwable t) { restart = true; }
+        }
+        showTab(TAB_GRAPHICS);
+        popup(pkgText("Graphics package applied", "Pacote gráfico aplicado"),
+                restart ? pkgText("Restart the game to apply remaining changes.", "Reinicie o jogo para aplicar as alterações restantes.")
+                        : pkgText("Settings applied.", "Configurações aplicadas."));
     }
 
     // ---- Driver tab ---------------------------------------------------------------------------------------------
