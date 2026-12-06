@@ -32,11 +32,11 @@ int main(){
     auto hash=[](uint64_t program,bool fragment)->uint64_t{return program==0x28000220&&!fragment?0x123:program==0x28000420&&fragment?0x456:0;};
     auto native=Discover(base,read,hash);assert(native.vertices==1&&native.fragments==1&&native.Matches(0x123,0x456));
     memory[0x28000400]=0;assert(Discover(base,read,hash).pairs.empty());
-    Material m{0x123,0x456,2,3,4,5,6,7};assert(m.Valid());
+    assert(native.Reflective(0x123,0x456));
+    Material m{0x123,0x456,2};assert(m.Valid());
     auto pixels=NormalPixels(128);assert(pixels.size()==128*128*4);
     auto tiny=NormalPixels(1);assert(tiny.size()==4&&tiny[2]==255);
-    std::vector<uint32_t> spv={0x07230203,0,0,20,0};
-    for(uint32_t i=0;i<3;++i){spv.insert(spv.end(),{(4u<<16)|59u,1,10+i,1});spv.insert(spv.end(),{(4u<<16)|71u,10+i,30,i});}
-    for(uint32_t i=0;i<4;++i)spv.insert(spv.end(),{(4u<<16)|71u,14+i,33,32+i});
-    assert(Remap(spv,m,8));assert(!Remap(spv,m,2));
+    std::vector<uint32_t> spv={0x07230203,0,0,20,0,(4u<<16)|59u,1,10,1,(4u<<16)|71u,10,30,0,
+                              (4u<<16)|71u,14,33,32,(4u<<16)|71u,15,33,33};
+    assert(Remap(spv,m,8,7));assert(!Remap(spv,m,2,7));
 }

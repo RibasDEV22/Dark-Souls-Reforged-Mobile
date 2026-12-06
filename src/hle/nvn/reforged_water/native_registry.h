@@ -12,10 +12,15 @@ inline bool NativeBuild(const std::string& id) {
     for(auto& ch:lower) if(ch>='A'&&ch<='F') ch=char(ch-'A'+'a');
     return lower=="5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000";
 }
-struct NativePair {uint64_t vs=0,fs=0;};
+struct NativePair {uint64_t vs=0,fs=0;bool reflective=false;};
 struct NativePrograms {
     std::vector<NativePair> pairs;
     uint32_t vertices=0, fragments=0;
+    bool Reflective(uint64_t v,uint64_t f) const {
+        bool yes=false,no=false;
+        for(const auto& p:pairs)if(p.vs==v&&p.fs==f){yes|=p.reflective;no|=!p.reflective;}
+        return yes&&!no;
+    }
     bool Matches(uint64_t v,uint64_t f) const {
         if(!v||!f)return false;
         for(const auto& p:pairs) if(p.vs==v&&p.fs==f)return true;
@@ -65,7 +70,7 @@ NativePrograms Discover(uint64_t main,Read read,Hash hash) {
         fs[i]=get(materials+0xf80+uint64_t(9+i)*8,true);
         out.fragments+=fs[i]!=0;
     }
-    for(const auto v:vs)for(const auto f:fs)if(v&&f)out.pairs.push_back({v,f});
+    for(const auto v:vs)for(size_t i=0;i<fs.size();++i)if(v&&fs[i])out.pairs.push_back({v,fs[i],i<12});
     return out;
 }
 }

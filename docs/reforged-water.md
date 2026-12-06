@@ -138,3 +138,29 @@ cannot be deduced safely from an image or a name; verify before making a profile
 Do not invent a row. The live backend remaps SPIR-V bindings and input locations,
 validates resource provenance and render state, and keeps the native pipeline as
 fallback. No GPU screenshot, real material profile or performance validation yet.
+
+## V1.4 — Vesper Water from LiteCore-Underwater-Audio.zip
+Actual provided source is Assets/LiteCore/VesperWater/VesperWater.shader (not
+PerfectWater_ParticleFix_v4). Port preserves analytic two-direction swell
+slopes, 5m tiling, rotated 1.83x second sample, velocities, distance fade,
+Schlick 0.035/0.965, reflection factor 0.72, body tint and premultiplied
+composition. Generated RGBA atlas supplies slopes and foam; ZIP lacks _Ripples.
+No original fragment shader color is used. Mesh displacement and shoreline
+depth/foam are deferred; crest foam, glints and grazing proxy are approximate.
+The root registry bug was GuestRangeValid: it only accepts NVN pools and
+cannot read main globals or CPU heap. Use bounded /proc/self/mem reads of
+module and committed heap, like the runtime reader. Exact native registry
+identification remains mandatory. Auto selection considers only reflective
+FS indices 9..20 and exactly one eligible distinct, previously GPU-rendered
+RGB 2D texture with scene-like aspect. This is provisional, not proof that
+the resource is the actual planar reflection. Ambiguity leaves native water.
+Optional reviewed reflection slot override: same file
+reforged_water_materials.txt, new row fullBuildID VS_HASH FS_HASH reflectionSlot
+VESPER_PLANAR_V2. No old 3-resource profile required. Logs report masks,
+selected slot and actual queued replacement. Vertex translator emits a spare
+varying of float mesh-local vertex position from already-used location 0,
+without changing clip position or original varyings; Vulkan limits checked.
+Use existing opaque destination with premultiplied alpha; restore original
+blend state and original fragment on pipeline failure. No GrabPass or extra
+render pass. Screen projection and grazing are approximate until captured.
+On-device test and exact binding verification still required.
