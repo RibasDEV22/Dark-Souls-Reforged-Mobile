@@ -6105,7 +6105,7 @@ private:
     }
     std::unordered_map<uint64_t, uint64_t> sampled_copy_gen_;
 
-    Image* DepthSnapshot(Image& depth, const TexRef& ref) {
+    Image* DepthSnapshot(Image& depth, const TexRef& ref, bool require_current=false) {
         TexRef snap_ref = ref;
         snap_ref.addr = ref.addr ^ (1ull << 62);
         auto it = images_.find(snap_ref.addr);
@@ -6117,11 +6117,11 @@ private:
             snap = CreateImage(snap_ref);
         if (!snap) return nullptr;
         auto& gen = snapshot_gen_[snap_ref.addr];
-        if (gen != depth_gen_ + 1) {
+        if (!snap->written || gen != depth_gen_ + 1) {
             // late_depth: the depth buffer is in the open pass (a copy now splits it: its tiles stored, copied and
             // loaded again, about once a frame). Shaders read the copy taken when that pass ends (last frame's
             // depth, the first time in a frame) and the copy is made then (FlushLateDepth).
-            if (late_depth_ && rendering_ && InOpenPass(&depth) && snap->written &&
+            if (!require_current && late_depth_ && rendering_ && InOpenPass(&depth) && snap->written &&
                 snap->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && !capture_active_) {
                 bool queued = false;
                 for (const LateDepth& l : late_depth_q_) queued |= l.snap == snap_ref.addr;
@@ -6551,7 +6551,7 @@ private:
         if((occ_frame_%120)!=0)return;
         const auto path=c.cache_dir+"/enhanced_water_status.txt";
         FILE* out=std::fopen((path+".tmp").c_str(),"w");if(!out)return;
-        std::fprintf(out,"Vesper Water V3.5 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
+        std::fprintf(out,"Vesper Water V3.6 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
         std::fprintf(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
         std::fprintf(out,"Procedural attempts: %llu queued: %llu\nVariant failures: slots=%llu vertex=%llu fragment=%llu normal=%llu\n",
             (unsigned long long)water_procedural_attempt_,(unsigned long long)water_procedural_queued_,(unsigned long long)water_slot_reject_,(unsigned long long)water_vertex_reject_,(unsigned long long)water_module_reject_,(unsigned long long)water_normal_reject_);
@@ -6559,7 +6559,7 @@ private:
         std::fprintf(out,"Coarse/unverified wave meshes: %llu; native map reflection draws: %llu\n",(unsigned long long)water_wave_coarse_,(unsigned long long)water_map_reflection_queued_);
         std::fprintf(out,"Vertex waves queued: %llu flat: %llu rejected: %llu pipeline fallback: %llu\n",(unsigned long long)water_wave_queued_,(unsigned long long)water_wave_flat_,(unsigned long long)water_wave_rejected_,(unsigned long long)water_wave_pipeline_fallback_);
         std::fprintf(out,"Alternate stage handles: %u resolved=%u extra pairs=%u\n",water_native_.alternate_handles,water_native_.alternate_resolved,water_native_.alternate_pairs);
-        std::fprintf(out,"Software-depth Vesper draws: %llu\n",(unsigned long long)water_software_depth_queued_);
+        std::fprintf(out,"Software-depth Vesper draws (current snapshot required): %llu; late_depth option: %d\n",(unsigned long long)water_software_depth_queued_,int(late_depth_));
         std::fprintf(out,"Retained exact pairs: %llu reflection retries: %llu resource retries: %llu\n",(unsigned long long)water_retained_pairs_,(unsigned long long)water_reflection_retry_,(unsigned long long)water_resource_retry_);
         std::fprintf(out,"Observed program pairs: %llu\nExact eligible: %llu blocked mode: %llu shadow overlap: %llu\nVS-only draws: %llu FS-only draws: %llu\nGuard failures (nonexclusive): targets=%llu destination=%llu depth_alpha=%llu fragment_abi=%llu dimensions=%llu vertex_abi=%llu\n",
             (unsigned long long)water_draws_observed_,(unsigned long long)water_exact_eligible_,(unsigned long long)water_blocked_mode_,(unsigned long long)water_shadow_overlap_,
@@ -7205,7 +7205,11 @@ private:
                     bt.valid = true;
                     bt.texture = st_.rts[size_t(st_.num_rt)];
                     for (int k = 0; k < 4; k++) bt.texture.tex.swizzle[k] = uint8_t(2 + k);
-                    img = DepthSnapshot(*depth, st_.rts[size_t(st_.num_rt)]);
+                    // Transparent water is sensitive to stale camera-space depth. Never use the
+                    // late_depth previous-frame shortcut for the Vesper material.
+                    const bool current_water_depth=fs->info.reforged_water_applied;
+                    img = DepthSnapshot(*depth, st_.rts[size_t(st_.num_rt)],current_water_depth);
+                    if (!img && current_water_depth){++water_resource_retry_;return Draw(p,true,false);}
                     if (!img) return Skip("no depth copy for the shader depth test");
                     shader_depth_draws_++;
                 } else {
