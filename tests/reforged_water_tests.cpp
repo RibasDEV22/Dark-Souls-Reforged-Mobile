@@ -31,6 +31,7 @@ int main(){
     auto read=[&](uint64_t address,void* dst,size_t n){auto it=memory.find(address);if(it==memory.end()||n>8)return false;std::memcpy(dst,&it->second,n);return true;};
     auto hash=[](uint64_t program,bool fragment)->uint64_t{return program==0x28000220&&!fragment?0x123:program==0x28000420&&fragment?0x456:0;};
     auto native=Discover(base,read,hash);assert(native.vertices==1&&native.fragments==1&&native.Matches(0x123,0x456));
+    assert(native.stage==2&&native.wrappers==2&&native.handles==2&&native.entities==2&&native.objects==2&&native.registered==2);
     memory[0x28000400]=0;assert(Discover(base,read,hash).pairs.empty());
     assert(native.Reflective(0x123,0x456));
     Material m{0x123,0x456,2};assert(m.Valid());
