@@ -60,10 +60,12 @@ inline bool Remap(std::vector<uint32_t>& words,const Material& p,uint32_t normal
 // RG = marked surface normal XY; BA = smooth horizontal wave normal XY.
 // Both are linear data. The source fields are periodically resampled once,
 // then box-filtered at every mip so distant ripples converge to neutral.
+inline constexpr unsigned kPackedNormalSize=256;
+inline constexpr unsigned kPackedNormalLevels=9;
 inline std::vector<uint8_t> PackedNormalPixels(unsigned n){
-    if(!n||n>128||(n&(n-1)))return {};
+    if(!n||n>kPackedNormalSize||(n&(n-1)))return {};
     static const auto base=[]{
-        std::array<uint8_t,128*128*4> pixels{};
+        std::vector<uint8_t> pixels(size_t(kPackedNormalSize)*kPackedNormalSize*4);
         constexpr char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         auto sample=[&](const char* field,int size,float u,float v,int component){
             const float x=u*size-.5f,y=v*size-.5f;
@@ -77,19 +79,27 @@ inline std::vector<uint8_t> PackedNormalPixels(unsigned n){
             return (at(ix,iy)*(1-fx)+at(ix+1,iy)*fx)*(1-fy)+
                    (at(ix,iy+1)*(1-fx)+at(ix+1,iy+1)*fx)*fy;
         };
-        for(unsigned y=0;y<128;++y)for(unsigned x=0;x<128;++x){
-            const float u=(x+.5f)/128.f,v=(y+.5f)/128.f;
-            for(int c=0;c<4;++c)pixels[(y*128+x)*4+c]=uint8_t(std::lround(
-                c<2?sample(kDetailRG,48,u,v,c):sample(kWaveRG,24,u,v,c-2)));
+        // Preserve the supplied coarse fields and add a periodic, band-limited
+        // micro-height gradient to RG only. BA remains the original wave field.
+        constexpr float tau=6.28318530718f;
+        for(unsigned y=0;y<kPackedNormalSize;++y)for(unsigned x=0;x<kPackedNormalSize;++x){
+            const float u=(x+.5f)/kPackedNormalSize,v=(y+.5f)/kPackedNormalSize;
+            const float a=std::cos(tau*(23*u+17*v)+.7f);
+            const float b=std::cos(tau*(-31*u+19*v)+1.4f);
+            const float micro[2]={4.2f*a-3.0f*b,3.1f*a+1.84f*b};
+            for(int c=0;c<4;++c){
+                const float value=c<2?sample(kDetailRG,48,u,v,c)+micro[c]:sample(kWaveRG,24,u,v,c-2);
+                pixels[(y*kPackedNormalSize+x)*4+c]=uint8_t(std::lround(std::clamp(value,0.f,255.f)));
+            }
         }
         return pixels;
     }();
     std::vector<uint8_t> out(size_t(n)*n*4);
-    const unsigned step=128/n, count=step*step;
+    const unsigned step=kPackedNormalSize/n, count=step*step;
     for(unsigned y=0;y<n;++y)for(unsigned x=0;x<n;++x){
         unsigned sum[4]={};
         for(unsigned j=0;j<step;++j)for(unsigned i=0;i<step;++i)
-            for(unsigned c=0;c<4;++c)sum[c]+=base[((y*step+j)*128+x*step+i)*4+c];
+            for(unsigned c=0;c<4;++c)sum[c]+=base[((y*step+j)*kPackedNormalSize+x*step+i)*4+c];
         for(unsigned c=0;c<4;++c)out[(y*n+x)*4+c]=uint8_t((sum[c]+count/2)/count);
     }
     return out;

@@ -724,8 +724,8 @@ public final class SettingsMenu {
                 new String[]{"0","1","2","3"}, new String[]{Strings.t("off"),Strings.t("shq_low"),Strings.t("shq_med"),Strings.t("shq_high")}, "1");
         section(Strings.t("enhanced_water_section"));
         toggle("enhanced_water", Strings.t("enhanced_water_t"), Strings.t("enhanced_water_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
-        choice("enhanced_water_quality", Strings.t("enhanced_water_quality_t"), Strings.t("enhanced_water_quality_n"),
-                new String[]{"0","1","2"}, new String[]{Strings.t("shq_low"),Strings.t("shq_med"),Strings.t("shq_high")}, "1");
+        choice("enhanced_water_quality", Strings.t("enhanced_water_quality_t"), Strings.t("enhanced_water_quality_n") + " " + Strings.t("graphics_live_note"),
+                new String[]{"0","1","2","3"}, new String[]{Strings.t("water_low"),Strings.t("water_medium"),Strings.t("water_high"),Strings.t("water_ultra")}, "1");
         if (!enhancedRenderingAvailable()) return;
         toggle("enhanced_unlit_test", Strings.t("enhanced_unlit_test_t"), Strings.t("enhanced_unlit_test_n"), "1", "0", "0");
         toggle("enhanced_visual_test", Strings.t("enhanced_visual_test_t"), Strings.t("enhanced_visual_test_n"), "1", "0", "0");

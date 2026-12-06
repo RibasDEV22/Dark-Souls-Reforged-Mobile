@@ -250,3 +250,22 @@ water_compile_waits counter and versioned cache key. This addresses a verified
 fallback path but does not prove the reported angle issue is fully resolved.
 Tests cover source checksums, separate channels and mip averaging.
 Android visual/performance validation remains required.
+
+
+## V3.0 — four independent water presets
+Low/Medium/High/Ultra are 0/1/2/3 in the menu, saved Android config,
+live settings and per-draw push constants. Default remains Medium.
+Normal reads are 2/3/4/6; optional planar reflection reads are 1/1/3/5.
+Ultra has five analytic wave directions, six normal reads, dual GGX lobes,
+filtered glints and richer crest foam. All presets use dielectric Fresnel,
+with no artificial grazing ceiling, and consistent premultiplied composition.
+The linear RG/BA material atlas is 256 square (nine mip levels, about 341 KiB);
+original supplied low-resolution field data is retained and RG gains a small
+periodic procedural micro-height gradient, not recovered source resolution.
+Distance/derivatives reduce shimmer only. Absorption is an optical-path
+approximation; no real depth, scene refraction, shoreline foam, caustic
+projection, displacement or scene lighting is claimed. Reflection resource
+selection and exact surface safety guards are unchanged. The procedural
+fallback remains an analytic environment, not scene reflection. Shader cache
+revision and diagnostics updated; host checks cover all atlas mip sizes.
+Requires Android GPU and in-game visual/performance testing.

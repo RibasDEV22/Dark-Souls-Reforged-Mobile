@@ -695,7 +695,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "enhanced_dof")) cfg->enhanced_dof = v != 0;
             else if (!strcmp(key, "native_frame_repeat")) cfg->native_frame_repeat = v == 1;
             else if (!strcmp(key, "enhanced_water")) cfg->enhanced_water = v == 1;
-            else if (!strcmp(key, "enhanced_water_quality")) cfg->enhanced_water_quality = std::clamp(v, 0, 2);
+            else if (!strcmp(key, "enhanced_water_quality")) cfg->enhanced_water_quality = std::clamp(v, 0, 3);
             else if (!strcmp(key, "enhanced_motion_blur")) cfg->enhanced_motion_blur = std::clamp(v, 0, 3);
             else if (!strcmp(key, "enhanced_dof_focus")) cfg->enhanced_dof_focus = std::clamp(v, 0, 2);
             // enhanced_visual_test is session-only. Ignore legacy persisted debug values.
