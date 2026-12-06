@@ -48,15 +48,28 @@ android {
         }
     }
 
-    // A fixed debug key (checked into the repo; it protects nothing) so every build — local or CI —
-    // has the same signature and installs over the previous one instead of failing with
-    // "package conflicts with an existing package".
+    // Legacy public test key: development ONLY. It cannot establish publisher authenticity.
+    // Production credentials are supplied from a private local keystore or protected CI secrets.
+    def releaseStore = providers.environmentVariable('DSRM_RELEASE_KEYSTORE').orNull
+    def releaseStorePassword = providers.environmentVariable('DSRM_RELEASE_STORE_PASSWORD').orNull
+    def releaseAlias = providers.environmentVariable('DSRM_RELEASE_KEY_ALIAS').orNull
+    def releaseKeyPassword = providers.environmentVariable('DSRM_RELEASE_KEY_PASSWORD').orNull
+    def releaseReady = [releaseStore, releaseStorePassword, releaseAlias, releaseKeyPassword].every { it != null && !it.isEmpty() }
+    
     signingConfigs {
         debug {
             storeFile file('../debug.keystore')
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
+        }
+        production {
+            if (releaseReady) {
+                storeFile file(releaseStore)
+                storePassword releaseStorePassword
+                keyAlias releaseAlias
+                keyPassword releaseKeyPassword
+            }
         }
     }
 
@@ -68,7 +81,9 @@ android {
         }
         release {
             minifyEnabled false
-            signingConfig signingConfigs.debug
+            debuggable false
+            jniDebuggable false
+            signingConfig signingConfigs.production
         }
     }
 
@@ -87,7 +102,16 @@ android {
         }
     }
 }
-
+ 
+// Fail closed: never fall back to the known public development certificate for production.
+gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks.any { it.project == project && it.name in ['assembleRelease', 'bundleRelease', 'packageRelease', 'validateSigningRelease'] }) {
+        if (!android.signingConfigs.production.storeFile?.isFile() ||
+                android.signingConfigs.production.storeFile.canonicalFile == file('../debug.keystore').canonicalFile) {
+            throw new GradleException('Production signing requires a private release keystore; the legacy public debug key is not allowed.')
+        }
+    }
+}
 
 dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'

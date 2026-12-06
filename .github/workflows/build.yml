@@ -207,15 +207,14 @@ jobs:
           PY
           sha256sum "$apk"
 
-      - name: Generate release updater metadata
+      - name: Generate development APK checksum and security notice
         run: |
-          python3 tools/update_metadata.py "$RUNNER_TEMP/apk-badging.txt" dist/Dark-Souls-Reforged-Mobile.apk > "$RUNNER_TEMP/update-metadata.txt"
-          cat "$RUNNER_TEMP/update-metadata.txt"
           {
-            echo '### Reforged Updater metadata'
-            echo 'Replace the sample changes with short release notes and paste the whole block at the end of the GitHub release description.'
+            echo '### Development build only'
+            echo 'This APK is signed with the legacy publicly available test key. Do not distribute as a production release.'
+            echo 'An APK checksum does not establish publisher authenticity. Keep Play Protect enabled and investigate any security warnings.'
             echo '```'
-            cat "$RUNNER_TEMP/update-metadata.txt"
+            sha256sum dist/Dark-Souls-Reforged-Mobile.apk
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
