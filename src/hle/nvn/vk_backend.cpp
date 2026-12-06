@@ -6501,7 +6501,7 @@ private:
     }
     Shader* PerfectWaterShader(const Shader& original,const dsr::reforged_water::Material& profile,uint32_t normal,uint32_t location,bool software_depth=false) {
 #ifdef DSR_HAVE_FSR1
-        std::vector<uint32_t> key={0x50574657u,9u,uint32_t(profile.vs),uint32_t(profile.vs>>32),uint32_t(profile.fs),uint32_t(profile.fs>>32),profile.reflection,location,normal,uint32_t(software_depth)};
+        std::vector<uint32_t> key={0x50574657u,10u,uint32_t(profile.vs),uint32_t(profile.vs>>32),uint32_t(profile.fs),uint32_t(profile.fs>>32),profile.reflection,location,normal,uint32_t(software_depth)};
         auto it=shaders_.find(key);if(it!=shaders_.end())return it->second.ok?&it->second:nullptr;
         const bool procedural=profile.reflection==32;
         const size_t bytes=software_depth?(procedural?sizeof(kReforgedWaterProceduralDepthSpv):sizeof(kReforgedWaterDepthSpv)):
@@ -6533,7 +6533,8 @@ private:
     uint64_t water_discovery_frame_ = UINT64_MAX;
     uint64_t water_miss_scan_frame_ = UINT64_MAX;
     uint64_t water_retained_pairs_=0,water_reflection_retry_=0,water_resource_retry_=0,water_software_depth_queued_=0;
-    std::map<std::pair<uint64_t,uint64_t>,uint32_t> water_reflection_slots_;
+    struct WaterReflectionBinding {uint32_t slot=32;uint64_t image_serial=0;};
+    std::map<std::pair<uint64_t,uint64_t>,WaterReflectionBinding> water_reflection_slots_;
     bool water_registry_reported_=false;
     uint64_t water_native_draws_=0, water_guard_pass_=0, water_reflection_pass_=0, water_variant_pass_=0, water_pipeline_fallback_=0, water_queued_=0;
     uint32_t water_last_mask_=0, water_last_slot_=32;
@@ -6562,7 +6563,7 @@ private:
         if((occ_frame_%120)!=0)return;
         const auto path=c.cache_dir+"/enhanced_water_status.txt";
         FILE* out=std::fopen((path+".tmp").c_str(),"w");if(!out)return;
-        std::fprintf(out,"Vesper Water V3.7 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
+        std::fprintf(out,"Vesper Water V3.8 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
         std::fprintf(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
         std::fprintf(out,"Procedural attempts: %llu queued: %llu\nVariant failures: slots=%llu vertex=%llu fragment=%llu normal=%llu\n",
             (unsigned long long)water_procedural_attempt_,(unsigned long long)water_procedural_queued_,(unsigned long long)water_slot_reject_,(unsigned long long)water_vertex_reject_,(unsigned long long)water_module_reject_,(unsigned long long)water_normal_reject_);
@@ -6871,6 +6872,7 @@ private:
         uint32_t perfect_slot=32;
         bool water_procedural_draw=false;
         uint32_t water_reflection_slot=32,water_draw_candidate_mask=0;
+        uint64_t water_bound_reflection_serial=0;
         dsr::reforged_water::WaveBounds water_wave_bounds{};
         const bool water_mode_ok=!debug_fx&&!unlit_frame_&&!dsr::IsGameMoviePlaying();
         if(water_identified&&!water_mode_ok)++water_blocked_mode_;
@@ -6917,6 +6919,7 @@ private:
                 // already-rendered RGB resource automatically. This is a
                 // provisional reflection candidate, not proven semantic identity.
                 uint32_t reflection=32,mask=0,aspect_mask=0;
+                std::array<uint64_t,32> reflection_serials{};
                 for(uint32_t slot=0;slot<32;++slot){
                     if((shader_depth_test&&slot==31)||!(water_source_fs->info.texture_mask&(1u<<slot))||water_source_fs->info.texture_dim[slot]!=shader::TexDim::D2||water_source_fs->info.texture_array[slot])continue;
                     auto bt=st_.textures[1][slot];if(!bt.valid)bt=HandleFromUniforms(1,slot);
@@ -6935,7 +6938,7 @@ private:
                     // Native reflection targets can be downsampled, cropped or square.
                     // Rank scene-aspect candidates first; only GPU-rendered color
                     // resources sampled by the exact native water shader qualify.
-                    mask|=1u<<slot;
+                    mask|=1u<<slot;reflection_serials[slot]=im->serial;
                     const auto candidate_key=std::make_pair(std::make_pair(vhash,fhash),slot);
                     if(water_candidate_stats_.size()<512||water_candidate_stats_.count(candidate_key)){
                         auto& stat=water_candidate_stats_[candidate_key];++stat.count;stat.producer=im->water_last_color_writer;
@@ -6946,8 +6949,11 @@ private:
                 }
                 const auto pair_key=std::make_pair(vhash,fhash);
                 const auto prior=water_reflection_slots_.find(pair_key);
+                uint32_t prior_slot=32;
+                if(prior!=water_reflection_slots_.end()&&prior->second.slot<32&&prior->second.image_serial&&
+                   reflection_serials[prior->second.slot]==prior->second.image_serial)prior_slot=prior->second.slot;
                 if(water_native_.Reflective(vhash,fhash))
-                    reflection=dsr::reforged_water::SelectMapReflection(mask,aspect_mask,prior==water_reflection_slots_.end()?32u:prior->second);
+                    reflection=dsr::reforged_water::SelectMapReflection(mask,aspect_mask,prior_slot);
                 bool reviewed=false;
                 for(const auto& m:water_profiles_)if(m.vs==vhash&&m.fs==fhash&&(mask&(1u<<m.reflection))){reflection=m.reflection;reviewed=true;break;}
                 // Cache only a reflection that actually reaches the draw queue.
@@ -7244,6 +7250,7 @@ private:
                     bool invalid=!img||img==depth||img->clear_pending||!img->written;
                     for(auto* c:colors)invalid|=img&&img==c;
                     if(invalid){++water_resource_retry_;return Draw(p,false,true);}
+                    water_bound_reflection_serial=img->serial;
                 }
                 // The two captured guest depth consumers identify the actual scene
                 // depth (downsample slot 0, composition slot 2). Never use a fallback
@@ -7887,7 +7894,9 @@ private:
             instanced |= b.inputRate == VK_VERTEX_INPUT_RATE_INSTANCE;
         d.base_instance = instanced ? 0 : uint32_t(p.base_instance);
         if(water_query_frame_!=occ_frame_){water_query_frame_=occ_frame_;water_queries_this_frame_=0;}
-        const bool water_probe=fs->info.reforged_water_applied&&!capture_active_&&water_queries_this_frame_<4;
+        // Sample each depth route separately, at most twice per frame, without affecting skip_hidden.
+        const unsigned water_query_bit=shader_depth_test?2u:1u;
+        const bool water_probe=fs->info.reforged_water_applied&&!capture_active_&&!(water_queries_this_frame_&water_query_bit);
         if ((occ_query || water_probe) && recording_) {
             Slot& osl = slots_[slot_];
             if (osl.occ && osl.occ_used < kOccQueries) {
@@ -7895,7 +7904,7 @@ private:
                 d.occ_q = osl.occ_used++;
                 osl.occ_keys.push_back(occ_key);
                 osl.occ_water.push_back({water_probe,shader_depth_test});
-                if(water_probe)++water_queries_this_frame_;else ++occ_queried_;
+                if(water_probe)water_queries_this_frame_|=water_query_bit;else ++occ_queried_;
             }
         }
         if (occ_query && d.occ_pool == VK_NULL_HANDLE) occ_state_[occ_key].veto = true;  // drawn without a query
@@ -8044,7 +8053,8 @@ private:
             if(vs->info.vesper_vertex_waves_applied)++water_wave_queued_;else ++water_wave_flat_;
             if(water_procedural_draw)++water_procedural_queued_;else ++water_map_reflection_queued_;
             const auto pair=std::make_pair(st_.program[0]->hash,st_.program[1]->hash);
-            if(!water_procedural_draw&&water_reflection_slot<32)water_reflection_slots_[pair]=water_reflection_slot;
+            if(!water_procedural_draw&&water_reflection_slot<32&&water_bound_reflection_serial)
+                water_reflection_slots_[pair]={water_reflection_slot,water_bound_reflection_serial};
             if(water_pair_draw_stats_.size()<256||water_pair_draw_stats_.count(pair)){
                 auto& stats=water_pair_draw_stats_[pair];
                 if(water_procedural_draw)++stats.procedural;else ++stats.reflection;
