@@ -330,3 +330,26 @@ Diagnostics count queued software-depth replacements. No change to the
 four preset values, reflection shader appearance or material atlas.
 Still requires an on-device capture to identify any remaining unmatched
 surface passes or driver failures. Never substitute arbitrary transparent draws.
+
+
+## V3.4 — mesh-relative waves and native reflection candidates
+Device report: V3.1 raw local-Y displacement could shift an entire surface or
+make faces disappear; the magnitude of the model transform is not known.
+The renderer now samples at most 192 actual indexed/nonindexed vertices,
+requires a valid two-dimensional XYZ float/half-float field with at least
+nine distinct indices and interior samples, and uses per-draw XZ bounds.
+Boundary-only or unsupported geometry stays flat with the Vesper material.
+The vertex translator replays only single-exit, side-effect-free straight-line
+programs: first native projection, then mesh-relative displaced Y. The projected
+XY delta is limited to 1.25/2.25/3.5/5.5 pixels per preset, and native Z/W are
+preserved to avoid conflict with the original depth pass. This is bounded
+projected mesh deformation using the native transform, not full world-space
+wave physics or tessellation. Rectangle-edge taper limits tile cracks. The
+native vertex variant remains the fallback on incompatible programs.
+All main graphics push ranges are now 32 bytes (first 16 unchanged); post
+pipelines are untouched. Native map reflection selection accepts smaller or
+non-scene-aspect GPU-rendered color targets for identified reflective water,
+prioritizes a unique scene-aspect candidate, and retains a valid previous slot.
+Ambiguous resources still use procedural Vesper; cube maps and exact planar
+projection semantics are not verified. Additional counters distinguish coarse
+meshes and actual queued planar reflection variants. Requires device testing.

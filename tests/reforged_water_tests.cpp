@@ -17,18 +17,26 @@ int main(){
     assert(!VertexWaveDepthCompatible(3)&&!VertexWaveDepthCompatible(6));
     assert(VertexWaveDepthCompatible(2)&&VertexWaveDepthCompatible(4));
     assert(!VertexWaveTopologyCompatible(1)&&VertexWaveTopologyCompatible(4));
+    WavePoint grid[25];for(unsigned z=0;z<5;++z)for(unsigned x=0;x<5;++x)grid[z*5+x]={float(x)*.25f,float(z)*.25f};
+    auto bounds=MeasureWaveBounds(grid,25);assert(bounds.Valid());
+    assert(!MeasureWaveBounds(grid,4).Valid());
     for(int q=0;q<=3;++q){
-        float minH=1.f,maxH=-1.f,bound=0.f;
-        for(const auto& wave:kVertexWaves)if(q>=wave.min_quality)bound+=wave.amplitude*kVertexAmplitude[q];
+        float mn=1.f,mx=-1.f;
         for(int i=0;i<100;++i){
-            float x=float(i)*.23f,z=float(i)*.31f,t=float(i)*.13f;
-            float h=VertexWaveHeight(x,z,t,q);
-            assert(std::isfinite(h)&&std::abs(h)<=bound+.0001f);
-            assert(std::abs(h-VertexWaveHeight(x,z,t+1000.f,q))<.001f);
-            minH=std::min(minH,h);maxH=std::max(maxH,h);
+            float x=float(i%10)/9.f,z=float(i/10)/9.f,t=float(i)*.13f;
+            float h=VertexWaveHeight(x,z,t,q,bounds);
+            assert(std::isfinite(h)&&std::abs(h)<=kVertexAmplitude[q]+.00001f);
+            assert(std::abs(h-VertexWaveHeight(x,z,t+1000.f,q,bounds))<.0001f);
+            assert(std::abs(VertexWaveHeight(0,z,t,q,bounds))<.000001f);
+            mn=std::min(mn,h);mx=std::max(mx,h);
         }
-        assert(maxH-minH>.01f);
+        assert(mn<0&&mx>0);
     }
+    assert(SelectMapReflection(1u<<4,0,32)==4);
+    assert(SelectMapReflection((1u<<4)|(1u<<6),1u<<6,32)==6);
+    assert(SelectMapReflection((1u<<4)|(1u<<6),0,32)==32);
+    assert(SelectMapReflection((1u<<4)|(1u<<6),1u<<6,4)==4);
+    assert(SelectMapReflection(1u<<6,1u<<6,4)==32);
     const std::string build(64,'a'), path="reforged_water_profile_test.txt";
     {std::ofstream f(path);f<<build<<" 123 456 4 5 6 1 2 RG_UNORM_REPEAT\n";
      f<<build<<" 123 456 4 5 6 1 32 RG_UNORM_REPEAT\n";
