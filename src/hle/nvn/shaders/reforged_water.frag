@@ -1,5 +1,5 @@
 #version 450
-// Vesper Water 3.5 -- independent, premultiplied water surface.
+// Vesper Water 3.8 -- independent, premultiplied water surface.
 // ABI: mesh-local position, packed linear RG/BA normals, optional planar
 // reflection, 16-byte push constants. Optional copied depth for compatibility;
 // no scene refraction or optical-depth input.
@@ -19,6 +19,14 @@ float sat(float x){return clamp(x,0.0,1.0);}
 float pow5(float x){float a=x*x;return a*a*x;}
 vec2 decode(vec2 n){return n*2.0-1.0;}
 vec2 turn(vec2 v){return vec2(-v.y,v.x);}
+vec2 finite2(vec2 v){return (any(isnan(v))||any(isinf(v)))?vec2(0.0):v;}
+vec3 finite3(vec3 v,vec3 fallback){return (any(isnan(v))||any(isinf(v)))?fallback:v;}
+vec2 unit2(vec2 v){v=finite2(v);float m=max(abs(v.x),abs(v.y));if(m<1e-8)return vec2(0.0);v/=m;return v*inversesqrt(max(dot(v,v),1e-8));}
+vec3 analyticReflection(vec3 eye,vec3 n){
+    vec3 r=reflect(-eye,n);
+    float sky=smoothstep(-.18,.90,r.y);
+    return mix(vec3(.043,.060,.055),vec3(.31,.39,.38),sky)+vec3(.11,.125,.106)*exp(-abs(r.y)*6.0);
+}
 vec2 swell(vec2 xz,vec2 d,float wavelength,float amp,float cycles,float clock){
     float k=TAU/wavelength;
     return amp*k*cos(dot(xz,d)*k+TAU*cycles*clock)*d;
@@ -47,7 +55,7 @@ void main(){
               (func==4&&zTest<=stored)||(func==5&&zTest>stored)||
               (func==6&&zTest!=stored)||(func==7&&zTest>=stored);
 #endif
-    vec2 xz=surfaceLocal.xz;
+    vec2 xz=finite2(surfaceLocal.xz);
     // Integer scroll and phase cycles close at the host's 1000-second wrap.
     float clock=p.seconds*.001;
     vec2 broad=swell(xz,vec2(.96,.28),9.0,.13,-146.,clock)
@@ -59,8 +67,8 @@ void main(){
     }
 
     // Derivative footprint prevents distant normal shimmer, not a depth map.
-    vec2 px=dFdx(xz),py=dFdy(xz);
-    float footprint=max(length(px),length(py));
+    vec2 px=finite2(dFdx(xz)),py=finite2(dFdy(xz));
+    float footprint=max(length(clamp(px,vec2(-1e6),vec2(1e6))),length(clamp(py,vec2(-1e6),vec2(1e6))));
     float z=1.0/max(abs(gl_FragCoord.w),.0001);
     float visibility=1.0/(1.0+z*.008);
     float microFade=1.0/(1.0+footprint*5.0);
@@ -86,20 +94,27 @@ void main(){
         detail-=turn(fifth)*.26;
     }
     float strength=mix(.58,.95,q/3.0);
-    vec2 slope=broad+wave*mix(.48,.78,q/3.0)+detail*strength*microFade*visibility;
+    vec2 slope=clamp(finite2(broad+wave*mix(.48,.78,q/3.0)+detail*strength*microFade*visibility),vec2(-4.0),vec2(4.0));
     vec3 n=normalize(vec3(slope.x,1.0,slope.y));
 
     // Projected surface Jacobian: bounded grazing and direction approximation.
     // Keep it explicit until a true eye-position ABI is verified.
-    vec2 dx=px/max(p.inverseExtent.x,1e-5),dy=py/max(p.inverseExtent.y,1e-5);
+    // Scale both derivative columns together before products: their ratio is
+    // unchanged, but large/near-degenerate projected triangles stay finite.
+    vec2 dx=finite2(px/max(p.inverseExtent.x,1e-5)),dy=finite2(py/max(p.inverseExtent.y,1e-5));
+    float jacScale=max(max(abs(dx.x),abs(dx.y)),max(abs(dy.x),abs(dy.y)));
+    dx/=max(jacScale,1e-8);dy/=max(jacScale,1e-8);
     float a=dot(dx,dx),b=dot(dy,dy),c=dot(dx,dy);
     float major=.5*(a+b+sqrt(max(0.0,(a-b)*(a-b)+4.0*c*c)));
-    float eyeY=clamp(abs(dx.x*dy.y-dx.y*dy.x)/max(major,1e-5),.045,.995);
-    vec2 eyeXZ=dy/max(length(dy),1e-5);
+    float eyeY=major>1e-8?clamp(abs(dx.x*dy.y-dx.y*dy.x)/major,.045,.995):1.0;
+    vec2 eyeXZ=unit2(dy);
     vec3 eye=normalize(vec3(eyeXZ.x*sqrt(1.0-eyeY*eyeY),eyeY,eyeXZ.y*sqrt(1.0-eyeY*eyeY)));
     float nv=sat(dot(n,eye));
-    float F=fresnelWater(nv);
-    float normalVariance=length(dFdx(slope))+length(dFdy(slope));
+    // A derivative-based eye estimate is not a verified camera vector.
+    // Use geometric incidence for part of the Fresnel term so transient
+    // back-facing micro normals cannot turn the entire body into a mirror.
+    float F=mix(fresnelWater(eyeY),fresnelWater(nv),.60);
+    float normalVariance=length(finite2(dFdx(slope)))+length(finite2(dFdy(slope)));
     float roughness=clamp(mix(.30,.13,q/3.0)+normalVariance*.32,.12,.60);
 
     // Reflection is not limited to the old 75% grazing ceiling.
@@ -112,9 +127,9 @@ void main(){
     vec2 uv=clamp(gl_FragCoord.xy*p.inverseExtent,vec2(0.0),vec2(1.0));
     // Project local XZ normal slopes onto the screen axes. Directly adding
     // XZ to screen UV rotates the apparent distortion as the camera turns.
-    vec2 screenSlope=vec2(dot(slope,px/max(length(px),1e-5)),
-                          dot(slope,py/max(length(py),1e-5)));
-    float jacobian=abs(px.x*py.y-px.y*py.x)/max(length(px)*length(py),1e-8);
+    vec2 ux=unit2(px),uy=unit2(py);
+    vec2 screenSlope=vec2(dot(slope,ux),dot(slope,uy));
+    float jacobian=abs(ux.x*uy.y-ux.y*uy.x);
     float projectionFade=smoothstep(.025,.20,jacobian);
     // Bounded pixel displacement avoids shearing at grazing angles.
     vec2 distortion=screenSlope*mix(2.0,7.0,q/3.0)*p.inverseExtent*visibility*projectionFade;
@@ -132,13 +147,12 @@ void main(){
             reflected=reflected*.78+.11*(reflectionTap(refUV+other,edge)+reflectionTap(refUV-other,edge));
         }
     }
+    // Do not smear a cropped reflection indefinitely beyond reliable UVs.
+    // Match the procedural material at the edges, preserving native RGB inside.
+    vec3 environment=analyticReflection(eye,n);
+    reflected=mix(environment,finite3(reflected,environment),smoothstep(0.0,.025,min(margin.x,margin.y)));
 #else
-    // Analytic environment fallback, not a real reflection of the scene.
-    vec3 r=reflect(-eye,n);
-    float sky=smoothstep(-.18,.90,r.y);
-    reflected=mix(vec3(.043,.060,.055),vec3(.31,.39,.38),sky);
-    float horizon=exp(-abs(r.y)*6.0);
-    reflected+=vec3(.11,.125,.106)*horizon;
+    reflected=analyticReflection(eye,n);
 #endif
 
     // Clear dark water with a longer optical path at grazing angles.
@@ -196,5 +210,7 @@ void main(){
     // Delay discard until after derivatives and texture filtering.
     if(!pass)discard;
 #endif
-    outColor=vec4(max(rgb,vec3(0.0)),sat(alpha));
+    // A bad varying or texture value must never output NaN/Inf to the scene.
+    if(isnan(alpha)||isinf(alpha))alpha=.35;
+    outColor=vec4(max(finite3(rgb,vec3(.052,.111,.094)*alpha),vec3(0.0)),sat(alpha));
 }
