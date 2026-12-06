@@ -6689,11 +6689,24 @@ private:
                         if (fs->info.texture_dim[slot]!=shader::TexDim::D2 || fs->info.texture_array[slot]) continue;
                         BoundTexture bt=st_.textures[1][slot];
                         if (!bt.valid) bt=HandleFromUniforms(1,slot);
-                        if (!bt.valid || !bt.texture.valid) continue;
+                        if (!bt.valid || !bt.texture.valid || bt.sampler.wrap[0]!=1 || bt.sampler.wrap[1]!=1 ||
+                            bt.sampler.compare_mode!=0 || bt.texture.tex.swizzle[0]!=2 || bt.texture.tex.swizzle[1]!=3) continue;
                         Image* normal=GetImage(bt.texture,false);
                         if (!normal || normal==depth || normal==colors[0] || !normal->cpu_source || !normal->written ||
                             normal->levels<2 || normal->layers!=1 || IsDepthFormat(normal->nvn_format) ||
                             !(normal->features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) continue;
+                        // Reject sRGB, signed/integer/depth formats and unexpected channel swizzles.
+                        // Initially support the common native/decoded linear normal formats only.
+                        switch (normal->vk_format) {
+                            case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8B8A8_UNORM:
+                            case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16B16A16_UNORM:
+                            case VK_FORMAT_BC5_UNORM_BLOCK: case VK_FORMAT_BC3_UNORM_BLOCK:
+                            case VK_FORMAT_BC7_UNORM_BLOCK: case VK_FORMAT_EAC_R11G11_UNORM_BLOCK:
+                            case VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK:
+                            case VK_FORMAT_ASTC_4x4_UNORM_BLOCK: case VK_FORMAT_ASTC_6x6_UNORM_BLOCK:
+                            case VK_FORMAT_ASTC_8x8_UNORM_BLOCK: break;
+                            default: continue;
+                        }
                         auto alt=fopt;
                         alt.reforged_water_slot=slot+1;
                         alt.reforged_water_quality=uint32_t(std::clamp(config.enhanced_water_quality,0,2)+1);
