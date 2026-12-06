@@ -43,6 +43,7 @@ struct TranslateOptions {
     uint32_t debug_slot = 2;
     uint32_t unlit_slot = 0; // diagnostic: 0 off, otherwise material texture slot + 1
     uint32_t vesper_position_output = 0; // vertex-only: new local position varying location + 1
+    bool vesper_vertex_waves = false; // only exact water surface draws with compatible depth
     uint32_t reforged_water_slot = 0; // verified normal slot + 1; 0 disabled
     uint32_t reforged_water_quality = 0; // 0 disabled; 1 low, 2 medium, 3 high
     uint32_t reforged_shadow_mask = 0; // verified 2D comparison TEX slots
@@ -79,6 +80,7 @@ struct ShaderInfo {
     uint32_t instruction_count = 0;
     bool unlit_applied = false;
     bool reforged_water_applied = false;
+    bool vesper_vertex_waves_applied = false;
 };
 
 struct TranslateResult {
