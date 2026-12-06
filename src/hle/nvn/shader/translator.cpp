@@ -11,6 +11,7 @@
 
 #include "hle/nvn/shader/translator.h"
 #include "hle/nvn/reforged_shadows/policy.h"
+#include "hle/nvn/reforged_water/vertex_waves.h"
 
 #include <algorithm>
 #include <cstring>
@@ -187,6 +188,7 @@ public:
         // dying characters vanished). Hence no driver-chosen fusing here, and an invariant gl_Position.
         b_.exact_float = stage_ == Stage::Vertex;
         Setup();
+        if(stage_==Stage::Vertex && opt_.vesper_position_output && opt_.vesper_vertex_waves && !(opt_.int_attrib_mask&1u)) EmitVesperVertexWaves();
         if (stage_ == Stage::Fragment && opt_.depth_test_func) EmitDepthTest();
         const size_t count = (size_ - kCodeOffset) / 8;
         bool ended = false;
@@ -511,8 +513,47 @@ private:
         b_.Op(SpvOpStore, {p, f});
     }
 
+    // Precompute once in the entry block, dominating every native ALD
+    // including predicated loads. Only local Y is changed, before native MVP.
+    // The extra fragment varying continues to carry undeformed mesh coordinates.
+    void EmitVesperVertexWaves(){
+        using namespace dsr::reforged_water;
+        Id st=b_.TypeStruct({t_f32_,t_f32_});
+        b_.Decorate(st,SpvDecorationBlock);
+        b_.MemberDecorate(st,0,SpvDecorationOffset,{0});
+        b_.MemberDecorate(st,1,SpvDecorationOffset,{4});
+        push_=b_.Variable(b_.TypePointer(SpvStorageClassPushConstant,st),SpvStorageClassPushConstant);
+        b_.Name(push_,"vesper_wave_params");
+        auto read=[&](uint32_t i){
+            Id ptr=b_.OpResult(SpvOpAccessChain,b_.TypePointer(SpvStorageClassPushConstant,t_f32_),{push_,b_.ConstUint(i)});
+            return b_.OpResult(SpvOpLoad,t_f32_,{ptr});
+        };
+        auto cf=[&](float x){return b_.ConstFloat(x);};
+        auto add=[&](Id x,Id y){return b_.OpResult(SpvOpFAdd,t_f32_,{x,y});};
+        auto mul=[&](Id x,Id y){return b_.OpResult(SpvOpFMul,t_f32_,{x,y});};
+        const Id seconds=read(0),quality=read(1);
+        auto atLeast=[&](int level){return b_.OpResult(SpvOpFOrdGreaterThanEqual,t_bool_,{quality,cf(float(level))});};
+        auto select=[&](Id c,Id a,Id b){return b_.OpResult(SpvOpSelect,t_f32_,{c,a,b});};
+        Id local=b_.OpResult(SpvOpLoad,t_v4f_,{InputVar(0)});
+        Id x=b_.OpResult(SpvOpCompositeExtract,t_f32_,{local,0u});
+        Id y=b_.OpResult(SpvOpCompositeExtract,t_f32_,{local,1u});
+        Id z=b_.OpResult(SpvOpCompositeExtract,t_f32_,{local,2u});
+        Id height=cf(0.f);
+        for(const auto& w:kVertexWaves){
+            Id phase=add(mul(add(mul(x,cf(w.x)),mul(z,cf(w.z))),cf(kWaveTau/w.wavelength)),
+                         mul(seconds,cf(.001f*kWaveTau*w.cycles)));
+            Id wave=mul(b_.Glsl(t_f32_,G::kSin,{phase}),cf(-w.amplitude));
+            if(w.min_quality)wave=select(atLeast(w.min_quality),wave,cf(0.f));
+            height=add(height,wave);
+        }
+        Id scale=cf(kVertexAmplitude[0]);
+        for(int i=1;i<=3;++i)scale=select(atLeast(i),cf(kVertexAmplitude[i]),scale);
+        vesper_displaced_y_=BitcastU(add(y,mul(height,scale)));
+    }
+
     // Vertex attribute load: a[0x80 + 16*i + 4*c] are generic inputs; 0x2f8/0x2fc instance/vertex id.
     Id LoadVertexAttribute(uint32_t addr) {
+        if(addr==0x84 && vesper_displaced_y_){info_.vesper_vertex_waves_applied=true;return vesper_displaced_y_;}
         if (addr >= 0x80 && addr < 0x280) return ReadInputComponent((addr - 0x80) / 16, (addr / 4) % 4);
         if (addr == 0x2fc) {
             Id v = BuiltinVar(&vertex_index_, SpvStorageClassInput, t_i32_, SpvBuiltInVertexIndex, "gl_VertexIndex");
@@ -1904,6 +1945,7 @@ private:
     Id image_[8] = {}, image_type_[8] = {};
     Id prim_id_ = 0;
     Id push_ = 0;
+    Id vesper_displaced_y_ = 0;
     Id unlit_tex_ = 0;
     Id debug_tex_ = 0;  // TranslateOptions::debug_outputs: first sample of the debug texture slot
     Id position_ = 0, point_size_ = 0, frag_coord_ = 0, frag_depth_ = 0, point_coord_ = 0, vertex_index_ = 0,

@@ -1,6 +1,7 @@
 #include "hle/nvn/reforged_water/policy.h"
 #include "hle/nvn/reforged_water/native_registry.h"
 #include "hle/nvn/reforged_water/perfect_material.h"
+#include "hle/nvn/reforged_water/vertex_waves.h"
 #include <cstring>
 #include <map>
 #include <cassert>
@@ -8,6 +9,21 @@
 #include <fstream>
 int main(){
     using namespace dsr::reforged_water;
+    assert(!VertexWaveDepthCompatible(3)&&!VertexWaveDepthCompatible(6));
+    assert(VertexWaveDepthCompatible(2)&&VertexWaveDepthCompatible(4));
+    assert(!VertexWaveTopologyCompatible(1)&&VertexWaveTopologyCompatible(4));
+    for(int q=0;q<=3;++q){
+        float minH=1.f,maxH=-1.f,bound=0.f;
+        for(const auto& wave:kVertexWaves)if(q>=wave.min_quality)bound+=wave.amplitude*kVertexAmplitude[q];
+        for(int i=0;i<100;++i){
+            float x=float(i)*.23f,z=float(i)*.31f,t=float(i)*.13f;
+            float h=VertexWaveHeight(x,z,t,q);
+            assert(std::isfinite(h)&&std::abs(h)<=bound+.0001f);
+            assert(std::abs(h-VertexWaveHeight(x,z,t+1000.f,q))<.001f);
+            minH=std::min(minH,h);maxH=std::max(maxH,h);
+        }
+        assert(maxH-minH>.01f);
+    }
     const std::string build(64,'a'), path="reforged_water_profile_test.txt";
     {std::ofstream f(path);f<<build<<" 123 456 4 5 6 1 2 RG_UNORM_REPEAT\n";
      f<<build<<" 123 456 4 5 6 1 32 RG_UNORM_REPEAT\n";

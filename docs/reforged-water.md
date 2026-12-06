@@ -269,3 +269,23 @@ selection and exact surface safety guards are unchanged. The procedural
 fallback remains an analytic environment, not scene reflection. Shader cache
 revision and diagnostics updated; host checks cover all atlas mip sizes.
 Requires Android GPU and in-game visual/performance testing.
+
+
+## V3.1 — native geometric vertex waves
+For exactly identified compatible water surface draws, the NVN translator
+intercepts the location-0 Y attribute load before the guest transform.
+This is actual mesh-local vertical displacement, not clip-space distortion.
+The original XZ varying remains stable for material sampling. The vertex and
+fragment share the same frame-latched 1000-second clock and quality value
+through the existing 16-byte push range, now visible to both graphics stages.
+The two stages use the same five analytic phase parameters; Low/Medium/High/
+Ultra use 2/2/3/5 active sine terms with amplitude scales .22/.40/.70/1.0.
+Maximum absolute height bounds are .0451/.082/.175/.316 local units.
+Only triangle surface modes and depth comparisons other than equal/not equal
+or never receive displacement. Native depth/stencil tests and writes are
+preserved. A rejected vertex translation or pipeline falls back to the flat
+Vesper variant before falling back to the native material. The diagnostics
+count queued displaced/flat draws and wave-specific failures separately.
+No tessellation or new vertices, physics, water height mask or shadow pass
+changes. Mesh density, coordinate alignment between tiles, pre-existing
+water depth masks, and visual/performance results require device validation.
