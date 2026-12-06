@@ -68,6 +68,20 @@ int main(){
     native=Discover(base,read,hash);
     assert(native.alternate_handles==3&&native.alternate_resolved==3&&native.alternate_pairs==5);
     assert(native.pairs.size()==6&&native.vertices==2&&native.fragments==3);
+    // Transient empty/partial registry must not erase exact surface identity.
+    NativePrograms empty;
+    RetainDiscoveredPairs(empty,native);
+    assert(empty.pairs.size()==6&&empty.vertices==2&&empty.fragments==3);
+    assert(empty.Matches(0x124,0x458)&&!empty.Matches(0x999,0x458));
+    RetainDiscoveredPairs(empty,native);assert(empty.pairs.size()==6);
+    NativePrograms conflicting;conflicting.pairs.push_back({0x123,0x456,false});
+    RetainDiscoveredPairs(conflicting,native);assert(!conflicting.Reflective(0x123,0x456));
+    // Primary stage temporarily unavailable; independent alternate stages survive.
+    memory[set+0x20+0x14*0x1c]=0;
+    auto alternateOnly=Discover(base,read,hash);
+    assert(alternateOnly.Matches(0x124,0x456)&&alternateOnly.Matches(0x124,0x458));
+    assert(!alternateOnly.Matches(0x123,0x456));
+    memory[set+0x20+0x14*0x1c]=0x80000001;
     assert(native.Matches(0x123,0x457)&&native.Matches(0x124,0x458)&&native.Reflective(0x124,0x456));
     // No cross-set pairing or accidentally accepting a wrong-stage handle.
     install(0x30000028,7,false);install(0x30000030,8,true);
