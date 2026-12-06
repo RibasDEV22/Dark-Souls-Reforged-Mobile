@@ -353,3 +353,32 @@ prioritizes a unique scene-aspect candidate, and retains a valid previous slot.
 Ambiguous resources still use procedural Vesper; cube maps and exact planar
 projection semantics are not verified. Additional counters distinguish coarse
 meshes and actual queued planar reflection variants. Requires device testing.
+
+
+## V3.5–3.8 — visibility and composition stabilization
+The V3.5 report recorded 3855/3855 identified surface draws queued, with zero
+pipeline failures and zero displaced vertex draws. V3.6 recorded 1153/1153,
+30 software-depth draws, late_depth disabled, and no selected native reflection.
+The two observed fragment hashes were 4d1d80bbd7e0c7b5 and 50187202f97cd66c;
+both had candidate mask 0x5, which is ambiguous (slots 0 and 2). Queuing alone
+is not evidence that pixels survive rasterization, depth, or later composition.
+
+* V3.5–3.6: urgent registry refresh no longer blocked by the periodic scan;
+  preserve flat geometry for depth-sensitive passes; reflection texel footprint,
+  screen-relative distortion, clamp sampling; require current depth snapshots.
+* V3.7: exclude independent water from opaque load skipping, HUD boxing and
+  adaptive coarse shading. Sample GPU visibility, report candidate producer
+  shader/size/format. Queries never contribute to skip_hidden training.
+* V3.8: scale projected derivatives before computing the Jacobian, guard
+  nonfinite normals and color, blend geometric and micro-normal Fresnel to
+  reduce abrupt body-color loss, and transition native reflection edges to the
+  analytic environment. Four quality presets and the original packed atlas
+  remain unchanged. The reflection cache now retains slot and actual image
+  serial; a reused slot with a different image must be evaluated again.
+  Sample hardware and software depth separately (at most two queries/frame).
+
+No arbitrary slot override, global depth-test disable, or displacement on
+incompatible depth passes. Native projection semantics and the original
+reported disappearance remain unverified on-device; zero native reflection
+selection in V3.6 is not evidence of a missing shader. GPU visibility can
+include legitimately occluded draws and does not prove final color survives.
