@@ -45,22 +45,40 @@ final class AmethystUi {
         final Bitmap bitmap,frame;final int fill,stroke;final float radius,density;
         final boolean accent;final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         final RectF bounds=new RectF(),dest=new RectF();final Rect src=new Rect();
-        final Path clip=new Path();final ColorFilter tint=new PorterDuffColorFilter(0xFF9C70E4,PorterDuff.Mode.MULTIPLY);
+        final Path clip=new Path();
+        final BitmapShader grain;
+        final Matrix grainMatrix=new Matrix();
+        final RectF tile=new RectF();
+        final ColorFilter tint=new PorterDuffColorFilter(0xFF9C70E4,PorterDuff.Mode.MULTIPLY);
         Surface(Bitmap bitmap,Bitmap frame,int fill,float radius,int stroke,float density,boolean accent){
             this.bitmap=bitmap;this.frame=frame;this.fill=fill;this.radius=radius;this.stroke=stroke;this.density=density;this.accent=accent;
+            grain=bitmap==null?null:new BitmapShader(bitmap,Shader.TileMode.MIRROR,Shader.TileMode.MIRROR);
         }
         @Override protected void onBoundsChange(Rect b){
             bounds.set(b);clip.reset();clip.addRoundRect(bounds,radius,radius,Path.Direction.CW);
+            if(grain!=null){
+                // Same scale on X and Y. Large surfaces repeat instead of stretching;
+                // small controls show a crop of the same grain, independent of aspect ratio.
+                float tileDp=accent?112f:184f;
+                float scale=tileDp*density/Math.max(1,Math.min(bitmap.getWidth(),bitmap.getHeight()));
+                grainMatrix.setScale(scale,scale);
+                grainMatrix.postTranslate(bounds.centerX()-bitmap.getWidth()*scale*.5f,
+                        bounds.centerY()-bitmap.getHeight()*scale*.5f);
+                grain.setLocalMatrix(grainMatrix);
+            }
         }
         @Override public void draw(Canvas c){
             if(bounds.isEmpty())return;
             paint.setStyle(Paint.Style.FILL);paint.setColor(fill);paint.setColorFilter(null);
             c.drawRoundRect(bounds,radius,radius,paint);
             int save=c.save();c.clipPath(clip);
-            if(bitmap!=null){
-                paint.setAlpha(accent?42:88);paint.setColorFilter(accent?tint:null);
-                c.drawBitmap(bitmap,null,bounds,paint);
-                paint.setColorFilter(null);paint.setAlpha(255);
+            if(grain!=null){
+                paint.setColor(Color.WHITE);
+                paint.setAlpha(accent?34:68);
+                paint.setColorFilter(accent?tint:null);
+                paint.setShader(grain);
+                c.drawRect(bounds,paint);
+                paint.setShader(null);paint.setColorFilter(null);paint.setAlpha(255);
             }
             if(frame!=null){
                 int w=frame.getWidth(),h=frame.getHeight(), edge=Math.min(w,h)/6;
@@ -74,7 +92,8 @@ final class AmethystUi {
                             y==0?bounds.top:y==1?bounds.top+corner:bounds.bottom-corner,
                             x==0?bounds.left+corner:x==1?bounds.right-corner:bounds.right,
                             y==0?bounds.top+corner:y==1?bounds.bottom-corner:bounds.bottom);
-                    c.drawBitmap(frame,src,dest,paint);
+                    if(x!=1&&y!=1)c.drawBitmap(frame,src,dest,paint);
+                    else drawEdge(c,x==1,corner/edge);
                 }
                 paint.setAlpha(255);
             }
@@ -83,6 +102,26 @@ final class AmethystUi {
                 paint.setColor(stroke);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(Math.max(1,density));
                 c.drawRoundRect(bounds,radius,radius,paint);paint.setStyle(Paint.Style.FILL);
             }
+        }
+        /** Repeat straight nine-slice edges at the same scale as the corners.
+         * Clip the final tile; mirror alternate tiles to avoid a stretched seam. */
+        private void drawEdge(Canvas c,boolean horizontal,float scale){
+            if(dest.isEmpty()||scale<=0)return;
+            float step=(horizontal?src.width():src.height())*scale;
+            if(step<1)return;
+            float start=horizontal?dest.left:dest.top, end=horizontal?dest.right:dest.bottom;
+            int clipped=c.save();
+            c.clipRect(dest);
+            for(int i=0;start+i*step<end;i++){
+                float pos=start+i*step;
+                if(horizontal)tile.set(pos,dest.top,pos+step,dest.bottom);
+                else tile.set(dest.left,pos,dest.right,pos+step);
+                int saved=c.save();
+                if((i&1)!=0)c.scale(horizontal?-1:1,horizontal?1:-1,tile.centerX(),tile.centerY());
+                c.drawBitmap(frame,src,tile,paint);
+                c.restoreToCount(saved);
+            }
+            c.restoreToCount(clipped);
         }
         @Override public void setAlpha(int a){}
         @Override public void setColorFilter(ColorFilter f){}
