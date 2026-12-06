@@ -27,13 +27,24 @@ int main(){
     std::map<uint64_t,uint64_t> memory;
     memory[base+0x2316db0]=mat;memory[base+0x2317588]=gfx;memory[gfx+0x10]=0x29000000;memory[0x29000000+8]=ctx;memory[ctx]=sys;memory[sys+0x30]=mgr;memory[mgr+8]=tab;memory[mgr+0x18]=64;
     auto install=[&](uint64_t address,uint32_t index,bool pixel){uint64_t wrap=0x26000000+index*0x100,entity=0x27000000+index*0x100,program=0x28000000+index*0x200;memory[address]=wrap;memory[wrap+0x28]=0x80000000u|index;memory[tab+index*8]=entity;memory[entity+0x18]=program;memory[program]=base+(pixel?0x1b3fce8:0x1b3fca0);};
-    install(mat+0x10+7*8,1,false);install(mat+0xf80+9*8,2,true);
+    // Temporary arrays intentionally empty (actual V1.5 device report).
+    install(0x30000000,1,false);install(0x30000008,2,true);
+    const uint64_t set=0x31000000;
+    memory[mat+0x950c+10*4]=0x80000003;memory[tab+3*8]=set;memory[set]=base+0x1b34978;
+    memory[set+0x20+0x14*0x1c]=0x80000001;
+    memory[set+0x24+0x14*0x1c]=0x80000002;
     auto read=[&](uint64_t address,void* dst,size_t n){auto it=memory.find(address);if(it==memory.end()||n>8)return false;std::memcpy(dst,&it->second,n);return true;};
     auto hash=[](uint64_t program,bool fragment)->uint64_t{return program==0x28000220&&!fragment?0x123:program==0x28000420&&fragment?0x456:0;};
-    auto native=Discover(base,read,hash);assert(native.vertices==1&&native.fragments==1&&native.Matches(0x123,0x456));
-    assert(native.stage==2&&native.wrappers==2&&native.handles==2&&native.entities==2&&native.objects==2&&native.registered==2);
-    memory[0x28000400]=0;assert(Discover(base,read,hash).pairs.empty());
+    auto native=Discover(base,read,hash);
+    assert(native.vertices==1&&native.fragments==1&&native.Matches(0x123,0x456));
+    assert(native.stage==2&&native.wrappers==0&&native.sets==1&&native.set_entities==1&&native.set_types==1&&native.pass_handles==1);
+    assert(native.handles==2&&native.entities==2&&native.objects==2&&native.registered==2);
     assert(native.Reflective(0x123,0x456));
+    memory[set+0x24+0x14*0x1c]=0;assert(Discover(base,read,hash).pairs.empty());
+    memory[set+0x24+0x14*0x1c]=0x80000002;
+    memory[0x28000400]=0;assert(Discover(base,read,hash).pairs.empty());
+    memory[0x28000400]=base+0x1b3fce8;
+    memory[set]=base+0x123456;assert(Discover(base,read,hash).pairs.empty());
     Material m{0x123,0x456,2};assert(m.Valid());
     auto pixels=NormalPixels(128);assert(pixels.size()==128*128*4);
     auto tiny=NormalPixels(1);assert(tiny.size()==4&&tiny[2]==255);

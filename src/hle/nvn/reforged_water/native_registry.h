@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -17,6 +18,7 @@ struct NativePrograms {
     std::vector<NativePair> pairs;
     uint32_t vertices=0, fragments=0;
     uint32_t stage=0, wrappers=0, handles=0, entities=0, objects=0, registered=0;
+    uint32_t sets=0, set_entities=0, set_types=0, pass_handles=0;
     bool Reflective(uint64_t v,uint64_t f) const {
         bool yes=false,no=false;
         for(const auto& p:pairs)if(p.vs==v&&p.fs==f){yes|=p.reflective;no|=!p.reflective;}
@@ -29,8 +31,8 @@ struct NativePrograms {
     }
 };
 // Resolve table entries only after the HLE has actually registered a program.
-// Surface mapping in 0x6d4ab8: VS 7 or 8, FS indices 9..32.
-// Water-height/mask VS indices 9..12 are deliberately excluded.
+// Resolve the persistent shader-set handle for the exact surface pass (0x14).
+// The temporary VS/FS wrapper arrays are not reliable during gameplay.
 template<class Read,class Hash>
 NativePrograms Discover(uint64_t main,Read read,Hash hash) {
     NativePrograms out;
@@ -48,18 +50,19 @@ NativePrograms Discover(uint64_t main,Read read,Hash hash) {
     const auto capacity=u32(manager?manager+0x18:0);
     if(!table||!capacity||capacity>0x1000000)return out;
     out.stage=2;
-    auto get=[&](uint64_t entry,bool fragment)->uint64_t{
-        const auto wrapper=ptr(entry);
-        if(!wrapper)return 0;
-        ++out.wrappers;
-        const auto id=u32(wrapper+0x28), index=id&0xffffff;
+    auto resolve=[&](uint32_t id)->uint64_t{
+        const auto index=id&0xffffff;
         if(!(id&0x80000000u)||index>=capacity)return 0;
+        return ptr(table+uint64_t(index)*8);
+    };
+    auto get=[&](uint32_t id,bool fragment)->uint64_t{
+        if(!(id&0x80000000u))return 0;
         ++out.handles;
-        const auto entity=ptr(table+uint64_t(index)*8);
+        const auto entity=resolve(id);
         if(!entity)return 0;
         ++out.entities;
-        // The table stores an entity wrapper; check direct and bounded wrapper
-        // candidates against both the constructor vtable and live HLE registration.
+        // HG stage entity holds the NVN program-owning object; require the
+        // exact constructor vtable and a live HLE entry of the correct stage.
         for(const auto program:{entity,ptr(entity+0x18),ptr(entity+0x10),ptr(entity+8)}){
             if(!program||ptr(program)!=main+(fragment?0x1b3fce8:0x1b3fca0))continue;
             ++out.objects;
@@ -67,17 +70,38 @@ NativePrograms Discover(uint64_t main,Read read,Hash hash) {
         }
         return 0;
     };
-    std::array<uint64_t,2> vs{};
-    std::array<uint64_t,24> fs{};
-    for(uint32_t i=0;i<vs.size();++i){
-        vs[i]=get(materials+0x10+uint64_t(7+i)*8,false);
-        out.vertices+=vs[i]!=0;
+    // 0x653ad8 writes the final set ID to +0x950c + 4*set;
+    // 0x654678 retrieves it. 0x89d658 copies each pass into a 0x1c-byte
+    // row, with VS handle at +0x20 and FS at +0x24. 0x6327e0 and
+    // 0x6332bc establish the concrete set entity types.
+    // 0x6d4ab8 registers the 4 groups of 12 for both water material families.
+    constexpr uint32_t surface=0x14;
+    constexpr uint64_t vertexOffset=0x20+surface*0x1c;
+    constexpr uint64_t fragmentOffset=0x24+surface*0x1c;
+    std::vector<uint64_t> vs,fs;
+    for(uint32_t set=10;set<58;++set){
+        const auto id=u32(materials+0x950c+uint64_t(set)*4);
+        if(!(id&0x80000000u))continue;
+        ++out.sets;
+        const auto entity=resolve(id);
+        if(!entity)continue;
+        ++out.set_entities;
+        const auto type=ptr(entity);
+        if(type!=main+0x1b347d8&&type!=main+0x1b34978&&type!=main+0x1b614c8)continue;
+        ++out.set_types;
+        const auto vid=u32(entity+vertexOffset),fid=u32(entity+fragmentOffset);
+        if(!(vid&0x80000000u)||!(fid&0x80000000u))continue;
+        ++out.pass_handles;
+        const auto v=get(vid,false),f=get(fid,true);
+        if(!v||!f)continue;
+        const bool reflective=set<22||(set>=34&&set<46);
+        if(std::find(vs.begin(),vs.end(),v)==vs.end())vs.push_back(v);
+        if(std::find(fs.begin(),fs.end(),f)==fs.end())fs.push_back(f);
+        bool duplicate=false;
+        for(const auto& pair:out.pairs)duplicate|=pair.vs==v&&pair.fs==f&&pair.reflective==reflective;
+        if(!duplicate)out.pairs.push_back({v,f,reflective});
     }
-    for(uint32_t i=0;i<fs.size();++i){
-        fs[i]=get(materials+0xf80+uint64_t(9+i)*8,true);
-        out.fragments+=fs[i]!=0;
-    }
-    for(const auto v:vs)for(size_t i=0;i<fs.size();++i)if(v&&fs[i])out.pairs.push_back({v,fs[i],i<12});
+    out.vertices=uint32_t(vs.size());out.fragments=uint32_t(fs.size());
     return out;
 }
 }

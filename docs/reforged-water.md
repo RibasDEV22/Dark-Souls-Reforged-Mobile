@@ -178,3 +178,21 @@ fails; automatic selection still requires native reflective identity. Fixed
 function depth-write and stencil are retained rather than rejected for identified
 surfaces. No broadened heuristic for unrelated materials. Actual runtime evidence
 is required before claiming a successful visual replacement.
+
+## V1.6 — persistent shader-set resolution
+Device V1.5 report: enabled=1 quality=2, stage=2, wrappers=0, all
+subsequent counters zero. The original traversal stops at the temporary
+wrapper arrays. 0x6541f0 / 0x654230 explicitly clear these arrays, so their
+absence does not imply an absent shader. 0x653ad8/0x653ee8 store the final
+material handle in +0x950c + 4*set; 0x654678/0x654690 retrieve it.
+0x89d658 copies the per-pass handle rows into the persistent entity:
+stride 0x1c, VS +0x20, FS +0x24. Concrete material vtables are
+0x1b347d8, 0x1b34978 and base 0x1b614c8. Resolve sets 10..57 and only
+pass 0x14, checking the actual paired stage handles rather than forming
+a Cartesian product of VS/FS. Reflective groups 10..21, 34..45;
+environment groups 22..33, 46..57. The shader stage objects still need
+exact vtable and live HLE registration validation. The host test models
+the observed empty wrapper arrays with a populated persistent set, and
+rejects wrong types, missing stage handles and absent stage programs.
+New report includes persistent set counters. Static mapping and synthetic
+tests are not evidence of successful runtime resolution or reflection.
