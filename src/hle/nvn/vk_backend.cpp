@@ -6127,7 +6127,7 @@ private:
         auto it=images_.find(sr.addr);
         Image* snap=it!=images_.end()&&it->second.width==depth.width&&it->second.height==depth.height&&
             it->second.vk_format==depth.vk_format?&it->second:CreateImage(sr);
-        if(!snap||snap->vk_format!=depth.vk_format||!(snap->aspect&VK_IMAGE_ASPECT_DEPTH_BIT)||
+        if(!snap||snap->vk_format!=depth.vk_format||snap->type!=VK_IMAGE_TYPE_2D||snap->levels!=1||snap->layers!=1||!(snap->aspect&VK_IMAGE_ASPECT_DEPTH_BIT)||
            !(snap->features&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))return nullptr;
         if(!snap->written||depth.clear_pending||snap->water_snapshot_source!=depth.serial||
            snap->water_snapshot_revision!=depth.water_depth_revision||snap->water_snapshot_frame!=occ_frame_){
@@ -7079,7 +7079,7 @@ private:
                         }
                         if(!vertex||!vertex->ok||vertex->info.input_mask!=vs->info.input_mask||
                            vertex->info.output_mask!=(vs->info.output_mask|(1u<<location)))++water_vertex_reject_;
-                        else if(!candidate||!candidate->ok)++water_module_reject_;
+                        else if(!candidate||!candidate->ok){++water_module_reject_;if(force_water_depth)return Draw(p,false,force_procedural_water,true);}
                         else{
                             perfect_normal=PerfectWaterNormal();
                             if(perfect_normal){++water_variant_pass_;perfect_slot=free;legacy_water_fs=fs;vs=vertex;fs=candidate;water_procedural_draw=reflection==32;water_reflection_slot=reflection;water_forced_depth=force_water_depth;shader_depth_test=water_software_depth;}
@@ -7413,7 +7413,7 @@ private:
                     draw_images_.push_back({int(stage), int(slot), img});
                 }
                 VkImageView view = SampledView(*img, info.texture_dim[slot], info.texture_array[slot], swz,
-                                               bt.valid && !sharp_tex ? &bt.texture : nullptr);
+                                               bt.valid && !sharp_tex && !(stage==1&&slot==31&&shader_depth_test&&fs->info.reforged_water_applied) ? &bt.texture : nullptr);
                 if(!view&&stage==1&&fs->info.reforged_water_applied&&slot==water_reflection_slot){
                     ++water_resource_retry_;return Draw(p,false,true,native_water_depth);
                 }
