@@ -19,6 +19,7 @@ struct NativePrograms {
     uint32_t vertices=0, fragments=0;
     uint32_t stage=0, wrappers=0, handles=0, entities=0, objects=0, registered=0;
     uint32_t sets=0, set_entities=0, set_types=0, pass_handles=0;
+    uint32_t alternate_handles=0, alternate_resolved=0, alternate_pairs=0;
     bool Reflective(uint64_t v,uint64_t f) const {
         bool yes=false,no=false;
         for(const auto& p:pairs)if(p.vs==v&&p.fs==f){yes|=p.reflective;no|=!p.reflective;}
@@ -95,11 +96,33 @@ NativePrograms Discover(uint64_t main,Read read,Hash hash) {
         const auto v=get(vid,false),f=get(fid,true);
         if(!v||!f)continue;
         const bool reflective=set<22||(set>=34&&set<46);
-        if(std::find(vs.begin(),vs.end(),v)==vs.end())vs.push_back(v);
-        if(std::find(fs.begin(),fs.end(),f)==fs.end())fs.push_back(f);
-        bool duplicate=false;
-        for(const auto& pair:out.pairs)duplicate|=pair.vs==v&&pair.fs==f&&pair.reflective==reflective;
-        if(!duplicate)out.pairs.push_back({v,f,reflective});
+        // 0x653ad8 registers three optional stage handles; 0x89d658
+        // persists them after the float threshold (+0x28). 0x88a9ac
+        // resolves them into render state +0x2a88/+0x2a98/+0x2aa0.
+        // 0x710cfc selects these at NVN BindProgram time. Only combine
+        // stages from THIS exact surface row, never from unrelated sets.
+        auto alternate=[&](uint64_t offset,bool fragment)->uint64_t{
+            const auto handle=u32(entity+offset+surface*0x1c);
+            if(!(handle&0x80000000u))return 0;
+            ++out.alternate_handles;
+            const auto h=get(handle,fragment);
+            if(h)++out.alternate_resolved;
+            return h;
+        };
+        const std::array<uint64_t,2> vertices={v,alternate(0x2c,false)};
+        const std::array<uint64_t,3> fragments={f,alternate(0x30,true),alternate(0x34,true)};
+        for(size_t vi=0;vi<vertices.size();++vi)for(size_t fi=0;fi<fragments.size();++fi){
+            const auto vh=vertices[vi],fh=fragments[fi];
+            if(!vh||!fh)continue;
+            if(std::find(vs.begin(),vs.end(),vh)==vs.end())vs.push_back(vh);
+            if(std::find(fs.begin(),fs.end(),fh)==fs.end())fs.push_back(fh);
+            bool duplicate=false;
+            for(const auto& pair:out.pairs)duplicate|=pair.vs==vh&&pair.fs==fh&&pair.reflective==reflective;
+            if(!duplicate){
+                out.pairs.push_back({vh,fh,reflective});
+                if(vi||fi)++out.alternate_pairs;
+            }
+        }
     }
     out.vertices=uint32_t(vs.size());out.fragments=uint32_t(fs.size());
     return out;
