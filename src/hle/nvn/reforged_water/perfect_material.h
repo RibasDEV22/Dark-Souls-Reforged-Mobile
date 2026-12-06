@@ -8,6 +8,7 @@
 #include <vector>
 #include <cmath>
 #include <algorithm>
+#include "vesper_normal_data.h"
 namespace dsr::reforged_water {
 // Optional reviewed override for reflection binding only. Native registry identity
 // remains required. The automatic path needs exactly one eligible color input.
@@ -55,6 +56,43 @@ inline bool Remap(std::vector<uint32_t>& words,const Material& p,uint32_t normal
         i+=n;
     }
     return bindings==(procedural?2u:3u)&&locations==1;
+}
+// RG = marked surface normal XY; BA = smooth horizontal wave normal XY.
+// Both are linear data. The source fields are periodically resampled once,
+// then box-filtered at every mip so distant ripples converge to neutral.
+inline std::vector<uint8_t> PackedNormalPixels(unsigned n){
+    if(!n||n>128||(n&(n-1)))return {};
+    static const auto base=[]{
+        std::array<uint8_t,128*128*4> pixels{};
+        constexpr char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        auto sample=[&](const char* field,int size,float u,float v,int component){
+            const float x=u*size-.5f,y=v*size-.5f;
+            const int ix=int(std::floor(x)),iy=int(std::floor(y));
+            const float fx=x-ix,fy=y-iy;
+            auto at=[&](int a,int b){
+                const char c=field[((b+size)%size*size+(a+size)%size)*2+component];
+                const auto* p=std::strchr(alphabet,c);
+                return p?float(p-alphabet)*255.f/63.f:127.5f;
+            };
+            return (at(ix,iy)*(1-fx)+at(ix+1,iy)*fx)*(1-fy)+
+                   (at(ix,iy+1)*(1-fx)+at(ix+1,iy+1)*fx)*fy;
+        };
+        for(unsigned y=0;y<128;++y)for(unsigned x=0;x<128;++x){
+            const float u=(x+.5f)/128.f,v=(y+.5f)/128.f;
+            for(int c=0;c<4;++c)pixels[(y*128+x)*4+c]=uint8_t(std::lround(
+                c<2?sample(kDetailRG,48,u,v,c):sample(kWaveRG,24,u,v,c-2)));
+        }
+        return pixels;
+    }();
+    std::vector<uint8_t> out(size_t(n)*n*4);
+    const unsigned step=128/n, count=step*step;
+    for(unsigned y=0;y<n;++y)for(unsigned x=0;x<n;++x){
+        unsigned sum[4]={};
+        for(unsigned j=0;j<step;++j)for(unsigned i=0;i<step;++i)
+            for(unsigned c=0;c<4;++c)sum[c]+=base[((y*step+j)*128+x*step+i)*4+c];
+        for(unsigned c=0;c<4;++c)out[(y*n+x)*4+c]=uint8_t((sum[c]+count/2)/count);
+    }
+    return out;
 }
 // Same original periodic wave field as tools/gen_reforged_water_normal.py.
 // Generates linear RGBA8 normal+foam locally; no game texture or filesystem I/O.
