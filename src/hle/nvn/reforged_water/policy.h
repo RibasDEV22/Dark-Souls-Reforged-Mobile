@@ -1,12 +1,20 @@
 #pragma once
 #include <cstdint>
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
 
 namespace dsr::reforged_water {
-inline constexpr uint32_t kVariantVersion = 6;
+inline constexpr uint32_t kVariantVersion = 7;
+// Preserve the actual floating position formats used by both full and half precision meshes.
+inline constexpr bool WaterPositionFormat(int format){return format==22||format==29||format==34||format==41||format==46;}
+inline constexpr uint32_t SelectNormalSlot(uint32_t reflection,bool software_depth){
+    for(uint32_t s=0;s<32;++s)if(s!=reflection&&(!software_depth||s!=31))return s;
+    return 32;
+}
+inline constexpr int PackWaterQuality(int quality,int depth_func){return std::clamp(quality,0,3)+4*std::clamp(depth_func,0,8);}
 struct Profile {
     uint64_t vs=0, fs=0;
     uint32_t textures=0, inputs=0, cbuffers=0, normal_slot=32, blend=0;

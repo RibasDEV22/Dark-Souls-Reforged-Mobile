@@ -531,7 +531,8 @@ private:
         auto cf=[&](float x){return b_.ConstFloat(x);};
         auto add=[&](Id x,Id y){return b_.OpResult(SpvOpFAdd,t_f32_,{x,y});};
         auto mul=[&](Id x,Id y){return b_.OpResult(SpvOpFMul,t_f32_,{x,y});};
-        const Id seconds=read(0),quality=read(1);
+        const Id seconds=read(0),packed=read(1);
+        const Id quality=b_.OpResult(SpvOpFSub,t_f32_,{packed,mul(b_.Glsl(t_f32_,G::kFloor,{mul(packed,cf(.25f))}),cf(4.f))});
         auto atLeast=[&](int level){return b_.OpResult(SpvOpFOrdGreaterThanEqual,t_bool_,{quality,cf(float(level))});};
         auto select=[&](Id c,Id a,Id b){return b_.OpResult(SpvOpSelect,t_f32_,{c,a,b});};
         Id local=b_.OpResult(SpvOpLoad,t_v4f_,{InputVar(0)});
