@@ -16,6 +16,7 @@ struct NativePair {uint64_t vs=0,fs=0;bool reflective=false;};
 struct NativePrograms {
     std::vector<NativePair> pairs;
     uint32_t vertices=0, fragments=0;
+    uint32_t stage=0, wrappers=0, handles=0, entities=0, objects=0, registered=0;
     bool Reflective(uint64_t v,uint64_t f) const {
         bool yes=false,no=false;
         for(const auto& p:pairs)if(p.vs==v&&p.fs==f){yes|=p.reflective;no|=!p.reflective;}
@@ -38,6 +39,7 @@ NativePrograms Discover(uint64_t main,Read read,Hash hash) {
     if(!main||main>UINT64_MAX-0x2317588)return out;
     const auto materials=ptr(main+0x2316db0), graphics=ptr(main+0x2317588);
     if(!materials||!graphics)return out;
+    out.stage=1;
     // Vertex/pixel creation 0x61f964 / 0x5da0e0 calls 0x66d124
     // (graphics+0x10), then 0x896494 / 0x8965c0 on object+8.
     const auto registry=ptr(graphics+0x10), context=ptr(registry?registry+8:0), system=ptr(context);
@@ -45,18 +47,23 @@ NativePrograms Discover(uint64_t main,Read read,Hash hash) {
     const auto table=ptr(manager?manager+8:0);
     const auto capacity=u32(manager?manager+0x18:0);
     if(!table||!capacity||capacity>0x1000000)return out;
+    out.stage=2;
     auto get=[&](uint64_t entry,bool fragment)->uint64_t{
         const auto wrapper=ptr(entry);
         if(!wrapper)return 0;
+        ++out.wrappers;
         const auto id=u32(wrapper+0x28), index=id&0xffffff;
         if(!(id&0x80000000u)||index>=capacity)return 0;
+        ++out.handles;
         const auto entity=ptr(table+uint64_t(index)*8);
         if(!entity)return 0;
+        ++out.entities;
         // The table stores an entity wrapper; check direct and bounded wrapper
         // candidates against both the constructor vtable and live HLE registration.
         for(const auto program:{entity,ptr(entity+0x18),ptr(entity+0x10),ptr(entity+8)}){
             if(!program||ptr(program)!=main+(fragment?0x1b3fce8:0x1b3fca0))continue;
-            const auto h=hash(program+0x20,fragment);if(h)return h;
+            ++out.objects;
+            const auto h=hash(program+0x20,fragment);if(h){++out.registered;return h;}
         }
         return 0;
     };

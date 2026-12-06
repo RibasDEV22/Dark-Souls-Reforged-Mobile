@@ -164,3 +164,17 @@ Use existing opaque destination with premultiplied alpha; restore original
 blend state and original fragment on pipeline failure. No GrabPass or extra
 render pass. Screen projection and grazing are approximate until captured.
 On-device test and exact binding verification still required.
+
+## V1.5 — activation diagnostics
+After enabling water and resuming gameplay, cache/enhanced_water_status.txt is
+written atomically every 120 frames. It reports exact build, registry progress,
+matched draws, fixed-function guard, reflection candidates, variant creation,
+pipeline fallback and replacement draws queued. A queued draw is not proof of
+final pixel visibility. The report contains only graphics metadata, not saves.
+Discovery now also permits registered NVN pool ranges in addition to CPU heap
+and module, and checks the exact end of the module range correctly. A reviewed
+exact VS/FS profile can identify a surface even if native registry traversal
+fails; automatic selection still requires native reflective identity. Fixed
+function depth-write and stencil are retained rather than rejected for identified
+surfaces. No broadened heuristic for unrelated materials. Actual runtime evidence
+is required before claiming a successful visual replacement.
