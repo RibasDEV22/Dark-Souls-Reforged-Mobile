@@ -246,7 +246,7 @@ public final class SettingsMenu {
         activity.runOnUiThread(() -> {
             if (sOpen != null || TouchControls.sEditing || updaterHold) return;
             try {
-                new SettingsMenu(activity).open(0);
+                new SettingsMenu(activity).open(1);
             } catch (Exception e) {
                 android.util.Log.w("DSRNative", "settings menu: could not open", e);
                 sOpen = null;
@@ -404,15 +404,18 @@ public final class SettingsMenu {
 
     // ---- the menu -----------------------------------------------------------------------------------------------
 
-    static final int GOLD = 0xFFC9A55C, PANEL = 0xF2121212, CARD = 0xFF242424, TEXT = 0xFFEDEDED,
-            DIM = 0xFF9A9A9A;
+    static final int GOLD = AmethystUi.ACCENT, PANEL = AmethystUi.PANEL, CARD = AmethystUi.CARD,
+            TEXT = AmethystUi.TEXT, DIM = AmethystUi.DIM; // Legacy name retained for callers.
 
     private final Activity mA;
     private final float mDp;
     private Dialog mDialog;
     private LinearLayout mBody;
     private ScrollView mScroll;
-    private HorizontalScrollView mTabScroll;
+    private ScrollView mTabScroll;
+    private TextView mPageTitle;
+    private AmethystUi.Backdrop mBackdrop;
+    private static final int[] NAV_ORDER = {1, 2, 0, 3, 5, 6, 4};
     private MultiplayerTab multiplayerTab;
     private static final String[] TAB_KEYS = {"tab_driver", "tab_settings", "tab_graphics", "tab_touch",
             "tab_language", "tab_multiplayer", "tab_updates"};
@@ -441,41 +444,49 @@ public final class SettingsMenu {
 
         LinearLayout root = new LinearLayout(mA);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(12), dp(16), dp(12));
-        root.setBackground(rounded(0xF5181715, 16, 0xFF4A3D22));
+        root.setPadding(dp(12), dp(8), dp(12), dp(8));
+        root.setBackground(AmethystUi.surface(mA, AmethystUi.BASE, 10, AmethystUi.BORDER));
 
         LinearLayout header = new LinearLayout(mA);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("Reforged Mobile", 22, GOLD, true);
+        android.widget.ImageView logo = new android.widget.ImageView(mA);
+        logo.setImageResource(R.mipmap.ic_launcher_foreground);
+        logo.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        logo.setContentDescription("Reforged Mobile");
+        header.addView(logo, new LinearLayout.LayoutParams(dp(52), dp(48)));
+        LinearLayout brand = new LinearLayout(mA);
+        brand.setOrientation(LinearLayout.VERTICAL);
+        TextView title = text("REFORGED MOBILE", 18, TEXT, true);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setLetterSpacing(0.02f);
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-        // Give navigation its own full-width row, independent of the title and actions.
-        HorizontalScrollView tabScroll = mTabScroll = new HorizontalScrollView(mA);
-        tabScroll.setHorizontalScrollBarEnabled(false);
+        brand.addView(title);
+        TextView edition = text("A M E T H Y S T", 10, GOLD, true);
+        brand.addView(edition);
+        header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1f));
+        ScrollView tabScroll = mTabScroll = new ScrollView(mA);
+        tabScroll.setVerticalScrollBarEnabled(false);
         tabScroll.setFillViewport(true);
         LinearLayout tabs = new LinearLayout(mA);
-        tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        for (int i = 0; i < mTabs.length; i++) {
-            final int t = i;
-            mTabs[i] = chip("", true);
-            MenuIcons.apply(mTabs[i],TAB_ICONS[i]);
-            mTabs[i].setOnClickListener(v -> showTab(t));
-            narrow(mTabs[i]);
-            ((LinearLayout.LayoutParams) mTabs[i].getLayoutParams()).leftMargin = dp(6);
-            tabs.addView(mTabs[i]);
+        tabs.setOrientation(LinearLayout.VERTICAL);
+        tabs.setPadding(dp(6),dp(6),dp(6),dp(6));
+        tabs.setBackground(AmethystUi.surface(mA, PANEL, 8, AmethystUi.BORDER));
+        for (int t : NAV_ORDER) {
+            mTabs[t] = chip("", true);
+            MenuIcons.apply(mTabs[t],TAB_ICONS[t]);
+            mTabs[t].setOnClickListener(v -> showTab(t));
+            mTabs[t].setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            mTabs[t].setMinHeight(dp(44));
+            mTabs[t].setPadding(dp(9),dp(8),dp(6),dp(8));
+            LinearLayout.LayoutParams item = new LinearLayout.LayoutParams(-1,-2);
+            item.bottomMargin = dp(5);
+            tabs.addView(mTabs[t],item);
         }
-        tabScroll.addView(tabs, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = dp(8);
-        tlp.bottomMargin = dp(3);
+        tabScroll.addView(tabs,new ScrollView.LayoutParams(-1,-2));
         mClose = chip("", true);
         MenuIcons.apply(mClose,"close");
-        mClose.setOnClickListener(v -> mDialog.dismiss());
+        mClose.setOnClickListener(v -> closeAnimated());
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.leftMargin = dp(12);
@@ -491,14 +502,25 @@ public final class SettingsMenu {
         qlp.leftMargin = dp(8);
         header.addView(mQuit, qlp);
         root.addView(header);
-        root.addView(tabScroll, tlp);
         View divider = new View(mA);
-        divider.setBackgroundColor(0xFF4A3D22);
+        divider.setBackgroundColor(AmethystUi.BORDER);
         root.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
-
-        mHint = text("", 12, DIM, false);
-        mHint.setPadding(dp(2), dp(6), dp(2), dp(8));
-        root.addView(mHint);
+        LinearLayout workspace = new LinearLayout(mA);
+        workspace.setOrientation(LinearLayout.HORIZONTAL);
+        workspace.setPadding(0,dp(8),0,0);
+        root.addView(workspace,new LinearLayout.LayoutParams(-1,0,1));
+        int navWidth = Math.min(dp(170), Math.round(mA.getResources().getDisplayMetrics().widthPixels * .26f));
+        workspace.addView(tabScroll,new LinearLayout.LayoutParams(navWidth,-1));
+        LinearLayout page = new LinearLayout(mA);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(12),0,0,0);
+        workspace.addView(page,new LinearLayout.LayoutParams(0,-1,1));
+        mPageTitle = text("",21,TEXT,true);
+        mPageTitle.setPadding(0,0,0,dp(5));
+        page.addView(mPageTitle);
+        mHint = text("", 11, DIM, false);
+        mHint.setPadding(dp(2), dp(1), dp(2), dp(6));
+        page.addView(mHint);
         relabel();
 
         mScroll = new ScrollView(mA);
@@ -509,15 +531,17 @@ public final class SettingsMenu {
         mScroll.setClipToPadding(false);
         mScroll.addView(mBody, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(mScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        page.addView(mScroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
         mDialog = new Dialog(mA);
         mDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         mDialog.setContentView(root);
         Window w = mDialog.getWindow();
         if (w != null) w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        mDialog.setCanceledOnTouchOutside(true);
+        mDialog.setCanceledOnTouchOutside(false);
+        mBackdrop = new AmethystUi.Backdrop(mA, mDialog, root);
         mDialog.setOnDismissListener(d -> {
+            if (mBackdrop != null) mBackdrop.dispose();
             stopMultiplayer();
             sOpen = null;
             if (!mEditingLayout) menuHeld(false);  // the layout editor keeps the game held
@@ -527,7 +551,7 @@ public final class SettingsMenu {
             switch (keyCode) {
                 case KeyEvent.KEYCODE_BUTTON_B:
                 case KeyEvent.KEYCODE_BACK:
-                    if (down && e.getRepeatCount() == 0) mDialog.dismiss();
+                    if (down && e.getRepeatCount() == 0) closeAnimated();
                     return true;
                 case KeyEvent.KEYCODE_BUTTON_A: {
                     if (down && e.getRepeatCount() == 0) {
@@ -541,10 +565,10 @@ public final class SettingsMenu {
                     return true;
                 }
                 case KeyEvent.KEYCODE_BUTTON_L1:
-                    if (down && e.getRepeatCount() == 0) showTab((mTab + mTabs.length - 1) % mTabs.length);
+                    if (down && e.getRepeatCount() == 0) showTab(adjacentTab(-1));
                     return true;
                 case KeyEvent.KEYCODE_BUTTON_R1:
-                    if (down && e.getRepeatCount() == 0) showTab((mTab + 1) % mTabs.length);
+                    if (down && e.getRepeatCount() == 0) showTab(adjacentTab(1));
                     return true;
                 case KeyEvent.KEYCODE_BUTTON_START:
                 case KeyEvent.KEYCODE_BUTTON_SELECT:
@@ -557,9 +581,20 @@ public final class SettingsMenu {
         GameActivity.showImmersive(mDialog);
         if (w != null) {
             DisplayMetrics m = mA.getResources().getDisplayMetrics();
-            w.setLayout(Math.round(m.widthPixels * 0.92f), Math.round(m.heightPixels * 0.94f));
+            w.setLayout(Math.round(m.widthPixels * 0.96f), Math.round(m.heightPixels * 0.95f));
         }
+        mBackdrop.open();
         mTabs[tab].requestFocus();
+    }
+
+    private void closeAnimated() {
+        if (mBackdrop != null) mBackdrop.close(); else mDialog.dismiss();
+    }
+
+    private int adjacentTab(int direction) {
+        for (int i=0;i<NAV_ORDER.length;i++) if (NAV_ORDER[i]==mTab)
+            return NAV_ORDER[(i+direction+NAV_ORDER.length)%NAV_ORDER.length];
+        return NAV_ORDER[0];
     }
 
     /** Texts of the tabs, Close and the hint, in the menu's language. */
@@ -568,11 +603,13 @@ public final class SettingsMenu {
         mClose.setText(Strings.t("close"));
         mQuit.setText(Strings.t("quit"));
         mHint.setText(Strings.t("hint"));
+        mPageTitle.setText(Strings.t(TAB_KEYS[mTab]));
     }
 
     private void showTab(int tab) {
         stopMultiplayer();
         mTab = tab;
+        mPageTitle.setText(Strings.t(TAB_KEYS[tab]));
         for (int i = 0; i < mTabs.length; i++) mTabs[i].setSelected(i == tab);
         mBody.removeAllViews();
         mScaleLabel = null;
@@ -596,10 +633,10 @@ public final class SettingsMenu {
         mScroll.scrollTo(0, 0);
         mTabScroll.post(() -> {
             TextView selected = mTabs[mTab];
-            int offset = mTabScroll.getScrollX();
-            if (selected.getLeft() < offset) mTabScroll.smoothScrollTo(selected.getLeft(), 0);
-            else if (selected.getRight() > offset + mTabScroll.getWidth())
-                mTabScroll.smoothScrollTo(selected.getRight() - mTabScroll.getWidth(), 0);
+            int offset = mTabScroll.getScrollY();
+            if (selected.getTop() < offset) mTabScroll.smoothScrollTo(0,selected.getTop());
+            else if (selected.getBottom() > offset + mTabScroll.getHeight())
+                mTabScroll.smoothScrollTo(0,selected.getBottom()-mTabScroll.getHeight());
         });
     }
 
@@ -781,8 +818,6 @@ public final class SettingsMenu {
         mBody.addView(export);
     }
     private void buildGraphicsTab() {
-        buildGraphicsPackages();
-        buildEnhancedRenderingControls();
         section(Strings.t("graphics_preset"));
         preset = chip("", false);
         refreshPreset();
@@ -801,6 +836,8 @@ public final class SettingsMenu {
                 }).create()));
         mBody.addView(preset);
         note(Strings.t("graphics_mixed_note"));
+        buildEnhancedRenderingControls();
+        buildGraphicsPackages();
         toggle("low_latency", Strings.t("low_latency"), Strings.t("graphics_live_note"), "1", "0", "0");
         TextView bench = chip("Benchmark · 30 s", false);
         MenuIcons.apply(bench,"pulse");
@@ -1095,6 +1132,8 @@ public final class SettingsMenu {
             if (!d.equals("system") && !isBundledDriver(d) && !new File(dir, d).isFile())
                 label += "   • " + Strings.t("mark_missing");
             final TextView row = chip(label, false);
+            MenuIcons.apply(row,d.equals(sRunningDriver)?"check":"driver");
+            row.setMinHeight(dp(54));
             row.setSelected(d.equals(chosen));
             row.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
             row.setOnClickListener(v -> {
@@ -1186,6 +1225,31 @@ public final class SettingsMenu {
     }
 
     private void buildSettingsTab() {
+        LinearLayout overview = new LinearLayout(mA);
+        overview.setOrientation(LinearLayout.VERTICAL);
+        overview.setPadding(dp(14),dp(12),dp(14),dp(12));
+        overview.setBackground(AmethystUi.surface(mA,CARD,8,AmethystUi.BORDER));
+        overview.addView(text("REFORGED  /  AMETHYST",12,GOLD,true));
+        overview.addView(text(android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL,18,TEXT,true));
+        overview.addView(text("Android "+android.os.Build.VERSION.RELEASE+"  ·  "+BuildConfig.VERSION_NAME,12,DIM,false));
+        overview.addView(text(Strings.t("in_use_now",driverLabel(sRunningDriver)),13,TEXT,false));
+        mBody.addView(overview,new LinearLayout.LayoutParams(-1,-2));
+        TextView blur = chip("",false);
+        Runnable paintBlur = () -> {
+            boolean enabled = AmethystUi.blurEnabled(mA);
+            blur.setText(pkgText("Menu background blur","Desfoque do menu")+"  ·  "+Strings.t(enabled?"on":"off"));
+            blur.setSelected(enabled);
+        };
+        blur.setOnClickListener(v -> {
+            AmethystUi.setBlurEnabled(mA,!AmethystUi.blurEnabled(mA));
+            paintBlur.run();
+            if(mBackdrop!=null)mBackdrop.refresh();
+        });
+        paintBlur.run();
+        MenuIcons.apply(blur,"graphics");
+        LinearLayout.LayoutParams blurParams = new LinearLayout.LayoutParams(-1,-2);
+        blurParams.topMargin=dp(8);
+        mBody.addView(blur,blurParams);
         section(Strings.t("up_compat_title"));
         note(Strings.t("up_game_compat"));
         if (mA instanceof GameActivity && ((GameActivity)mA).developerActive()) {
@@ -1317,9 +1381,12 @@ public final class SettingsMenu {
 
     private void renderScale() {
         final String title = Strings.t("scale_t");
+        LinearLayout group = new LinearLayout(mA);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.setPadding(dp(12),dp(9),dp(12),dp(10));
+        group.setBackground(AmethystUi.surface(mA,CARD,7,AmethystUi.BORDER));
         TextView t = text(title, 15, TEXT, true);
-        t.setPadding(0, dp(10), 0, 0);
-        mBody.addView(t);
+        group.addView(t);
         mBody.addView(text(Strings.t("scale_n"), 12, DIM, false));
         float cur = parse(mValues.get("render_scale"), 1.0f);
         cur = Math.max(SCALE_MIN, Math.min(1.0f, cur));
@@ -1337,8 +1404,8 @@ public final class SettingsMenu {
         bar.setThumbTintList(ColorStateList.valueOf(GOLD));
         bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF555555));
         StateListDrawable bg = new StateListDrawable();
-        bg.addState(new int[] {android.R.attr.state_focused}, rounded(0xFF3A3A3A, 10, 0xFFFFFFFF));
-        bg.addState(new int[] {}, rounded(CARD, 10, 0));
+        bg.addState(new int[] {android.R.attr.state_focused}, AmethystUi.surface(mA,0xFF39294F,7,GOLD));
+        bg.addState(new int[] {}, AmethystUi.surface(mA,CARD,7,AmethystUi.BORDER));
         bar.setBackground(bg);
         final boolean[] touching = {false};
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -1696,7 +1763,7 @@ public final class SettingsMenu {
         mBody.addView(t);
         if (noteText != null) {
             TextView n = text(noteText, 12, DIM, false);
-            mBody.addView(n);
+            group.addView(n);
         }
         HorizontalScrollView hs = new HorizontalScrollView(mA);
         hs.setHorizontalScrollBarEnabled(false);
@@ -1725,7 +1792,10 @@ public final class SettingsMenu {
             lp.topMargin = dp(6);
             row.addView(c, lp);
         }
-        mBody.addView(hs);
+        group.addView(hs);
+        LinearLayout.LayoutParams groupParams=new LinearLayout.LayoutParams(-1,-2);
+        groupParams.topMargin=dp(7);
+        mBody.addView(group,groupParams);
     }
 
     /** An on / off switch for one settings.txt key. */
@@ -1739,9 +1809,9 @@ public final class SettingsMenu {
         row.setFocusable(true);
         row.setClickable(true);
         StateListDrawable bg = new StateListDrawable();
-        bg.addState(new int[] {android.R.attr.state_focused}, rounded(0xFF3A3A3A, 10, 0xFFFFFFFF));
-        bg.addState(new int[] {android.R.attr.state_pressed}, rounded(0xFF3A3A3A, 10, 0));
-        bg.addState(new int[] {}, rounded(CARD, 10, 0));
+        bg.addState(new int[] {android.R.attr.state_focused}, AmethystUi.surface(mA,0xFF39294F,7,GOLD));
+        bg.addState(new int[] {android.R.attr.state_pressed}, AmethystUi.surface(mA,0xFF39294F,7,AmethystUi.BORDER));
+        bg.addState(new int[] {}, AmethystUi.surface(mA,CARD,7,AmethystUi.BORDER));
         row.setBackground(bg);
         LinearLayout texts = new LinearLayout(mA);
         texts.setOrientation(LinearLayout.VERTICAL);
@@ -1758,8 +1828,8 @@ public final class SettingsMenu {
         final boolean[] on = {same(cur, onValue)};
         final Runnable paint = () -> {
             state.setText(on[0] ? Strings.t("on") : Strings.t("off"));
-            state.setTextColor(on[0] ? 0xFF151515 : TEXT);
-            state.setBackground(rounded(on[0] ? GOLD : 0xFF444444, 14, 0));
+            state.setTextColor(on[0] ? 0xFFF4E8FF : DIM);
+            state.setBackground(AmethystUi.surface(mA,on[0]?AmethystUi.SELECTED:0xFF34313D,6,on[0]?GOLD:AmethystUi.BORDER));
         };
         paint.run();
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1962,7 +2032,7 @@ public final class SettingsMenu {
 
     void section(String title) {
         TextView t = text(title.toUpperCase(Locale.getDefault()), 13, GOLD, true);
-        t.setLetterSpacing(0.08f);
+        t.setLetterSpacing(0.09f);
         t.setPadding(dp(3), dp(mBody.getChildCount() == 0 ? 4 : 16), dp(3), dp(5));
         mBody.addView(t);
     }
@@ -1976,9 +2046,9 @@ public final class SettingsMenu {
         t.setFocusable(true);
         t.setClickable(true);
         StateListDrawable bg = new StateListDrawable();
-        bg.addState(new int[] {android.R.attr.state_focused}, rounded(0xFF3A3A3A, 10, 0xFFFFFFFF));
-        bg.addState(new int[] {android.R.attr.state_pressed}, rounded(0xFF3A3A3A, 10, 0));
-        bg.addState(new int[] {}, rounded(CARD, 10, 0));
+        bg.addState(new int[] {android.R.attr.state_focused}, AmethystUi.surface(mA,0xFF39294F,7,GOLD));
+        bg.addState(new int[] {android.R.attr.state_pressed}, AmethystUi.surface(mA,0xFF39294F,7,AmethystUi.BORDER));
+        bg.addState(new int[] {}, AmethystUi.surface(mA,CARD,7,AmethystUi.BORDER));
         t.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2042,14 +2112,14 @@ public final class SettingsMenu {
         c.setFocusable(true);
         c.setClickable(true);
         StateListDrawable bg = new StateListDrawable();
-        bg.addState(new int[] {android.R.attr.state_selected, android.R.attr.state_focused}, rounded(GOLD, 10, 0xFFFFFFFF));
-        bg.addState(new int[] {android.R.attr.state_selected}, rounded(GOLD, 10, 0));
-        bg.addState(new int[] {android.R.attr.state_focused}, rounded(0xFF3A3A3A, 10, 0xFFFFFFFF));
-        bg.addState(new int[] {android.R.attr.state_pressed}, rounded(0xFF3A3A3A, 10, 0));
-        bg.addState(new int[] {}, rounded(CARD, 10, 0));
+        bg.addState(new int[] {android.R.attr.state_selected, android.R.attr.state_focused}, AmethystUi.surface(mA,AmethystUi.SELECTED,7,0xFFF0DCFF));
+        bg.addState(new int[] {android.R.attr.state_selected}, AmethystUi.surface(mA,AmethystUi.SELECTED,7,GOLD));
+        bg.addState(new int[] {android.R.attr.state_focused}, AmethystUi.surface(mA,0xFF39294F,7,GOLD));
+        bg.addState(new int[] {android.R.attr.state_pressed}, AmethystUi.surface(mA,0xFF39294F,7,AmethystUi.BORDER));
+        bg.addState(new int[] {}, AmethystUi.surface(mA,CARD,7,AmethystUi.BORDER));
         c.setBackground(bg);
         c.setTextColor(new ColorStateList(new int[][] {{android.R.attr.state_selected}, {}},
-                new int[] {0xFF151515, TEXT}));
+                new int[] {0xFFF4E8FF, TEXT}));
         if (compact) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);

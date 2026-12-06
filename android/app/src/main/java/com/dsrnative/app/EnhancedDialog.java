@@ -40,13 +40,13 @@ final class EnhancedDialog extends Dialog {
         root = new LinearLayout(c);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(c,16), dp(c,12), dp(c,16), dp(c,12));
-        root.setBackground(shape(c,0xFF151413,14,0xFF75603B));
+        root.setBackground(AmethystUi.framed(c));
         root.setFocusableInTouchMode(true);
         if (b.title != null) {
             TextView title = text(c,b.title,20,GOLD);
             root.addView(title);
             View line = new View(c);
-            line.setBackgroundColor(0xFF55452C);
+            line.setBackgroundColor(AmethystUi.BORDER);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1,dp(c,1));
             lp.setMargins(0,dp(c,8),0,dp(c,8));
             root.addView(line,lp);
@@ -149,14 +149,14 @@ final class EnhancedDialog extends Dialog {
         TextView t=new TextView(c);t.setText(value);t.setTextSize(size);t.setTextColor(color);return t;
     }
     static TextView action(Context c,CharSequence value,boolean primary){
-        TextView t=text(c,value,15,primary?0xFF19150E:TEXT);
+        TextView t=text(c,value,15,primary?0xFFF4E8FF:TEXT);
         t.setGravity(Gravity.CENTER);t.setMinHeight(dp(c,44));
         t.setPadding(dp(c,10),dp(c,7),dp(c,10),dp(c,7));
         t.setFocusable(true);t.setClickable(true);
         StateListDrawable bg=new StateListDrawable();
-        bg.addState(new int[]{android.R.attr.state_focused},shape(c,primary?0xFFE4C37D:0xFF39332A,8,0xFFF5D48E));
-        bg.addState(new int[]{android.R.attr.state_pressed},shape(c,primary?0xFFE4C37D:0xFF39332A,8,GOLD));
-        bg.addState(new int[]{},shape(c,primary?GOLD:0xFF242321,8,0xFF59492D));
+        bg.addState(new int[]{android.R.attr.state_focused},AmethystUi.surface(c,primary?AmethystUi.SELECTED:0xFF39294F,7,0xFFF0DCFF));
+        bg.addState(new int[]{android.R.attr.state_pressed},AmethystUi.surface(c,0xFF39294F,7,GOLD));
+        bg.addState(new int[]{},AmethystUi.surface(c,primary?AmethystUi.SELECTED:AmethystUi.CARD,7,primary?GOLD:AmethystUi.BORDER));
         t.setBackground(bg);return t;
     }
     static void styleField(EditText e){
@@ -165,8 +165,8 @@ final class EnhancedDialog extends Dialog {
         e.setTextSize(15);e.setMinHeight(dp(c,44));
         e.setPadding(dp(c,12),dp(c,8),dp(c,12),dp(c,8));
         StateListDrawable bg=new StateListDrawable();
-        bg.addState(new int[]{android.R.attr.state_focused},shape(c,0xFF29251E,7,GOLD));
-        bg.addState(new int[]{},shape(c,0xFF211F1C,7,0xFF56472F));
+        bg.addState(new int[]{android.R.attr.state_focused},shape(c,0xFF30243F,7,GOLD));
+        bg.addState(new int[]{},shape(c,0xFF211E2A,7,AmethystUi.BORDER));
         e.setBackgroundTintList(null);
         e.setBackground(bg);
     }

@@ -612,7 +612,7 @@ final class MultiplayerTab {
 
     private LinearLayout card(LinearLayout parent) {
         LinearLayout card = vertical(parent);
-        card.setBackground(menu.rounded(SettingsMenu.CARD, 10, 0xFF4A3D22));
+        card.setBackground(AmethystUi.surface(activity,SettingsMenu.CARD,7,AmethystUi.BORDER));
         card.setPadding(menu.dp(10), menu.dp(5), menu.dp(10), menu.dp(8));
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) card.getLayoutParams();
         lp.bottomMargin = menu.dp(7);
