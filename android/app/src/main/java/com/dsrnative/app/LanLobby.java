@@ -300,6 +300,7 @@ final class LanLobby {
             final boolean loopback;
             final Wire wire;
             boolean hello,host;
+            String build="";
             JSONObject character;
             double tokens=80;long tokenAt=System.nanoTime();
             Peer(Socket s)throws IOException{loopback=s.getInetAddress().isLoopbackAddress();wire=new Wire(s,()->remove(this));}
@@ -308,7 +309,7 @@ final class LanLobby {
         }
         private JSONObject room(){
             return json("id",roomId,"name",name,"difficulty",difficulty,"country",country,"transport","lan",
-                "count",members.size(),"limit",limit,"allowInvasion",false,"invasionOpen",false);
+                "count",members.size(),"limit",limit,"allowInvasion",false,"invasionOpen",false,"build",BuildConfig.VERSION_NAME);
         }
         private JSONObject advertisement(){return roomId==null?null:json("magic",MAGIC,"room",room());}
         private static String pair(Peer a,Peer b){return a.id.compareTo(b.id)<0?a.id+":"+b.id:b.id+":"+a.id;}
@@ -340,7 +341,7 @@ final class LanLobby {
                 if(!p.hello){
                     if("probe".equals(type)&&MAGIC.equals(m.optString("magic"))){JSONObject a=advertisement();if(a!=null)p.send(a);return;}
                     if(!"hello".equals(type)||m.optInt("v")!=1){p.wire.close();return;}
-                    p.hello=true;p.send(json("type","welcome","v",1,"id",p.id,"resume",p.id,"resumed",false,"communication",1,"challenge",p.challenge));session(p);return;
+                    p.build=m.optString("build","");p.hello=true;p.send(json("type","welcome","v",1,"id",p.id,"resume",p.id,"resumed",false,"communication",1,"challenge",p.challenge));session(p);return;
                 }
                 switch(type){
                     case "create":{
@@ -352,6 +353,7 @@ final class LanLobby {
                         members.put(p.id,p);ack(p,m,null);publish();break;
                     }
                     case "join":{
+                        if(!BuildConfig.VERSION_NAME.equals(p.build)){ack(p,m,"build_mismatch");break;}
                         JSONObject c=m.optJSONObject("character");
                         if(roomId==null||!roomId.equals(m.optString("room"))||members.containsKey(p.id)||!validCharacter(c)||!"ally".equals(m.optString("role"))){ack(p,m,"invalid");break;}
                         if(members.size()>=limit){ack(p,m,"room_full");break;}

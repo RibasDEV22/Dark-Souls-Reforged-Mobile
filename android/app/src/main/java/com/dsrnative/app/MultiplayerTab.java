@@ -369,6 +369,8 @@ final class MultiplayerTab {
         if(room.country.matches("[A-Z]{2}")) result+=" · "+flag(room.country)+" "+new Locale("",room.country).getDisplayCountry();
         if("lan".equals(room.transport))result+=" · LAN";
         else {result+="\n"+Strings.t("net_room_server")+": "+room.server;if(!room.relayRegions.isEmpty())result+="\n"+Strings.t("net_room_relays")+": "+room.relayRegions;}
+        result+="\n"+Strings.t("mp_build_label")+": "+(room.build.isEmpty()?Strings.t("mp_build_unknown"):room.build);
+        if(!room.compatible())result+=" · "+Strings.t("mp_build_incompatible");
         if(showRoomPing() && client.room==null && room.ping>=0) result+=" · "+room.ping+" ms";
         return result;
     }
@@ -382,6 +384,7 @@ final class MultiplayerTab {
         final TextView ally = button(actions, Strings.t("mp_join"), () -> joinDialog(room));
         final TextView invader = button(actions, Strings.t("mp_invade"), () -> {
             MultiplayerClient.Room target = room;
+            if(!client.checkBuild(target))return;
             show(new EnhancedDialog.Builder(activity).setTitle(Strings.t("mp_confirm_invade"))
                     .setMessage(target.name + "\n\n" + Strings.t("mp_share_identity"))
                     .setPositiveButton(Strings.t("mp_invade"), (d, which) -> { if (selected != null && client.ready() && client.room == null) client.join(selected, target, null); })
@@ -523,7 +526,7 @@ final class MultiplayerTab {
         sheet.getButton(EnhancedDialog.BUTTON_POSITIVE).setOnClickListener(v->{client.lanSearch(ip.getText().toString().trim());sheet.dismiss();});
     }
     private void joinDialog(MultiplayerClient.Room room) {
-        if (!client.ready() || selected == null) return;
+        if (!client.ready() || selected == null || !client.checkBuild(room)) return;
         LinearLayout form = form();
         label(form, room.name, 16, SettingsMenu.GOLD, true);
         EditText password = field(form, "mp_password", 64, true);
