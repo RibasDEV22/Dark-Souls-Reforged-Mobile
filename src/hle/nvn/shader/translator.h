@@ -42,6 +42,8 @@ struct TranslateOptions {
     bool debug_outputs = false;
     uint32_t debug_slot = 2;
     uint32_t unlit_slot = 0; // diagnostic: 0 off, otherwise material texture slot + 1
+    uint32_t reforged_water_slot = 0; // verified normal slot + 1; 0 disabled
+    uint32_t reforged_water_quality = 0; // 0 disabled; 1 low, 2 medium, 3 high
     uint32_t reforged_shadow_mask = 0; // verified 2D comparison TEX slots
     uint32_t reforged_shadow_wide_mask = 0; // one softened TEX per verified slot
     uint32_t reforged_shadow_size = 0; // verified single-level atlas width/height
@@ -75,6 +77,7 @@ struct ShaderInfo {
     bool uses_primitive_id = false;     // fragment shader reads gl_PrimitiveID (needs geometryShader)
     uint32_t instruction_count = 0;
     bool unlit_applied = false;
+    bool reforged_water_applied = false;
 };
 
 struct TranslateResult {

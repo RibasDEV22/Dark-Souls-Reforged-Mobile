@@ -1007,6 +1007,47 @@ private:
         SpvOp op = dc ? (implicit ? SpvOpImageSampleDrefImplicitLod : SpvOpImageSampleDrefExplicitLod)
                       : (implicit ? SpvOpImageSampleImplicitLod : SpvOpImageSampleExplicitLod);
         Id result = b_.OpResult(op, dc ? t_f32_ : t_v4f_, args);
+        // Verified RG UNORM normal sample; preserve B/A, original lighting,
+        // ripple/flow logic, resource layout, and all remaining guest instructions.
+        // Only one eligible static instruction is modified; not every branch executes it.
+        if (opt_.reforged_water_quality && opt_.reforged_water_quality <= 3 &&
+            opt_.reforged_water_slot == slot + 1 && !dc && dim == TexDim::D2 && !array &&
+            stage_ == Stage::Fragment && implicit && !aoffi && (mask & 3u) == 3u &&
+            !info_.reforged_water_applied) {
+            const auto cf = [&](float x) { return b_.ConstFloat(x); };
+            const auto extract = [&](Id v, uint32_t c) { return b_.OpResult(SpvOpCompositeExtract,t_f32_,{v,c}); };
+            Id detail = 0;
+            const uint32_t q = opt_.reforged_water_quality;
+            if (q >= 2) {
+                // UVs retain their original animation; the rotated, scaled second
+                // layer uses the same verified repeat texture and derivative LOD.
+                const float scale = q == 3 ? 2.17f : 1.37f;
+                Id u = b_.OpResult(SpvOpFAdd,t_f32_,{b_.OpResult(SpvOpFMul,t_f32_,{comps[1],cf(-scale)}),cf(0.37f)});
+                Id v = b_.OpResult(SpvOpFAdd,t_f32_,{b_.OpResult(SpvOpFMul,t_f32_,{comps[0],cf(scale)}),cf(0.61f)});
+                auto args2 = args;
+                args2[1] = b_.OpResult(SpvOpCompositeConstruct,t_v2f_,{u,v});
+                detail = b_.OpResult(op,t_v4f_,args2);
+            }
+            Id xy[2];
+            for (uint32_t c = 0; c < 2; ++c) {
+                Id base = b_.OpResult(SpvOpFSub,t_f32_,{extract(result,c),cf(0.5f)});
+                Id x = b_.OpResult(SpvOpFMul,t_f32_,{base,cf(q == 1 ? 1.12f : 1.05f)});
+                if (detail) {
+                    // Rotate detail normals back into base UV orientation.
+                    Id d = b_.OpResult(SpvOpFSub,t_f32_,{extract(detail,1-c),cf(0.5f)});
+                    d = b_.OpResult(SpvOpFMul,t_f32_,{d,cf((c ? -1.0f : 1.0f)*(q == 3 ? 0.30f : 0.17f))});
+                    x = b_.OpResult(SpvOpFAdd,t_f32_,{x,d});
+                }
+                xy[c] = x;
+            }
+            // Bound the signed XY disk so guest Z reconstruction stays finite.
+            Id l2 = b_.OpResult(SpvOpFAdd,t_f32_,{b_.OpResult(SpvOpFMul,t_f32_,{xy[0],xy[0]}),b_.OpResult(SpvOpFMul,t_f32_,{xy[1],xy[1]})});
+            Id denom = b_.Glsl(t_f32_,G::kFMax,{l2,cf(0.249f)});
+            Id scale = b_.Glsl(t_f32_,G::kInverseSqrt,{b_.OpResult(SpvOpFMul,t_f32_,{denom,cf(1.0f/0.249f)})});
+            for (auto& x : xy) x = b_.OpResult(SpvOpFAdd,t_f32_,{b_.OpResult(SpvOpFMul,t_f32_,{x,scale}),cf(0.5f)});
+            result = b_.OpResult(SpvOpCompositeConstruct,t_v4f_,{xy[0],xy[1],extract(result,2),extract(result,3)});
+            info_.reforged_water_applied = true;
+        }
         // Capture a single candidate base-map sample, in the shader's own UV space.
         if (opt_.unlit_slot == slot + 1 && !dc && dim == TexDim::D2 && !array && stage_ == Stage::Fragment && !unlit_tex_) {
             unlit_tex_ = b_.LocalVariable(b_.TypePointer(SpvStorageClassFunction, t_v4f_),

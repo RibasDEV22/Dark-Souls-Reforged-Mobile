@@ -1,6 +1,6 @@
 # Reforged Water V1 — research and standalone material
-Status: **prototype, not connected to the live renderer**. No change to existing
-gameplay, shadow, post-processing, shaders, or APK behavior. No game binaries
+Status: **experimental native normal-detail integration; full standalone material not bound yet**. No change to existing
+gameplay, shadow, post-processing, shaders by default; the opt-in path below requires an exact profile. No game binaries
 or original game shader code included.
 
 ## Static evidence (Switch 1.0.0 Ghidra C export)
@@ -61,7 +61,32 @@ mesh density, native height/query and ripple coherence are verified.
    and existing synchronization; never sample the current writable attachment.
    Preserve original depth/stencil and fog, world color domain, HUD and native
    ripple logic. Compile/validate standalone GLSL with NDK glslc and spirv-val;
-   validate descriptors before enabling. There is no build integration yet.
+   validate descriptors before enabling. The standalone shader is now compiled by the Android shader build but is not bound to the guest draw ABI.
 5. A/B test GPU frame time, 1% low, depth edges, particle order, reflection,
    maps, fog, distant aliasing and normal animation on Adreno/Xclipse/Mali.
    No performance claim until measured. Never broadly replace transparent draws.
+
+## Experimental live backend V1.1
+Graphics > Reforged Water (no developer pass). Off by default; quality 0/1/2
+(low/medium/high), saved independently. Changes queued at the normal frame
+boundary; safe boot disables water. The current live variant modifies the
+first eligible original RG normal sample only, preserving all other guest
+material math and the B/A channels. Low adds no sampling, medium/high add
+one sample. The standalone complete water material and procedural texture
+are not used in this variant yet; they require explicit descriptor/mesh ABI
+mapping. No claims of tested visual replacement.
+
+Exact locally reviewed profiles in Download/Reforged/cache/reforged_water_profiles.txt:
+one row: full 64-hex guest Build ID, VS hash, FS hash, texture mask, input mask,
+constant buffer mask, blend mask (hex numbers), normal slot (decimal), and
+literal RG_UNORM_REPEAT. No wildcards. Do not fabricate a profile; verify
+the material and normal packing (RG UNORM, repeat, reconstruct Z) via captures.
+No verified profile ships yet. Missing/invalid entries or unsupported draw
+state use original water, as does variant pipeline compilation/failure.
+When enabled, the log reports up to 64 candidate VS/FS pairs per toggle
+session, with masks. These are **not confirmed water**. Use wet/dry captures
+to distinguish unrelated transparent geometry. The Native Render Profiler
+now includes the FS input and cbuffer masks and whether normal enhancement
+was applied. Re-toggle to reload a reviewed local profile. Full material,
+reflection/refraction, procedural normal upload and GPU validation remain
+future integration work; no screenshots or performance measurements yet.
