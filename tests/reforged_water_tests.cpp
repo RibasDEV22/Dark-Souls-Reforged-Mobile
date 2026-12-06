@@ -36,7 +36,9 @@ int main(){
     assert(SelectMapReflection((1u<<4)|(1u<<6),1u<<6,32)==6);
     assert(SelectMapReflection((1u<<4)|(1u<<6),0,32)==32);
     assert(SelectMapReflection((1u<<4)|(1u<<6),1u<<6,4)==4);
-    assert(SelectMapReflection(1u<<6,1u<<6,4)==32);
+    assert(SelectMapReflection(1u<<6,1u<<6,4)==6);
+    assert(SelectMapReflection((1u<<6)|(1u<<7),0,4)==32);
+    assert(SelectMapReflection(0,0,4)==32);
     const std::string build(64,'a'), path="reforged_water_profile_test.txt";
     {std::ofstream f(path);f<<build<<" 123 456 4 5 6 1 2 RG_UNORM_REPEAT\n";
      f<<build<<" 123 456 4 5 6 1 32 RG_UNORM_REPEAT\n";
