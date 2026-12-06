@@ -31,8 +31,9 @@ inline std::vector<Material> LoadMaterials(const std::string& path,const std::st
     return out;
 }
 // Remap two sampler bindings and the one newly emitted vertex varying.
-inline bool Remap(std::vector<uint32_t>& words,const Material& p,uint32_t normal,uint32_t location){
-    if(words.size()<5||words[0]!=0x07230203||!p.Valid()||normal>=32||location>=32||normal==p.reflection)return false;
+inline bool Remap(std::vector<uint32_t>& words,const Material& p,uint32_t normal,uint32_t location,bool procedural=false){
+    if(words.size()<5||words[0]!=0x07230203||!p.vs||!p.fs||normal>=32||location>=32)return false;
+    if(procedural ? p.reflection!=32 : (!p.Valid()||normal==p.reflection))return false;
     std::vector<uint32_t> inputs;
     for(size_t i=5;i<words.size();){
         const uint32_t n=words[i]>>16,op=words[i]&0xffff;
@@ -45,12 +46,15 @@ inline bool Remap(std::vector<uint32_t>& words,const Material& p,uint32_t normal
         const uint32_t n=words[i]>>16,op=words[i]&0xffff;
         if(op==71&&n==4){
             auto& value=words[i+3];
-            if(words[i+2]==33&&(value==32||value==33)){bindings|=1u<<(value-32);value=32+(value==32?p.reflection:normal);}
+            if(words[i+2]==33&&(value==32||value==33)){
+                if(procedural&&value==32)return false;
+                bindings|=1u<<(value-32);value=32+(value==32?p.reflection:normal);
+            }
             else if(words[i+2]==30&&value==0&&std::find(inputs.begin(),inputs.end(),words[i+1])!=inputs.end()){locations|=1;value=location;}
         }
         i+=n;
     }
-    return bindings==3&&locations==1;
+    return bindings==(procedural?2u:3u)&&locations==1;
 }
 // Same original periodic wave field as tools/gen_reforged_water_normal.py.
 // Generates linear RGBA8 normal+foam locally; no game texture or filesystem I/O.
