@@ -445,7 +445,7 @@ public final class SettingsMenu {
         LinearLayout root = new LinearLayout(mA);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(12), dp(8), dp(12), dp(8));
-        root.setBackground(AmethystUi.surface(mA, AmethystUi.BASE, 10, AmethystUi.BORDER));
+        root.setBackground(AmethystUi.framed(mA));
 
         LinearLayout header = new LinearLayout(mA);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -519,6 +519,8 @@ public final class SettingsMenu {
         mPageTitle.setPadding(0,0,0,dp(5));
         page.addView(mPageTitle);
         mHint = text("", 11, DIM, false);
+        mHint.setMaxLines(2);
+        mHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
         mHint.setPadding(dp(2), dp(1), dp(2), dp(6));
         page.addView(mHint);
         relabel();
@@ -613,6 +615,8 @@ public final class SettingsMenu {
         for (int i = 0; i < mTabs.length; i++) mTabs[i].setSelected(i == tab);
         mBody.removeAllViews();
         mScaleLabel = null;
+        preset = null;
+        presetCards = null;
         mValues = readSettings();
         mValues.put("enhanced_visual_test", sEnhancedVisualTest && enhancedRenderingAvailable() ? "1" : "0");
         mValues.put("enhanced_unlit_test", sEnhancedUnlitTest && enhancedRenderingAvailable() ? "1" : "0");
@@ -718,6 +722,8 @@ public final class SettingsMenu {
     // ---- Graphics tab -------------------------------------------------------------------------------------------
 
     private TextView preset;
+    private TextView[] presetCards;
+    private int graphicsPage = 0;
     private static final String[] PROFILE_KEYS = {"render_scale", "fxaa", "shadow_quality", "anisotropy",
             "async_pipelines", "present_mode", "xclipse_enhanced"};
     private static final String[][] PROFILE_VALUES = {
@@ -730,14 +736,15 @@ public final class SettingsMenu {
         return new String[]{Strings.t("quality"), Strings.t("balanced"), Strings.t("performance"), "Xclipse A56"};
     }
     private void refreshPreset() {
-        if (preset == null) return;
+        if (preset == null && presetCards == null) return;
         String current = Strings.t("custom");
         for (int i = 0; i < PROFILE_VALUES.length; i++) {
             boolean match = true;
             for (int k = 0; k < PROFILE_KEYS.length; k++) match &= same(PROFILE_VALUES[i][k], mValues.get(PROFILE_KEYS[k]));
             if (match) current = presetNames()[i];
+            if (presetCards != null && presetCards[i] != null) presetCards[i].setSelected(match);
         }
-        preset.setText(current);
+        if (preset != null) preset.setText(Strings.t("graphics_preset")+"  /  "+current);
     }
     private boolean enhancedRenderingAvailable() {
         return mA instanceof GameActivity && ((GameActivity)mA).developerActive();
@@ -747,7 +754,7 @@ public final class SettingsMenu {
         TextView graphics = chip(Strings.t("enhanced_rendering"), false);
         MenuIcons.apply(graphics,"graphics");
         graphics.setOnClickListener(v -> {
-            if (enhancedRenderingAvailable()) showTab(TAB_GRAPHICS);
+            if (enhancedRenderingAvailable()) {graphicsPage=1;showTab(TAB_GRAPHICS);}
         });
         mBody.addView(graphics);
     }
@@ -817,27 +824,74 @@ public final class SettingsMenu {
         });
         mBody.addView(export);
     }
+    /** Category navigation is separate from the global sidebar; each page creates only its own controls. */
     private void buildGraphicsTab() {
+        HorizontalScrollView strip = new HorizontalScrollView(mA);
+        strip.setHorizontalScrollBarEnabled(false);
+        LinearLayout bar = new LinearLayout(mA);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        String[] labels = {Strings.t("graphics_preset"), "Enhanced / Vesper", Strings.t("sec_display"),
+                Strings.t("sec_quality"), Strings.t("sec_gpu"), pkgText("Packages","Pacotes")};
+        for(int i=0;i<labels.length;i++){
+            final int page=i;
+            TextView item=chip(labels[i],true);
+            item.setSelected(graphicsPage==i);
+            item.setOnClickListener(v->{graphicsPage=page;showTab(TAB_GRAPHICS);});
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);
+            lp.rightMargin=dp(5);
+            bar.addView(item,lp);
+        }
+        strip.addView(bar);
+        mBody.addView(strip,new LinearLayout.LayoutParams(-1,-2));
+        strip.post(()->{if(graphicsPage<bar.getChildCount())strip.smoothScrollTo(bar.getChildAt(graphicsPage).getLeft(),0);});
+        switch(graphicsPage){
+            case 1: buildEnhancedRenderingControls(); break;
+            case 2: buildGraphicsDisplay(); break;
+            case 3: buildGraphicsQuality(); break;
+            case 4: buildGraphicsGpu(); break;
+            case 5: buildGraphicsPackages(); break;
+            default: buildGraphicsProfiles(); break;
+        }
+    }
+
+    private LinearLayout panel(){
+        LinearLayout v=new LinearLayout(mA);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setPadding(dp(12),dp(10),dp(12),dp(10));
+        v.setBackground(AmethystUi.surface(mA,CARD,8,AmethystUi.BORDER));
+        return v;
+    }
+
+    private void buildGraphicsProfiles(){
         section(Strings.t("graphics_preset"));
-        preset = chip("", false);
+        LinearLayout profiles=panel();
+        preset=text("",16,GOLD,true);
+        profiles.addView(preset);
+        presetCards=new TextView[PROFILE_VALUES.length];
+        String[] names=presetNames();
+        String[] descriptions={pkgText("Visual fidelity","Fidelidade visual"),pkgText("Quality and speed","Qualidade e fluidez"),
+                pkgText("Lower GPU load","Menor carga gráfica"),"Samsung Xclipse"};
+        for(int rowIndex=0;rowIndex<2;rowIndex++){
+            LinearLayout row=new LinearLayout(mA);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for(int col=0;col<2;col++){
+                final int index=rowIndex*2+col;
+                TextView card=chip(names[index]+"\n"+descriptions[index],false);
+                card.setMinHeight(dp(70));
+                card.setGravity(Gravity.CENTER);
+                MenuIcons.apply(card,index==2?"pulse":index==3?"driver":"graphics");
+                card.setOnClickListener(v->applyGraphicsProfile(index));
+                presetCards[index]=card;
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+                lp.setMargins(dp(3),dp(6),dp(3),0);
+                row.addView(card,lp);
+            }
+            profiles.addView(row);
+        }
+        mBody.addView(profiles,new LinearLayout.LayoutParams(-1,-2));
         refreshPreset();
-        preset.setOnClickListener(v -> GameActivity.showImmersive(new EnhancedDialog.Builder(mA)
-                .setTitle(Strings.t("graphics_preset")).setItems(presetNames(), (dialog, which) -> {
-                    Map<String, String> updates = new java.util.LinkedHashMap<>();
-                    for (int k = 0; k < PROFILE_KEYS.length; k++) updates.put(PROFILE_KEYS[k], PROFILE_VALUES[which][k]);
-                    if (!writeSettings(updates)) { cantSave(); return; }
-                    boolean allLive = true;
-                    for (Map.Entry<String,String> entry : updates.entrySet()) {
-                        try { allLive &= nativeApply(entry.getKey(), entry.getValue()); }
-                        catch (Throwable ignored) { allLive = false; }
-                    }
-                    showTab(TAB_GRAPHICS);
-                    toast(Strings.t(allLive ? "graphics_live_note" : "graphics_mixed_note"));
-                }).create()));
-        mBody.addView(preset);
         note(Strings.t("graphics_mixed_note"));
-        buildEnhancedRenderingControls();
-        buildGraphicsPackages();
+        section(pkgText("Performance and monitoring","Desempenho e monitoramento"));
         toggle("low_latency", Strings.t("low_latency"), Strings.t("graphics_live_note"), "1", "0", "0");
         TextView bench = chip("Benchmark · 30 s", false);
         MenuIcons.apply(bench,"pulse");
@@ -855,6 +909,20 @@ public final class SettingsMenu {
                 new String[] {"0.70", "0.80", "0.85", "0.90", "1.0"},
                 new String[] {"70%", "80%", "85%", "90%", "100%"}, "0.85");
         toggle("thermal_control", Strings.t("thermal_control"), Strings.t("thermal_note"), "1", "0", "0");
+    }
+    private void applyGraphicsProfile(int which){
+        Map<String,String> updates=new java.util.LinkedHashMap<>();
+        for(int k=0;k<PROFILE_KEYS.length;k++)updates.put(PROFILE_KEYS[k],PROFILE_VALUES[which][k]);
+        if(!writeSettings(updates)){cantSave();return;}
+        boolean allLive=true;
+        for(Map.Entry<String,String> entry:updates.entrySet()){
+            try{allLive &= nativeApply(entry.getKey(),entry.getValue());}
+            catch(Throwable ignored){allLive=false;}
+        }
+        showTab(TAB_GRAPHICS);
+        toast(Strings.t(allLive?"graphics_live_note":"graphics_mixed_note"));
+    }
+    private void buildGraphicsDisplay(){
         section(Strings.t("sec_display"));
         choice("fps", Strings.t("fps_t"), Strings.t("fps_auto_n") + " "
                         + Strings.t("fps_unl_n", Math.max(60, Math.min(144, GameActivity.displayMaxHz()))) + " "
@@ -874,6 +942,8 @@ public final class SettingsMenu {
         choice("fps_counter", Strings.t("performance_overlay"), Strings.t("overlay_note"),
                 new String[]{"0", "1", "2"}, new String[]{Strings.t("off"), Strings.t("compact"), Strings.t("detailed")}, "0");
 
+    }
+    private void buildGraphicsQuality(){
         section(Strings.t("sec_quality"));
         // Settings with several levels first, then the on / off ones together.
         renderScale();  // performance mode sets 75%; it can be moved freely afterwards
@@ -894,6 +964,8 @@ public final class SettingsMenu {
                         Strings.t("grade_muted"), Strings.t("grade_cinematic")}, "0");
         toggle("sharp_hud", Strings.t("sharp_t"), Strings.t("sharp_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
 
+    }
+    private void buildGraphicsGpu(){
         section(Strings.t("sec_gpu"));
         choice("skip_hidden", Strings.t("hidden_t"), Strings.t("hidden_n") + " " + Strings.t("changes_next"),
                 new String[] {"0", "1", "2"},
@@ -928,7 +1000,6 @@ public final class SettingsMenu {
                 "0", "0");
         foldable(maliHeader, Strings.t("sec_mali"), maliFirst, mBody.getChildCount());
     }
-
 
     private static String packageExportFormat = "json";
     private static boolean packageBusy;
@@ -1125,7 +1196,56 @@ public final class SettingsMenu {
         }
         if (!drivers.contains(chosen)) drivers.add(chosen);  // chosen, but the file is gone: still shown
 
+        LinearLayout driverWorkspace=new LinearLayout(mA);
+        boolean wide=mA.getResources().getDisplayMetrics().widthPixels/mDp>=680;
+        driverWorkspace.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        LinearLayout inventory=panel(), details=panel();
+        if(wide){
+            driverWorkspace.addView(inventory,new LinearLayout.LayoutParams(0,-2,1.35f));
+            LinearLayout.LayoutParams dl=new LinearLayout.LayoutParams(0,-2,1f);
+            dl.leftMargin=dp(8);driverWorkspace.addView(details,dl);
+        }else{
+            driverWorkspace.addView(details,new LinearLayout.LayoutParams(-1,-2));
+            LinearLayout.LayoutParams il=new LinearLayout.LayoutParams(-1,-2);
+            il.topMargin=dp(8);driverWorkspace.addView(inventory,il);
+        }
+        inventory.addView(text(pkgText("Available drivers","Drivers disponíveis"),15,GOLD,true));
+        details.addView(text(pkgText("Driver details","Detalhes do driver"),15,GOLD,true));
+        TextView active=text(Strings.t("in_use_now",driverLabel(sRunningDriver)),14,TEXT,true);
+        details.addView(active);
+        TextView selectedInfo=text("",14,TEXT,false);
+        selectedInfo.setPadding(0,dp(8),0,dp(5));details.addView(selectedInfo);
+        TextView sourceInfo=text("",12,DIM,false);
+        details.addView(sourceInfo);
+        TextView apply=chip("",false);
+        MenuIcons.apply(apply,"check");
+        LinearLayout.LayoutParams al=new LinearLayout.LayoutParams(-1,-2);
+        al.topMargin=dp(9);details.addView(apply,al);
+        final String[] pending={chosen};
         final List<TextView> rows = new ArrayList<>();
+        Runnable renderDetails=()->{
+            String d=pending[0];
+            selectedInfo.setText(driverLabel(d));
+            boolean missing=!d.equals("system")&&!isBundledDriver(d)&&!new File(dir,d).isFile();
+            sourceInfo.setText((d.equals("system")?pkgText("Android system driver","Driver do sistema Android"):
+                    isBundledDriver(d)?pkgText("Bundled Vulkan driver","Driver Vulkan integrado"):
+                    pkgText("External driver","Driver externo"))+"\n"+
+                    (missing?Strings.t("mark_missing"):d.equals(sRunningDriver)?Strings.t("mark_in_use"):Strings.t("changes_next")));
+            apply.setText(pkgText("Apply driver","Aplicar driver"));
+            apply.setEnabled(!missing);
+            apply.setAlpha(missing?.5f:1f);
+            apply.setSelected(!missing);
+        };
+        apply.setOnClickListener(v->{
+            String d=pending[0];
+            if(d.equals("RADV_Xclipse_cc87fdf")&&android.os.Build.VERSION.SDK_INT<34){
+                popup("Mesa RADV Xclipse","Android 14+ required.");return;
+            }
+            if(!writeSetting("gpu_driver",d)){cantSave();return;}
+            mValues.put("gpu_driver",d);
+            if(d.equals(sRunningDriver))popup(Strings.t("tab_driver"),Strings.t("driver_same",driverLabel(d)));
+            else popup(Strings.t("driver_changed_t"),Strings.t("driver_changed",driverLabel(d)));
+        });
         for (final String d : drivers) {
             String label = d.equals("system") ? Strings.t("system_driver") + " " + Strings.t("default_mark") : driverLabel(d);
             if (d.equals(sRunningDriver)) label += "   • " + Strings.t("mark_in_use");
@@ -1137,27 +1257,15 @@ public final class SettingsMenu {
             row.setSelected(d.equals(chosen));
             row.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
             row.setOnClickListener(v -> {
-                if (row.isSelected()) return;
-                if (d.equals("RADV_Xclipse_cc87fdf") && android.os.Build.VERSION.SDK_INT < 34) {
-                    popup("Mesa RADV Xclipse", "Android 14+ required.");
-                    return;
-                }
-                if (!writeSetting("gpu_driver", d)) {
-                    cantSave();
-                    return;
-                }
-                for (TextView r : rows) r.setSelected(r == row);
-                mValues.put("gpu_driver", d);
-                if (d.equals(sRunningDriver))
-                    popup(Strings.t("tab_driver"), Strings.t("driver_same", driverLabel(d)));
-                else
-                    popup(Strings.t("driver_changed_t"), Strings.t("driver_changed", driverLabel(d)));
+                pending[0]=d;
+                for(TextView r:rows)r.setSelected(r==row);
+                renderDetails.run();
             });
             rows.add(row);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.topMargin = dp(6);
-            mBody.addView(row, lp);
+            inventory.addView(row, lp);
         }
 
         TextView add = chip(Strings.t("add_driver"), false);
@@ -1176,7 +1284,9 @@ public final class SettingsMenu {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(14);
-        mBody.addView(add, lp);
+        inventory.addView(add, lp);
+        renderDetails.run();
+        mBody.addView(driverWorkspace,new LinearLayout.LayoutParams(-1,-2));
     }
 
     private void importDriver(Uri uri) {
@@ -1233,7 +1343,24 @@ public final class SettingsMenu {
         overview.addView(text(android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL,18,TEXT,true));
         overview.addView(text("Android "+android.os.Build.VERSION.RELEASE+"  ·  "+BuildConfig.VERSION_NAME,12,DIM,false));
         overview.addView(text(Strings.t("in_use_now",driverLabel(sRunningDriver)),13,TEXT,false));
-        mBody.addView(overview,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout dashboard=new LinearLayout(mA);
+        dashboard.setOrientation(LinearLayout.HORIZONTAL);
+        dashboard.addView(overview,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout quick=panel();
+        quick.addView(text(pkgText("Quick access","Acesso rápido"),14,GOLD,true));
+        int[] destinations={TAB_GRAPHICS,0,TAB_MULTIPLAYER,TAB_UPDATES};
+        for(int dest:destinations){
+            TextView link=chip(Strings.t(TAB_KEYS[dest]),true);
+            MenuIcons.apply(link,TAB_ICONS[dest]);
+            link.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+            link.setOnClickListener(v->showTab(dest));
+            LinearLayout.LayoutParams qp=new LinearLayout.LayoutParams(-1,-2);
+            qp.topMargin=dp(4);quick.addView(link,qp);
+        }
+        LinearLayout.LayoutParams quickParams=new LinearLayout.LayoutParams(0,-2,1);
+        quickParams.leftMargin=dp(8);
+        dashboard.addView(quick,quickParams);
+        mBody.addView(dashboard,new LinearLayout.LayoutParams(-1,-2));
         TextView blur = chip("",false);
         Runnable paintBlur = () -> {
             boolean enabled = AmethystUi.blurEnabled(mA);
@@ -1387,12 +1514,12 @@ public final class SettingsMenu {
         group.setBackground(AmethystUi.surface(mA,CARD,7,AmethystUi.BORDER));
         TextView t = text(title, 15, TEXT, true);
         group.addView(t);
-        mBody.addView(text(Strings.t("scale_n"), 12, DIM, false));
+        group.addView(text(Strings.t("scale_n"), 12, DIM, false));
         float cur = parse(mValues.get("render_scale"), 1.0f);
         cur = Math.max(SCALE_MIN, Math.min(1.0f, cur));
         mScaleLabel = text("", 14, GOLD, true);
         mScaleLabel.setPadding(0, dp(6), 0, 0);
-        mBody.addView(mScaleLabel);
+        group.addView(mScaleLabel);
         updateScaleLabel(cur);
 
         final SeekBar bar = new SeekBar(mA);
@@ -1443,7 +1570,10 @@ public final class SettingsMenu {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(6);
-        mBody.addView(bar, lp);
+        group.addView(bar, lp);
+        LinearLayout.LayoutParams cardParams=new LinearLayout.LayoutParams(-1,-2);
+        cardParams.topMargin=dp(7);
+        mBody.addView(group,cardParams);
     }
 
     // ---- Touch tab ----------------------------------------------------------------------------------------------
@@ -1758,9 +1888,12 @@ public final class SettingsMenu {
     private void choice(final String key, final String title, String noteText, final String[] values,
             String[] labels, String def) {
         String cur = mValues.containsKey(key) ? mValues.get(key) : def;
+        LinearLayout group = new LinearLayout(mA);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.setPadding(dp(12),dp(9),dp(12),dp(10));
+        group.setBackground(AmethystUi.surface(mA,CARD,7,AmethystUi.BORDER));
         TextView t = text(title, 15, TEXT, true);
-        t.setPadding(0, dp(10), 0, 0);
-        mBody.addView(t);
+        group.addView(t);
         if (noteText != null) {
             TextView n = text(noteText, 12, DIM, false);
             group.addView(n);
