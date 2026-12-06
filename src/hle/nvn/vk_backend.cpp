@@ -645,6 +645,7 @@ struct Image {
     int clear_layer = 0, clear_level = 0;
     uint64_t serial = 0;      // unique per created image (a background conversion finds its image again)
     uint64_t water_last_color_writer = 0; // last queued color-producing native shader
+    uint64_t water_color_writer_frame = UINT64_MAX;
     uint64_t water_depth_revision = 0; // content revision, independent of unrelated depth targets
     uint64_t water_snapshot_source = 0, water_snapshot_revision = 0, water_snapshot_frame = UINT64_MAX;
     uint64_t upload_gen = 0;  // uploads so far (a conversion for an older upload is dropped)
@@ -831,6 +832,7 @@ public:
                             }
                             img->written = true;
                             img->cpu_source = false;
+                            img->water_last_color_writer=0;img->water_color_writer_frame=UINT64_MAX;
                         } else {
                             EndRendering();
                             ClearColorImage(*img, c.color, c.kind, layer, level);
@@ -4483,6 +4485,7 @@ private:
         VkQueryPool occ_pool = VK_NULL_HANDLE;  // skip_hidden: the slot's occlusion pool and query index
         uint32_t occ_q = UINT32_MAX;
         uint16_t n_vb = 0, n_tex = 0, n_ubo = 0;
+        bool vesper_water=false;
     };
     // ======================================================================================================
     // recorder thread
@@ -5300,6 +5303,7 @@ private:
     }
     void ClearColorImage(Image& img, const uint32_t color[4], uint8_t kind, int layer = 0, int level = 0) {
         if (IsDepthFormat(img.nvn_format)) return;
+        img.water_last_color_writer=0;img.water_color_writer_frame=UINT64_MAX;
         SharpWritten(&img);
         Transition(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         VkClearColorValue v;
@@ -5425,7 +5429,7 @@ private:
         dst.written = dst.written || src.written;
         dst.cpu_source = false;
         if(IsDepthFormat(dst.nvn_format))++dst.water_depth_revision;
-        else dst.water_last_color_writer=0; // a copy is not a verified native shader producer
+        else {dst.water_last_color_writer=0;dst.water_color_writer_frame=UINT64_MAX;} // a copy is not a verified native shader producer
         if (render_trace_.Active())
             render_trace_.Event("copy src=" + TraceImage(&src) + " dst=" + TraceImage(&dst) +
                                 " region=" + std::to_string(sw) + "x" + std::to_string(sh) + "->" +
@@ -5867,6 +5871,7 @@ private:
                     a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
                     a.clearValue = c->clear_value;
                 }
+                if(a.loadOp!=VK_ATTACHMENT_LOAD_OP_LOAD){c->water_last_color_writer=0;c->water_color_writer_frame=UINT64_MAX;}
                 a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
                 c->attach_unsynced = true;
                 c->attach_gen++;
@@ -6201,6 +6206,7 @@ private:
     // A colour target the game would have drawn into, cleared to transparent black instead (a pending clear done at
     // the next pass boundary: no pass of its own).
     void BlackOut(Image& img, int layer, int level) {
+        img.water_last_color_writer=0;img.water_color_writer_frame=UINT64_MAX;
         if (InOpenPass(&img)) EndRendering();
         if (img.clear_pending) FlushClear(img);
         img.clear_pending = true;
@@ -6572,7 +6578,7 @@ private:
     uint64_t water_discovery_frame_ = UINT64_MAX;
     uint64_t water_miss_scan_frame_ = UINT64_MAX;
     uint64_t water_retained_pairs_=0,water_reflection_retry_=0,water_resource_retry_=0,water_software_depth_queued_=0;
-    struct WaterReflectionBinding {uint32_t slot=32;uint64_t image_serial=0;};
+    struct WaterReflectionBinding {uint32_t slot=32;uint64_t image_serial=0,producer=0;};
     std::map<std::pair<uint64_t,uint64_t>,WaterReflectionBinding> water_reflection_slots_;
     bool water_registry_reported_=false;
     uint64_t water_native_draws_=0, water_guard_pass_=0, water_reflection_pass_=0, water_variant_pass_=0, water_pipeline_fallback_=0, water_queued_=0;
@@ -6585,6 +6591,7 @@ private:
     struct WaterCandidateStats {uint64_t count=0,producer=0;int width=0,height=0,format=0;};
     std::map<std::pair<std::pair<uint64_t,uint64_t>,uint32_t>,WaterCandidateStats> water_candidate_stats_;
     uint64_t water_current_depth_copies_=0,water_forced_depth_queued_=0,water_depth_cache_hits_=0;
+    std::atomic<uint64_t> water_recorded_{0},water_recorder_dropped_{0};
     uint64_t water_query_frame_=UINT64_MAX, water_queries_visible_=0,water_queries_empty_=0,water_queries_unavailable_=0;
     unsigned water_queries_this_frame_=0;
     struct WaterVisibilityQuery { bool water=false; bool software=false; uint64_t frame=UINT64_MAX; };
@@ -6622,6 +6629,7 @@ private:
         for(const auto& [pair,count]:water_partial_pairs_)std::fprintf(out,"partial vs=%016llx fs=%016llx draws=%llu\n",(unsigned long long)pair.first,(unsigned long long)pair.second,(unsigned long long)count);
         std::fprintf(out,"Vesper current-depth copies: %llu; forced read-only software draws: %llu; snapshot cache hits: %llu\n",(unsigned long long)water_current_depth_copies_,(unsigned long long)water_forced_depth_queued_,(unsigned long long)water_depth_cache_hits_);
         std::fprintf(out,"GPU visibility queries: visible=%llu zero=%llu unavailable=%llu hardware-visible=%llu hardware-zero=%llu software-visible=%llu software-zero=%llu\n",(unsigned long long)water_queries_visible_,(unsigned long long)water_queries_empty_,(unsigned long long)water_queries_unavailable_,(unsigned long long)water_hw_visible_,(unsigned long long)water_hw_empty_,(unsigned long long)water_sw_visible_,(unsigned long long)water_sw_empty_);
+        std::fprintf(out,"Vesper recorder: recorded=%llu descriptor failures=%llu (lifetime counters)\n",(unsigned long long)water_recorded_.load(std::memory_order_relaxed),(unsigned long long)water_recorder_dropped_.load(std::memory_order_relaxed));
         // Last 360 presentation frames, including those with no identified water draw.
         for(uint64_t frame=occ_frame_>water_frames_.size()?occ_frame_-water_frames_.size():0;frame<occ_frame_;++frame){
             const auto& f=water_frames_[frame%water_frames_.size()];
@@ -6921,7 +6929,7 @@ private:
         uint32_t perfect_slot=32;
         bool water_procedural_draw=false;
         uint32_t water_reflection_slot=32,water_draw_candidate_mask=0;
-        uint64_t water_bound_reflection_serial=0;
+        uint64_t water_bound_reflection_serial=0,water_bound_reflection_producer=0;
         bool water_forced_depth=false;
         dsr::reforged_water::WaveBounds water_wave_bounds{};
         const bool water_mode_ok=!debug_fx&&!unlit_frame_&&!dsr::IsGameMoviePlaying();
@@ -6978,7 +6986,7 @@ private:
                 // already-rendered RGB resource automatically. This is a
                 // provisional reflection candidate, not proven semantic identity.
                 uint32_t reflection=32,mask=0,aspect_mask=0,producer_mask=0;
-                std::array<uint64_t,32> reflection_serials{};
+                std::array<uint64_t,32> reflection_serials{},reflection_producers{};
                 for(uint32_t slot=0;slot<32;++slot){
                     if((water_software_depth&&slot==31)||!(water_source_fs->info.texture_mask&(1u<<slot))||water_source_fs->info.texture_dim[slot]!=shader::TexDim::D2||water_source_fs->info.texture_array[slot])continue;
                     auto bt=st_.textures[1][slot];if(!bt.valid)bt=HandleFromUniforms(1,slot);
@@ -6997,12 +7005,12 @@ private:
                     // Native reflection targets can be downsampled, cropped or square.
                     // Rank scene-aspect candidates first; only GPU-rendered color
                     // resources sampled by the exact native water shader qualify.
-                    mask|=1u<<slot;reflection_serials[slot]=im->serial;
+                    mask|=1u<<slot;reflection_serials[slot]=im->serial;reflection_producers[slot]=im->water_last_color_writer;
                     // Observed producer is common to three exact reflective variants in V3.8.
                     // Provisional, build-scoped preference, not a proof of planar semantics.
                     if(vhash==0x4c6718d0693d2a7full&&
                        (fhash==0x4d1d80bbd7e0c7b5ull||fhash==0x50187202f97cd66cull||fhash==0xd8e9715d0caeb234ull)&&
-                       slot==2&&im->water_last_color_writer==0x03cba9f22b709fecull&&im->nvn_format==37)
+                       slot==2&&im->water_last_color_writer==0x03cba9f22b709fecull&&im->water_color_writer_frame==occ_frame_&&im->nvn_format==37)
                         producer_mask|=1u<<slot;
                     const auto candidate_key=std::make_pair(std::make_pair(vhash,fhash),slot);
                     if(water_candidate_stats_.size()<512||water_candidate_stats_.count(candidate_key)){
@@ -7016,7 +7024,8 @@ private:
                 const auto prior=water_reflection_slots_.find(pair_key);
                 uint32_t prior_slot=32;
                 if(prior!=water_reflection_slots_.end()&&prior->second.slot<32&&prior->second.image_serial&&
-                   reflection_serials[prior->second.slot]==prior->second.image_serial)prior_slot=prior->second.slot;
+                   reflection_serials[prior->second.slot]==prior->second.image_serial&&
+                   prior->second.producer&&reflection_producers[prior->second.slot]==prior->second.producer)prior_slot=prior->second.slot;
                 if(water_native_.Reflective(vhash,fhash))
                     reflection=dsr::reforged_water::SelectMapReflection(mask,producer_mask?producer_mask:aspect_mask,producer_mask?32u:prior_slot);
                 bool reviewed=false;
@@ -7315,7 +7324,7 @@ private:
                     bool invalid=!img||img==depth||img->clear_pending||!img->written;
                     for(auto* c:colors)invalid|=img&&img==c;
                     if(invalid){++water_resource_retry_;return Draw(p,false,true,native_water_depth);}
-                    water_bound_reflection_serial=img->serial;
+                    water_bound_reflection_serial=img->serial;water_bound_reflection_producer=img->water_last_color_writer;
                 }
                 // The two captured guest depth consumers identify the actual scene
                 // depth (downsample slot 0, composition slot 2). Never use a fallback
@@ -7873,6 +7882,7 @@ private:
         if (depth && fs->info.writes_depth && st_.depth.depth_write) depth->depth_exported = depth->fragdepth_written = true;
         DrawPacket d;
         d.pipeline = pipeline;
+        d.vesper_water=fs->info.reforged_water_applied;
         d.layout = layout;
         d.set_layouts[0] = vsl;
         d.set_layouts[1] = fsl;
@@ -8078,8 +8088,9 @@ private:
         QueueDraw(d, vb, tex_writes, ubo_writes);
         if(config.enhanced_water&&st_.program[1]){
             for(size_t i=0;i<colors.size()&&i<8;++i)
-                if(colors[i]&&(fs->info.output_mask&(1u<<i))&&((st_.channel.mask>>(4*i))&0xFu))
-                    colors[i]->water_last_color_writer=st_.program[1]->hash;
+                if(colors[i]&&(fs->info.output_mask&(1u<<i))&&((st_.channel.mask>>(4*i))&0xFu)){
+                    colors[i]->water_last_color_writer=st_.program[1]->hash;colors[i]->water_color_writer_frame=occ_frame_;
+                }
         }
         if (depth) {
             bool depth_only = true;
@@ -8125,7 +8136,7 @@ private:
             if(water_procedural_draw)++water_procedural_queued_;else ++water_map_reflection_queued_;
             const auto pair=std::make_pair(st_.program[0]->hash,st_.program[1]->hash);
             if(!water_procedural_draw&&water_reflection_slot<32&&water_bound_reflection_serial)
-                water_reflection_slots_[pair]={water_reflection_slot,water_bound_reflection_serial};
+                water_reflection_slots_[pair]={water_reflection_slot,water_bound_reflection_serial,water_bound_reflection_producer};
             if(water_pair_draw_stats_.size()<256||water_pair_draw_stats_.count(pair)){
                 auto& stats=water_pair_draw_stats_[pair];
                 if(water_procedural_draw)++stats.procedural;else ++stats.reflection;
@@ -8360,6 +8371,7 @@ private:
                     persist_full_ = true;  // emptied by the render thread after this list (the GPU must be idle)
             }
             if (!persistent && !AllocTransientSets(layouts, sets)) {
+                if(d.vesper_water)water_recorder_dropped_.fetch_add(1,std::memory_order_relaxed);
                 skipped_desc_++;
                 return;
             }
@@ -8441,6 +8453,7 @@ private:
         }
         if (d.query != UINT32_MAX) vkCmdEndQuery(cb, query_pool_, d.query);
         if (d.occ_pool) vkCmdEndQuery(cb, d.occ_pool, d.occ_q);
+        if(d.vesper_water)water_recorded_.fetch_add(1,std::memory_order_relaxed);
     }
 
     // Viewport, scissor, blend constants and stencil values of the draw (render thread).
