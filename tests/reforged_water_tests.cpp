@@ -77,4 +77,16 @@ int main(){
     std::vector<uint32_t> spv={0x07230203,0,0,20,0,(4u<<16)|59u,1,10,1,(4u<<16)|71u,10,30,0,
                               (4u<<16)|71u,14,33,32,(4u<<16)|71u,15,33,33};
     assert(Remap(spv,m,8,7));assert(!Remap(spv,m,2,7));
+    // Independent procedural shader has only the normal sampler; no planar
+    // attachment is allowed in this ABI. Keep the reviewed profile strict.
+    Material procedural{0x123,0x456,32};assert(!procedural.Valid());
+    const std::vector<uint32_t> one={0x07230203,0,0,20,0,(4u<<16)|59u,1,10,1,
+        (4u<<16)|71u,10,30,0,(4u<<16)|71u,15,33,33};
+    auto independent=one;
+    assert(Remap(independent,procedural,8,7,true));
+    assert(independent[12]==7&&independent[16]==40);
+    independent=one;assert(!Remap(independent,procedural,8,7));
+    independent=one;assert(!Remap(independent,m,8,7,true));
+    independent=one;independent.insert(independent.end(),{(4u<<16)|71u,14,33,32});
+    assert(!Remap(independent,procedural,8,7,true));
 }
