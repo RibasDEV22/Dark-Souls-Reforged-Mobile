@@ -196,3 +196,25 @@ the observed empty wrapper arrays with a populated persistent set, and
 rejects wrong types, missing stage handles and absent stage programs.
 New report includes persistent set counters. Static mapping and synthetic
 tests are not evidence of successful runtime resolution or reflection.
+
+
+## V1.8 — native alternate stage selection
+The V1.6 runtime report resolved 48 persistent primary pairs, but no matched
+draws were reported. V1.7 moved the matching diagnostics ahead of the shadow
+and mode guards; the supplied report predates that change.
+Static evidence in the Ghidra export: 0x653ad8 resolves the primary VS/FS
+and three optional stage handles from the material tables; 0x89d658 stores
+these in each 0x1c-byte persistent row at +0x20/+0x24 and +0x2c/+0x30/+0x34.
+0x88a9ac resolves the stage handles to render-state pointers; 0x710cfc
+binds the primary or alternate VS (+0x2a80/+0x2a88) and FS
+(+0x2a90/+0x2a98/+0x2aa0) via nvnCommandBufferBindProgram. The latter
+selects optional programs conditionally. Resolve these exact stage handles
+within each registered surface row only; do not combine across materials.
+Existing native stage/vtable validation and reflection/ABI guards remain.
+Use the original FS metadata consistently for water reflection candidates,
+texture slots and varying selection even when Enhanced Shadows is active.
+Synthetic tests cover optional slots, wrong stage, and cross-set rejection.
+V1.8 status reports alternate handles, resolved handles and extra pairs,
+in addition to the V1.7 per-draw diagnostics. No device verification yet:
+alternate handles may be absent in a particular scene/build; this change
+addresses a confirmed omission, not proof of the runtime root cause.
