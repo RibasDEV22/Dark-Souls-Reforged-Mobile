@@ -34,12 +34,38 @@ int main(){
     memory[set+0x20+0x14*0x1c]=0x80000001;
     memory[set+0x24+0x14*0x1c]=0x80000002;
     auto read=[&](uint64_t address,void* dst,size_t n){auto it=memory.find(address);if(it==memory.end()||n>8)return false;std::memcpy(dst,&it->second,n);return true;};
-    auto hash=[](uint64_t program,bool fragment)->uint64_t{return program==0x28000220&&!fragment?0x123:program==0x28000420&&fragment?0x456:0;};
+    auto hash=[](uint64_t program,bool fragment)->uint64_t{
+        if(!fragment){if(program==0x28000220)return 0x123;if(program==0x28000820)return 0x124;if(program==0x28000e20)return 0x125;}
+        else{if(program==0x28000420)return 0x456;if(program==0x28000a20)return 0x457;if(program==0x28000c20)return 0x458;if(program==0x28001020)return 0x459;}
+        return 0;
+    };
     auto native=Discover(base,read,hash);
     assert(native.vertices==1&&native.fragments==1&&native.Matches(0x123,0x456));
     assert(native.stage==2&&native.wrappers==0&&native.sets==1&&native.set_entities==1&&native.set_types==1&&native.pass_handles==1);
     assert(native.handles==2&&native.entities==2&&native.objects==2&&native.registered==2);
     assert(native.Reflective(0x123,0x456));
+    // Persistent alternate stage slots, selected by the guest at BindProgram.
+    install(0x30000010,4,false);install(0x30000018,5,true);install(0x30000020,6,true);
+    memory[set+0x2c+0x14*0x1c]=0x80000004;
+    memory[set+0x30+0x14*0x1c]=0x80000005;
+    memory[set+0x34+0x14*0x1c]=0x80000006;
+    native=Discover(base,read,hash);
+    assert(native.alternate_handles==3&&native.alternate_resolved==3&&native.alternate_pairs==5);
+    assert(native.pairs.size()==6&&native.vertices==2&&native.fragments==3);
+    assert(native.Matches(0x123,0x457)&&native.Matches(0x124,0x458)&&native.Reflective(0x124,0x456));
+    // No cross-set pairing or accidentally accepting a wrong-stage handle.
+    install(0x30000028,7,false);install(0x30000030,8,true);
+    const uint64_t other=0x32000000;
+    memory[mat+0x950c+22*4]=0x80000009;memory[tab+9*8]=other;memory[other]=base+0x1b34978;
+    memory[other+0x20+0x14*0x1c]=0x80000007;memory[other+0x24+0x14*0x1c]=0x80000008;
+    native=Discover(base,read,hash);
+    assert(native.Matches(0x125,0x459)&&!native.Reflective(0x125,0x459));
+    assert(!native.Matches(0x125,0x458)&&!native.Matches(0x124,0x459));
+    memory.erase(mat+0x950c+22*4);
+    memory[set+0x30+0x14*0x1c]=0x80000004;
+    native=Discover(base,read,hash);
+    assert(native.alternate_handles==3&&native.alternate_resolved==2&&!native.Matches(0x124,0x457));
+    memory.erase(set+0x2c+0x14*0x1c);memory.erase(set+0x30+0x14*0x1c);memory.erase(set+0x34+0x14*0x1c);
     memory[set+0x24+0x14*0x1c]=0;assert(Discover(base,read,hash).pairs.empty());
     memory[set+0x24+0x14*0x1c]=0x80000002;
     memory[0x28000400]=0;assert(Discover(base,read,hash).pairs.empty());
