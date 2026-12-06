@@ -112,3 +112,29 @@ not full shader replacement. Log entries distinguish native discovery,
 matched surface pair, and queued enhanced draw; GPU appearance still
 requires testing. To debug at Frampt, enable Enhanced Water, resume and
 export the latest normal log from Download/Reforged/logs.
+
+## V1.3 — PerfectWater independent planar shader
+The live normal-retouch branch has been replaced with a separate SPIR-V fragment
+module. It does not sample or execute the game's water fragment shader. It uses
+PerfectWater v4's counter-scrolling normals, depth tint, shoreline foam,
+foreground refraction rejection and Fresnel, with a new 128² linear RGBA normal/
+foam atlas generated once on host and uploaded with 8 filtered levels. Uses
+native planar reflection (not an environment cubemap), opaque color and positive
+linear eye depth. The original vertex geometry, depth tests and reflection
+producer are retained. Full Gerstner geometry displacement is not enabled.
+The prior shader registry used graphics+8; static creation paths 0x61f964 and
+0x5da0e0 establish graphics+0x10 then object+8 instead. Discovery tests bounded
+wrapper candidates against the exact vtable and actual HLE stage registration;
+not proven on hardware yet. Discovery logs all native matching pairs before
+draw-state guards and logs each original sampled binding.
+No confirmed material ABI ships with V1.3. A reviewed local profile is required:
+Download/Reforged/cache/reforged_water_materials.txt, row format:
+fullBuildID VS_HASH FS_HASH reflectionSlot sceneSlot linearDepthSlot uvLocation
+reflectionProjectionLocation viewLocation PERFECT_WATER_PLANAR_V1.
+Hashes hexadecimal; slots and locations decimal. UV .xy must be stable material
+coordinates, reflectionProjection .xy/.w must be normalized reflection UV,
+view .x positive eye depth in metres and .y cosine of view angle. These semantics
+cannot be deduced safely from an image or a name; verify before making a profile.
+Do not invent a row. The live backend remaps SPIR-V bindings and input locations,
+validates resource provenance and render state, and keeps the native pipeline as
+fallback. No GPU screenshot, real material profile or performance validation yet.

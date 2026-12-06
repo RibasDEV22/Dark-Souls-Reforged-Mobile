@@ -33,7 +33,9 @@ NativePrograms Discover(uint64_t main,Read read,Hash hash) {
     if(!main||main>UINT64_MAX-0x2317588)return out;
     const auto materials=ptr(main+0x2316db0), graphics=ptr(main+0x2317588);
     if(!materials||!graphics)return out;
-    const auto context=ptr(graphics+0x8), system=ptr(context);
+    // Vertex/pixel creation 0x61f964 / 0x5da0e0 calls 0x66d124
+    // (graphics+0x10), then 0x896494 / 0x8965c0 on object+8.
+    const auto registry=ptr(graphics+0x10), context=ptr(registry?registry+8:0), system=ptr(context);
     const auto manager=ptr(system?system+0x30:0);
     const auto table=ptr(manager?manager+8:0);
     const auto capacity=u32(manager?manager+0x18:0);
@@ -45,12 +47,13 @@ NativePrograms Discover(uint64_t main,Read read,Hash hash) {
         if(!(id&0x80000000u)||index>=capacity)return 0;
         const auto entity=ptr(table+uint64_t(index)*8);
         if(!entity)return 0;
-        const auto program=ptr(entity+0x18);
-        if(!program)return 0;
-        const auto vt=ptr(program);
-        // Constructors 0x714b00/0x714b68 assign these vtables.
-        if(vt!=main+(fragment?0x1b3fce8:0x1b3fca0))return 0;
-        return hash(program+0x20,fragment);
+        // The table stores an entity wrapper; check direct and bounded wrapper
+        // candidates against both the constructor vtable and live HLE registration.
+        for(const auto program:{entity,ptr(entity+0x18),ptr(entity+0x10),ptr(entity+8)}){
+            if(!program||ptr(program)!=main+(fragment?0x1b3fce8:0x1b3fca0))continue;
+            const auto h=hash(program+0x20,fragment);if(h)return h;
+        }
+        return 0;
     };
     std::array<uint64_t,2> vs{};
     std::array<uint64_t,24> fs{};
