@@ -26,10 +26,15 @@ android {
         // One fixed versionCode for every build, so any build installs over any other, older ones included
         // (Android refuses a lower versionCode: "package appears to be invalid"). Builds up to CI run 389 used the
         // run number; 1000 is above all of those (and forks' run numbers), so they also install over it as upgrades.
-        // Builds are told apart by versionName (the CI run number).
+        // Builds are told apart by versionName (CI run, attempt and commit).
         buildConfigField 'String', 'MULTIPLAYER_URL', '"' + lobbyUri.toASCIIString() + '"'
         versionCode 1000
-        versionName "0.1.${System.getenv('GITHUB_RUN_NUMBER') ?: '0'}"
+        def ciRun = System.getenv('GITHUB_RUN_NUMBER')
+        def ciAttempt = System.getenv('GITHUB_RUN_ATTEMPT') ?: '1'
+        def ciCommit = (System.getenv('GITHUB_SHA') ?: 'local').take(12)
+        def localBuild = providers.gradleProperty('dsrLocalBuildId').getOrElse('local')
+        if (!(localBuild ==~ /[A-Za-z0-9_-]{1,48}/)) throw new GradleException('Invalid dsrLocalBuildId')
+        versionName ciRun ? "0.1.${ciRun}.${ciAttempt}.${ciCommit}" : "0.1.0.${localBuild}"
         ndk {
             abiFilters 'arm64-v8a'
         }

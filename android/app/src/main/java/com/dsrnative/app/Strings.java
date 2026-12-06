@@ -238,6 +238,11 @@ final class Strings {
         put("mp_difficulty_very_hard", "Very hard", null, null, null, null, "Muito difícil");
         put("mp_allow_invasions", "Allow one invader", null, null, null, null, "Permitir um invasor");
         put("mp_share_identity", "People in the room can see your character name and level.", null, null, null, null, "Quem estiver na sala verá o nome e o nível do seu personagem.");
+        put("mp_error_build_mismatch", "Incompatible multiplayer build. Both players must update to the same beta.", null, null, null, null, "Versões incompatíveis. Ambos os jogadores precisam usar a mesma beta.");
+        put("mp_build_mismatch_detail", "Incompatible versions. Yours: %s. Host: %s. Install the same beta to play together.", null, null, null, null, "Versões incompatíveis. Sua versão: %s. Anfitrião: %s. Instale a mesma beta para jogar.");
+        put("mp_build_label", "Build", null, null, null, null, "Build");
+        put("mp_build_unknown", "Unknown / legacy", null, null, null, null, "Desconhecida / antiga");
+        put("mp_build_incompatible", "Incompatible", null, null, null, null, "Incompatível");
         put("mp_error_invalid", "The lobby could not accept this request.", null, null, null, null, "O servidor recusou a solicitação.");
         put("mp_error_invalid_fields", "Check the room name and password.", null, null, null, null, "Confira o nome da sala e a senha.");
         put("mp_error_busy", "The lobby is full. Try again shortly.", null, null, null, null, "O servidor está cheio. Tente novamente em instantes.");

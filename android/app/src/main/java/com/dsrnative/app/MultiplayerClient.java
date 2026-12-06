@@ -30,7 +30,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     static final class Room {
         final String id, name, difficulty, country, transport, lanAddress, server;
-        final String relayRegions;
+        final String relayRegions, build;
+        boolean compatible(){return BuildConfig.VERSION_NAME.equals(build);}
         final int ping;
         final int count, limit;
         final boolean allowInvasion, invasionOpen;
@@ -38,6 +39,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         Room(JSONObject value) throws JSONException {
             id = value.getString("id");
             name = value.getString("name");
+            build = value.isNull("build") ? "" : value.optString("build", "");
             difficulty = value.getString("difficulty");
             country = value.optString("country", "");
             transport = value.optString("transport", "auto");
@@ -224,6 +226,20 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private void reportInvasionHealth(int[] own,long now){
         if(invasionRound==null||room==null)return;
+        // A lobby roster is not a loaded opponent. Arm health only after
+        // receiving valid gameplay frames through the current transport.
+        if(!invasionSeenAlive){
+            if(!validState(own)||own[1]<=0)return;
+            boolean found=false;
+            for(Member m:members){
+                if(m.id.equals(self)||m.link.isEmpty())continue;
+                PlayerState remote=playerStates.get(m.id);
+                if(!m.online||linkState(m)!=MultiplayerPeers.State.CONNECTED||remote==null||
+                        now-remote.at>STATE_TTL||!validState(remote.data))return;
+                found=true;
+            }
+            if(!found)return;
+        }
         if(validState(own)){
             if(own[1]>0&&!invasionDead)invasionSeenAlive=true;
             if(own[1]==0&&invasionSeenAlive)invasionDead=true;
@@ -704,7 +720,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             // Only allies follow the host on admission. A background pause,
             // transient transport disconnect or state reset never rearms it.
             if(localMember!=null&&"ally".equals(localMember.role)&&sessionHost!=null&&
-               sessionHost.online)
+               sessionHost.online&&linkState(sessionHost)==MultiplayerPeers.State.CONNECTED&&
+               playerStates.containsKey(sessionHost.id))
                 frame[trailer]=joinSpawnToken;
             // The roster defines authority; a brief ICE/transport transition must
             // not clear native combat bindings while a valid snapshot is fresh.
@@ -1040,7 +1057,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 LanLobby.connect(context,hosting?"127.0.0.1":address,w->main.post(()->{
                     if(closed||attempt!=lanAttempt){w.close();return;}
                     lanWire=w;
-                    if(!w.send(json("type","hello","v",VERSION,"communication",communication.hello(),"trickleIce",true,"commTrickle",true).toString()))stopLanSession("lan_connect");
+                    if(!w.send(json("type","hello","v",VERSION,"build",BuildConfig.VERSION_NAME,"communication",communication.hello(),"trickleIce",true,"commTrickle",true).toString()))stopLanSession("lan_connect");
                 }),text->main.post(()->{if(attempt==lanAttempt&&lanWire!=null)receive(null,text);}),
                 ()->main.post(()->{if(attempt==lanAttempt)stopLanSession("lan_connect");}));
             });
@@ -1136,8 +1153,16 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         command("create",data);
     }
 
+    boolean checkBuild(Room target){
+        if(target.compatible())return true;
+        report("build_mismatch");
+        android.widget.Toast.makeText(context,Strings.t("mp_build_mismatch_detail",BuildConfig.VERSION_NAME,
+                target.build.isEmpty()?Strings.t("mp_build_unknown"):target.build),android.widget.Toast.LENGTH_LONG).show();
+        return false;
+    }
+
     void join(SaveReader.Profile profile, Room target, String password) {
-        if (!canJoin(profile)) return;
+        if (!checkBuild(target) || !canJoin(profile)) return;
         if (password != null && !validPassword(password)) { report("password"); return; }
         if(lanMode&&lanWire==null){
             if(password==null||target.lanAddress.isEmpty()){report("invalid");return;}
@@ -1180,7 +1205,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     void retry(Member member) {
         if (!ready() || linkState(member) != MultiplayerPeers.State.FAILED) return;
         Link l=links.get(member.id);
-        if(l!=null&&l.adaptive){probeRelays(true);requestRelay(member.id,member.link,null,false);return;}
+        if(l!=null&&l.adaptive)probeRelays(true);
         retries.put(member.id, 0);
         sendRetry(member.id, member.link);
     }
@@ -1256,6 +1281,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void receiveRelay(JSONObject value){
         String id=value.optString("peer");Link l=links.get(id);
         if(l==null||!l.adaptive||room==null||!room.id.equals(value.optString("room"))||value.optInt("v")!=1)return;
+        if(value.has("link")&&!l.generation.equals(value.optString("link")))return;
         l.assigned=true;
         if(peers!=null)peers.relayAssignment(id,l.generation,value);
         notifyMenu();
@@ -1272,7 +1298,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             @Override public void onOpen(WebSocket ws, Response response) {
                 main.post(() -> {
                     if (socket != ws) { ws.cancel(); return; }
-                    JSONObject hello = json("type", "hello", "v", VERSION, "communication", communication.hello(),"trickleIce",true,"commTrickle",true,"adaptiveRelay",1);
+                    JSONObject hello = json("type", "hello", "v", VERSION, "build", BuildConfig.VERSION_NAME, "communication", communication.hello(),"trickleIce",true,"commTrickle",true,"adaptiveRelay",1);
                     if (resume != null) put(hello, "resume", resume);
                     if (!ws.send(hello.toString())) disconnected(ws);
                 });
@@ -1537,6 +1563,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             return;
         }
         Room nextRoom = new Room(value.getJSONObject("room"));
+        if(!nextRoom.compatible()){
+            // Fail closed if a server sends an incompatible or legacy session.
+            room=nextRoom;leave();report("build_mismatch");return;
+        }
         boolean entered=room==null || !room.id.equals(nextRoom.id);
         if(entered){clearNetwork();resetWorldNotices();}
         room = nextRoom;
@@ -1663,7 +1693,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             links.get(id).state = state;
             if (state != MultiplayerPeers.State.CONNECTED) {health.remove(id);playerStates.remove(id);localNetwork.remove(id);roomNetwork.remove(id);}
             if (state == MultiplayerPeers.State.CONNECTED) retries.remove(id);
-            if (state == MultiplayerPeers.State.FAILED && !links.get(id).adaptive && retries.getOrDefault(id, 0) < 2) {
+            if (state == MultiplayerPeers.State.FAILED && retries.getOrDefault(id, 0) < 2) {
                 retries.merge(id, 1, Integer::sum);
                 main.postDelayed(() -> sendRetry(id, link), 5500);
             }
