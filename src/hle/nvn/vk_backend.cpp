@@ -6504,8 +6504,9 @@ private:
         if((occ_frame_%120)!=0)return;
         const auto path=c.cache_dir+"/enhanced_water_status.txt";
         FILE* out=std::fopen((path+".tmp").c_str(),"w");if(!out)return;
-        std::fprintf(out,"Enhanced Water V1.7 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
+        std::fprintf(out,"Enhanced Water V1.8 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
         std::fprintf(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
+        std::fprintf(out,"Alternate stage handles: %u resolved=%u extra pairs=%u\n",water_native_.alternate_handles,water_native_.alternate_resolved,water_native_.alternate_pairs);
         std::fprintf(out,"Observed program pairs: %llu\nExact eligible: %llu blocked mode: %llu shadow overlap: %llu\nVS-only draws: %llu FS-only draws: %llu\nGuard failures (nonexclusive): targets=%llu destination=%llu depth_alpha=%llu fragment_abi=%llu dimensions=%llu vertex_abi=%llu\n",
             (unsigned long long)water_draws_observed_,(unsigned long long)water_exact_eligible_,(unsigned long long)water_blocked_mode_,(unsigned long long)water_shadow_overlap_,
             (unsigned long long)water_vs_only_,(unsigned long long)water_fs_only_,
@@ -6796,12 +6797,12 @@ private:
             // cannot hide an otherwise identified surface.
             if(identified&&water_native_logged_.size()<48&&water_native_logged_.insert({vhash,fhash}).second){
                 LOGI(kTag,"PerfectWater surface vs=%016llx fs=%016llx vsout=%08x fsin=%08x tex=%08x blend=%08x depth=%d/%d stencil=%d",
-                    (unsigned long long)vhash,(unsigned long long)fhash,vs->info.output_mask,fs->info.input_mask,fs->info.texture_mask,st_.color.blend_enable,int(st_.depth.depth_test),int(st_.depth.depth_write),int(st_.depth.stencil_test));
-                for(uint32_t slot=0;slot<32;++slot)if(fs->info.texture_mask&(1u<<slot)){
+                    (unsigned long long)vhash,(unsigned long long)fhash,vs->info.output_mask,water_source_fs->info.input_mask,water_source_fs->info.texture_mask,st_.color.blend_enable,int(st_.depth.depth_test),int(st_.depth.depth_write),int(st_.depth.stencil_test));
+                for(uint32_t slot=0;slot<32;++slot)if(water_source_fs->info.texture_mask&(1u<<slot)){
                     auto bt=st_.textures[1][slot];if(!bt.valid)bt=HandleFromUniforms(1,slot);
                     if(!bt.valid||!bt.texture.valid)continue;
                     const auto* im=FindImage(bt.texture);
-                    LOGI(kTag,"PerfectWater binding %u fmt=%d %dx%d dim=%d cpu=%d written=%d target=%d",slot,bt.texture.tex.format,bt.texture.tex.width,bt.texture.tex.height,int(fs->info.texture_dim[slot]),im?int(im->cpu_source):-1,im?int(im->written):-1,bt.texture.tex.target);
+                    LOGI(kTag,"PerfectWater binding %u fmt=%d %dx%d dim=%d cpu=%d written=%d target=%d",slot,bt.texture.tex.format,bt.texture.tex.width,bt.texture.tex.height,int(water_source_fs->info.texture_dim[slot]),im?int(im->cpu_source):-1,im?int(im->written):-1,bt.texture.tex.target);
                 }
             }
             bool only=depth&&!colors.empty()&&colors[0];
@@ -6823,7 +6824,7 @@ private:
                 // provisional reflection candidate, not proven semantic identity.
                 uint32_t reflection=32,count=0,mask=0;
                 for(uint32_t slot=0;slot<32;++slot){
-                    if(!(fs->info.texture_mask&(1u<<slot))||fs->info.texture_dim[slot]!=shader::TexDim::D2||fs->info.texture_array[slot])continue;
+                    if(!(water_source_fs->info.texture_mask&(1u<<slot))||water_source_fs->info.texture_dim[slot]!=shader::TexDim::D2||water_source_fs->info.texture_array[slot])continue;
                     auto bt=st_.textures[1][slot];if(!bt.valid)bt=HandleFromUniforms(1,slot);
                     auto* im=bt.valid?FindImage(bt.texture):nullptr;
                     if(!im||im==colors[0]||im==depth||im->cpu_source||!im->written||im->clear_pending||
@@ -6851,10 +6852,10 @@ private:
                 if(reflection<32){
                     ++water_reflection_pass_;
                     uint32_t free=32,location=32;
-                    for(uint32_t slot=0;slot<32;++slot)if(!((fs->info.texture_mask|fs->info.shadow_mask)&(1u<<slot))){free=slot;break;}
+                    for(uint32_t slot=0;slot<32;++slot)if(!((water_source_fs->info.texture_mask|water_source_fs->info.shadow_mask)&(1u<<slot))){free=slot;break;}
                     // Varying limit counts components, not just locations.
                     const uint32_t maxloc=std::min(32u,std::min(props_.limits.maxVertexOutputComponents,props_.limits.maxFragmentInputComponents)/4u);
-                    for(uint32_t k=0;k<maxloc;++k)if(!((vs->info.output_mask|fs->info.input_mask)&(1u<<k))){location=k;break;}
+                    for(uint32_t k=0;k<maxloc;++k)if(!((vs->info.output_mask|water_source_fs->info.input_mask)&(1u<<k))){location=k;break;}
                     if(free<32&&location<32){
                         auto vertex_opt=vopt;vertex_opt.vesper_position_output=location+1;
                         auto* vertex=GetShader(*st_.program[0],vertex_opt);
