@@ -6493,6 +6493,10 @@ private:
     bool water_registry_reported_=false;
     uint64_t water_native_draws_=0, water_guard_pass_=0, water_reflection_pass_=0, water_variant_pass_=0, water_pipeline_fallback_=0, water_queued_=0;
     uint32_t water_last_mask_=0, water_last_slot_=32;
+    uint64_t water_draws_observed_=0, water_exact_eligible_=0, water_blocked_mode_=0, water_shadow_overlap_=0;
+    uint64_t water_vs_only_=0, water_fs_only_=0;
+    std::map<std::pair<uint64_t,uint64_t>,uint64_t> water_partial_pairs_;
+    std::array<uint64_t,6> water_guard_rejects_{};
     const char* water_registry_status_="not scanned";
     void ReportWaterStatus(){
         const auto& rt=dsr::GetRuntime();const auto& c=rt.config;
@@ -6500,8 +6504,13 @@ private:
         if((occ_frame_%120)!=0)return;
         const auto path=c.cache_dir+"/enhanced_water_status.txt";
         FILE* out=std::fopen((path+".tmp").c_str(),"w");if(!out)return;
-        std::fprintf(out,"Enhanced Water V1.6 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
+        std::fprintf(out,"Enhanced Water V1.7 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
         std::fprintf(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
+        std::fprintf(out,"Observed program pairs: %llu\nExact eligible: %llu blocked mode: %llu shadow overlap: %llu\nVS-only draws: %llu FS-only draws: %llu\nGuard failures (nonexclusive): targets=%llu destination=%llu depth_alpha=%llu fragment_abi=%llu dimensions=%llu vertex_abi=%llu\n",
+            (unsigned long long)water_draws_observed_,(unsigned long long)water_exact_eligible_,(unsigned long long)water_blocked_mode_,(unsigned long long)water_shadow_overlap_,
+            (unsigned long long)water_vs_only_,(unsigned long long)water_fs_only_,
+            (unsigned long long)water_guard_rejects_[0],(unsigned long long)water_guard_rejects_[1],(unsigned long long)water_guard_rejects_[2],(unsigned long long)water_guard_rejects_[3],(unsigned long long)water_guard_rejects_[4],(unsigned long long)water_guard_rejects_[5]);
+        for(const auto& [pair,count]:water_partial_pairs_)std::fprintf(out,"partial vs=%016llx fs=%016llx draws=%llu\n",(unsigned long long)pair.first,(unsigned long long)pair.second,(unsigned long long)count);
         for(const auto& pair:water_native_.pairs)std::fprintf(out,"pair vs=%016llx fs=%016llx reflective=%d\n",(unsigned long long)pair.vs,(unsigned long long)pair.fs,int(pair.reflective));
         if(std::fclose(out)==0)std::rename((path+".tmp").c_str(),path.c_str());
     }
@@ -6542,6 +6551,33 @@ private:
         if (p.count <= 0 || p.instances <= 0) return;
         if (!begin_rendering_ && !rp_fallback_) return Skip("no dynamic rendering");
         if (!st_.program[0]) return Skip("no vertex program bound");
+        const auto& water_config=dsr::GetRuntime().config;
+        bool water_identified=false;
+        if(water_config.enhanced_water && st_.program[1]){
+            if(!water_profiles_loaded_){
+                water_profiles_loaded_=true;
+                water_profiles_=dsr::reforged_water::LoadMaterials(water_config.cache_dir+"/reforged_water_materials.txt",dsr::GetRuntime().main_nso.build_id_hex);
+                LOGI(kTag,"VesperWater: %zu reviewed reflection slot overrides; automatic native discovery enabled",water_profiles_.size());
+            }
+            RefreshNativeWater();
+            const auto vhash=st_.program[0]->hash,fhash=st_.program[1]->hash;
+            ++water_draws_observed_;
+            const bool native=water_native_.Matches(vhash,fhash);
+            const bool reviewed=std::any_of(water_profiles_.begin(),water_profiles_.end(),[&](const auto& m){return m.vs==vhash&&m.fs==fhash;});
+            water_identified=native||reviewed;
+            if(water_identified)++water_native_draws_;
+            else if(!water_native_.pairs.empty()){
+                bool v=false,f=false;
+                for(const auto& pair:water_native_.pairs){v|=pair.vs==vhash;f|=pair.fs==fhash;}
+                if(v||f){
+                    water_vs_only_+=v&&!f;water_fs_only_+=f&&!v;
+                    const auto key=std::make_pair(vhash,fhash);
+                    auto it=water_partial_pairs_.find(key);
+                    if(it!=water_partial_pairs_.end())++it->second;
+                    else if(water_partial_pairs_.size()<64)water_partial_pairs_.emplace(key,1);
+                }
+            }
+        }
         const DeviceModes modes = GetDeviceModes();
         // split_submit: a draw on other targets than the previous one starts a new pass (EnsureRendering ends the
         // open one): the split is made here, before this draw puts its data into the stream (it must be in the
@@ -6746,19 +6782,16 @@ private:
         Shader* legacy_water_fs = nullptr;
         Image* perfect_normal = nullptr;
         uint32_t perfect_slot=32;
-        if(config.enhanced_water && !debug_fx && !unlit_frame_ && !legacy_shadow_fs &&
-            !shader_depth_test && !dsr::IsGameMoviePlaying() && st_.program[1]) {
-            if(!water_profiles_loaded_){
-                water_profiles_loaded_=true;
-                water_profiles_=dsr::reforged_water::LoadMaterials(config.cache_dir+"/reforged_water_materials.txt",dsr::GetRuntime().main_nso.build_id_hex);
-                LOGI(kTag,"VesperWater: %zu reviewed reflection slot overrides; automatic native discovery enabled",water_profiles_.size());
-            }
-            RefreshNativeWater();
+        const bool water_mode_ok=!debug_fx&&!unlit_frame_&&!shader_depth_test&&!dsr::IsGameMoviePlaying();
+        if(water_identified&&!water_mode_ok)++water_blocked_mode_;
+        if(water_identified&&water_mode_ok) {
+            ++water_exact_eligible_;
+            if(legacy_shadow_fs)++water_shadow_overlap_;
+            // Evaluate the independent material against original metadata; keep
+            // the selected shadow variant as fallback if water cannot replace it.
+            Shader* water_source_fs=legacy_shadow_fs?legacy_shadow_fs:fs;
             const auto vhash=st_.program[0]->hash,fhash=st_.program[1]->hash;
-            const bool native=water_native_.Matches(vhash,fhash);
-            const bool reviewed_pair=std::any_of(water_profiles_.begin(),water_profiles_.end(),[&](const auto& m){return m.vs==vhash&&m.fs==fhash;});
-            const bool identified=native||reviewed_pair;
-            if(identified)++water_native_draws_;
+            const bool identified=true;
             // Diagnostic must run before any draw-state guard, so failed guards
             // cannot hide an otherwise identified surface.
             if(identified&&water_native_logged_.size()<48&&water_native_logged_.insert({vhash,fhash}).second){
@@ -6775,11 +6808,15 @@ private:
             for(size_t i=1;i<colors.size();++i)only&=colors[i]==nullptr;
             // Exact surface identity is required. Fixed-function depth writes and stencil
             // are preserved by Vulkan, so do not reject such surfaces solely for using them.
-            if(identified&&only&&colors[0]->written&&!colors[0]->clear_pending&&st_.depth.depth_test&&st_.color.alpha_func==8&&
-                fs->info.output_mask==1&&!fs->info.writes_depth&&!fs->info.image_mask&&!fs->info.uses_discard&&
-                colors[0]->width==depth->width&&colors[0]->height==depth->height&&
-                (vs->info.input_mask&1u)&&!(vopt.int_attrib_mask&1u)&&!st_.attribs.empty()&&
-                (st_.attribs[0].format==21||st_.attribs[0].format==22||st_.attribs[0].format==34||st_.attribs[0].format==46)){
+            const bool destination=only&&colors[0]->written&&!colors[0]->clear_pending;
+            const bool depth_alpha=st_.depth.depth_test&&st_.color.alpha_func==8;
+            const bool fragment_abi=water_source_fs->info.output_mask==1&&!water_source_fs->info.writes_depth&&!water_source_fs->info.image_mask&&!water_source_fs->info.uses_discard;
+            const bool dimensions=only&&colors[0]->width==depth->width&&colors[0]->height==depth->height;
+            const bool vertex_abi=(vs->info.input_mask&1u)&&!(vopt.int_attrib_mask&1u)&&!st_.attribs.empty()&&
+                (st_.attribs[0].format==21||st_.attribs[0].format==22||st_.attribs[0].format==34||st_.attribs[0].format==46);
+            const std::array<bool,6> guards={only,destination,depth_alpha,fragment_abi,dimensions,vertex_abi};
+            for(size_t i=0;i<guards.size();++i)if(!guards[i])++water_guard_rejects_[i];
+            if(only&&destination&&depth_alpha&&fragment_abi&&dimensions&&vertex_abi){
                 ++water_guard_pass_;
                 // Only reflective native surface variants may select a unique
                 // already-rendered RGB resource automatically. This is a
@@ -6822,7 +6859,7 @@ private:
                         auto vertex_opt=vopt;vertex_opt.vesper_position_output=location+1;
                         auto* vertex=GetShader(*st_.program[0],vertex_opt);
                         dsr::reforged_water::Material m{vhash,fhash,reflection};
-                        auto* candidate=PerfectWaterShader(*fs,m,free,location);
+                        auto* candidate=PerfectWaterShader(*water_source_fs,m,free,location);
                         if(vertex&&vertex->ok&&candidate&&vertex->info.input_mask==vs->info.input_mask&&
                            vertex->info.output_mask==(vs->info.output_mask|(1u<<location))){
                             perfect_normal=PerfectWaterNormal();
@@ -9865,7 +9902,7 @@ private:
                 LOGW(kTag, "native post-processing live switch unavailable for this build");
                 continue;
             }
-            if (key == "enhanced_water") { water_profiles_loaded_=false; water_profiles_.clear(); water_candidate_pairs_.clear(); water_native_={}; water_discovery_frame_=UINT64_MAX; water_registry_reported_=false; water_native_logged_.clear(); water_applied_logged_.clear(); water_registry_status_="not scanned"; water_native_draws_=water_guard_pass_=water_reflection_pass_=water_variant_pass_=water_pipeline_fallback_=water_queued_=0; water_last_mask_=0;water_last_slot_=32; }
+            if (key == "enhanced_water") { water_profiles_loaded_=false; water_profiles_.clear(); water_candidate_pairs_.clear(); water_native_={}; water_discovery_frame_=UINT64_MAX; water_registry_reported_=false; water_native_logged_.clear(); water_applied_logged_.clear(); water_registry_status_="not scanned"; water_native_draws_=water_guard_pass_=water_reflection_pass_=water_variant_pass_=water_pipeline_fallback_=water_queued_=0; water_last_mask_=0;water_last_slot_=32; water_draws_observed_=water_exact_eligible_=water_blocked_mode_=water_shadow_overlap_=water_vs_only_=water_fs_only_=0; water_partial_pairs_.clear();water_guard_rejects_.fill(0); }
             const auto effect = dsr::enhanced_rendering::ApplySetting(c, key, value);
             swap |= effect == dsr::enhanced_rendering::Change::Swapchain;
         }
