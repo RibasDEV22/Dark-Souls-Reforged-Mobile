@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace dsr::reforged_water {
-inline constexpr uint32_t kVariantVersion = 1;
+inline constexpr uint32_t kVariantVersion = 2;
 struct Profile {
     uint64_t vs=0, fs=0;
     uint32_t textures=0, inputs=0, cbuffers=0, normal_slot=32, blend=0;

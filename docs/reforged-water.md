@@ -90,3 +90,25 @@ now includes the FS input and cbuffer masks and whether normal enhancement
 was applied. Re-toggle to reload a reviewed local profile. Full material,
 reflection/refraction, procedural normal upload and GPU validation remain
 future integration work; no screenshots or performance measurements yet.
+
+## V1.2 — native registry discovery (experimental, not runtime verified)
+Static evidence: 0x6d4ab8 registers shader sets 10..21 and 22..33,
+and alternate vertex-stream sets 34..45 and 46..57. The surface rows
+(pass 0x14) use vertex index 7 or 8 and pixel indices 9..32. Height
+and mask rows use separate vertex indices 9..12. The native tables at
+main+0x2316db0 use vertex pointers at +0x10 and pixel pointers at +0xf80;
+0x653ad8 reads their handle at +0x28. The registration chain through
+0x666d0fc/0x666d124, 0x8965c0, and 0x8a22ec suggests the shared entity
+registry. Discovery attempts a bounded read-only resolution through
+main+0x2317588, manager +0x30, array +8, then entity +0x18 to the shader
+object. Object vtables must match the exact build and the program (+0x20)
+must be present in NVN HLE's own registry with the correct stage. The
+registry chain is a static hypothesis requiring on-device confirmation;
+no arbitrary guest function calls or memory writes. Automatic normal
+selection additionally requires exactly one repeat BC5 UNORM slot.
+Manual exact profiles still work for other validated encodings.
+No matching program or ambiguous binding retains original. This is
+not full shader replacement. Log entries distinguish native discovery,
+matched surface pair, and queued enhanced draw; GPU appearance still
+requires testing. To debug at Frampt, enable Enhanced Water, resume and
+export the latest normal log from Download/Reforged/logs.

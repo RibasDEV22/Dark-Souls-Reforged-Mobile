@@ -1031,11 +1031,11 @@ private:
             Id xy[2];
             for (uint32_t c = 0; c < 2; ++c) {
                 Id base = b_.OpResult(SpvOpFSub,t_f32_,{extract(result,c),cf(0.5f)});
-                Id x = b_.OpResult(SpvOpFMul,t_f32_,{base,cf(q == 1 ? 1.12f : 1.05f)});
+                Id x = b_.OpResult(SpvOpFMul,t_f32_,{base,cf(q == 1 ? 1.28f : q == 2 ? 1.22f : 1.18f)});
                 if (detail) {
                     // Rotate detail normals back into base UV orientation.
                     Id d = b_.OpResult(SpvOpFSub,t_f32_,{extract(detail,1-c),cf(0.5f)});
-                    d = b_.OpResult(SpvOpFMul,t_f32_,{d,cf((c ? -1.0f : 1.0f)*(q == 3 ? 0.30f : 0.17f))});
+                    d = b_.OpResult(SpvOpFMul,t_f32_,{d,cf((c ? -1.0f : 1.0f)*(q == 3 ? 0.65f : 0.38f))});
                     x = b_.OpResult(SpvOpFAdd,t_f32_,{x,d});
                 }
                 xy[c] = x;
