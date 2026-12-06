@@ -5,7 +5,6 @@ import android.graphics.PixelFormat;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -13,7 +12,6 @@ import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.TextView;
 
 import java.util.Locale;
 
@@ -30,28 +28,99 @@ public final class FpsCounter {
     private static long memoryReadAt;
     private static int memoryMb;
 
-    private static final class Panel extends TextView {
-        final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
-        int[] samples;
-        Panel(Activity activity) {
+    /** One lightweight Canvas surface: no nested views or layout passes on a sample tick. */
+    private static final class Panel extends View {
+        private static final int BACK=0xE6101014, INSET=0xD91A1921, EDGE=0xFF514064;
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.RectF rect=new android.graphics.RectF();
+        private final android.graphics.Path trace=new android.graphics.Path();
+        private final Typeface number=Typeface.create("sans-serif-condensed",Typeface.BOLD);
+        private final Typeface label=Typeface.create("sans-serif-medium",Typeface.NORMAL);
+        private final float density, fontScale;
+        private final boolean expanded;
+        private int[] samples;
+        private String rate="—", low="—", frame="—", cpu="—", gpu="—", rss="—", output="—", power="—";
+
+        Panel(Activity activity,boolean expanded){
             super(activity);
-            line.setColor(0xFFE8C879);
-            line.setStrokeWidth(getResources().getDisplayMetrics().density);
+            this.expanded=expanded;
+            density=getResources().getDisplayMetrics().density;
+            fontScale=getResources().getDisplayMetrics().scaledDensity/density;
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            if (samples == null || samples.length < 4) return;
-            float left = getPaddingLeft(), right = getWidth() - getPaddingRight();
-            float bottom = getHeight() - 3 * line.getStrokeWidth();
-            float height = getPaddingBottom() - 5 * line.getStrokeWidth();
-            float x = left, y = bottom - height * Math.min(samples[2] / 50000f, 1f);
-            for (int i = 3; i < samples.length; i++) {
-                float nextX = left + (right - left) * (i - 2) / (samples.length - 3);
-                float nextY = bottom - height * Math.min(samples[i] / 50000f, 1f);
-                canvas.drawLine(x, y, nextX, nextY, line);
-                x = nextX;
-                y = nextY;
+        void compact(String value){rate=value;invalidate();}
+        void update(String value,String low,String frame,String cpu,String gpu,String rss,String output,String power,int[] samples){
+            this.rate=value;this.low=low;this.frame=frame;this.cpu=cpu;this.gpu=gpu;
+            this.rss=rss;this.output=output;this.power=power;this.samples=samples;
+            invalidate();
+        }
+        @Override protected void onMeasure(int w,int h){
+            setMeasuredDimension(resolveSize(Math.round((expanded?278:104)*density),w),
+                    resolveSize(Math.round((expanded?132:39)*density),h));
+        }
+        private void box(Canvas c,float l,float t,float r,float b,float radius,int color){
+            rect.set(l,t,r,b);paint.setColor(color);paint.setStyle(Paint.Style.FILL);
+            c.drawRoundRect(rect,radius,radius,paint);
+        }
+        private void rule(Canvas c,float x,float y,float x2,float y2,int color,float width){
+            paint.setColor(color);paint.setStrokeWidth(width);paint.setStyle(Paint.Style.STROKE);
+            c.drawLine(x,y,x2,y2,paint);paint.setStyle(Paint.Style.FILL);
+        }
+        private void text(Canvas c,String value,float x,float baseline,float size,int color,Typeface face,float maxWidth){
+            paint.setStyle(Paint.Style.FILL);paint.setColor(color);paint.setTypeface(face);
+            paint.setTextSize(size*Math.min(1.15f,fontScale));
+            float measured=paint.measureText(value);
+            if(measured>maxWidth&&maxWidth>0)paint.setTextSize(paint.getTextSize()*maxWidth/measured);
+            c.drawText(value,x,baseline,paint);
+        }
+        private void metric(Canvas c,String name,String value,float x,float y,float width){
+            text(c,name,x,y,8,AmethystUi.DIM,label,width);
+            text(c,value,x,y+14,12,AmethystUi.TEXT,number,width);
+        }
+        @Override protected void onDraw(Canvas c){
+            super.onDraw(c);
+            int save=c.save();c.scale(density,density);
+            float w=getWidth()/density,h=getHeight()/density;
+            if(w<12||h<12){c.restoreToCount(save);return;}
+            box(c,1,1,w-1,h-1,7,BACK);
+            paint.setColor(EDGE);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1);
+            rect.set(1,1,w-1,h-1);c.drawRoundRect(rect,7,7,paint);paint.setStyle(Paint.Style.FILL);
+            box(c,3,6,5,h-6,1,AmethystUi.ACCENT);
+            if(!expanded){
+                text(c,rate,12,27,25,AmethystUi.TEXT,number,49);
+                text(c,"FPS",65,16,9,AmethystUi.ACCENT,label,w-69);
+                text(c,"DSRM",65,29,8,AmethystUi.DIM,label,w-69);
+            }else{
+                text(c,rate,12,33,29,AmethystUi.TEXT,number,57);
+                text(c,"FPS",72,18,10,AmethystUi.ACCENT,label,42);
+                text(c,"REFORGED",72,31,8,AmethystUi.DIM,label,63);
+                metric(c,"1% LOW",low,146,13,50);
+                metric(c,"FRAME",frame,208,13,w-215);
+                rule(c,12,41,w-12,41,EDGE,.7f);
+                metric(c,"CPU",cpu,12,53,74);
+                metric(c,"GPU",gpu,101,53,74);
+                metric(c,"RSS",rss,190,53,w-197);
+                text(c,output,12,80,9,AmethystUi.DIM,label,110);
+                text(c,power,146,80,9,AmethystUi.DIM,label,w-154);
+                box(c,12,87,w-12,h-9,4,INSET);
+                graph(c,16,90,w-16,h-13);
             }
+            c.restoreToCount(save);
+        }
+        private void graph(Canvas c,float l,float t,float r,float b){
+            if(r<=l||b<=t)return;
+            // Graph retains the original 0–50 ms range and samples, with a 16.7 ms guide.
+            float guide=b-(b-t)*(16.667f/50f);
+            rule(c,l,guide,r,guide,0x665B4A72,.65f);
+            if(samples==null||samples.length<4)return;
+            trace.reset();
+            for(int i=2;i<samples.length;i++){
+                float x=l+(r-l)*(i-2)/(samples.length-3);
+                float y=b-(b-t)*Math.max(0,Math.min(1,samples[i]/50000f));
+                if(i==2)trace.moveTo(x,y);else trace.lineTo(x,y);
+            }
+            paint.setColor(AmethystUi.ACCENT);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.25f);
+            paint.setStrokeJoin(Paint.Join.ROUND);c.drawPath(trace,paint);paint.setStyle(Paint.Style.FILL);
         }
     }
     private static String time(int us) {
@@ -69,7 +138,7 @@ public final class FpsCounter {
             long now = SystemClock.elapsedRealtimeNanos();
             double rate = sLastNs > 0 && now > sLastNs ? (frames - sLastFrames) * 1e9 / (now - sLastNs) : 0;
             if (!detailed) {
-                sView.setText(String.format(Locale.ROOT, "%.0f FPS", rate));
+                sView.compact(String.format(Locale.ROOT, "%.0f", Math.max(0,rate)));
                 sLastFrames = frames;
                 sLastNs = now;
                 sHandler.postDelayed(this, 500);
@@ -107,17 +176,14 @@ public final class FpsCounter {
                     for (int i = n - count; i < n; i++) sum += sorted[i];
                     if (sum > 0) low = String.format(Locale.ROOT, "%.0f", count * 1e6 / sum);
                 }
-                sView.samples = data;
-                String metrics = String.format(Locale.ROOT,
-                        "%.0f FPS  ·  1%% low %s  ·  %s ms\nCPU %s  GPU %s ms  ·  RSS %s MiB",
-                        fps, low, n > 0 ? time(data[data.length - 1]) : "—",
-                        n > 0 ? time(data[1]) : "—", n > 0 ? time(data[0]) : "—",
-                        memoryMb > 0 ? Integer.toString(memoryMb) : "—");
+                String frame=n>0?time(data[data.length-1])+" ms":"—";
+                String cpu=n>0?time(data[1])+" ms":"—";
+                String gpu=n>0?time(data[0])+" ms":"—";
                 int size = SettingsMenu.nativeOutputSize();
                 String power = battery < 0 ? "—" : battery + "%";
                 if (temperature >= 0) power += String.format(Locale.ROOT, " %.1f°C", temperature / 10.0);
-                sView.setText(metrics + "\n" + (size == 0 ? "—" : (size >>> 16) + "×" + (size & 65535)) + "  ·  🔋 " + power);
-                sView.invalidate();
+                sView.update(String.format(Locale.ROOT,"%.0f",Math.max(0,fps)),low,frame,cpu,gpu,
+                        memoryMb>0?memoryMb+" MiB":"—",size==0?"—":(size>>>16)+" × "+(size&65535),power,data);
             }
             sLastFrames = frames;
             sLastNs = now;
@@ -147,17 +213,7 @@ public final class FpsCounter {
             return;
         }
         final float dp = activity.getResources().getDisplayMetrics().density;
-        Panel t = new Panel(activity);
-        t.setText("— FPS");
-        t.setTextSize(12);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setTextColor(0xFFF2E3B6);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(Math.round(8 * dp), Math.round(2 * dp), Math.round(8 * dp), Math.round((detailed ? 17 : 2) * dp));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0x99000000);
-        bg.setCornerRadius(6 * dp);
-        t.setBackground(bg);
+        Panel t = new Panel(activity,detailed);
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
@@ -178,7 +234,7 @@ public final class FpsCounter {
             sHandler.removeCallbacks(sTick);
             sHandler.post(sTick);
         } catch (Exception e) {
-            android.util.Log.w("DSRNative", "fps counter: could not add the overlay", e);
+            android.util.Log.w("ReforgedUI", "fps counter: could not add the overlay", e);
         }
     }
 
@@ -189,7 +245,7 @@ public final class FpsCounter {
         try {
             activity.getWindowManager().removeView(sView);
         } catch (Exception e) {
-            android.util.Log.w("DSRNative", "fps counter: could not remove the overlay", e);
+            android.util.Log.w("ReforgedUI", "fps counter: could not remove the overlay", e);
         }
         sView = null;
     }
