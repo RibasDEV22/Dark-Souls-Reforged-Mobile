@@ -60,6 +60,7 @@
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_rendering/live_settings.h"
 #include "hle/nvn/reforged_shadows/policy.h"
+#include "hle/nvn/reforged_water/policy.h"
 #ifdef DSR_HAVE_FSR1
 #include "fsr1_spv.h"  // generated at build time from src/hle/nvn/shaders (cmake/build_fsr1_spv.cmake)
 #endif
@@ -5927,17 +5928,18 @@ private:
     // shaders, layouts, pipelines
     // ======================================================================================================
     Shader* GetShader(const ShaderCode& code, const shader::TranslateOptions& opt) {
-        const uint32_t parts[12] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
+        const uint32_t parts[15] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
                                    opt.signed_attrib_mask, uint32_t(opt.gl_depth_range),
                                    uint32_t(opt.alpha_func) | (opt.debug_outputs ? 0x100u : 0u) |
                                        (uint32_t(opt.depth_test_func) << 12), opt.unlit_slot,
                                    opt.reforged_shadow_mask, opt.reforged_shadow_wide_mask, opt.reforged_shadow_quality,
                                    opt.reforged_shadow_size,
-                                   dsr::reforged_shadows::kFilterVersion}; // independent shader variants
+                                   dsr::reforged_shadows::kFilterVersion, opt.reforged_water_slot,
+                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion}; // independent shader variants
         Key64 fk;
         fk.Add(parts, sizeof(parts));
         if (Shader* const* fast = shaders_fast_.Find(fk.h)) return *fast;
-        std::vector<uint32_t> key(parts, parts + 12);
+        std::vector<uint32_t> key(parts, parts + 15);
         auto it = shaders_.find(key);
         if (it != shaders_.end()) {
             shaders_fast_.Insert(fk.h, &it->second);
@@ -6386,6 +6388,8 @@ private:
         o << "draw vs=" << std::hex << st_.program[0]->hash << " fs="
           << (st_.program[1] ? st_.program[1]->hash : 0)
           << " masks(vs/fs tex)=" << vs.info.texture_mask << "/" << fs.info.texture_mask
+          << " reforged_water=" << fs.info.reforged_water_applied
+          << " fs_inputs=" << fs.info.input_mask << " fs_cbuf=" << fs.info.cbuf_mask
           << " shadow=" << fs.info.shadow_mask << " reforged_shadow=" << fs.info.reforged_shadow_applied
           << " reforged_candidates=" << fs.info.reforged_shadow_candidates
           << " reforged_wide=" << fs.info.reforged_shadow_wide_applied
@@ -6442,6 +6446,9 @@ private:
         }
         render_trace_.Event(o.str(), candidate);
     }
+    std::vector<dsr::reforged_water::Profile> water_profiles_;
+    bool water_profiles_loaded_ = false;
+    std::set<std::pair<uint64_t,uint64_t>> water_candidate_pairs_;
     void Draw(const DrawParams& p) {
         phase_timing_ = (drawn_ & 7) == 0;
         Phase(-1);
@@ -6647,6 +6654,55 @@ private:
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+        Shader* legacy_water_fs = nullptr;
+        // Water is opt-in, independent of developer access. Exact local profile
+        // only; never replace arbitrary transparent geometry based on a heuristic.
+        if (config.enhanced_water && !debug_fx && !unlit_frame_ && !legacy_shadow_fs &&
+            !shader_depth_test && !dsr::IsGameMoviePlaying() && st_.program[1]) {
+            if (!water_profiles_loaded_) {
+                water_profiles_loaded_ = true;
+                water_profiles_ = dsr::reforged_water::Load(config.cache_dir + "/reforged_water_profiles.txt",
+                                                          dsr::GetRuntime().main_nso.build_id_hex);
+                LOGI(kTag,"Enhanced Water: %zu verified-profile entries; unmatched draws retain original",water_profiles_.size());
+            }
+            bool only = depth && !colors.empty() && colors[0];
+            for (size_t i=1;i<colors.size();++i) only &= colors[i]==nullptr;
+            if (only && p.index_type>=0 && p.count>6 && st_.depth.depth_test && !st_.depth.depth_write &&
+                !st_.depth.stencil_test && fs->info.output_mask==1 && !fs->info.writes_depth && !fs->info.image_mask &&
+                colors[0]->width==depth->width && colors[0]->height==depth->height) {
+                const auto vhash=st_.program[0]->hash, fhash=st_.program[1]->hash;
+                const auto blend=uint32_t(st_.color.blend_enable);
+                float sx=0,sy=0;
+                if (!Projection2D(&sx,&sy)) {
+                    // Bounded metadata-only discovery. Not proof of water identity.
+                    if (water_candidate_pairs_.size()<64 && water_candidate_pairs_.insert({vhash,fhash}).second)
+                        LOGI(kTag,"water_candidate vs=%016llx fs=%016llx textures=%08x inputs=%08x cbuf=%08x blend=%08x",
+                             (unsigned long long)vhash,(unsigned long long)fhash,fs->info.texture_mask,fs->info.input_mask,fs->info.cbuf_mask,blend);
+                    for (const auto& profile : water_profiles_) {
+                        if (!profile.Matches(vhash,fhash,fs->info.texture_mask,fs->info.input_mask,fs->info.cbuf_mask,blend)) continue;
+                        const uint32_t slot=profile.normal_slot;
+                        if (fs->info.texture_dim[slot]!=shader::TexDim::D2 || fs->info.texture_array[slot]) continue;
+                        BoundTexture bt=st_.textures[1][slot];
+                        if (!bt.valid) bt=HandleFromUniforms(1,slot);
+                        if (!bt.valid || !bt.texture.valid) continue;
+                        Image* normal=GetImage(bt.texture,false);
+                        if (!normal || normal==depth || normal==colors[0] || !normal->cpu_source || normal->written ||
+                            normal->levels<2 || normal->layers!=1 || IsDepthFormat(normal->nvn_format) ||
+                            !(normal->features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) continue;
+                        auto alt=fopt;
+                        alt.reforged_water_slot=slot+1;
+                        alt.reforged_water_quality=uint32_t(std::clamp(config.enhanced_water_quality,0,2)+1);
+                        Shader* candidate=GetShader(*st_.program[1],alt);
+                        if (candidate->ok && candidate->info.reforged_water_applied &&
+                            candidate->info.texture_mask==fs->info.texture_mask && candidate->info.shadow_mask==fs->info.shadow_mask &&
+                            candidate->info.cbuf_mask==fs->info.cbuf_mask && candidate->info.image_mask==fs->info.image_mask &&
+                            candidate->info.input_mask==fs->info.input_mask && candidate->info.output_mask==fs->info.output_mask) {
+                            legacy_water_fs=fs;fs=candidate;break;
                         }
                     }
                 }
@@ -7350,6 +7406,10 @@ private:
         // The receiver variant changes arithmetic only; resource layouts
         // are identical. Keep drawing with the original pipeline while the
         // new one compiles, or if the driver rejects the new variant.
+        if (!pipeline && legacy_water_fs) {
+            fs = legacy_water_fs;
+            pipeline = GetPipeline(vs,fs,vin,topology,color_formats,depth ? depth->nvn_format : 0,depth_format,layout);
+        }
         if (!pipeline && legacy_shadow_fs) {
             shadow_reason = "pipeline_fallback";
             fs = legacy_shadow_fs;
@@ -9658,6 +9718,7 @@ private:
                 LOGW(kTag, "native post-processing live switch unavailable for this build");
                 continue;
             }
+            if (key == "enhanced_water") { water_profiles_loaded_=false; water_profiles_.clear(); water_candidate_pairs_.clear(); }
             const auto effect = dsr::enhanced_rendering::ApplySetting(c, key, value);
             swap |= effect == dsr::enhanced_rendering::Change::Swapchain;
         }

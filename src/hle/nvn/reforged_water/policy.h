@@ -1,0 +1,40 @@
+#pragma once
+#include <cstdint>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace dsr::reforged_water {
+inline constexpr uint32_t kVariantVersion = 1;
+struct Profile {
+    uint64_t vs=0, fs=0;
+    uint32_t textures=0, inputs=0, cbuffers=0, normal_slot=32, blend=0;
+    bool Matches(uint64_t v,uint64_t f,uint32_t t,uint32_t i,uint32_t c,uint32_t b) const {
+        return vs && fs && v==vs && f==fs && t==textures && i==inputs &&
+            c==cbuffers && b==blend && normal_slot<32 && (textures & (1u<<normal_slot));
+    }
+};
+// This is a manually validated local allowlist, NOT an automatic guess.
+// Strict full build ID and exact masks; no wildcard or broad transparent matching.
+inline std::vector<Profile> Load(const std::string& path,const std::string& build) {
+    std::vector<Profile> out;
+    if (build.size()!=64) return out;
+    std::ifstream f(path,std::ios::binary|std::ios::ate);
+    if(!f || f.tellg()>16384 || f.tellg()<0) return out;
+    f.seekg(0);
+    std::string line;
+    while(out.size()<32 && std::getline(f,line)){
+        if(line.empty() || line[0]=='#')continue;
+        std::istringstream s(line);
+        std::string id,encoding,extra;
+        Profile p;
+        if(!(s>>id>>std::hex>>p.vs>>p.fs>>p.textures>>p.inputs>>p.cbuffers>>p.blend
+             >>std::dec>>p.normal_slot>>encoding) || (s>>extra))continue;
+        if(id!=build || encoding!="RG_UNORM_REPEAT" || !p.vs || !p.fs ||
+           p.normal_slot>=32 || !(p.textures & (1u<<p.normal_slot)))continue;
+        out.push_back(p);
+    }
+    return out;
+}
+}
