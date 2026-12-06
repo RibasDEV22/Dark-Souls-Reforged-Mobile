@@ -7,7 +7,17 @@
 #include <vector>
 
 namespace dsr::reforged_water {
-inline constexpr uint32_t kVariantVersion = 7;
+inline constexpr uint32_t kVariantVersion = 8;
+// Prefer a still-valid proven slot; otherwise use only a unique candidate.
+// A different-size reflection is allowed when it is the sole candidate.
+inline constexpr uint32_t SelectMapReflection(uint32_t mask,uint32_t aspect,uint32_t prior){
+    if(prior<32)return (mask&(1u<<prior))?prior:32u;
+    aspect&=mask;
+    const uint32_t candidates=aspect?aspect:mask;
+    if(!candidates||(candidates&(candidates-1u)))return 32;
+    for(uint32_t i=0;i<32;++i)if(candidates&(1u<<i))return i;
+    return 32;
+}
 // Preserve the actual floating position formats used by both full and half precision meshes.
 inline constexpr bool WaterPositionFormat(int format){return format==22||format==29||format==34||format==41||format==46;}
 inline constexpr uint32_t SelectNormalSlot(uint32_t reflection,bool software_depth){

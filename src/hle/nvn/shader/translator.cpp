@@ -14,6 +14,7 @@
 #include "hle/nvn/reforged_water/vertex_waves.h"
 
 #include <algorithm>
+#include <iterator>
 #include <cstring>
 #include <map>
 
@@ -188,9 +189,12 @@ public:
         // dying characters vanished). Hence no driver-chosen fusing here, and an invariant gl_Position.
         b_.exact_float = stage_ == Stage::Vertex;
         Setup();
-        if(stage_==Stage::Vertex && opt_.vesper_position_output && opt_.vesper_vertex_waves && !(opt_.int_attrib_mask&1u)) EmitVesperVertexWaves();
+        const bool waves=stage_==Stage::Vertex&&opt_.vesper_position_output&&opt_.vesper_vertex_waves&&!(opt_.int_attrib_mask&1u);
+        if(waves&&!CanReplayWaterVertex())return Fail(r,"water vertex program cannot be safely replayed");
+        vesper_capture_original_=waves;
         if (stage_ == Stage::Fragment && opt_.depth_test_func) EmitDepthTest();
         const size_t count = (size_ - kCodeOffset) / 8;
+        auto emitProgram=[&](){
         bool ended = false;
         for (size_t idx = 0; idx < count && !ended && error_.empty(); idx++) {
             if (idx % 4 == 0) continue;  // scheduling control word
@@ -215,8 +219,22 @@ public:
             info_.instruction_count++;
             ended = Emit(inst);
         }
-        if (!error_.empty()) return Fail(r, error_);
-        if (!ended) return Fail(r, "no EXIT found");
+        return ended;
+        };
+        if(!emitProgram()||!error_.empty())return Fail(r,error_.empty()?"no EXIT found":error_);
+        if(waves){
+            if(!vesper_original_clip_)return Fail(r,"water vertex has no complete position");
+            // New register/local variables start at the same initial values.
+            // Descriptors and output variables stay shared. The first pass
+            // establishes native clip position, the second probes displaced Y.
+            std::fill(std::begin(reg_),std::end(reg_),0);
+            std::fill(std::begin(pred_),std::end(pred_),0);
+            std::fill(std::begin(known_),std::end(known_),Known{});
+            local_=0;pc_=0;skip_until_=0;predicated_=false;blocks_.clear();ssy_.clear();
+            vesper_capture_original_=false;
+            EmitVesperVertexWaves();
+            if(!emitProgram()||!error_.empty())return Fail(r,error_.empty()?"water replay has no EXIT":error_);
+        }
         // Entry point + execution modes.
         SpvExecutionModel model = stage_ == Stage::Vertex ? SpvExecutionModelVertex : SpvExecutionModelFragment;
         b_.EntryPoint(model, main_, "main", interface_);
@@ -513,43 +531,99 @@ private:
         b_.Op(SpvOpStore, {p, f});
     }
 
-    // Precompute once in the entry block, dominating every native ALD
-    // including predicated loads. Only local Y is changed, before native MVP.
-    // The extra fragment varying continues to carry undeformed mesh coordinates.
+    // Replay only straight-line, side-effect-free vertex programs with one
+    // unconditional EXIT. Never duplicate storage writes or early returns.
+    bool CanReplayWaterVertex(){
+        const size_t count=(size_-kCodeOffset)/8;
+        for(size_t idx=0;idx<count;++idx){
+            if(idx%4==0)continue;
+            uint64_t inst;memcpy(&inst,code_+kCodeOffset+idx*8,8);
+            const auto op=Patterns().Decode(inst).op;
+            const uint32_t guard=uint32_t(Bits(inst,16,4));
+            if(guard==15)continue;
+            if(op==Op::EXIT)return guard==7;
+            if(op==Op::BRA||op==Op::SSY||op==Op::SYNC||op==Op::KIL||op==Op::SUST||
+               op==Op::PBK||op==Op::BRK||op==Op::PCNT||op==Op::CONT||op==Op::BAR||op==Op::MEMBAR)return false;
+        }
+        return false;
+    }
+    Id WaterParam(uint32_t i){
+        if(!push_){
+            Id st=b_.TypeStruct({t_f32_,t_f32_,t_f32_,t_f32_,t_f32_,t_f32_,t_f32_,t_f32_});
+            b_.Decorate(st,SpvDecorationBlock);
+            for(uint32_t n=0;n<8;++n)b_.MemberDecorate(st,n,SpvDecorationOffset,{n*4});
+            push_=b_.Variable(b_.TypePointer(SpvStorageClassPushConstant,st),SpvStorageClassPushConstant);
+            b_.Name(push_,"vesper_wave_params");
+        }
+        Id ptr=b_.OpResult(SpvOpAccessChain,b_.TypePointer(SpvStorageClassPushConstant,t_f32_),{push_,b_.ConstUint(i)});
+        return b_.OpResult(SpvOpLoad,t_f32_,{ptr});
+    }
     void EmitVesperVertexWaves(){
         using namespace dsr::reforged_water;
-        Id st=b_.TypeStruct({t_f32_,t_f32_});
-        b_.Decorate(st,SpvDecorationBlock);
-        b_.MemberDecorate(st,0,SpvDecorationOffset,{0});
-        b_.MemberDecorate(st,1,SpvDecorationOffset,{4});
-        push_=b_.Variable(b_.TypePointer(SpvStorageClassPushConstant,st),SpvStorageClassPushConstant);
-        b_.Name(push_,"vesper_wave_params");
-        auto read=[&](uint32_t i){
-            Id ptr=b_.OpResult(SpvOpAccessChain,b_.TypePointer(SpvStorageClassPushConstant,t_f32_),{push_,b_.ConstUint(i)});
-            return b_.OpResult(SpvOpLoad,t_f32_,{ptr});
-        };
         auto cf=[&](float x){return b_.ConstFloat(x);};
         auto add=[&](Id x,Id y){return b_.OpResult(SpvOpFAdd,t_f32_,{x,y});};
+        auto sub=[&](Id x,Id y){return b_.OpResult(SpvOpFSub,t_f32_,{x,y});};
         auto mul=[&](Id x,Id y){return b_.OpResult(SpvOpFMul,t_f32_,{x,y});};
-        const Id seconds=read(0),packed=read(1);
-        const Id quality=b_.OpResult(SpvOpFSub,t_f32_,{packed,mul(b_.Glsl(t_f32_,G::kFloor,{mul(packed,cf(.25f))}),cf(4.f))});
-        auto atLeast=[&](int level){return b_.OpResult(SpvOpFOrdGreaterThanEqual,t_bool_,{quality,cf(float(level))});};
+        auto div=[&](Id x,Id y){return b_.OpResult(SpvOpFDiv,t_f32_,{x,y});};
         auto select=[&](Id c,Id a,Id b){return b_.OpResult(SpvOpSelect,t_f32_,{c,a,b});};
+        const Id seconds=WaterParam(0),packed=WaterParam(1);
+        const Id quality=sub(packed,mul(b_.Glsl(t_f32_,G::kFloor,{mul(packed,cf(.25f))}),cf(4.f)));
+        auto atLeast=[&](int level){return b_.OpResult(SpvOpFOrdGreaterThanEqual,t_bool_,{quality,cf(float(level))});};
         Id local=b_.OpResult(SpvOpLoad,t_v4f_,{InputVar(0)});
         Id x=b_.OpResult(SpvOpCompositeExtract,t_f32_,{local,0u});
         Id y=b_.OpResult(SpvOpCompositeExtract,t_f32_,{local,1u});
         Id z=b_.OpResult(SpvOpCompositeExtract,t_f32_,{local,2u});
+        Id ix=WaterParam(6),iz=WaterParam(7);
+        auto norm=[&](Id v,Id mn,Id inv){return b_.Glsl(t_f32_,G::kFClamp,{mul(sub(v,mn),inv),cf(0.f),cf(1.f)});};
+        Id u=norm(x,WaterParam(4),ix),v=norm(z,WaterParam(5),iz);
         Id height=cf(0.f);
         for(const auto& w:kVertexWaves){
-            Id phase=add(mul(add(mul(x,cf(w.x)),mul(z,cf(w.z))),cf(kWaveTau/w.wavelength)),
+            Id phase=add(mul(add(mul(u,cf(w.x)),mul(v,cf(w.z))),cf(kWaveTau*w.frequency)),
                          mul(seconds,cf(.001f*kWaveTau*w.cycles)));
-            Id wave=mul(b_.Glsl(t_f32_,G::kSin,{phase}),cf(-w.amplitude));
+            Id wave=mul(b_.Glsl(t_f32_,G::kSin,{phase}),cf(w.amplitude));
             if(w.min_quality)wave=select(atLeast(w.min_quality),wave,cf(0.f));
             height=add(height,wave);
         }
-        Id scale=cf(kVertexAmplitude[0]);
-        for(int i=1;i<=3;++i)scale=select(atLeast(i),cf(kVertexAmplitude[i]),scale);
-        vesper_displaced_y_=BitcastU(add(y,mul(height,scale)));
+        auto edge=[&](Id v){return b_.Glsl(t_f32_,G::kFMax,{cf(0.f),b_.Glsl(t_f32_,G::kSin,{mul(v,cf(kWaveTau*.5f))})});};
+        Id scale=cf(kVertexAmplitude[0]),pixels=cf(kVertexPixelLimit[0]);
+        for(int i=1;i<=3;++i){scale=select(atLeast(i),cf(kVertexAmplitude[i]),scale);pixels=select(atLeast(i),cf(kVertexPixelLimit[i]),pixels);}
+        Id inv=b_.Glsl(t_f32_,G::kFMax,{ix,iz});
+        Id valid=b_.OpResult(SpvOpFOrdGreaterThan,t_bool_,{inv,cf(0.f)});
+        Id offset=div(mul(mul(mul(height,edge(u)),edge(v)),scale),b_.Glsl(t_f32_,G::kFMax,{inv,cf(1e-10f)}));
+        vesper_displaced_y_=BitcastU(select(valid,add(y,offset),y));
+        vesper_pixel_limit_=pixels;
+    }
+    // Compare the native and displaced vertex after the actual game
+    // projection. Preserve native Z/W to remain aligned with its depth mask.
+    // A bad scale, near-plane crossing or nonfinite probe cannot move a vertex.
+    void BoundVesperProjection(){
+        if(!position_||!vesper_original_clip_||!vesper_pixel_limit_)return;
+        auto cf=[&](float v){return b_.ConstFloat(v);};
+        auto extract=[&](Id v,uint32_t i){return b_.OpResult(SpvOpCompositeExtract,t_f32_,{v,i});};
+        auto mul=[&](Id a,Id c){return b_.OpResult(SpvOpFMul,t_f32_,{a,c});};
+        auto div=[&](Id a,Id c){return b_.OpResult(SpvOpFDiv,t_f32_,{a,c});};
+        auto sub=[&](Id a,Id c){return b_.OpResult(SpvOpFSub,t_f32_,{a,c});};
+        auto add=[&](Id a,Id c){return b_.OpResult(SpvOpFAdd,t_f32_,{a,c});};
+        auto gt=[&](Id a,Id c){return b_.OpResult(SpvOpFOrdGreaterThan,t_bool_,{a,c});};
+        auto lt=[&](Id a,Id c){return b_.OpResult(SpvOpFOrdLessThan,t_bool_,{a,c});};
+        auto both=[&](Id a,Id c){return b_.OpResult(SpvOpLogicalAnd,t_bool_,{a,c});};
+        Id original=vesper_original_clip_,probe=b_.OpResult(SpvOpLoad,t_v4f_,{position_});
+        Id ow=extract(original,3),pw=extract(probe,3);
+        Id valid=both(both(gt(ow,cf(.0001f)),gt(pw,cf(.0001f))),both(lt(ow,cf(1e20f)),lt(pw,cf(1e20f))));
+        Id delta[2],pixel[2];
+        for(uint32_t i=0;i<2;++i){
+            delta[i]=sub(div(extract(probe,i),pw),div(extract(original,i),ow));
+            valid=both(valid,lt(FAbs(delta[i]),cf(1e5f)));
+            pixel[i]=div(delta[i],b_.Glsl(t_f32_,G::kFMax,{mul(WaterParam(2+i),cf(2.f)),cf(1e-6f)}));
+        }
+        Id len=b_.Glsl(t_f32_,G::kSqrt,{add(mul(pixel[0],pixel[0]),mul(pixel[1],pixel[1]))});
+        Id ratio=b_.Glsl(t_f32_,G::kFMin,{cf(1.f),div(vesper_pixel_limit_,b_.Glsl(t_f32_,G::kFMax,{len,cf(.0001f)}))});
+        Id out[4]={extract(original,0),extract(original,1),extract(original,2),ow};
+        for(uint32_t i=0;i<2;++i){
+            Id adjusted=add(out[i],mul(mul(delta[i],ratio),ow));
+            out[i]=b_.OpResult(SpvOpSelect,t_f32_,{valid,adjusted,out[i]});
+        }
+        b_.Op(SpvOpStore,{position_,b_.OpResult(SpvOpCompositeConstruct,t_v4f_,{out[0],out[1],out[2],out[3]})});
     }
 
     // Vertex attribute load: a[0x80 + 16*i + 4*c] are generic inputs; 0x2f8/0x2fc instance/vertex id.
@@ -710,6 +784,11 @@ private:
             Id sum = b_.OpResult(SpvOpFAdd, t_f32_, {z, w});
             b_.Op(SpvOpStore, {pz, b_.OpResult(SpvOpFMul, t_f32_, {sum, b_.ConstFloat(0.5f)})});
         }
+        if(stage_==Stage::Vertex&&vesper_capture_original_){
+            if(position_)vesper_original_clip_=b_.OpResult(SpvOpLoad,t_v4f_,{position_});
+            return;
+        }
+        if(stage_==Stage::Vertex&&vesper_original_clip_)BoundVesperProjection();
         if(stage_==Stage::Vertex && opt_.vesper_position_output && opt_.vesper_position_output<=32 && !(opt_.int_attrib_mask&1u)) {
             const uint32_t loc=opt_.vesper_position_output-1;
             // Chosen by backend from a location absent from the original output mask.
@@ -1946,7 +2025,8 @@ private:
     Id image_[8] = {}, image_type_[8] = {};
     Id prim_id_ = 0;
     Id push_ = 0;
-    Id vesper_displaced_y_ = 0;
+    Id vesper_displaced_y_ = 0,vesper_original_clip_=0,vesper_pixel_limit_=0;
+    bool vesper_capture_original_=false;
     Id unlit_tex_ = 0;
     Id debug_tex_ = 0;  // TranslateOptions::debug_outputs: first sample of the debug texture slot
     Id position_ = 0, point_size_ = 0, frag_coord_ = 0, frag_depth_ = 0, point_coord_ = 0, vertex_index_ = 0,
