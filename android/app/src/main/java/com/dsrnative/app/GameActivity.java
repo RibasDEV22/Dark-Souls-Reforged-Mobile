@@ -727,8 +727,9 @@ public class GameActivity extends NativeActivity {
         if(updater==null)updater=new ReforgedUpdater(this);
         return updater;
     }
+    boolean updateVisible(){return resumed&&!isFinishing()&&!isDestroyed();}
     boolean updateSafe(){
-        if(!resumed||isFinishing()||isDestroyed()||personalReloadRequested||
+        if(!updateVisible()||personalReloadRequested||
                 (multiplayer!=null&&multiplayer.room!=null))return false;
         try{return SettingsMenu.nativeClientReturn(-1)==0;}catch(UnsatisfiedLinkError e){return false;}
     }
