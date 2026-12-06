@@ -6551,7 +6551,7 @@ private:
         if((occ_frame_%120)!=0)return;
         const auto path=c.cache_dir+"/enhanced_water_status.txt";
         FILE* out=std::fopen((path+".tmp").c_str(),"w");if(!out)return;
-        std::fprintf(out,"Enhanced Water V3.4 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
+        std::fprintf(out,"Vesper Water V3.5 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
         std::fprintf(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
         std::fprintf(out,"Procedural attempts: %llu queued: %llu\nVariant failures: slots=%llu vertex=%llu fragment=%llu normal=%llu\n",
             (unsigned long long)water_procedural_attempt_,(unsigned long long)water_procedural_queued_,(unsigned long long)water_slot_reject_,(unsigned long long)water_vertex_reject_,(unsigned long long)water_module_reject_,(unsigned long long)water_normal_reject_);
@@ -6926,7 +6926,7 @@ private:
                     reflection=dsr::reforged_water::SelectMapReflection(mask,aspect_mask,prior==water_reflection_slots_.end()?32u:prior->second);
                 bool reviewed=false;
                 for(const auto& m:water_profiles_)if(m.vs==vhash&&m.fs==fhash&&(mask&(1u<<m.reflection))){reflection=m.reflection;reviewed=true;break;}
-                if(reflection<32)water_reflection_slots_[pair_key]=reflection;
+                // Cache only a reflection that actually reaches the draw queue.
                 if(force_procedural_water)reflection=32;
                 if(water_candidate_pairs_.size()<48&&water_candidate_pairs_.insert({vhash,fhash}).second)
                     LOGI(kTag,"VesperWater reflect candidates vs=%016llx fs=%016llx mask=%08x chosen=%u reviewed=%d",(unsigned long long)vhash,(unsigned long long)fhash,mask,reflection,int(reviewed));
@@ -8008,6 +8008,7 @@ private:
             if(vs->info.vesper_vertex_waves_applied)++water_wave_queued_;else ++water_wave_flat_;
             if(water_procedural_draw)++water_procedural_queued_;else ++water_map_reflection_queued_;
             const auto pair=std::make_pair(st_.program[0]->hash,st_.program[1]->hash);
+            if(!water_procedural_draw&&water_reflection_slot<32)water_reflection_slots_[pair]=water_reflection_slot;
             if(water_applied_logged_.size()<48 && water_applied_logged_.insert(pair).second)
                 LOGI(kTag,"VesperWater independent shader queued vs=%016llx fs=%016llx quality=%d",(unsigned long long)pair.first,(unsigned long long)pair.second,config.enhanced_water_quality);
         }
