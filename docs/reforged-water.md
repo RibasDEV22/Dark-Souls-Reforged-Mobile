@@ -401,3 +401,20 @@ ambiguous other resources continue to follow the normal conservative policy.
 The report records the last 360 frames, including zero queued draws and
 asynchronous hardware/software query results correlated by frame number.
 Device reproduction, compilation and performance remain to be validated.
+
+
+## V3.10 — isolated depth snapshots and recorder accounting
+The Vesper software path now uses a separate image from the generic and
+late-depth snapshots. Copy the depth aspect only with vkCmdCopyImage,
+matching formats and a single mip/layer. Never blit depth/stencil together.
+Cache by source image serial, source content revision and presentation frame;
+clear, depth-writing draws and generic depth copies invalidate the revision.
+Keep the native hardware Vesper route if the forced software module, image,
+view or pipeline is unavailable. Other effects retain the generic path.
+The provisional reflection producer preference now requires a same-frame
+producer; clear, discarded attachment loads and copies invalidate provenance.
+A sticky binding must match slot, image serial and producer. Recorder counters
+separately report recorded commands and descriptor allocation drops (lifetime
+counts, asynchronous with the render-thread queue). Snapshot cache hit counts
+help assess additional copy cost. These changes address concrete code paths;
+no device validation or proof of the original flicker root cause yet.
