@@ -289,3 +289,24 @@ count queued displaced/flat draws and wave-specific failures separately.
 No tessellation or new vertices, physics, water height mask or shadow pass
 changes. Mesh density, coordinate alignment between tiles, pre-existing
 water depth masks, and visual/performance results require device validation.
+
+
+## V3.2 — stabilize material replacement during camera movement
+The previous 30-frame registry refresh replaced all exact shader identities
+with the current snapshot, losing valid pairs during transient material unload.
+Retain previously resolved exact pairs for the same running build/toggle session,
+resolve primary and alternate handles independently within each verified row,
+and request an early refresh once per frame for a partial identity. Partial
+matches alone never authorize substitution. Reflection binding is sticky per
+exact shader pair while the previously selected resource remains valid.
+The independent fragment now advertises only its true normal and optional
+reflection bindings; it no longer uploads or samples unused guest texture/UBO
+slots that can alias a render target and cancel the water draw. The pending
+color clear is no longer a replacement veto: render-pass initialization owns it.
+If reflection module, resource or pipeline selection fails, retry procedural
+Vesper; if vertex displacement fails, keep flat Vesper. Native fallback is
+last resort and rebuilds descriptors using native metadata rather than reusing
+the independent layout. Existing exact identity, output/depth/alpha and vertex
+ABI guards remain. Depth-equality and software-depth paths are not broadened.
+Diagnostics expose retained pairs and reflection/resource retries. Device
+validation remains necessary; no claim that every possible native pass is covered.

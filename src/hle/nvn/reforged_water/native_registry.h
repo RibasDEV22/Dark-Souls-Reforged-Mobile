@@ -31,6 +31,24 @@ struct NativePrograms {
         return false;
     }
 };
+// Exact hashes remain valid for the running executable even when native material
+// handles temporarily unload. Never add a pair inferred from a partial match.
+// Keep reflective/nonreflective conflicts conservative.
+inline void RetainDiscoveredPairs(NativePrograms& next,const NativePrograms& previous){
+    for(const auto& old:previous.pairs){
+        if(!old.vs||!old.fs)continue;
+        const bool exists=std::any_of(next.pairs.begin(),next.pairs.end(),[&](const auto& p){
+            return p.vs==old.vs&&p.fs==old.fs&&p.reflective==old.reflective;
+        });
+        if(!exists)next.pairs.push_back(old);
+    }
+    std::vector<uint64_t> vertices,fragments;
+    for(const auto& p:next.pairs){
+        if(std::find(vertices.begin(),vertices.end(),p.vs)==vertices.end())vertices.push_back(p.vs);
+        if(std::find(fragments.begin(),fragments.end(),p.fs)==fragments.end())fragments.push_back(p.fs);
+    }
+    next.vertices=uint32_t(vertices.size());next.fragments=uint32_t(fragments.size());
+}
 // Resolve table entries only after the HLE has actually registered a program.
 // Resolve the persistent shader-set handle for the exact surface pass (0x14).
 // The temporary VS/FS wrapper arrays are not reliable during gameplay.
@@ -91,10 +109,10 @@ NativePrograms Discover(uint64_t main,Read read,Hash hash) {
         if(type!=main+0x1b347d8&&type!=main+0x1b34978&&type!=main+0x1b614c8)continue;
         ++out.set_types;
         const auto vid=u32(entity+vertexOffset),fid=u32(entity+fragmentOffset);
-        if(!(vid&0x80000000u)||!(fid&0x80000000u))continue;
-        ++out.pass_handles;
+        // Alternate stages may still be registered while a primary handle is
+        // temporarily unavailable. Resolve each independently within this row.
+        if((vid&0x80000000u)&&(fid&0x80000000u))++out.pass_handles;
         const auto v=get(vid,false),f=get(fid,true);
-        if(!v||!f)continue;
         const bool reflective=set<22||(set>=34&&set<46);
         // 0x653ad8 registers three optional stage handles; 0x89d658
         // persists them after the float threshold (+0x28). 0x88a9ac
