@@ -6573,7 +6573,8 @@ private:
     void RefreshNativeWater(bool urgent=false) {
         const auto& rt = dsr::GetRuntime();
         if (!dsr::reforged_water::NativeBuild(rt.main_nso.build_id_hex)) {water_registry_status_="unsupported build";return;}
-        if(water_discovery_frame_==occ_frame_)return;
+        // The caller bounds urgent misses separately; allow a rescan after a scheduled scan.
+        if(water_discovery_frame_==occ_frame_&&!urgent)return;
         if (!urgent && water_discovery_frame_ != UINT64_MAX && occ_frame_ - water_discovery_frame_ < 30) return;
         water_discovery_frame_ = occ_frame_;
         if (!rt.main.base() || rt.main.size() < 0x2317588 + 8) {water_registry_status_="module range invalid";return;}
@@ -6902,7 +6903,8 @@ private:
                     auto bt=st_.textures[1][slot];if(!bt.valid)bt=HandleFromUniforms(1,slot);
                     auto* im=bt.valid?FindImage(bt.texture):nullptr;
                     if(!im||im==colors[0]||im==depth||im->cpu_source||!im->written||im->clear_pending||
-                        im->layers!=1||im->width<32||im->height<32||!im->attach_gen||IsDepthFormat(im->nvn_format)||
+                        im->type!=VK_IMAGE_TYPE_2D||im->layers!=1||im->width<32||im->height<32||!im->attach_gen||IsDepthFormat(im->nvn_format)||
+                        bt.texture.layer!=0||bt.texture.level!=0||
                         !(im->features&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)||bt.sampler.compare_mode!=0||
                         bt.texture.tex.swizzle[0]!=2||bt.texture.tex.swizzle[1]!=3||bt.texture.tex.swizzle[2]!=4)continue;
                     switch(im->vk_format){
@@ -6947,7 +6949,10 @@ private:
                         if(vertex&&vertex->ok&&vertex->info.input_mask==vs->info.input_mask&&
                            vertex->info.output_mask==(vs->info.output_mask|(1u<<location))){
                             flat_water_vs=vertex;
-                            if(!shader_depth_test&&dsr::reforged_water::VertexWaveDepthCompatible(st_.depth.depth_func)&&
+                            // Moving XY changes coverage against the native depth/stencil pass even if Z/W is preserved.
+                            // Keep the Vesper fragment material, but use native geometry when depth matters.
+                            if(!shader_depth_test&&!st_.depth.depth_write&&!st_.depth.stencil_test&&
+                               (!st_.depth.depth_test||st_.depth.depth_func==8)&&
                                dsr::reforged_water::VertexWaveTopologyCompatible(p.mode)){
                                 water_wave_bounds=WaterMeshBounds(p);
                                 if(!water_wave_bounds.Valid())++water_wave_coarse_;
@@ -7187,7 +7192,7 @@ private:
                 if(stage==1&&slot==perfect_slot&&perfect_normal){
                     const uint8_t swz[4]={2,3,4,5};
                     const auto view=SampledView(*perfect_normal,shader::TexDim::D2,false,swz,nullptr);
-                    if(!view)return Skip("PerfectWater normal view unavailable");
+                    if(!view){++water_normal_reject_;return Draw(p,true,false);}
                     SamplerObj smp{};smp.min_filter=5;smp.mag_filter=1;smp.wrap[0]=smp.wrap[1]=smp.wrap[2]=1;smp.lod_max=float(dsr::reforged_water::kPackedNormalLevels-1);
                     tex_writes.push_back({1,32+slot,{Sampler(smp,false,Filterable(*perfect_normal)),view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}});
                     continue;
@@ -7335,6 +7340,12 @@ private:
                       << ":dim" << int(info.texture_dim[slot]) << ":array" << info.texture_array[slot]
                       << (shadow ? ":compare" : "") << (sharp_tex ? ":sharp" : "");
                     trace_inputs += o.str();
+                }
+                if(stage==1&&fs->info.reforged_water_applied&&slot==water_reflection_slot){
+                    // Screen-projected reflection: no guest repeat/mirror or mip bias.
+                    SamplerObj smp{};smp.min_filter=1;smp.mag_filter=1;
+                    smp.wrap[0]=smp.wrap[1]=smp.wrap[2]=0;smp.lod_min=0.f;smp.lod_max=0.f;
+                    bt.sampler=smp;
                 }
                 if (plain)
                     tex_writes.push_back({uint32_t(stage), 32 + slot,
