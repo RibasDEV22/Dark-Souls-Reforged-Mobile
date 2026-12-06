@@ -257,6 +257,7 @@ final class Strings {
         put("up_busy","Leave the multiplayer room and finish returning to your personal save before updating.",null,null,null,null,"Saia da sala multiplayer e conclua o retorno ao save pessoal antes de atualizar.");
         put("up_download","Downloading and verifying the official APK…",null,null,null,null,"Baixando e verificando o APK oficial…");
         put("up_permission","Android requires you to authorize installation from Reforged and confirm the update. You can cancel without changing your game.",null,null,null,null,"O Android exige que você autorize a instalação pelo Reforged e confirme a atualização. Você pode cancelar sem alterar o jogo.");
+        put("up_cancel_download","Cancel download",null,null,null,null,"Cancelar download");
         put("up_cancelled","Installation not completed. The update remains available in Updates.",null,null,null,null,"Instalação não concluída. A atualização continua disponível em Atualizações.");
         put("mp_error_build_mismatch", "Incompatible multiplayer build. Both players must update to the same beta.", null, null, null, null, "Versões incompatíveis. Ambos os jogadores precisam usar a mesma beta.");
         put("mp_build_mismatch_detail", "Incompatible versions. Yours: %s. Host: %s. Install the same beta to play together.", null, null, null, null, "Versões incompatíveis. Sua versão: %s. Anfitrião: %s. Instale a mesma beta para jogar.");

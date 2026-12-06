@@ -34,9 +34,10 @@ final class ReforgedUpdater {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final OkHttpClient http=new OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .connectTimeout(12,TimeUnit.SECONDS).readTimeout(30,TimeUnit.SECONDS).callTimeout(5,TimeUnit.MINUTES).build();
-    private volatile boolean closed;
+    private volatile boolean closed,cancelled;
     private volatile Call activeCall;
-    private boolean checked,checking,manualRequested,busy,held;
+    private boolean checked,checking,manualRequested,busy,held,readyToInstall;
+    private final Runnable promptRetry=this::maybePrompt;
     private String shown="";
     private Release pending,installing;
     private EnhancedDialog dialog;
@@ -52,6 +53,7 @@ final class ReforgedUpdater {
     void onResume(){
         if(closed)return;
         if(!checked){checked=true;check(false);}
+        if(busy&&readyToInstall){permissionOrInstall();return;}
         maybePrompt();
     }
     void manual(){
@@ -82,8 +84,12 @@ final class ReforgedUpdater {
         });
     }
     void maybePrompt(){
-        if(closed||busy||checking||dialog!=null||pending==null||shown.equals(pending.build)||
-                !activity.updateSafe()||!activity.hasWindowFocus()||!SettingsMenu.canAutoUpdate())return;
+        main.removeCallbacks(promptRetry);
+        if(closed||busy||checking||dialog!=null||pending==null||shown.equals(pending.build))return;
+        if(!activity.updateSafe()||!activity.hasWindowFocus()||!SettingsMenu.canAutoUpdate()){
+            if(activity.updateVisible())main.postDelayed(promptRetry,1500);
+            return;
+        }
         prompt(pending);
     }
     private void hold(boolean value){
@@ -102,11 +108,11 @@ final class ReforgedUpdater {
                 .setCancelable(false).setPositiveButton(Strings.t("up_now"),null)
                 .setNegativeButton(Strings.t("up_later"),null).create();
         dialog=d;
-        d.setOnDismissListener(ignored->{if(dialog==d)dialog=null;if(!busy)hold(false);});
+        d.setOnDismissListener(ignored->{if(dialog==d){dialog=null;if(!busy)hold(false);}});
         GameActivity.showImmersive(d);
         d.getButton(EnhancedDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             if(!activity.updateSafe()){d.dismiss();toast(Strings.t("up_busy"));return;}
-            busy=true;installing=release;d.dismiss();dialog=null;download(release);
+            busy=true;cancelled=false;installing=release;d.dismiss();dialog=null;download(release);
         });
     }
     private void download(Release release){
@@ -115,21 +121,34 @@ final class ReforgedUpdater {
         progressBar=new ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal);progressBar.setMax(100);
         content.addView(progressLabel);content.addView(progressBar,new LinearLayout.LayoutParams(-1,-2));
         EnhancedDialog d=new EnhancedDialog.Builder(activity).setTitle(Strings.t("up_title"))
-                .setView(content).setCancelable(false).create();
+                .setView(content).setCancelable(false).setNegativeButton(Strings.t("up_cancel_download"),null).create();
         dialog=d;GameActivity.showImmersive(d);
+        d.getButton(EnhancedDialog.BUTTON_NEGATIVE).setOnClickListener(v->{
+            cancelled=true;
+            v.setEnabled(false);
+            Call call=activeCall;if(call!=null)call.cancel();
+            if(progressLabel!=null)progressLabel.setText(Strings.t("up_cancel_download"));
+        });
         worker.execute(()->{
             try{
                 downloadVerified(release);
-                post(()->{dismiss();permissionOrInstall();});
+                post(()->{
+                    if(cancelled){finish(Strings.t("up_cancelled"));return;}
+                    readyToInstall=true;
+                    if(activity.updateVisible())permissionOrInstall();
+                });
             }catch(Exception e){
                 android.util.Log.w("ReforgedUpdater","Update download/verification failed",e);
-                post(()->finish(Strings.t("up_failed")));
+                post(()->finish(Strings.t(cancelled?"up_cancelled":"up_failed")));
             }
         });
     }
     private void dismiss(){EnhancedDialog d=dialog;dialog=null;if(d!=null)d.dismiss();}
     private void permissionOrInstall(){
-        if(closed)return;
+        if(closed||!activity.updateVisible())return;
+        if(cancelled){finish(Strings.t("up_cancelled"));return;}
+        if(!activity.updateSafe()){finish(Strings.t("up_busy"));return;}
+        readyToInstall=false;dismiss();
         if(!activity.getPackageManager().canRequestPackageInstalls()){
             try{
                 toast(Strings.t("up_permission"));
@@ -166,7 +185,7 @@ final class ReforgedUpdater {
         return false;
     }
     private void finish(String message){
-        dismiss();busy=false;installing=null;progressLabel=null;progressBar=null;hold(false);
+        dismiss();busy=false;readyToInstall=false;cancelled=false;installing=null;progressLabel=null;progressBar=null;hold(false);
         if(message!=null)toast(message);
     }
     void close(){
@@ -242,7 +261,7 @@ final class ReforgedUpdater {
     private Response openDownload(String url)throws IOException{
         HttpUrl next=HttpUrl.parse(url);if(next==null||!officialAsset(next))throw new IOException("Invalid asset URL");
         for(int i=0;i<6;i++){
-            if(closed)throw new IOException("Closed");
+            if(closed||cancelled)throw new IOException("Cancelled");
             Call call=http.newCall(new Request.Builder().url(next).header("User-Agent","Reforged-Updater").build());
             activeCall=call;Response response=call.execute();
             if(response.isRedirect()){
@@ -267,7 +286,7 @@ final class ReforgedUpdater {
                 InputStream in=response.body().byteStream();FileOutputStream out=new FileOutputStream(temp)){
                 byte[] buffer=new byte[65536];int n;
                 while((n=in.read(buffer))!=-1){
-                    if(closed||Thread.currentThread().isInterrupted())throw new IOException("Cancelled");
+                    if(closed||cancelled||Thread.currentThread().isInterrupted())throw new IOException("Cancelled");
                     bytes+=n;if(bytes>release.size)throw new IOException("APK size mismatch");
                     out.write(buffer,0,n);digest.update(buffer,0,n);
                     long now=SystemClock.elapsedRealtime();
@@ -276,6 +295,7 @@ final class ReforgedUpdater {
                 }
                 out.getFD().sync();
             }
+            if(cancelled)throw new IOException("Cancelled");
             if(bytes!=release.size||!release.sha.equals(hex(digest.digest())))throw new IOException("APK digest mismatch");
             PackageManager pm=activity.getPackageManager();
             PackageInfo installed=pm.getPackageInfo(activity.getPackageName(),PackageManager.GET_SIGNING_CERTIFICATES);
