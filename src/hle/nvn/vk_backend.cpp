@@ -644,6 +644,7 @@ struct Image {
     VkImageAspectFlags clear_aspect = 0;
     int clear_layer = 0, clear_level = 0;
     uint64_t serial = 0;      // unique per created image (a background conversion finds its image again)
+    uint64_t water_last_color_writer = 0; // diagnostic: last queued color-producing native shader
     uint64_t upload_gen = 0;  // uploads so far (a conversion for an older upload is dropped)
     bool presented = false;   // has been shown as the game's frame (Present): see sharp_hud
     uint32_t enhanced_frame = 0; // frame stamp for enhanced sharp-image lineage
@@ -6541,6 +6542,8 @@ private:
     uint64_t water_clock_frame_=UINT64_MAX;
     struct WaterPairDrawStats {uint64_t procedural=0,reflection=0,software_depth=0;uint32_t candidate_mask=0,chosen_mask=0,depth_funcs=0;};
     std::map<std::pair<uint64_t,uint64_t>,WaterPairDrawStats> water_pair_draw_stats_;
+    struct WaterCandidateStats {uint64_t count=0,producer=0;int width=0,height=0,format=0;};
+    std::map<std::pair<std::pair<uint64_t,uint64_t>,uint32_t>,WaterCandidateStats> water_candidate_stats_;
     uint64_t water_current_depth_copies_=0;
     uint64_t water_query_frame_=UINT64_MAX, water_queries_visible_=0,water_queries_empty_=0,water_queries_unavailable_=0;
     unsigned water_queries_this_frame_=0;
@@ -6579,6 +6582,9 @@ private:
         for(const auto& [key,stats]:water_pair_draw_stats_)
             std::fprintf(out,"draw stats vs=%016llx fs=%016llx procedural=%llu reflection=%llu software_depth=%llu candidates=%08x chosen=%08x depth_funcs=%08x\n",
                 (unsigned long long)key.first,(unsigned long long)key.second,(unsigned long long)stats.procedural,(unsigned long long)stats.reflection,(unsigned long long)stats.software_depth,stats.candidate_mask,stats.chosen_mask,stats.depth_funcs);
+        for(const auto& [key,stat]:water_candidate_stats_)
+            std::fprintf(out,"reflection candidate vs=%016llx fs=%016llx slot=%u count=%llu producer=%016llx size=%dx%d format=%d\n",
+                (unsigned long long)key.first.first,(unsigned long long)key.first.second,key.second,(unsigned long long)stat.count,(unsigned long long)stat.producer,stat.width,stat.height,stat.format);
         for(const auto& pair:water_native_.pairs)std::fprintf(out,"pair vs=%016llx fs=%016llx reflective=%d\n",(unsigned long long)pair.vs,(unsigned long long)pair.fs,int(pair.reflective));
         if(std::fclose(out)==0)std::rename((path+".tmp").c_str(),path.c_str());
     }
@@ -6930,6 +6936,11 @@ private:
                     // Rank scene-aspect candidates first; only GPU-rendered color
                     // resources sampled by the exact native water shader qualify.
                     mask|=1u<<slot;
+                    const auto candidate_key=std::make_pair(std::make_pair(vhash,fhash),slot);
+                    if(water_candidate_stats_.size()<512||water_candidate_stats_.count(candidate_key)){
+                        auto& stat=water_candidate_stats_[candidate_key];++stat.count;stat.producer=im->water_last_color_writer;
+                        stat.width=im->width;stat.height=im->height;stat.format=im->nvn_format;
+                    }
                     if(std::abs(double(im->width)*colors[0]->height-double(im->height)*colors[0]->width)<=
                        double(im->height)*colors[0]->width*.10)aspect_mask|=1u<<slot;
                 }
@@ -7989,6 +8000,11 @@ private:
         for (const VkVertexInputBindingDescription& b : vin.bindings)
             vb[d.n_vb++] = {b.binding, vb_bufs[b.binding], vb_offsets[b.binding]};
         QueueDraw(d, vb, tex_writes, ubo_writes);
+        if(config.enhanced_water&&st_.program[1]){
+            for(size_t i=0;i<colors.size()&&i<8;++i)
+                if(colors[i]&&(fs->info.output_mask&(1u<<i))&&((st_.channel.mask>>(4*i))&0xFu))
+                    colors[i]->water_last_color_writer=st_.program[1]->hash;
+        }
         if (depth) {
             bool depth_only = true;
             for (const Image* c : colors) depth_only &= c == nullptr;
@@ -10093,7 +10109,7 @@ private:
                 LOGW(kTag, "native post-processing live switch unavailable for this build");
                 continue;
             }
-            if (key == "enhanced_water") { water_profiles_loaded_=false; water_profiles_.clear(); water_candidate_pairs_.clear(); water_native_={}; water_discovery_frame_=water_miss_scan_frame_=UINT64_MAX; water_retained_pairs_=water_reflection_retry_=water_resource_retry_=water_software_depth_queued_=0; water_reflection_slots_.clear(); water_registry_reported_=false; water_native_logged_.clear(); water_applied_logged_.clear(); water_registry_status_="not scanned"; water_native_draws_=water_guard_pass_=water_reflection_pass_=water_variant_pass_=water_pipeline_fallback_=water_queued_=0; water_last_mask_=0;water_last_slot_=32; water_compile_waits_=0; water_wave_queued_=water_wave_flat_=water_wave_rejected_=water_wave_pipeline_fallback_=water_wave_coarse_=water_map_reflection_queued_=0; water_clock_frame_=UINT64_MAX; water_procedural_attempt_=water_procedural_queued_=water_slot_reject_=water_vertex_reject_=water_module_reject_=water_normal_reject_=0; water_draws_observed_=water_exact_eligible_=water_blocked_mode_=water_shadow_overlap_=water_vs_only_=water_fs_only_=0; water_partial_pairs_.clear();water_guard_rejects_.fill(0);water_pair_draw_stats_.clear();water_current_depth_copies_=0;water_query_frame_=UINT64_MAX;water_queries_this_frame_=0;water_queries_visible_=water_queries_empty_=water_queries_unavailable_=water_hw_visible_=water_hw_empty_=water_sw_visible_=water_sw_empty_=0; }
+            if (key == "enhanced_water") { water_profiles_loaded_=false; water_profiles_.clear(); water_candidate_pairs_.clear(); water_native_={}; water_discovery_frame_=water_miss_scan_frame_=UINT64_MAX; water_retained_pairs_=water_reflection_retry_=water_resource_retry_=water_software_depth_queued_=0; water_reflection_slots_.clear(); water_registry_reported_=false; water_native_logged_.clear(); water_applied_logged_.clear(); water_registry_status_="not scanned"; water_native_draws_=water_guard_pass_=water_reflection_pass_=water_variant_pass_=water_pipeline_fallback_=water_queued_=0; water_last_mask_=0;water_last_slot_=32; water_compile_waits_=0; water_wave_queued_=water_wave_flat_=water_wave_rejected_=water_wave_pipeline_fallback_=water_wave_coarse_=water_map_reflection_queued_=0; water_clock_frame_=UINT64_MAX; water_procedural_attempt_=water_procedural_queued_=water_slot_reject_=water_vertex_reject_=water_module_reject_=water_normal_reject_=0; water_draws_observed_=water_exact_eligible_=water_blocked_mode_=water_shadow_overlap_=water_vs_only_=water_fs_only_=0; water_partial_pairs_.clear();water_guard_rejects_.fill(0);water_pair_draw_stats_.clear();water_candidate_stats_.clear();water_current_depth_copies_=0;water_query_frame_=UINT64_MAX;water_queries_this_frame_=0;water_queries_visible_=water_queries_empty_=water_queries_unavailable_=water_hw_visible_=water_hw_empty_=water_sw_visible_=water_sw_empty_=0; }
             const auto effect = dsr::enhanced_rendering::ApplySetting(c, key, value);
             swap |= effect == dsr::enhanced_rendering::Change::Swapchain;
         }
