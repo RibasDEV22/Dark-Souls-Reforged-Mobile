@@ -1,5 +1,5 @@
 #version 450
-// Vesper Water 3.3 -- independent, premultiplied water surface.
+// Vesper Water 3.5 -- independent, premultiplied water surface.
 // ABI: mesh-local position, packed linear RG/BA normals, optional planar
 // reflection, 16-byte push constants. Optional copied depth for compatibility;
 // no scene refraction or optical-depth input.
@@ -34,7 +34,7 @@ float ggx(float nh,float nv,float nl,float roughness){
 }
 #ifndef VESPER_PROCEDURAL_REFLECTION
 vec3 reflectionTap(vec2 uv,vec2 edge){
-    return max(texture(planarReflection,clamp(uv,edge,1.0-edge)).rgb,vec3(0.0));
+    return max(textureLod(planarReflection,clamp(uv,edge,1.0-edge),0.0).rgb,vec3(0.0));
 }
 #endif
 void main(){
@@ -105,20 +105,30 @@ void main(){
     // Reflection is not limited to the old 75% grazing ceiling.
     vec3 reflected;
 #ifndef VESPER_PROCEDURAL_REFLECTION
-    vec2 edge=p.inverseExtent*.5;
-    vec2 uv=gl_FragCoord.xy*p.inverseExtent;
-    vec2 distortion=slope*vec2(.032,.026)*visibility;
-    // Fade distortion only at the edge, rather than smearing clamped pixels.
+    // The native reflection is a separate image, often downsampled.
+    // Use its texel size, not the destination's, for filtering and edges.
+    vec2 texel=1.0/vec2(max(textureSize(planarReflection,0),ivec2(1)));
+    vec2 edge=texel*.5;
+    vec2 uv=clamp(gl_FragCoord.xy*p.inverseExtent,vec2(0.0),vec2(1.0));
+    // Project local XZ normal slopes onto the screen axes. Directly adding
+    // XZ to screen UV rotates the apparent distortion as the camera turns.
+    vec2 screenSlope=vec2(dot(slope,px/max(length(px),1e-5)),
+                          dot(slope,py/max(length(py),1e-5)));
+    float jacobian=abs(px.x*py.y-px.y*py.x)/max(length(px)*length(py),1e-8);
+    float projectionFade=smoothstep(.025,.20,jacobian);
+    // Bounded pixel displacement avoids shearing at grazing angles.
+    vec2 distortion=screenSlope*mix(2.0,7.0,q/3.0)*p.inverseExtent*visibility*projectionFade;
+    distortion=clamp(distortion,-vec2(.012),vec2(.012));
     vec2 margin=min(uv,1.0-uv);
-    float valid=smoothstep(0.0,.06,min(margin.x,margin.y));
+    float valid=smoothstep(0.0,.035,min(margin.x,margin.y));
     vec2 refUV=uv+distortion*valid;
     reflected=reflectionTap(refUV,edge);
     if(q>=2.0){
-        vec2 spread=max(p.inverseExtent*1.25,vec2(roughness*.003));
-        vec2 axis=normalize(vec2(1.0,.42)+slope*.12)*spread;
+        vec2 spread=texel*mix(.55,1.65,roughness)*valid;
+        vec2 axis=vec2(spread.x,0.0);
         reflected=reflected*.56+.22*(reflectionTap(refUV+axis,edge)+reflectionTap(refUV-axis,edge));
         if(q>=3.0){
-            vec2 other=turn(axis);
+            vec2 other=vec2(0.0,spread.y);
             reflected=reflected*.78+.11*(reflectionTap(refUV+other,edge)+reflectionTap(refUV-other,edge));
         }
     }
