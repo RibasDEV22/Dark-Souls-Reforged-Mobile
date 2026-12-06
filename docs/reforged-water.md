@@ -310,3 +310,23 @@ the independent layout. Existing exact identity, output/depth/alpha and vertex
 ABI guards remain. Depth-equality and software-depth paths are not broadened.
 Diagnostics expose retained pairs and reflection/resource retries. Device
 validation remains necessary; no claim that every possible native pass is covered.
+
+
+## V3.3 — independent depth-compatible material selection
+V3.2 still excluded any surface using the renderer's software depth-test
+workaround, and reserved unused original fragment slots. V3.3 builds four
+independent fragment variants (planar/procedural, fixed/software depth).
+Software depth uses the existing copied depth at binding 63 and preserves
+its native comparison using a packed quality/depth-function push value.
+The underlying original fragment ABI is checked without the injected
+software-depth discard. The normal slot now avoids only actual Vesper
+bindings; the extra varying avoids original VS outputs. Half-float XYZ/XYZW
+position formats are accepted. Exact identity and native fragment output
+safety checks remain. Color-writing surfaces need not have depth testing
+enabled, but still need compatible attachments. Identified water bypasses
+skip_hidden and skip_prepass heuristics. Geometric displacement remains flat
+on software-depth draws to avoid fighting the copied native depth.
+Diagnostics count queued software-depth replacements. No change to the
+four preset values, reflection shader appearance or material atlas.
+Still requires an on-device capture to identify any remaining unmatched
+surface passes or driver failures. Never substitute arbitrary transparent draws.

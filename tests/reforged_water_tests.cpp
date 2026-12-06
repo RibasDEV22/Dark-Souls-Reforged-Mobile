@@ -9,6 +9,11 @@
 #include <fstream>
 int main(){
     using namespace dsr::reforged_water;
+    assert(WaterPositionFormat(29)&&WaterPositionFormat(41)&&WaterPositionFormat(34));
+    assert(!WaterPositionFormat(21)&&!WaterPositionFormat(3));
+    for(int q=0;q<4;++q)for(int d=0;d<=8;++d){const int packed=PackWaterQuality(q,d);assert(packed%4==q&&packed/4==d);}
+    assert(SelectNormalSlot(0,true)==1&&SelectNormalSlot(1,true)==0&&SelectNormalSlot(32,false)==0);
+    { Material m{0x123,0x456,2};std::vector<uint32_t> v={0x07230203,0,0,20,0,(4u<<16)|59u,1,10,1,(4u<<16)|71u,10,30,0,(4u<<16)|71u,14,33,32,(4u<<16)|71u,15,33,33,(4u<<16)|71u,16,33,63};auto a=v;assert(Remap(a,m,0,7,false,true));a=v;assert(!Remap(a,m,31,7,false,true));a=v;assert(!Remap(a,m,0,7,false,false)); }
     assert(!VertexWaveDepthCompatible(3)&&!VertexWaveDepthCompatible(6));
     assert(VertexWaveDepthCompatible(2)&&VertexWaveDepthCompatible(4));
     assert(!VertexWaveTopologyCompatible(1)&&VertexWaveTopologyCompatible(4));

@@ -6471,15 +6471,18 @@ private:
         Transition(*img,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);img->written=img->uploaded=true;
         return img;
     }
-    Shader* PerfectWaterShader(const Shader& original,const dsr::reforged_water::Material& profile,uint32_t normal,uint32_t location) {
+    Shader* PerfectWaterShader(const Shader& original,const dsr::reforged_water::Material& profile,uint32_t normal,uint32_t location,bool software_depth=false) {
 #ifdef DSR_HAVE_FSR1
-        std::vector<uint32_t> key={0x50574657u,8u,uint32_t(profile.vs),uint32_t(profile.vs>>32),uint32_t(profile.fs),uint32_t(profile.fs>>32),profile.reflection,location,normal};
+        std::vector<uint32_t> key={0x50574657u,9u,uint32_t(profile.vs),uint32_t(profile.vs>>32),uint32_t(profile.fs),uint32_t(profile.fs>>32),profile.reflection,location,normal,uint32_t(software_depth)};
         auto it=shaders_.find(key);if(it!=shaders_.end())return it->second.ok?&it->second:nullptr;
         const bool procedural=profile.reflection==32;
-        const size_t bytes=procedural?sizeof(kReforgedWaterProceduralSpv):sizeof(kReforgedWaterSpv);
+        const size_t bytes=software_depth?(procedural?sizeof(kReforgedWaterProceduralDepthSpv):sizeof(kReforgedWaterDepthSpv)):
+            (procedural?sizeof(kReforgedWaterProceduralSpv):sizeof(kReforgedWaterSpv));
+        const auto* code=software_depth?(procedural?kReforgedWaterProceduralDepthSpv:kReforgedWaterDepthSpv):
+            (procedural?kReforgedWaterProceduralSpv:kReforgedWaterSpv);
         std::vector<uint32_t> words(bytes/4);
-        memcpy(words.data(),procedural?kReforgedWaterProceduralSpv:kReforgedWaterSpv,bytes);
-        if(!dsr::reforged_water::Remap(words,profile,normal,location,procedural))return nullptr;
+        memcpy(words.data(),code,bytes);
+        if(!dsr::reforged_water::Remap(words,profile,normal,location,procedural,software_depth))return nullptr;
         Shader& s=shaders_[key];
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};ci.codeSize=words.size()*4;ci.pCode=words.data();
         if(vkCreateShaderModule(device_,&ci,nullptr,&s.module)!=VK_SUCCESS)return nullptr;
@@ -6491,16 +6494,17 @@ private:
         s.info.input_mask=1u<<location;s.info.output_mask=1u;
         s.info.texture_mask=1u<<normal;s.info.texture_dim[normal]=shader::TexDim::D2;
         if(!procedural){s.info.texture_mask|=1u<<profile.reflection;s.info.texture_dim[profile.reflection]=shader::TexDim::D2;}
+        if(software_depth){s.info.texture_mask|=1u<<31;s.info.texture_dim[31]=shader::TexDim::D2;s.info.uses_discard=true;}
         s.info.reforged_water_applied=true;s.ok=true;return &s;
 #else
-        (void)original;(void)profile;(void)normal;(void)location;return nullptr;
+        (void)original;(void)profile;(void)normal;(void)location;(void)software_depth;return nullptr;
 #endif
     }
     bool water_profiles_loaded_ = false;
     dsr::reforged_water::NativePrograms water_native_;
     uint64_t water_discovery_frame_ = UINT64_MAX;
     uint64_t water_miss_scan_frame_ = UINT64_MAX;
-    uint64_t water_retained_pairs_=0,water_reflection_retry_=0,water_resource_retry_=0;
+    uint64_t water_retained_pairs_=0,water_reflection_retry_=0,water_resource_retry_=0,water_software_depth_queued_=0;
     std::map<std::pair<uint64_t,uint64_t>,uint32_t> water_reflection_slots_;
     bool water_registry_reported_=false;
     uint64_t water_native_draws_=0, water_guard_pass_=0, water_reflection_pass_=0, water_variant_pass_=0, water_pipeline_fallback_=0, water_queued_=0;
@@ -6521,13 +6525,14 @@ private:
         if((occ_frame_%120)!=0)return;
         const auto path=c.cache_dir+"/enhanced_water_status.txt";
         FILE* out=std::fopen((path+".tmp").c_str(),"w");if(!out)return;
-        std::fprintf(out,"Enhanced Water V3.2 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
+        std::fprintf(out,"Enhanced Water V3.3 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
         std::fprintf(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
         std::fprintf(out,"Procedural attempts: %llu queued: %llu\nVariant failures: slots=%llu vertex=%llu fragment=%llu normal=%llu\n",
             (unsigned long long)water_procedural_attempt_,(unsigned long long)water_procedural_queued_,(unsigned long long)water_slot_reject_,(unsigned long long)water_vertex_reject_,(unsigned long long)water_module_reject_,(unsigned long long)water_normal_reject_);
         std::fprintf(out,"Water compile waits: %llu\n",(unsigned long long)water_compile_waits_);
         std::fprintf(out,"Vertex waves queued: %llu flat: %llu rejected: %llu pipeline fallback: %llu\n",(unsigned long long)water_wave_queued_,(unsigned long long)water_wave_flat_,(unsigned long long)water_wave_rejected_,(unsigned long long)water_wave_pipeline_fallback_);
         std::fprintf(out,"Alternate stage handles: %u resolved=%u extra pairs=%u\n",water_native_.alternate_handles,water_native_.alternate_resolved,water_native_.alternate_pairs);
+        std::fprintf(out,"Software-depth Vesper draws: %llu\n",(unsigned long long)water_software_depth_queued_);
         std::fprintf(out,"Retained exact pairs: %llu reflection retries: %llu resource retries: %llu\n",(unsigned long long)water_retained_pairs_,(unsigned long long)water_reflection_retry_,(unsigned long long)water_resource_retry_);
         std::fprintf(out,"Observed program pairs: %llu\nExact eligible: %llu blocked mode: %llu shadow overlap: %llu\nVS-only draws: %llu FS-only draws: %llu\nGuard failures (nonexclusive): targets=%llu destination=%llu depth_alpha=%llu fragment_abi=%llu dimensions=%llu vertex_abi=%llu\n",
             (unsigned long long)water_draws_observed_,(unsigned long long)water_exact_eligible_,(unsigned long long)water_blocked_mode_,(unsigned long long)water_shadow_overlap_,
@@ -6819,7 +6824,7 @@ private:
         uint32_t perfect_slot=32;
         bool water_procedural_draw=false;
         uint32_t water_reflection_slot=32;
-        const bool water_mode_ok=!debug_fx&&!unlit_frame_&&!shader_depth_test&&!dsr::IsGameMoviePlaying();
+        const bool water_mode_ok=!debug_fx&&!unlit_frame_&&!dsr::IsGameMoviePlaying();
         if(water_identified&&!water_mode_ok)++water_blocked_mode_;
         if(water_identified&&water_mode_ok) {
             ++water_exact_eligible_;
@@ -6827,6 +6832,9 @@ private:
             // Evaluate the independent material against original metadata; keep
             // the selected shadow variant as fallback if water cannot replace it.
             Shader* water_source_fs=legacy_shadow_fs?legacy_shadow_fs:fs;
+            // The software-depth translation adds a discard of its own. Inspect
+            // the unmodified native fragment ABI, not that injected workaround.
+            if(shader_depth_test){auto native_opt=fopt;native_opt.depth_test_func=0;auto* original=GetShader(*st_.program[1],native_opt);if(original&&original->ok)water_source_fs=original;}
             const auto vhash=st_.program[0]->hash,fhash=st_.program[1]->hash;
             const bool identified=true;
             // Diagnostic must run before any draw-state guard, so failed guards
@@ -6848,11 +6856,11 @@ private:
             // EnsureRendering initializes the attachment via LOAD or CLEAR. A
             // pending clear is not a reason to switch a confirmed water material.
             const bool destination=only;
-            const bool depth_alpha=st_.depth.depth_test&&st_.color.alpha_func==8;
+            const bool depth_alpha=st_.color.alpha_func==8&&(st_.channel.mask&0x7u)!=0;
             const bool fragment_abi=water_source_fs->info.output_mask==1&&!water_source_fs->info.writes_depth&&!water_source_fs->info.image_mask&&!water_source_fs->info.uses_discard;
             const bool dimensions=only&&colors[0]->width==depth->width&&colors[0]->height==depth->height;
             const bool vertex_abi=(vs->info.input_mask&1u)&&!(vopt.int_attrib_mask&1u)&&!st_.attribs.empty()&&
-                (st_.attribs[0].format==21||st_.attribs[0].format==22||st_.attribs[0].format==34||st_.attribs[0].format==46);
+                dsr::reforged_water::WaterPositionFormat(st_.attribs[0].format);
             const std::array<bool,6> guards={only,destination,depth_alpha,fragment_abi,dimensions,vertex_abi};
             for(size_t i=0;i<guards.size();++i)if(!guards[i])++water_guard_rejects_[i];
             if(only&&destination&&depth_alpha&&fragment_abi&&dimensions&&vertex_abi){
@@ -6862,7 +6870,7 @@ private:
                 // provisional reflection candidate, not proven semantic identity.
                 uint32_t reflection=32,count=0,mask=0;
                 for(uint32_t slot=0;slot<32;++slot){
-                    if(!(water_source_fs->info.texture_mask&(1u<<slot))||water_source_fs->info.texture_dim[slot]!=shader::TexDim::D2||water_source_fs->info.texture_array[slot])continue;
+                    if((shader_depth_test&&slot==31)||!(water_source_fs->info.texture_mask&(1u<<slot))||water_source_fs->info.texture_dim[slot]!=shader::TexDim::D2||water_source_fs->info.texture_array[slot])continue;
                     auto bt=st_.textures[1][slot];if(!bt.valid)bt=HandleFromUniforms(1,slot);
                     auto* im=bt.valid?FindImage(bt.texture):nullptr;
                     if(!im||im==colors[0]||im==depth||im->cpu_source||!im->written||im->clear_pending||
@@ -6900,10 +6908,12 @@ private:
                     if(reflection<32)++water_reflection_pass_;
                     else ++water_procedural_attempt_;
                     uint32_t free=32,location=32;
-                    for(uint32_t slot=0;slot<32;++slot)if(!((water_source_fs->info.texture_mask|water_source_fs->info.shadow_mask)&(1u<<slot))){free=slot;break;}
+                    // Vesper owns its entire fragment layout. Native slots are
+                    // not reserved after replacement; only actual inputs matter.
+                    free=dsr::reforged_water::SelectNormalSlot(reflection,shader_depth_test);
                     // Varying limit counts components, not just locations.
                     const uint32_t maxloc=std::min(32u,std::min(props_.limits.maxVertexOutputComponents,props_.limits.maxFragmentInputComponents)/4u);
-                    for(uint32_t k=0;k<maxloc;++k)if(!((vs->info.output_mask|water_source_fs->info.input_mask)&(1u<<k))){location=k;break;}
+                    for(uint32_t k=0;k<maxloc;++k)if(!(vs->info.output_mask&(1u<<k))){location=k;break;}
                     if(free<32&&location<32){
                         auto vertex_opt=vopt;vertex_opt.vesper_position_output=location+1;
                         auto* vertex=GetShader(*st_.program[0],vertex_opt);
@@ -6912,7 +6922,7 @@ private:
                         if(vertex&&vertex->ok&&vertex->info.input_mask==vs->info.input_mask&&
                            vertex->info.output_mask==(vs->info.output_mask|(1u<<location))){
                             flat_water_vs=vertex;
-                            if(dsr::reforged_water::VertexWaveDepthCompatible(st_.depth.depth_func)&&
+                            if(!shader_depth_test&&dsr::reforged_water::VertexWaveDepthCompatible(st_.depth.depth_func)&&
                                dsr::reforged_water::VertexWaveTopologyCompatible(p.mode)){
                                 vertex_opt.vesper_vertex_waves=true;
                                 auto* animated=GetShader(*st_.program[0],vertex_opt);
@@ -6924,10 +6934,10 @@ private:
                             }
                         }
                         dsr::reforged_water::Material m{vhash,fhash,reflection};
-                        auto* candidate=PerfectWaterShader(*water_source_fs,m,free,location);
+                        auto* candidate=PerfectWaterShader(*water_source_fs,m,free,location,shader_depth_test);
                         if((!candidate||!candidate->ok)&&reflection<32){
                             ++water_reflection_retry_;reflection=32;m.reflection=32;
-                            candidate=PerfectWaterShader(*water_source_fs,m,free,location);
+                            candidate=PerfectWaterShader(*water_source_fs,m,free,location,shader_depth_test);
                         }
                         if(!vertex||!vertex->ok||vertex->info.input_mask!=vs->info.input_mask||
                            vertex->info.output_mask!=(vs->info.output_mask|(1u<<location)))++water_vertex_reject_;
@@ -6983,7 +6993,7 @@ private:
                 if (p) *p = false;
             }
         } force_depth_write;
-        if (dsr::GetRuntime().config.skip_prepass && depth && depth->width >= 256 && st_.depth.depth_test &&
+        if (!water_identified && dsr::GetRuntime().config.skip_prepass && depth && depth->width >= 256 && st_.depth.depth_test &&
             !st_.depth.stencil_test && !shader_depth_test && (st_.depth.depth_func == 2 || st_.depth.depth_func == 4) &&
             !(st_.program[1] && fs->info.writes_depth) && !capture_active_) {
             bool any_color = false;
@@ -7041,7 +7051,7 @@ private:
         // ---- skip_hidden (experimental; from PR #47): world draws that covered no pixel lately are left out ----------
         uint64_t occ_key = 0;
         bool occ_query = false;
-        if (dsr::GetRuntime().config.skip_hidden && !capture_active_ && OccCandidate(p, colors, depth, shader_depth_test) &&
+        if (!water_identified && dsr::GetRuntime().config.skip_hidden && !capture_active_ && OccCandidate(p, colors, depth, shader_depth_test) &&
             OccKey(p, vin, uint32_t(depth->width), &occ_key)) {
             occ_judged_++;
             if (!colors.empty() && colors[0] && occ_cam_frame_ != occ_frame_) OccCamera();
@@ -7790,7 +7800,7 @@ private:
                 const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
                 water_clock_seconds_=float(std::fmod(seconds,1000.0));water_clock_frame_=occ_frame_;
             }
-            d.push[0]=water_clock_seconds_;d.push[1]=float(std::clamp(config.enhanced_water_quality,0,3));
+            d.push[0]=water_clock_seconds_;d.push[1]=float(dsr::reforged_water::PackWaterQuality(config.enhanced_water_quality,shader_depth_test?st_.depth.depth_func:0));
             d.push[2]=1.0f/float(std::max(1u,extent.width));d.push[3]=1.0f/float(std::max(1u,extent.height));
         }
         d.indexed = use_indices;
@@ -7953,6 +7963,7 @@ private:
         } else if (reforged_shadows_frame_ && fs->info.shadow_mask) ++reforged_fallback_;
         if(fs->info.reforged_water_applied && st_.program[1]) {
             ++water_queued_;
+            if(shader_depth_test)++water_software_depth_queued_;
             if(vs->info.vesper_vertex_waves_applied)++water_wave_queued_;else ++water_wave_flat_;
             if(water_procedural_draw)++water_procedural_queued_;
             const auto pair=std::make_pair(st_.program[0]->hash,st_.program[1]->hash);
@@ -10012,7 +10023,7 @@ private:
                 LOGW(kTag, "native post-processing live switch unavailable for this build");
                 continue;
             }
-            if (key == "enhanced_water") { water_profiles_loaded_=false; water_profiles_.clear(); water_candidate_pairs_.clear(); water_native_={}; water_discovery_frame_=water_miss_scan_frame_=UINT64_MAX; water_retained_pairs_=water_reflection_retry_=water_resource_retry_=0; water_reflection_slots_.clear(); water_registry_reported_=false; water_native_logged_.clear(); water_applied_logged_.clear(); water_registry_status_="not scanned"; water_native_draws_=water_guard_pass_=water_reflection_pass_=water_variant_pass_=water_pipeline_fallback_=water_queued_=0; water_last_mask_=0;water_last_slot_=32; water_compile_waits_=0; water_wave_queued_=water_wave_flat_=water_wave_rejected_=water_wave_pipeline_fallback_=0; water_clock_frame_=UINT64_MAX; water_procedural_attempt_=water_procedural_queued_=water_slot_reject_=water_vertex_reject_=water_module_reject_=water_normal_reject_=0; water_draws_observed_=water_exact_eligible_=water_blocked_mode_=water_shadow_overlap_=water_vs_only_=water_fs_only_=0; water_partial_pairs_.clear();water_guard_rejects_.fill(0); }
+            if (key == "enhanced_water") { water_profiles_loaded_=false; water_profiles_.clear(); water_candidate_pairs_.clear(); water_native_={}; water_discovery_frame_=water_miss_scan_frame_=UINT64_MAX; water_retained_pairs_=water_reflection_retry_=water_resource_retry_=water_software_depth_queued_=0; water_reflection_slots_.clear(); water_registry_reported_=false; water_native_logged_.clear(); water_applied_logged_.clear(); water_registry_status_="not scanned"; water_native_draws_=water_guard_pass_=water_reflection_pass_=water_variant_pass_=water_pipeline_fallback_=water_queued_=0; water_last_mask_=0;water_last_slot_=32; water_compile_waits_=0; water_wave_queued_=water_wave_flat_=water_wave_rejected_=water_wave_pipeline_fallback_=0; water_clock_frame_=UINT64_MAX; water_procedural_attempt_=water_procedural_queued_=water_slot_reject_=water_vertex_reject_=water_module_reject_=water_normal_reject_=0; water_draws_observed_=water_exact_eligible_=water_blocked_mode_=water_shadow_overlap_=water_vs_only_=water_fs_only_=0; water_partial_pairs_.clear();water_guard_rejects_.fill(0); }
             const auto effect = dsr::enhanced_rendering::ApplySetting(c, key, value);
             swap |= effect == dsr::enhanced_rendering::Change::Swapchain;
         }

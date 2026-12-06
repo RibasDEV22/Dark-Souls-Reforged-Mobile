@@ -1,13 +1,17 @@
 #version 450
-// Vesper Water 3.0 -- independent, premultiplied water surface.
+// Vesper Water 3.3 -- independent, premultiplied water surface.
 // ABI: mesh-local position, packed linear RG/BA normals, optional planar
-// reflection, 16-byte push constants. No scene-depth or refraction input.
+// reflection, 16-byte push constants. Optional copied depth for compatibility;
+// no scene refraction or optical-depth input.
 layout(location=0) in vec4 surfaceLocal;
 layout(location=0) out vec4 outColor;
 #ifndef VESPER_PROCEDURAL_REFLECTION
 layout(set=1,binding=32) uniform sampler2D planarReflection;
 #endif
 layout(set=1,binding=33) uniform sampler2D ripples;
+#ifdef VESPER_SOFTWARE_DEPTH
+layout(set=1,binding=63) uniform sampler2D sceneDepth;
+#endif
 layout(push_constant) uniform WaterParams {float seconds;float quality;vec2 inverseExtent;} p;
 const float TAU=6.28318530718;
 const float PI=3.14159265359;
@@ -34,7 +38,15 @@ vec3 reflectionTap(vec2 uv,vec2 edge){
 }
 #endif
 void main(){
-    float q=clamp(p.quality,0.0,3.0);
+    float q=mod(floor(p.quality),4.0);
+#ifdef VESPER_SOFTWARE_DEPTH
+    int func=int(floor(p.quality*.25));
+    float stored=texelFetch(sceneDepth,ivec2(gl_FragCoord.xy),0).r;
+    float zTest=gl_FragCoord.z;
+    bool pass=func==8||(func==2&&zTest<stored)||(func==3&&zTest==stored)||
+              (func==4&&zTest<=stored)||(func==5&&zTest>stored)||
+              (func==6&&zTest!=stored)||(func==7&&zTest>=stored);
+#endif
     vec2 xz=surfaceLocal.xz;
     // Integer scroll and phase cycles close at the host's 1000-second wrap.
     float clock=p.seconds*.001;
@@ -170,5 +182,9 @@ void main(){
         rgb=mix(rgb,foamColor,foam);
         alpha=mix(alpha,1.0,foam);
     }
+#ifdef VESPER_SOFTWARE_DEPTH
+    // Delay discard until after derivatives and texture filtering.
+    if(!pass)discard;
+#endif
     outColor=vec4(max(rgb,vec3(0.0)),sat(alpha));
 }
