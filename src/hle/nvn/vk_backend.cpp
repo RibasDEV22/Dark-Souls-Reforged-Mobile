@@ -7724,7 +7724,7 @@ private:
         // The geometry cache was emptied during this draw (a new command buffer, other offsets now stale): redo it.
         if (geo_resets_ != geo_resets_before) {
             if (shadow_receiver) ++reforged_retry_;
-            return Draw(p,bypass_water,force_procedural_water);
+            return Draw(p,bypass_water,force_procedural_water,native_water_depth);
         }
         Phase(4);
         // ---- pipeline ----------------------------------------------------------------------------------------
