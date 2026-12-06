@@ -61,6 +61,7 @@
 #include "hle/nvn/enhanced_rendering/live_settings.h"
 #include "hle/nvn/reforged_shadows/policy.h"
 #include "hle/nvn/reforged_water/policy.h"
+#include "hle/nvn/reforged_water/native_registry.h"
 #ifdef DSR_HAVE_FSR1
 #include "fsr1_spv.h"  // generated at build time from src/hle/nvn/shaders (cmake/build_fsr1_spv.cmake)
 #endif
@@ -6448,6 +6449,27 @@ private:
     }
     std::vector<dsr::reforged_water::Profile> water_profiles_;
     bool water_profiles_loaded_ = false;
+    dsr::reforged_water::NativePrograms water_native_;
+    uint64_t water_discovery_frame_ = UINT64_MAX;
+    std::set<std::pair<uint64_t,uint64_t>> water_native_logged_, water_applied_logged_;
+    void RefreshNativeWater() {
+        const auto& rt = dsr::GetRuntime();
+        if (!dsr::reforged_water::NativeBuild(rt.main_nso.build_id_hex)) return;
+        if (water_discovery_frame_ != UINT64_MAX && occ_frame_ - water_discovery_frame_ < 30) return;
+        water_discovery_frame_ = occ_frame_;
+        if (!rt.main.base() || rt.main.size() <= 0x2317588 + 8) return;
+        auto next = dsr::reforged_water::Discover(rt.main.base(),
+            [](uint64_t a,void* dst,size_t n) {
+                if (!a || a > UINT64_MAX-n || !GuestRangeValid(a,n)) return false;
+                memcpy(dst,reinterpret_cast<const void*>(a),n);return true;
+            }, [](uint64_t a,bool fragment)->uint64_t {
+                const auto c=GetProgramCode(reinterpret_cast<const void*>(a));
+                return c && c->stage==(fragment?1:0) ? c->hash : 0;
+            });
+        if (next.vertices!=water_native_.vertices || next.fragments!=water_native_.fragments || water_discovery_frame_==0)
+            LOGI(kTag,"Enhanced Water native registry: vs=%u fs=%u pairs=%zu",next.vertices,next.fragments,next.pairs.size());
+        water_native_=std::move(next);
+    }
     std::set<std::pair<uint64_t,uint64_t>> water_candidate_pairs_;
     void Draw(const DrawParams& p) {
         phase_timing_ = (drawn_ & 7) == 0;
@@ -6670,6 +6692,7 @@ private:
                                                           dsr::GetRuntime().main_nso.build_id_hex);
                 LOGI(kTag,"Enhanced Water: %zu verified-profile entries; unmatched draws retain original",water_profiles_.size());
             }
+            RefreshNativeWater();
             bool only = depth && !colors.empty() && colors[0];
             for (size_t i=1;i<colors.size();++i) only &= colors[i]==nullptr;
             if (only && p.index_type>=0 && p.count>6 && st_.depth.depth_test && !st_.depth.depth_write &&
@@ -6683,9 +6706,23 @@ private:
                     if (water_candidate_pairs_.size()<64 && water_candidate_pairs_.insert({vhash,fhash}).second)
                         LOGI(kTag,"water_candidate vs=%016llx fs=%016llx textures=%08x inputs=%08x cbuf=%08x blend=%08x",
                              (unsigned long long)vhash,(unsigned long long)fhash,fs->info.texture_mask,fs->info.input_mask,fs->info.cbuf_mask,blend);
-                    for (const auto& profile : water_profiles_) {
-                        if (!profile.Matches(vhash,fhash,fs->info.texture_mask,fs->info.input_mask,fs->info.cbuf_mask,blend)) continue;
-                        const uint32_t slot=profile.normal_slot;
+                    const bool native=water_native_.Matches(vhash,fhash);
+                    if(native && water_native_logged_.size()<48 && water_native_logged_.insert({vhash,fhash}).second)
+                        LOGI(kTag,"Enhanced Water native surface pair vs=%016llx fs=%016llx tex=%08x",(unsigned long long)vhash,(unsigned long long)fhash,fs->info.texture_mask);
+                    uint32_t auto_slot=32, count=0;
+                    if(native) for(uint32_t slot=0;slot<32;++slot) {
+                        if(!(fs->info.texture_mask & (1u<<slot)) || fs->info.texture_dim[slot]!=shader::TexDim::D2 || fs->info.texture_array[slot]) continue;
+                        BoundTexture bt=st_.textures[1][slot];if(!bt.valid)bt=HandleFromUniforms(1,slot);
+                        if(!bt.valid||!bt.texture.valid||bt.sampler.wrap[0]!=1||bt.sampler.wrap[1]!=1||bt.sampler.compare_mode!=0||bt.texture.tex.swizzle[0]!=2||bt.texture.tex.swizzle[1]!=3)continue;
+                        // Only a single BC5 UNORM binding is eligible automatically;
+                        // RGBA color textures cannot be inferred to be normals.
+                        if(BcKindOf(bt.texture.tex.format)==BcKind::BC5U){auto_slot=slot;++count;}
+                    }
+                    uint32_t selected=count==1?auto_slot:32;
+                    for(const auto& profile:water_profiles_) if(profile.Matches(vhash,fhash,fs->info.texture_mask,fs->info.input_mask,fs->info.cbuf_mask,blend)){selected=profile.normal_slot;break;}
+                    if(selected<32) {
+                        const uint32_t slot=selected;
+                        do {
                         if (fs->info.texture_dim[slot]!=shader::TexDim::D2 || fs->info.texture_array[slot]) continue;
                         BoundTexture bt=st_.textures[1][slot];
                         if (!bt.valid) bt=HandleFromUniforms(1,slot);
@@ -6715,8 +6752,9 @@ private:
                             candidate->info.texture_mask==fs->info.texture_mask && candidate->info.shadow_mask==fs->info.shadow_mask &&
                             candidate->info.cbuf_mask==fs->info.cbuf_mask && candidate->info.image_mask==fs->info.image_mask &&
                             candidate->info.input_mask==fs->info.input_mask && candidate->info.output_mask==fs->info.output_mask) {
-                            legacy_water_fs=fs;fs=candidate;break;
+                            legacy_water_fs=fs;fs=candidate;
                         }
+                        } while(false);
                     }
                 }
             }
@@ -7678,6 +7716,11 @@ private:
             if (fs->info.reforged_shadow_wide_applied) ++reforged_wide_;
             shadow_reason = "applied";
         } else if (reforged_shadows_frame_ && fs->info.shadow_mask) ++reforged_fallback_;
+        if(fs->info.reforged_water_applied && st_.program[1]) {
+            const auto pair=std::make_pair(st_.program[0]->hash,st_.program[1]->hash);
+            if(water_applied_logged_.size()<48 && water_applied_logged_.insert(pair).second)
+                LOGI(kTag,"Enhanced Water applied vs=%016llx fs=%016llx quality=%d",(unsigned long long)pair.first,(unsigned long long)pair.second,config.enhanced_water_quality);
+        }
         if (render_trace_.Active()) TraceDraw(p, *vs, *fs, colors, depth, extent, trace_inputs, shader_depth_test, shadow_reason);
         if (unlit_draw) ++unlit_draws_;
         if (sharp_src && samples_enhanced && !colors.empty() && colors[0])
@@ -9731,7 +9774,7 @@ private:
                 LOGW(kTag, "native post-processing live switch unavailable for this build");
                 continue;
             }
-            if (key == "enhanced_water") { water_profiles_loaded_=false; water_profiles_.clear(); water_candidate_pairs_.clear(); }
+            if (key == "enhanced_water") { water_profiles_loaded_=false; water_profiles_.clear(); water_candidate_pairs_.clear(); water_native_={}; water_discovery_frame_=UINT64_MAX; water_native_logged_.clear(); water_applied_logged_.clear(); }
             const auto effect = dsr::enhanced_rendering::ApplySetting(c, key, value);
             swap |= effect == dsr::enhanced_rendering::Change::Swapchain;
         }
