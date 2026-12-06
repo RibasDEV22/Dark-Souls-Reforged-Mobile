@@ -207,6 +207,23 @@ jobs:
           PY
           sha256sum "$apk"
 
+      - name: Generate release updater metadata
+        run: |
+          python3 tools/update_metadata.py "$RUNNER_TEMP/apk-badging.txt" dist/Dark-Souls-Reforged-Mobile.apk > "$RUNNER_TEMP/update-metadata.txt"
+          cat "$RUNNER_TEMP/update-metadata.txt"
+          {
+            echo '### Reforged Updater metadata'
+            echo 'Replace the sample changes with short release notes and paste the whole block at the end of the GitHub release description.'
+            echo '```'
+            cat "$RUNNER_TEMP/update-metadata.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify launcher build ordering
+        run: |
+          javac -d "$RUNNER_TEMP/update-tests" android/app/src/main/java/com/dsrnative/app/UpdateBuild.java tests/UpdateBuildTest.java
+          java -cp "$RUNNER_TEMP/update-tests" com.dsrnative.app.UpdateBuildTest
+
       - uses: actions/upload-artifact@v7
         id: apk
         with:

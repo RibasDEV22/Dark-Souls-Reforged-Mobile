@@ -63,7 +63,7 @@ final class MultiplayerTab {
         normalCount = presenceCounter(counts, "mp_presence_normal", SettingsMenu.TEXT);
         invaderCount = presenceCounter(counts, "mp_presence_invaders", 0xFFFF9D91);
 
-        label(body, "Compatibilidade: multiplayer validado apenas no DSR Switch 1.0.0. Outras versões podem não funcionar ou apresentar falhas.", 13, 0xFFFFB49C, false);
+        label(body, Strings.t("up_mp_warning"), 13, 0xFFFFB49C, false);
 
         selection = card(body);
         LinearLayout top = horizontal(selection);

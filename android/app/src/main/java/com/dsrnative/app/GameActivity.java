@@ -470,6 +470,7 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if(updater!=null&&updater.activityResult(requestCode,resultCode))return;
         if (SettingsMenu.onActivityResult(this, requestCode, resultCode, data)) return;
         if (requestCode == REQ_GAME_PACKAGE) {
             mPackages.clear();
@@ -721,6 +722,16 @@ public class GameActivity extends NativeActivity {
     private MultiplayerClient multiplayer;
     private CommunicationOverlay communicationOverlay;
     private boolean resumed, microphoneGranted, personalReloadRequested;
+    private ReforgedUpdater updater;
+    ReforgedUpdater updater(){
+        if(updater==null)updater=new ReforgedUpdater(this);
+        return updater;
+    }
+    boolean updateSafe(){
+        if(!resumed||isFinishing()||isDestroyed()||personalReloadRequested||
+                (multiplayer!=null&&multiplayer.room!=null))return false;
+        try{return SettingsMenu.nativeClientReturn(-1)==0;}catch(UnsatisfiedLinkError e){return false;}
+    }
     boolean reloadPersonalSave(){
         if(!resumed||isFinishing()||isDestroyed())return false;
         if(personalReloadRequested)return true;
@@ -803,6 +814,7 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        if(updater!=null)updater.close();
         if (pickupNotices != null) pickupNotices.stop();
         if (runtimePanel != null) runtimePanel.close();
         if (playerHealthOverlay != null) playerHealthOverlay.close();
@@ -839,12 +851,13 @@ public class GameActivity extends NativeActivity {
             else if (sStorage == 0) showStorageDialog();
         }
         hideSystemBars();
+        updater().onResume();
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) hideSystemBars();
+        if (hasFocus) {hideSystemBars();if(updater!=null)updater.maybePrompt();}
         if (communicationOverlay != null) communicationOverlay.render();
     }
 
