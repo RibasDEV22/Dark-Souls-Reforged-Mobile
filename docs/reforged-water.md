@@ -1,0 +1,67 @@
+# Reforged Water V1 — research and standalone material
+Status: **prototype, not connected to the live renderer**. No change to existing
+gameplay, shadow, post-processing, shaders, or APK behavior. No game binaries
+or original game shader code included.
+
+## Static evidence (Switch 1.0.0 Ghidra C export)
+The names below are registration/resource evidence, not shader hashes or callable
+replacement offsets. The static image base is 0x7100000000.
+- 0x71006e531c registers DS_Water_Reflect / FRPG_Water_Reflect (10),
+  DS_Water_Env / FRPG_Water_Env (0x16), WaterWaveSfx (0xb58) and
+  WaterWaveSfxMul (0xb59). These numbers are registration arguments, not hashes.
+- 0x7100360118 creates a named WaterHeightMap resource.
+- 0x7100671a60 has distinct WaterHeightPreZ, WaterQuery, WaterHeight,
+  WaterMask and Water cases.
+- 0x71001d1ab0 and 0x71001e7ff8 register ImageProcessDownscaleWaterRT and
+  ImageProcessLowQualityWater.
+- 0x71006471c4 and 0x71006475fc register ShaderConstant_WaterEntity and Seed.
+- 0x710045c0e0 registers g_RefractBand, g_WaterWaveHeight, g_WaterColor,
+  g_FresnelPow/Bias/Scale/Color and g_WaterFadeBegin.
+- 0x71006d5014 references FRPG_Fil_Stretch_Water.
+
+## Material prototype
+Inspired by the user's Lite Core PerfectWater ParticleFix v4: two scrolling
+normal layers, depth color, distortion guard, shore foam, Fresnel. Uses a
+view-dependent Schlick approximation rather than the Unity tangent Z shortcut.
+Water normals and foam generated from periodic analytic waves, no third-party
+texture or game asset. Run:
+    python3 tools/gen_reforged_water_normal.py water_normal.png
+Upload texture as linear UNORM, repeat, trilinear mips, never sRGB.
+RGBA stores standard encoded normal RGB and foam alpha; shader reconstructs Z.
+Use 256x256 initially; 128x128 for reduced memory. Prefer a supported compressed
+format only after checking normal fidelity. No GrabPass, no SSR, no new shadow
+map, no per-water-body framebuffer copy. The prototype assumes a previously
+resolved opaque color and positive linear depth, verified before water.
+The cubemap is a verified existing environment resource with mipmaps, not a
+new reflection rendering pass. No fake fallback binding; retain original when
+any required resource is absent. Clock must wrap at 100 seconds.
+Shader is an independent descriptor ABI, not compatible with guest sets yet.
+Low 1 normal sample, balanced/high 2; all use 2 depth, 1 scene and 1 cubemap
+sample (5 or 6 total explicit texture operations, actual GPU cost unmeasured).
+High adds crest foam. Vertex Gerstner displacement deliberately deferred until
+mesh density, native height/query and ripple coherence are verified.
+
+## Identification and integration
+1. Developer mode > Graphics > Enhanced Rendering > Native Render Profiler.
+   Capture the same scene with water visible and then camera facing away
+   (same map, lighting, driver, effects). Export both traces. Prefer multiple
+   pairs in Firelink, Ash Lake, Darkroot Basin and Blighttown.
+2. Run python3 tools/rank_reforged_water_draws.py wet.txt dry.txt.
+   Inspect actual producer/consumer targets, FS and VS hashes, output and
+   input masks, blend/depth states, and texture views. The ranking alone never
+   authorizes replacement. The profiler doesn't dump shader code or constants.
+3. Verify a surface-only draw and map each binding, varyings, depth
+   convention, material constants, reflection source and UV/time. Keep
+   WaterHeight/WaterQuery/Mask, SFX and reflection producers untouched.
+   Do not assume a shader hash is invariant across guest builds.
+4. Add an allowlist keyed by exact build ID, vertex/fragment pair, resource
+   signature, pass state and output ABI; otherwise original translation.
+   Integrate at vk_backend.cpp pipeline creation / shader translator path,
+   with a versioned pipeline key. Use only resolved read-only attachments
+   and existing synchronization; never sample the current writable attachment.
+   Preserve original depth/stencil and fog, world color domain, HUD and native
+   ripple logic. Compile/validate standalone GLSL with NDK glslc and spirv-val;
+   validate descriptors before enabling. There is no build integration yet.
+5. A/B test GPU frame time, 1% low, depth edges, particle order, reflection,
+   maps, fog, distant aliasing and normal animation on Adreno/Xclipse/Mali.
+   No performance claim until measured. Never broadly replace transparent draws.
