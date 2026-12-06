@@ -88,7 +88,11 @@ final class Strings {
         put("enhanced_water_t", "Enhanced Water (experimental)", null, null, null, null, "Enhanced Water (experimental)");
         put("enhanced_water_n", "Vesper Water port from Lite Core. Uses its own ripples and tint, with a native planar reflection candidate; unsupported surfaces retain original water.", null, null, null, null, "Vesper Water do Lite Core, com ondulações e cor próprias e candidato a reflexo planar nativo. Superfícies incompatíveis mantêm a água original.");
         put("enhanced_water_quality_t", "Water quality", null, null, null, null, "Qualidade da água");
-        put("enhanced_water_quality_n", "Low: single normal layer. Medium: two layers. High: stronger waves and crest foam. Independent of global preset.", null, null, null, null, "Baixo: uma camada de normais. Médio: duas camadas. Alto: ondas mais intensas e espuma nas cristas. Independente do preset gráfico geral.");
+        put("enhanced_water_quality_n", "Low: layered waves. Medium: additional flow and GGX highlights. High: more waves, filtered reflections and crest foam. Ultra: six normal samples, richer swells, five planar reflection taps when available and dual specular lobes. Independent of global preset.", null, null, null, null, "Baixo: ondas em camadas. Médio: fluxo adicional e brilho GGX. Alto: mais ondas, reflexos filtrados e espuma nas cristas. Ultra: seis amostras de normais, ondas mais ricas, cinco amostras do reflexo planar quando disponível e dois lóbulos especulares. Independente do preset gráfico geral.");
+        put("water_low", "Low", "Bas", "Niedrig", "Basso", "Bajo", "Baixo", "Низкий", "低", "낮음", "低", "低");
+        put("water_medium", "Medium", "Moyen", "Mittel", "Medio", "Medio", "Médio", "Средний", "中", "중간", "中", "中");
+        put("water_high", "High", "Élevé", "Hoch", "Alto", "Alto", "Alto", "Высокий", "高", "높음", "高", "高");
+        put("water_ultra", "Ultra", "Ultra", "Ultra", "Ultra", "Ultra", "Ultra", "Ультра", "最高", "울트라", "极高", "極高");
         put("enhanced_motion_blur_t", "Reforged Motion Blur", null, null, null, null, "Motion Blur Reforged");
         put("enhanced_motion_blur_n", "Subtle camera blur during turns. Low is recommended for mobile; higher presets add smoother samples. HUD stays sharp.", null, null, null, null, "Desfoque suave ao girar a câmera. Baixo é recomendado para mobile; presets superiores adicionam amostras mais suaves. HUD permanece nítido.");
         put("enhanced_dof_focus_t", "DOF focus distance", null, null, null, null, "Distância de foco DOF");

@@ -78,7 +78,7 @@ Change ApplySetting(RuntimeConfig& c, const std::string& k, const std::string& v
     else if (k == "enhanced_ao") c.enhanced_ao = b;
     else if (k == "enhanced_dof") c.enhanced_dof = b;
     else if (k == "enhanced_water") c.enhanced_water = b;
-    else if (k == "enhanced_water_quality") c.enhanced_water_quality = std::clamp(i,0,2);
+    else if (k == "enhanced_water_quality") c.enhanced_water_quality = std::clamp(i,0,3);
     else if (k == "enhanced_motion_blur") c.enhanced_motion_blur = std::clamp(i,0,3);
     else if (k == "enhanced_dof_focus") c.enhanced_dof_focus = std::clamp(i,0,2);
     else if (k == "fxaa") c.fxaa = std::clamp(i,0,2);

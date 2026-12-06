@@ -6457,11 +6457,11 @@ private:
         constexpr uint64_t key=0x7f0;
         auto old=images_.find(key);
         if(old!=images_.end()&&old->second.written)return &old->second;
-        TexRef t{};t.valid=true;t.addr=key;t.tex.format=37;t.tex.width=t.tex.height=128;t.tex.levels=8;t.tex.target=kTarget2D;
+        TexRef t{};t.valid=true;t.addr=key;t.tex.format=37;t.tex.width=t.tex.height=dsr::reforged_water::kPackedNormalSize;t.tex.levels=dsr::reforged_water::kPackedNormalLevels;t.tex.target=kTarget2D;
         Image* img=CreateImage(t);if(!img)return nullptr;
         Begin();EndRendering();Transition(*img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         for(uint32_t level=0;level<uint32_t(img->levels);++level){
-            const uint32_t n=128u>>level;auto data=dsr::reforged_water::PackedNormalPixels(n);
+            const uint32_t n=dsr::reforged_water::kPackedNormalSize>>level;auto data=dsr::reforged_water::PackedNormalPixels(n);
             const auto off=StreamAlloc(data.size(),16);if(off==VK_WHOLE_SIZE)return nullptr;
             memcpy(stream_ptr_+off,data.data(),data.size());
             VkBufferImageCopy r{};r.bufferOffset=off;r.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,level,0,1};r.imageExtent={n,n,1};
@@ -6472,7 +6472,7 @@ private:
     }
     Shader* PerfectWaterShader(const Shader& original,const dsr::reforged_water::Material& profile,uint32_t normal,uint32_t location) {
 #ifdef DSR_HAVE_FSR1
-        std::vector<uint32_t> key={0x50574657u,6u,uint32_t(profile.vs),uint32_t(profile.vs>>32),uint32_t(profile.fs),uint32_t(profile.fs>>32),profile.reflection,location,normal};
+        std::vector<uint32_t> key={0x50574657u,7u,uint32_t(profile.vs),uint32_t(profile.vs>>32),uint32_t(profile.fs),uint32_t(profile.fs>>32),profile.reflection,location,normal};
         auto it=shaders_.find(key);if(it!=shaders_.end())return it->second.ok?&it->second:nullptr;
         const bool procedural=profile.reflection==32;
         const size_t bytes=procedural?sizeof(kReforgedWaterProceduralSpv):sizeof(kReforgedWaterSpv);
@@ -6508,7 +6508,7 @@ private:
         if((occ_frame_%120)!=0)return;
         const auto path=c.cache_dir+"/enhanced_water_status.txt";
         FILE* out=std::fopen((path+".tmp").c_str(),"w");if(!out)return;
-        std::fprintf(out,"Enhanced Water V2.0 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
+        std::fprintf(out,"Enhanced Water V3.0 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
         std::fprintf(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
         std::fprintf(out,"Procedural attempts: %llu queued: %llu\nVariant failures: slots=%llu vertex=%llu fragment=%llu normal=%llu\n",
             (unsigned long long)water_procedural_attempt_,(unsigned long long)water_procedural_queued_,(unsigned long long)water_slot_reject_,(unsigned long long)water_vertex_reject_,(unsigned long long)water_module_reject_,(unsigned long long)water_normal_reject_);
@@ -7091,7 +7091,7 @@ private:
                     const uint8_t swz[4]={2,3,4,5};
                     const auto view=SampledView(*perfect_normal,shader::TexDim::D2,false,swz,nullptr);
                     if(!view)return Skip("PerfectWater normal view unavailable");
-                    SamplerObj smp{};smp.min_filter=5;smp.mag_filter=1;smp.wrap[0]=smp.wrap[1]=smp.wrap[2]=1;smp.lod_max=7.f;
+                    SamplerObj smp{};smp.min_filter=5;smp.mag_filter=1;smp.wrap[0]=smp.wrap[1]=smp.wrap[2]=1;smp.lod_max=float(dsr::reforged_water::kPackedNormalLevels-1);
                     tex_writes.push_back({1,32+slot,{Sampler(smp,false,Filterable(*perfect_normal)),view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}});
                     continue;
                 }
@@ -7709,7 +7709,7 @@ private:
         d.push[0] = st_.alpha_ref;
         if(fs->info.reforged_water_applied){
             const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            d.push[0]=float(std::fmod(seconds,1000.0));d.push[1]=float(config.enhanced_water_quality);
+            d.push[0]=float(std::fmod(seconds,1000.0));d.push[1]=float(std::clamp(config.enhanced_water_quality,0,3));
             d.push[2]=1.0f/float(std::max(1u,extent.width));d.push[3]=1.0f/float(std::max(1u,extent.height));
         }
         d.indexed = use_indices;

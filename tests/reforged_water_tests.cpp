@@ -79,18 +79,22 @@ int main(){
     auto checksum=[](const char* s){uint32_t h=2166136261u;for(;*s;++s)h=(h^uint8_t(*s))*16777619u;return h;};
     assert(checksum(kDetailRG)==0x9a131ee1u);
     assert(checksum(kWaveRG)==0xac520f24u);
-    const auto atlas=PackedNormalPixels(128),mip=PackedNormalPixels(64);
-    assert(atlas.size()==128*128*4&&mip.size()==64*64*4);
+    const auto atlas=PackedNormalPixels(kPackedNormalSize),mip=PackedNormalPixels(kPackedNormalSize/2);
+    assert(kPackedNormalSize==256&&kPackedNormalLevels==9);
+    assert(atlas.size()==256*256*4&&mip.size()==128*128*4);
     unsigned differences=0;
     for(size_t i=0;i<atlas.size();i+=4)differences+=atlas[i]!=atlas[i+2]||atlas[i+1]!=atlas[i+3];
-    assert(differences>128*128/2);
+    assert(differences>256*256/2);
     for(unsigned c=0;c<4;++c){
-        const unsigned sum=unsigned(atlas[c])+atlas[4+c]+atlas[128*4+c]+atlas[129*4+c];
+        const unsigned sum=unsigned(atlas[c])+atlas[4+c]+atlas[256*4+c]+atlas[257*4+c];
         assert(mip[c]==(sum+2)/4);
     }
     const auto flat=PackedNormalPixels(1);assert(flat.size()==4);
     for(auto c:flat)assert(c>=120&&c<=136);
-    assert(PackedNormalPixels(3).empty()&&PackedNormalPixels(0).empty());
+    assert(PackedNormalPixels(3).empty()&&PackedNormalPixels(0).empty()&&PackedNormalPixels(512).empty());
+    for(unsigned level=0;level<kPackedNormalLevels;++level){
+        unsigned n=kPackedNormalSize>>level;assert(PackedNormalPixels(n).size()==size_t(n)*n*4);
+    }
     std::vector<uint32_t> spv={0x07230203,0,0,20,0,(4u<<16)|59u,1,10,1,(4u<<16)|71u,10,30,0,
                               (4u<<16)|71u,14,33,32,(4u<<16)|71u,15,33,33};
     assert(Remap(spv,m,8,7));assert(!Remap(spv,m,2,7));
