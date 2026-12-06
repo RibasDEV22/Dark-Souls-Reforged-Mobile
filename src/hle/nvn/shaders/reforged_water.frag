@@ -5,7 +5,9 @@
 // Shoreline depth and exact eye vector require further ABI research.
 layout(location=0) in vec4 surfaceLocal;
 layout(location=0) out vec4 outColor;
+#ifndef VESPER_PROCEDURAL_REFLECTION
 layout(set=1,binding=32) uniform sampler2D planarReflection;
+#endif
 layout(set=1,binding=33) uniform sampler2D ripples;
 layout(push_constant) uniform WaterParams {float seconds;float quality;vec2 inverseExtent;} p;
 float sat(float x){return clamp(x,0.0,1.0);}
@@ -42,7 +44,14 @@ void main(){
     vec2 screen=gl_FragCoord.xy*p.inverseExtent;
     vec2 edge=p.inverseExtent*.5;
     vec2 distort=slope*vec2(.025,.018)*fade;
+#ifdef VESPER_PROCEDURAL_REFLECTION
+    // No unverified scene attachment is sampled. A muted analytic environment
+    // supplies an approximate sky/horizon response, not actual scene reflection.
+    float horizon=sat(grazing+n.z*.18);
+    vec3 reflection=mix(vec3(.20,.28,.31),vec3(.48,.53,.49),horizon);
+#else
     vec3 reflection=texture(planarReflection,clamp(screen+distort,edge,1.0-edge)).rgb;
+#endif
     // Vesper's body/opacity and premultiplied output. Native opaque scene
     // remains behind the transparent surface, no GrabPass or refraction copy.
     vec4 tint=vec4(.067,.24,.25,.68);
