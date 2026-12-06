@@ -27,16 +27,16 @@ final class MenuIcons {
         b=Bitmap.createBitmap(px,px,Bitmap.Config.ARGB_8888);
         Canvas c=new Canvas(b);c.scale(px/24f,px/24f);
         Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setColor(Color.WHITE);p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(1.8f);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);
+        p.setStrokeWidth(1.65f);p.setStrokeCap(Paint.Cap.SQUARE);p.setStrokeJoin(Paint.Join.BEVEL);
         switch(id){
             case "driver":
-                c.drawRoundRect(6,6,18,18,2,2,p);c.drawRect(9,9,15,15,p);
+                line(c,p,6,9,9,6,15,6,18,9,18,15,15,18,9,18,6,15,6,9);line(c,p,12,9,15,12,12,15,9,12,12,9);
                 for(int i=8;i<=16;i+=4){c.drawLine(i,3,i,6,p);c.drawLine(i,18,i,21,p);c.drawLine(3,i,6,i,p);c.drawLine(18,i,21,i,p);}break;
             case "settings":
-                c.drawCircle(12,12,4,p);c.drawCircle(12,12,8,p);
+                line(c,p,12,4,20,8,20,16,12,20,4,16,4,8,12,4);line(c,p,12,8,16,12,12,16,8,12,12,8);
                 for(int i=0;i<8;i++){c.save();c.rotate(i*45,12,12);c.drawLine(12,2,12,4,p);c.restore();}break;
             case "graphics":
-                c.drawRoundRect(3,4,21,17,2,2,p);c.drawLine(12,17,12,21,p);c.drawLine(8,21,16,21,p);line(c,p,6,13,10,9,13,12,18,7);break;
+                line(c,p,3,7,6,4,18,4,21,7,21,17,3,17,3,7);c.drawLine(12,17,12,21,p);c.drawLine(8,21,16,21,p);line(c,p,6,13,10,9,13,12,18,7);break;
             case "touch":
                 c.drawRoundRect(3,7,21,18,5,5,p);c.drawLine(6,12,12,12,p);c.drawLine(9,9,9,15,p);c.drawCircle(16,11,0.8f,p);c.drawCircle(18,14,0.8f,p);break;
             case "language": case "globe":
