@@ -6691,7 +6691,7 @@ private:
                         if (!bt.valid) bt=HandleFromUniforms(1,slot);
                         if (!bt.valid || !bt.texture.valid) continue;
                         Image* normal=GetImage(bt.texture,false);
-                        if (!normal || normal==depth || normal==colors[0] || !normal->cpu_source || normal->written ||
+                        if (!normal || normal==depth || normal==colors[0] || !normal->cpu_source || !normal->written ||
                             normal->levels<2 || normal->layers!=1 || IsDepthFormat(normal->nvn_format) ||
                             !(normal->features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) continue;
                         auto alt=fopt;
