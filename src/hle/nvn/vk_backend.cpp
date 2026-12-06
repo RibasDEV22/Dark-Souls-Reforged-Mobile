@@ -6548,7 +6548,10 @@ private:
     uint64_t water_current_depth_copies_=0,water_forced_depth_queued_=0;
     uint64_t water_query_frame_=UINT64_MAX, water_queries_visible_=0,water_queries_empty_=0,water_queries_unavailable_=0;
     unsigned water_queries_this_frame_=0;
-    struct WaterVisibilityQuery { bool water=false; bool software=false; };
+    struct WaterVisibilityQuery { bool water=false; bool software=false; uint64_t frame=UINT64_MAX; };
+    struct WaterFrameStats {uint64_t frame=UINT64_MAX;unsigned queued=0,forced=0,reflection=0,hw_visible=0,hw_zero=0,sw_visible=0,sw_zero=0,unavailable=0;};
+    std::array<WaterFrameStats,360> water_frames_{};
+    WaterFrameStats& WaterFrame(uint64_t frame){auto& f=water_frames_[frame%water_frames_.size()];if(f.frame!=frame){f={};f.frame=frame;}return f;}
     uint64_t water_hw_visible_=0,water_hw_empty_=0,water_sw_visible_=0,water_sw_empty_=0;
     float water_clock_seconds_=0.f;
     uint64_t water_procedural_attempt_=0, water_procedural_queued_=0, water_slot_reject_=0, water_vertex_reject_=0, water_module_reject_=0, water_normal_reject_=0;
@@ -6580,6 +6583,13 @@ private:
         for(const auto& [pair,count]:water_partial_pairs_)std::fprintf(out,"partial vs=%016llx fs=%016llx draws=%llu\n",(unsigned long long)pair.first,(unsigned long long)pair.second,(unsigned long long)count);
         std::fprintf(out,"Vesper current-depth copies: %llu; forced read-only software draws: %llu\n",(unsigned long long)water_current_depth_copies_,(unsigned long long)water_forced_depth_queued_);
         std::fprintf(out,"GPU visibility queries: visible=%llu zero=%llu unavailable=%llu hardware-visible=%llu hardware-zero=%llu software-visible=%llu software-zero=%llu\n",(unsigned long long)water_queries_visible_,(unsigned long long)water_queries_empty_,(unsigned long long)water_queries_unavailable_,(unsigned long long)water_hw_visible_,(unsigned long long)water_hw_empty_,(unsigned long long)water_sw_visible_,(unsigned long long)water_sw_empty_);
+        // Last 360 presentation frames, including those with no identified water draw.
+        for(uint64_t frame=occ_frame_>water_frames_.size()?occ_frame_-water_frames_.size():0;frame<occ_frame_;++frame){
+            const auto& f=water_frames_[frame%water_frames_.size()];
+            if(f.frame!=frame){std::fprintf(out,"frame=%llu queued=0 (no observed water)\n",(unsigned long long)frame);continue;}
+            std::fprintf(out,"frame=%llu queued=%u forced=%u reflection=%u hw_visible=%u hw_zero=%u sw_visible=%u sw_zero=%u unavailable=%u\n",
+                (unsigned long long)frame,f.queued,f.forced,f.reflection,f.hw_visible,f.hw_zero,f.sw_visible,f.sw_zero,f.unavailable);
+        }
         for(const auto& [key,stats]:water_pair_draw_stats_)
             std::fprintf(out,"draw stats vs=%016llx fs=%016llx procedural=%llu reflection=%llu software_depth=%llu candidates=%08x chosen=%08x depth_funcs=%08x\n",
                 (unsigned long long)key.first,(unsigned long long)key.second,(unsigned long long)stats.procedural,(unsigned long long)stats.reflection,(unsigned long long)stats.software_depth,stats.candidate_mask,stats.chosen_mask,stats.depth_funcs);
@@ -7265,7 +7275,7 @@ private:
                 if(stage==1&&fs->info.reforged_water_applied&&slot==water_reflection_slot){
                     bool invalid=!img||img==depth||img->clear_pending||!img->written;
                     for(auto* c:colors)invalid|=img&&img==c;
-                    if(invalid){++water_resource_retry_;return Draw(p,false,true);}
+                    if(invalid){++water_resource_retry_;return Draw(p,false,true,native_water_depth);}
                     water_bound_reflection_serial=img->serial;
                 }
                 // The two captured guest depth consumers identify the actual scene
@@ -7357,7 +7367,7 @@ private:
                 VkImageView view = SampledView(*img, info.texture_dim[slot], info.texture_array[slot], swz,
                                                bt.valid && !sharp_tex ? &bt.texture : nullptr);
                 if(!view&&stage==1&&fs->info.reforged_water_applied&&slot==water_reflection_slot){
-                    ++water_resource_retry_;return Draw(p,false,true);
+                    ++water_resource_retry_;return Draw(p,false,true,native_water_depth);
                 }
                 if(!view&&stage==1&&slot==31&&water_forced_depth){++water_resource_retry_;return Draw(p,false,force_procedural_water,true);}
                 if (!view) {
@@ -7785,7 +7795,7 @@ private:
             st_.depth.depth_test=saved_depth_test;
             st_.channel.mask=saved_mask;
             if(!water_procedural_draw&&!force_procedural_water){
-                ++water_reflection_retry_;return Draw(p,false,true);
+                ++water_reflection_retry_;return Draw(p,false,true,native_water_depth);
             }
             if(water_forced_depth){++water_resource_retry_;return Draw(p,false,force_procedural_water,true);}
             ++water_pipeline_fallback_;return Draw(p,true,false);
@@ -7921,7 +7931,7 @@ private:
                 d.occ_pool = osl.occ;
                 d.occ_q = osl.occ_used++;
                 osl.occ_keys.push_back(occ_key);
-                osl.occ_water.push_back({water_probe,shader_depth_test});
+                osl.occ_water.push_back({water_probe,shader_depth_test,occ_frame_});
                 if(water_probe)water_queries_this_frame_|=water_query_bit;else ++occ_queried_;
             }
         }
@@ -8067,6 +8077,9 @@ private:
         } else if (reforged_shadows_frame_ && fs->info.shadow_mask) ++reforged_fallback_;
         if(fs->info.reforged_water_applied && st_.program[1]) {
             ++water_queued_;
+            auto& frame_water=WaterFrame(occ_frame_);++frame_water.queued;
+            if(water_forced_depth)++frame_water.forced;
+            if(!water_procedural_draw)++frame_water.reflection;
             if(shader_depth_test)++water_software_depth_queued_;
             if(water_forced_depth)++water_forced_depth_queued_;
             if(vs->info.vesper_vertex_waves_applied)++water_wave_queued_;else ++water_wave_flat_;
@@ -10138,7 +10151,7 @@ private:
                 LOGW(kTag, "native post-processing live switch unavailable for this build");
                 continue;
             }
-            if (key == "enhanced_water") { water_profiles_loaded_=false; water_profiles_.clear(); water_candidate_pairs_.clear(); water_native_={}; water_discovery_frame_=water_miss_scan_frame_=UINT64_MAX; water_retained_pairs_=water_reflection_retry_=water_resource_retry_=water_software_depth_queued_=0; water_reflection_slots_.clear(); water_registry_reported_=false; water_native_logged_.clear(); water_applied_logged_.clear(); water_registry_status_="not scanned"; water_native_draws_=water_guard_pass_=water_reflection_pass_=water_variant_pass_=water_pipeline_fallback_=water_queued_=0; water_last_mask_=0;water_last_slot_=32; water_compile_waits_=0; water_wave_queued_=water_wave_flat_=water_wave_rejected_=water_wave_pipeline_fallback_=water_wave_coarse_=water_map_reflection_queued_=0; water_clock_frame_=UINT64_MAX; water_procedural_attempt_=water_procedural_queued_=water_slot_reject_=water_vertex_reject_=water_module_reject_=water_normal_reject_=0; water_draws_observed_=water_exact_eligible_=water_blocked_mode_=water_shadow_overlap_=water_vs_only_=water_fs_only_=0; water_partial_pairs_.clear();water_guard_rejects_.fill(0);water_pair_draw_stats_.clear();water_candidate_stats_.clear();water_current_depth_copies_=water_forced_depth_queued_=0;water_query_frame_=UINT64_MAX;water_queries_this_frame_=0;water_queries_visible_=water_queries_empty_=water_queries_unavailable_=water_hw_visible_=water_hw_empty_=water_sw_visible_=water_sw_empty_=0; }
+            if (key == "enhanced_water") { water_profiles_loaded_=false; water_profiles_.clear(); water_candidate_pairs_.clear(); water_native_={}; water_discovery_frame_=water_miss_scan_frame_=UINT64_MAX; water_retained_pairs_=water_reflection_retry_=water_resource_retry_=water_software_depth_queued_=0; water_reflection_slots_.clear(); water_registry_reported_=false; water_native_logged_.clear(); water_applied_logged_.clear(); water_registry_status_="not scanned"; water_native_draws_=water_guard_pass_=water_reflection_pass_=water_variant_pass_=water_pipeline_fallback_=water_queued_=0; water_last_mask_=0;water_last_slot_=32; water_compile_waits_=0; water_wave_queued_=water_wave_flat_=water_wave_rejected_=water_wave_pipeline_fallback_=water_wave_coarse_=water_map_reflection_queued_=0; water_clock_frame_=UINT64_MAX; water_procedural_attempt_=water_procedural_queued_=water_slot_reject_=water_vertex_reject_=water_module_reject_=water_normal_reject_=0; water_draws_observed_=water_exact_eligible_=water_blocked_mode_=water_shadow_overlap_=water_vs_only_=water_fs_only_=0; water_partial_pairs_.clear();water_guard_rejects_.fill(0);water_pair_draw_stats_.clear();water_candidate_stats_.clear();water_current_depth_copies_=water_forced_depth_queued_=0;water_query_frame_=UINT64_MAX;water_queries_this_frame_=0;water_frames_.fill(WaterFrameStats{});water_queries_visible_=water_queries_empty_=water_queries_unavailable_=water_hw_visible_=water_hw_empty_=water_sw_visible_=water_sw_empty_=0; }
             const auto effect = dsr::enhanced_rendering::ApplySetting(c, key, value);
             swap |= effect == dsr::enhanced_rendering::Change::Swapchain;
         }
@@ -11151,8 +11164,13 @@ private:
             occ_agg_.clear();
             for (uint32_t i = 0; i < n; i++) {
                 if(i<sl.occ_water.size()&&sl.occ_water[i].water){
-                    if(!res[size_t(i)*2+1]){++water_queries_unavailable_;continue;}
+                    const auto& probe=sl.occ_water[i];
+                    // Avoid resurrecting expired ring entries when a submission is delayed.
+                    WaterFrameStats* frame=occ_frame_>=probe.frame&&occ_frame_-probe.frame<water_frames_.size()?&WaterFrame(probe.frame):nullptr;
+                    if(!res[size_t(i)*2+1]){++water_queries_unavailable_;if(frame)++frame->unavailable;continue;}
                     const bool visible=res[size_t(i)*2]!=0;
+                    if(frame){if(probe.software){if(visible)++frame->sw_visible;else ++frame->sw_zero;}
+                        else{if(visible)++frame->hw_visible;else ++frame->hw_zero;}}
                     if(visible)++water_queries_visible_;else ++water_queries_empty_;
                     if(sl.occ_water[i].software){if(visible)++water_sw_visible_;else ++water_sw_empty_;}
                     else {if(visible)++water_hw_visible_;else ++water_hw_empty_;}
