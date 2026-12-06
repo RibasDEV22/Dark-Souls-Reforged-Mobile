@@ -11,7 +11,7 @@ inline constexpr uint32_t kVariantVersion = 8;
 // Prefer a still-valid proven slot; otherwise use only a unique candidate.
 // A different-size reflection is allowed when it is the sole candidate.
 inline constexpr uint32_t SelectMapReflection(uint32_t mask,uint32_t aspect,uint32_t prior){
-    if(prior<32)return (mask&(1u<<prior))?prior:32u;
+    if(prior<32&&(mask&(1u<<prior)))return prior; // Reacquire only a unique alternative if the old slot vanished.
     aspect&=mask;
     const uint32_t candidates=aspect?aspect:mask;
     if(!candidates||(candidates&(candidates-1u)))return 32;
