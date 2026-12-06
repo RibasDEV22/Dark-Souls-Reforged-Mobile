@@ -382,3 +382,22 @@ incompatible depth passes. Native projection semantics and the original
 reported disappearance remain unverified on-device; zero native reflection
 selection in V3.6 is not evidence of a missing shader. GPU visibility can
 include legitimately occluded draws and does not prove final color survives.
+
+
+## V3.9 — targeted depth and reflection experiment
+V3.8 device report: 6699/6699 exact surface draws queued, 6594 visible
+queries and 104 zero queries (all hardware), 516 software queries visible,
+no unavailable queries. These are accumulated samples, not a frame-level
+proof of the disappearing-water cause. Prefer current copied depth for
+identified Vesper draws with read-only LEQUAL depth, no stencil or polygon
+bias, and compatible single-level/layer sampled depth. Preserve hardware
+fallback on resource/pipeline failure; unrelated draws are unchanged.
+Extra copies may increase GPU cost; compare FPS and copy count on device.
+For VS 4c6718d0693d2a7f and FS 4d1d80bbd7e0c7b5, 50187202f97cd66c,
+d8e9715d0caeb234, prefer slot 2 only when the existing guards pass and its
+observed producer is 03cba9f22b709fec with NVN format 37. This is a provisional
+producer-based preference, not verified reflection projection semantics;
+ambiguous other resources continue to follow the normal conservative policy.
+The report records the last 360 frames, including zero queued draws and
+asynchronous hardware/software query results correlated by frame number.
+Device reproduction, compilation and performance remain to be validated.
