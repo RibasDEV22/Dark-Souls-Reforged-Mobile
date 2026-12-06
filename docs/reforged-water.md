@@ -1,6 +1,6 @@
 # Reforged Water V1 — research and standalone material
 
-See [Native material pipeline — consolidated research](research/native-material-pipeline.md) for the reusable function atlas, structure offsets, stage selection and validation protocol. Sections below preserve historical implementation states; V1.8 is the latest documented revision.
+See [Native material pipeline — consolidated research](research/native-material-pipeline.md) for the reusable function atlas, structure offsets, stage selection and validation protocol. Sections below preserve historical implementation states; V2.0 is the latest documented revision.
 Status: **experimental native normal-detail integration; full standalone material not bound yet**. No change to existing
 gameplay, shadow, post-processing, shaders by default; the opt-in path below requires an exact profile. No game binaries
 or original game shader code included.
@@ -220,3 +220,33 @@ V1.8 status reports alternate handles, resolved handles and extra pairs,
 in addition to the V1.7 per-draw diagnostics. No device verification yet:
 alternate handles may be absent in a particular scene/build; this change
 addresses a confirmed omission, not proof of the runtime root cause.
+
+
+## V2.0 — layered Vesper material
+Device screenshots confirmed V1.9 visually activated at a reported 60 FPS in
+the captured scenes, but were flat turquoise and the user reported angle-dependent
+native-water reappearance. This is not a comparative benchmark.
+V2.0 imports the user-supplied normal maps 199137.jpg (marked surface shape) and
+199138.jpg (smooth horizontal waves), both 1536x1536. Lanczos-resampled R/G
+fields at 48x48 and 24x24, encoded in six bits per component, are embedded in
+vesper_normal_data.h (FNV-1a checksums 9a131ee1 and ac520f24). The packed
+128x128 RGBA8 UNORM GPU atlas uses RG for detail XY and BA for broad wave XY;
+alpha is no longer foam. Periodic bilinear reconstruction and box-filtered
+mips, explicit repeat/trilinear sampling and seven lower mip levels. Texture
+storage is about 85 KiB excluding allocator overhead. Source resolution is
+deliberately reduced; the uploaded full-resolution JPEGs are not included.
+Two samples at low/medium, three at high, plus one when planar reflection is
+selected. Independent flow speeds, wave-driven UV distortion, two analytic
+swells, bounded grazing estimate from projected local-position derivatives,
+muted body color, lower opacity, normal-dependent specular and high-quality
+crest accents. Flow/phase clocks close at 1000 seconds. No external engine
+dependencies or extra render pass. No verified camera/light ABI, true shoreline
+depth, scene refraction or geometric displacement added.
+Pending water pipeline compilation is now waited on instead of displaying
+the native shader temporarily, only for identified water draws and pending
+jobs. This may cause a one-time hitch; hard pipeline failures still fall back
+to the original vertex/fragment pair and original blend state. Added
+water_compile_waits counter and versioned cache key. This addresses a verified
+fallback path but does not prove the reported angle issue is fully resolved.
+Tests cover source checksums, separate channels and mip averaging.
+Android visual/performance validation remains required.
