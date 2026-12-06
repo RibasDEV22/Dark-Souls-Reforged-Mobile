@@ -1,4 +1,6 @@
 # Reforged Water V1 — research and standalone material
+
+See [Native material pipeline — consolidated research](research/native-material-pipeline.md) for the reusable function atlas, structure offsets, stage selection and validation protocol. Sections below preserve historical implementation states; V1.8 is the latest documented revision.
 Status: **experimental native normal-detail integration; full standalone material not bound yet**. No change to existing
 gameplay, shadow, post-processing, shaders by default; the opt-in path below requires an exact profile. No game binaries
 or original game shader code included.
