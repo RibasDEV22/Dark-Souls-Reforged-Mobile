@@ -1,8 +1,6 @@
 #version 450
-// Direct mobile Vulkan port of the uploaded Lite Core/Vesper Water forward pass.
-// Keep the native geometry and planar reflection producer, replace water shading.
-// New varying is original mesh-local position, not the guest material's UVs.
-// Shoreline depth and exact eye vector require further ABI research.
+// Vesper Water: independent mobile material, two packed normal fields.
+// Native geometry/depth/stencil remain in charge of the water surface.
 layout(location=0) in vec4 surfaceLocal;
 layout(location=0) out vec4 outColor;
 #ifndef VESPER_PROCEDURAL_REFLECTION
@@ -12,59 +10,73 @@ layout(set=1,binding=33) uniform sampler2D ripples;
 layout(push_constant) uniform WaterParams {float seconds;float quality;vec2 inverseExtent;} p;
 float sat(float x){return clamp(x,0.0,1.0);}
 float pow5(float x){float a=x*x;return a*a*x;}
+vec2 decode(vec2 n){return n*2.0-1.0;}
 void main(){
-    const vec2 d1=vec2(.96,.28),d2=vec2(-.55,.835);
-    const float k=6.2831853/9.0;
-    // Same two analytic slopes and 5m ripple tiling as VesperWater.
-    // Time is supplied modulo 1000 s (slow discontinuity only at wrap).
     vec2 xz=surfaceLocal.xz;
-    float t=p.seconds*.8;
-    vec2 phase=vec2(dot(xz,d1),dot(xz,d2)*1.63)*k+t*vec2(-1.15,1.59);
-    vec2 c=cos(phase);
-    vec2 swell=.09*k*(c.x*d1+.6194*c.y*d2);
-    vec2 uv=xz/5.0;
-    vec4 a=texture(ripples,uv+t*vec2(-.031,.009));
-    vec2 fine=a.rg*2.0-1.0;
-    float foamNoise=a.a;
-    if(p.quality>=1.0){
-        vec4 b=texture(ripples,vec2(-uv.y,uv.x)*1.83+t*vec2(.012,-.024));
-        fine+=(vec2(b.g,1.0-b.r)*2.0-1.0)*.54;
-        foamNoise=.65*a.a+.35*b.a;
-    }
-    // Perspective depth is a bounded distance proxy, not a verified eye distance.
+    // All scroll rates and analytic phase cycles close at the 1000s host wrap.
+    float clock=p.seconds*.001;
+    vec2 d1=vec2(.96,.28),d2=vec2(-.55,.835);
+    float k=6.2831853/9.0;
+    vec2 phase=vec2(dot(xz,d1),dot(xz,d2)*1.63)*k+
+        clock*6.2831853*vec2(-146.0,202.0);
+    vec2 swell=.09*k*(cos(phase.x)*d1+.6194*cos(phase.y)*d2);
     float z=1.0/max(abs(gl_FragCoord.w),.0001);
     float fade=1.0/(1.0+z*.018);
-    vec2 slope=swell+fine*(p.quality>=2.0?.46:.36)*fade;
-    vec3 n=normalize(vec3(-slope.x,1.0,-slope.y));
-    // Approximate grazing from projected mesh-local footprint; no camera ABI guess.
-    vec2 dx=dFdx(xz),dy=dFdy(xz);
-    float footprint=max(length(dx),length(dy))/max(z,.1);
-    float grazing=sat(footprint*65.0+.14+n.x*.15);
-    float fresnel=(.035+.965*pow5(grazing))*.72;
-    vec2 screen=gl_FragCoord.xy*p.inverseExtent;
-    vec2 edge=p.inverseExtent*.5;
-    vec2 distort=slope*vec2(.025,.018)*fade;
-#ifdef VESPER_PROCEDURAL_REFLECTION
-    // No unverified scene attachment is sampled. A muted analytic environment
-    // supplies an approximate sky/horizon response, not actual scene reflection.
-    float horizon=sat(grazing+n.z*.18);
-    vec3 reflection=mix(vec3(.20,.28,.31),vec3(.48,.53,.49),horizon);
-#else
-    vec3 reflection=texture(planarReflection,clamp(screen+distort,edge,1.0-edge)).rgb;
-#endif
-    // Vesper's body/opacity and premultiplied output. Native opaque scene
-    // remains behind the transparent surface, no GrabPass or refraction copy.
-    vec4 tint=vec4(.067,.24,.25,.68);
-    vec3 illumination=vec3(.72,.78,.73);
-    float opacity=mix(tint.a,1.0,fresnel);
-    vec3 rgb=tint.rgb*illumination*tint.a*(1.0-fresnel)+reflection*fresnel;
-    // Fine reflected highlights from the already-rendered environment, no
-    // invented sun direction. High preset adds subdued crest foam.
-    float glint=pow(sat(1.0-abs(slope.x)*3.0),16.0)*max(max(reflection.r,reflection.g),reflection.b)*.055;
-    rgb+=glint*fresnel;
+
+    // BA carries the smooth horizontal-wave normal, RG the marked surface
+    // shape. Their scales, flow directions and strength are independent.
+    vec2 waveUV=xz*vec2(.105,.19)+clock*vec2(-6.,14.);
+    vec2 wave=decode(texture(ripples,waveUV).ba);
+    vec2 uv=xz/5.0+clock*vec2(-25.,7.)+wave*.075;
+    vec2 fine=decode(texture(ripples,uv).rg);
     if(p.quality>=2.0){
-        float foam=smoothstep(.82,.98,foamNoise)*smoothstep(.28,.60,length(slope))*.20*fade;
-        rgb=mix(rgb,vec3(.78,.88,.79)*illumination,foam);
+        vec2 second=decode(texture(ripples,vec2(-xz.y,xz.x)*.366+
+            clock*vec2(10.,-19.)-wave*.045).rg);
+        fine+=vec2(second.y,-second.x)*.48;
+    }
+    float strength=p.quality>=1.0?.78:.60;
+    vec2 slope=swell+wave*.55+fine*strength*fade;
+    vec3 n=normalize(vec3(slope.x,1.0,slope.y));
+
+    // Projected-surface Jacobian supplies a bounded grazing proxy; it is
+    // not an exact camera matrix. Include pixel aspect via inverse extent.
+    vec2 dx=dFdx(xz)/max(p.inverseExtent.x,.00001);
+    vec2 dy=dFdy(xz)/max(p.inverseExtent.y,.00001);
+    float a=dot(dx,dx),b=dot(dy,dy),c=dot(dx,dy);
+    float major=.5*(a+b+sqrt(max(0.0,(a-b)*(a-b)+4.0*c*c)));
+    float ratio=sat(abs(dx.x*dy.y-dx.y*dy.x)/max(major,.00001));
+    float eyeY=clamp(ratio,.10,.98);
+    vec2 eyeXZ=dy/max(length(dy),.0001);
+    vec3 eye=normalize(vec3(eyeXZ.x*sqrt(1.0-eyeY*eyeY),eyeY,eyeXZ.y*sqrt(1.0-eyeY*eyeY)));
+    float ndv=sat(dot(n,eye));
+    float fresnel=(.035+.965*pow5(1.0-ndv))*.75;
+    vec2 screen=gl_FragCoord.xy*p.inverseExtent;
+#ifndef VESPER_PROCEDURAL_REFLECTION
+    vec2 edge=p.inverseExtent*.5;
+    vec3 reflected=texture(planarReflection,clamp(screen+slope*vec2(.022,.018)*fade,edge,1.0-edge)).rgb;
+#else
+    // Muted environment approximation, never read an unverified attachment.
+    float horizon=sat(.42+(1.0-ndv)*.40+slope.y*.55);
+    vec3 reflected=mix(vec3(.075,.105,.10),vec3(.35,.40,.37),horizon);
+#endif
+    // Desaturated dark water. Transparency preserves the actual opaque scene
+    // behind it. Distance fade is not shoreline depth or actual refraction.
+    vec3 body=vec3(.048,.100,.087);
+    vec3 light=normalize(vec3(.32,.89,.31));
+    float ndl=sat(dot(n,light));
+    float halfDot=sat(dot(n,normalize(light+eye)));
+    float spec=pow(halfDot,p.quality>=1.0?56.0:32.0)*.20;
+    float ridge=smoothstep(.10,.42,length(slope));
+    float sparkle=smoothstep(.35,.70,abs(fine.x-fine.y))*.045*fade;
+    float opacity=mix(.34,.88,fresnel);
+    vec3 rgb=body*(.60+.55*ndl+ridge*.20)*opacity*(1.0-fresnel)+reflected*fresnel;
+    rgb+=vec3(.68,.78,.71)*(spec+sparkle);
+    if(p.quality>=2.0){
+        // Sparse crest accents from the actual two normal fields; no fake
+        // shore-depth calculation or use of normal Z as a foam texture.
+        float crest=smoothstep(.40,.75,length(slope))*smoothstep(.12,.30,length(wave));
+        float foam=crest*.13*fade;
+        rgb=mix(rgb,vec3(.50,.58,.49),foam);
         opacity=mix(opacity,1.0,foam);
     }
     outColor=vec4(max(rgb,vec3(0.0)),sat(opacity));
