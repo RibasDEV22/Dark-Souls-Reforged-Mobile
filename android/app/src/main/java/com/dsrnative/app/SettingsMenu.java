@@ -65,6 +65,15 @@ public final class SettingsMenu {
     private static boolean sEnhancedVisualTest = false, sEnhancedUnlitTest = false;
     /** The menu opened (true) or closed: the game is held while it shows. */
     static native void nativeMenuOpen(boolean open);
+    private static boolean normalHold, updaterHold;
+    private static void menuHeld(boolean open){
+        normalHold=open;nativeMenuOpen(normalHold||updaterHold);
+    }
+    static void updaterHeld(boolean open){
+        updaterHold=open;nativeMenuOpen(normalHold||updaterHold);
+        if(open)TouchControls.releaseForMenu();
+    }
+    static boolean canAutoUpdate(){return !normalHold&&!updaterHold&&!TouchControls.sEditing;}
     /** Frames shown on screen so far (the FPS counter). */
     static native long nativeFrames();
     static native void nativeWorldDiagnostics(boolean enabled);
@@ -180,7 +189,7 @@ public final class SettingsMenu {
                 return;
             }
             if (w.equals("-")) return;
-            if (sOpen != null || TouchControls.sEditing) {  // after the menu or editor closes
+            if (sOpen != null || TouchControls.sEditing || updaterHold) {  // after the menu or editor closes
                 final String names = w;
                 new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
                         () -> showCheatWarning(activity, names), 3000);
@@ -199,9 +208,9 @@ public final class SettingsMenu {
                     .setPositiveButton(Strings.t("ok"), null)
                     .create();
             d.setOnDismissListener(x -> {
-                if (sOpen == null && !TouchControls.sEditing) nativeMenuOpen(false);
+                if (sOpen == null && !TouchControls.sEditing) menuHeld(false);
             });
-            nativeMenuOpen(true);  // the game waits while it shows
+            menuHeld(true);  // the game waits while it shows
             GameActivity.showImmersive(d);
         } catch (Exception e) {
             android.util.Log.w("DSRNative", "cheats: could not show the crash warning", e);
@@ -213,7 +222,7 @@ public final class SettingsMenu {
         final SharedPreferences prefs = activity.getSharedPreferences("dsrnative", Context.MODE_PRIVATE);
         if (prefs.getBoolean("menu_tip_shown", false)) return;
         activity.runOnUiThread(() -> new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-            if (activity.isFinishing() || sOpen != null || TouchControls.sEditing) return;
+            if (activity.isFinishing() || sOpen != null || TouchControls.sEditing || updaterHold) return;
             try {
                 EnhancedDialog d = new EnhancedDialog.Builder(activity)
                         .setTitle(Strings.t("tip_t"))
@@ -221,9 +230,9 @@ public final class SettingsMenu {
                         .setPositiveButton(Strings.t("ok"), null)
                         .create();
                 d.setOnDismissListener(x -> {
-                    if (sOpen == null && !TouchControls.sEditing) nativeMenuOpen(false);
+                    if (sOpen == null && !TouchControls.sEditing) menuHeld(false);
                 });
-                nativeMenuOpen(true);  // the game waits while the tip shows
+                menuHeld(true);  // the game waits while the tip shows
                 GameActivity.showImmersive(d);
                 prefs.edit().putBoolean("menu_tip_shown", true).apply();
             } catch (Exception e) {
@@ -235,13 +244,13 @@ public final class SettingsMenu {
     /** Called by native code when - and + have been held for a second. */
     public static void show(final Activity activity) {
         activity.runOnUiThread(() -> {
-            if (sOpen != null || TouchControls.sEditing) return;
+            if (sOpen != null || TouchControls.sEditing || updaterHold) return;
             try {
                 new SettingsMenu(activity).open(0);
             } catch (Exception e) {
                 android.util.Log.w("DSRNative", "settings menu: could not open", e);
                 sOpen = null;
-                nativeMenuOpen(false);
+                menuHeld(false);
             }
         });
     }
@@ -406,10 +415,10 @@ public final class SettingsMenu {
     private HorizontalScrollView mTabScroll;
     private MultiplayerTab multiplayerTab;
     private static final String[] TAB_KEYS = {"tab_driver", "tab_settings", "tab_graphics", "tab_touch",
-            "tab_language", "tab_multiplayer"};
-    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_LANGUAGE = 4, TAB_MULTIPLAYER = 5;
+            "tab_language", "tab_multiplayer", "tab_updates"};
+    private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_LANGUAGE = 4, TAB_MULTIPLAYER = 5, TAB_UPDATES = 6;
     private final TextView[] mTabs = new TextView[TAB_KEYS.length];
-    private static final String[] TAB_ICONS={"driver","settings","graphics","touch","language","multiplayer"};
+    private static final String[] TAB_ICONS={"driver","settings","graphics","touch","language","multiplayer","download"};
     private TextView mHint, mClose, mQuit, mScaleLabel;
     private int mTab = 0;
     private boolean mEditingLayout;
@@ -426,7 +435,7 @@ public final class SettingsMenu {
 
     private void open(int tab) {
         sOpen = this;
-        nativeMenuOpen(true);
+        menuHeld(true);
         TouchControls.releaseForMenu();
         mValues = readSettings();
 
@@ -511,7 +520,7 @@ public final class SettingsMenu {
         mDialog.setOnDismissListener(d -> {
             stopMultiplayer();
             sOpen = null;
-            if (!mEditingLayout) nativeMenuOpen(false);  // the layout editor keeps the game held
+            if (!mEditingLayout) menuHeld(false);  // the layout editor keeps the game held
         });
         mDialog.setOnKeyListener((d, keyCode, e) -> {
             boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
@@ -581,6 +590,7 @@ public final class SettingsMenu {
                     requestMultiplayerProfiles(multiplayerTab, false);
                 }
                 break;
+            case TAB_UPDATES: buildUpdatesTab(); break;
             default: buildLanguageTab(); break;
         }
         mScroll.scrollTo(0, 0);
@@ -1164,7 +1174,20 @@ public final class SettingsMenu {
 
     // ---- Settings tab -------------------------------------------------------------------------------------------
 
+    private void buildUpdatesTab() {
+        section(Strings.t("tab_updates"));
+        note(Strings.t("up_installed",BuildConfig.VERSION_NAME));
+        note(Strings.t("up_mp_warning"));
+        note(Strings.t("up_install_note"));
+        TextView update=chip(Strings.t("up_check"),false);
+        MenuIcons.apply(update,"download");
+        update.setOnClickListener(v->{if(mA instanceof GameActivity)((GameActivity)mA).updater().manual();});
+        mBody.addView(update);
+    }
+
     private void buildSettingsTab() {
+        section(Strings.t("up_compat_title"));
+        note(Strings.t("up_game_compat"));
         if (mA instanceof GameActivity && ((GameActivity)mA).developerActive()) {
             TextView reader = chip("Runtime · Diagnóstico", false);
         MenuIcons.apply(reader,"pulse");
@@ -1521,7 +1544,7 @@ public final class SettingsMenu {
             } catch (Exception e) {
                 android.util.Log.w("DSRNative", "settings menu: could not open again", e);
                 sOpen = null;
-                nativeMenuOpen(false);
+                menuHeld(false);
             }
         });
     }
