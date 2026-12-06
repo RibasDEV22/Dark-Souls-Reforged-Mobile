@@ -668,6 +668,12 @@ private:
             Id sum = b_.OpResult(SpvOpFAdd, t_f32_, {z, w});
             b_.Op(SpvOpStore, {pz, b_.OpResult(SpvOpFMul, t_f32_, {sum, b_.ConstFloat(0.5f)})});
         }
+        if(stage_==Stage::Vertex && opt_.vesper_position_output && opt_.vesper_position_output<=32 && !(opt_.int_attrib_mask&1u)) {
+            const uint32_t loc=opt_.vesper_position_output-1;
+            // Chosen by backend from a location absent from the original output mask.
+            const Id local=b_.OpResult(SpvOpLoad,t_v4f_,{InputVar(0)});
+            b_.Op(SpvOpStore,{OutputVar(loc),local});
+        }
         b_.Op(SpvOpReturn, {});
     }
 

@@ -71,6 +71,8 @@
 #include "runtime/runtime.h"
 #include "hle/nvn/layout.h"
 #include "hle/os/os.h"
+#include "hle/os/heap.h"
+#include <cstdio>
 #include "hle/os/write_watch.h"
 #include "hle/nvn/shader/translator.h"
 #include "hle/nvn/tex_disk_cache.h"
@@ -5930,18 +5932,18 @@ private:
     // shaders, layouts, pipelines
     // ======================================================================================================
     Shader* GetShader(const ShaderCode& code, const shader::TranslateOptions& opt) {
-        const uint32_t parts[15] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
+        const uint32_t parts[16] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
                                    opt.signed_attrib_mask, uint32_t(opt.gl_depth_range),
                                    uint32_t(opt.alpha_func) | (opt.debug_outputs ? 0x100u : 0u) |
                                        (uint32_t(opt.depth_test_func) << 12), opt.unlit_slot,
                                    opt.reforged_shadow_mask, opt.reforged_shadow_wide_mask, opt.reforged_shadow_quality,
                                    opt.reforged_shadow_size,
                                    dsr::reforged_shadows::kFilterVersion, opt.reforged_water_slot,
-                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion}; // independent shader variants
+                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion, opt.vesper_position_output}; // independent shader variants
         Key64 fk;
         fk.Add(parts, sizeof(parts));
         if (Shader* const* fast = shaders_fast_.Find(fk.h)) return *fast;
-        std::vector<uint32_t> key(parts, parts + 15);
+        std::vector<uint32_t> key(parts, parts + 16);
         auto it = shaders_.find(key);
         if (it != shaders_.end()) {
             shaders_fast_.Insert(fk.h, &it->second);
@@ -6467,13 +6469,13 @@ private:
         Transition(*img,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);img->written=img->uploaded=true;
         return img;
     }
-    Shader* PerfectWaterShader(const Shader& original,const dsr::reforged_water::Material& profile,uint32_t normal) {
+    Shader* PerfectWaterShader(const Shader& original,const dsr::reforged_water::Material& profile,uint32_t normal,uint32_t location) {
 #ifdef DSR_HAVE_FSR1
-        std::vector<uint32_t> key={0x50574657u,3u,uint32_t(profile.vs),uint32_t(profile.vs>>32),uint32_t(profile.fs),uint32_t(profile.fs>>32),profile.reflection,profile.scene,profile.depth,profile.uv,profile.projected,profile.view,normal};
+        std::vector<uint32_t> key={0x50574657u,4u,uint32_t(profile.vs),uint32_t(profile.vs>>32),uint32_t(profile.fs),uint32_t(profile.fs>>32),profile.reflection,location,normal};
         auto it=shaders_.find(key);if(it!=shaders_.end())return it->second.ok?&it->second:nullptr;
         std::vector<uint32_t> words(sizeof(kReforgedWaterSpv)/4);
         memcpy(words.data(),kReforgedWaterSpv,sizeof(kReforgedWaterSpv));
-        if(!dsr::reforged_water::Remap(words,profile,normal))return nullptr;
+        if(!dsr::reforged_water::Remap(words,profile,normal,location))return nullptr;
         Shader& s=shaders_[key];
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};ci.codeSize=words.size()*4;ci.pCode=words.data();
         if(vkCreateShaderModule(device_,&ci,nullptr,&s.module)!=VK_SUCCESS)return nullptr;
@@ -6481,7 +6483,7 @@ private:
         // fallback while compilation is pending. Only the 4 new inputs are sampled.
         s.info=original.info;s.info.texture_mask|=1u<<normal;s.info.texture_dim[normal]=shader::TexDim::D2;s.info.texture_array[normal]=false;s.info.reforged_water_applied=true;s.ok=true;return &s;
 #else
-        (void)original;(void)profile;(void)normal;return nullptr;
+        (void)original;(void)profile;(void)normal;(void)location;return nullptr;
 #endif
     }
     bool water_profiles_loaded_ = false;
@@ -6495,14 +6497,21 @@ private:
         if (water_discovery_frame_ != UINT64_MAX && occ_frame_ - water_discovery_frame_ < 30) return;
         water_discovery_frame_ = occ_frame_;
         if (!rt.main.base() || rt.main.size() <= 0x2317588 + 8) return;
+        // GuestRangeValid is for NVN pools, NOT the main module or CPU heap.
+        // Use the same bounded kernel-mediated reads as the runtime reader.
+        uintptr_t heap=0;size_t heap_size=0;dsr::hle::os::GuestHeapRange(&heap,&heap_size);
+        FILE* mem=std::fopen("/proc/self/mem","rb");
+        if(!mem){if(!water_registry_reported_)LOGW(kTag,"VesperWater: cannot read guest module/heap");water_registry_reported_=true;return;}
         auto next = dsr::reforged_water::Discover(rt.main.base(),
-            [](uint64_t a,void* dst,size_t n) {
-                if (!a || a > UINT64_MAX-n || !GuestRangeValid(a,n)) return false;
-                memcpy(dst,reinterpret_cast<const void*>(a),n);return true;
+            [&](uint64_t a,void* dst,size_t n) {
+                const auto in=[&](uint64_t b,uint64_t size){return b&&a>=b&&n<=size&&a-b<=size-n;};
+                if(!a||!n||a>uint64_t(INT64_MAX)-n||(!in(rt.main.base(),rt.main.size())&&!in(heap,heap_size)))return false;
+                return pread(fileno(mem),dst,n,static_cast<off_t>(a))==static_cast<ssize_t>(n);
             }, [](uint64_t a,bool fragment)->uint64_t {
                 const auto c=GetProgramCode(reinterpret_cast<const void*>(a));
                 return c && c->stage==(fragment?1:0) ? c->hash : 0;
             });
+        std::fclose(mem);
         if (next.vertices!=water_native_.vertices || next.fragments!=water_native_.fragments || !water_registry_reported_)
             LOGI(kTag,"Enhanced Water native registry: vs=%u fs=%u pairs=%zu",next.vertices,next.fragments,next.pairs.size());
         water_registry_reported_=true;water_native_=std::move(next);
@@ -6726,7 +6735,7 @@ private:
             if(!water_profiles_loaded_){
                 water_profiles_loaded_=true;
                 water_profiles_=dsr::reforged_water::LoadMaterials(config.cache_dir+"/reforged_water_materials.txt",dsr::GetRuntime().main_nso.build_id_hex);
-                LOGI(kTag,"PerfectWater: %zu confirmed material ABI entries",water_profiles_.size());
+                LOGI(kTag,"VesperWater: %zu reviewed reflection slot overrides; automatic native discovery enabled",water_profiles_.size());
             }
             RefreshNativeWater();
             const auto vhash=st_.program[0]->hash,fhash=st_.program[1]->hash;
@@ -6745,35 +6754,57 @@ private:
             }
             bool only=depth&&!colors.empty()&&colors[0];
             for(size_t i=1;i<colors.size();++i)only&=colors[i]==nullptr;
-            const bool blend_ok=!(st_.color.blend_enable&1)||(st_.blend[0].src_rgb==5&&st_.blend[0].dst_rgb==6&&st_.blend[0].eq_rgb==1);
-            if(native&&only&&blend_ok&&st_.depth.depth_test&&!st_.depth.depth_write&&!st_.depth.stencil_test&&st_.color.alpha_func==8&&
+            if(native&&only&&colors[0]->written&&!colors[0]->clear_pending&&st_.depth.depth_test&&!st_.depth.depth_write&&!st_.depth.stencil_test&&st_.color.alpha_func==8&&
                 fs->info.output_mask==1&&!fs->info.writes_depth&&!fs->info.image_mask&&!fs->info.uses_discard&&
-                colors[0]->width==depth->width&&colors[0]->height==depth->height){
-                for(const auto& m:water_profiles_){
-                    if(m.vs!=vhash||m.fs!=fhash)continue;
-                    const uint32_t locmask=(1u<<m.uv)|(1u<<m.projected)|(1u<<m.view);
-                    if((vs->info.output_mask&locmask)!=locmask||(fs->info.flat_mask&locmask))continue;
-                    bool valid=true;Image* resources[3]={};
-                    const uint32_t slots[]={m.reflection,m.scene,m.depth};
-                    for(unsigned j=0;j<3;++j){
-                        const auto slot=slots[j];
-                        if(!(fs->info.texture_mask&(1u<<slot))||fs->info.texture_dim[slot]!=shader::TexDim::D2||fs->info.texture_array[slot]){valid=false;break;}
-                        auto bt=st_.textures[1][slot];if(!bt.valid)bt=HandleFromUniforms(1,slot);
-                        auto* im=bt.valid?FindImage(bt.texture):nullptr;
-                        if(!im||im==colors[0]||im==depth||im->cpu_source||!im->written||im->clear_pending||im->layers!=1||
-                           IsDepthFormat(im->nvn_format)||!(im->features&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)){valid=false;break;}
-                        if(j==2&&im->vk_format!=VK_FORMAT_R32_SFLOAT&&im->vk_format!=VK_FORMAT_R16_SFLOAT){valid=false;break;}
-                        resources[j]=im;
+                colors[0]->width==depth->width&&colors[0]->height==depth->height&&
+                (vs->info.input_mask&1u)&&!(vopt.int_attrib_mask&1u)&&!st_.attribs.empty()&&
+                (st_.attribs[0].format==21||st_.attribs[0].format==22||st_.attribs[0].format==34||st_.attribs[0].format==46)){
+                // Only reflective native surface variants may select a unique
+                // already-rendered RGB resource automatically. This is a
+                // provisional reflection candidate, not proven semantic identity.
+                uint32_t reflection=32,count=0,mask=0;
+                for(uint32_t slot=0;slot<32;++slot){
+                    if(!(fs->info.texture_mask&(1u<<slot))||fs->info.texture_dim[slot]!=shader::TexDim::D2||fs->info.texture_array[slot])continue;
+                    auto bt=st_.textures[1][slot];if(!bt.valid)bt=HandleFromUniforms(1,slot);
+                    auto* im=bt.valid?FindImage(bt.texture):nullptr;
+                    if(!im||im==colors[0]||im==depth||im->cpu_source||!im->written||im->clear_pending||
+                        im->layers!=1||im->width<128||im->height<64||IsDepthFormat(im->nvn_format)||
+                        !(im->features&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)||bt.sampler.compare_mode!=0||
+                        bt.texture.tex.swizzle[0]!=2||bt.texture.tex.swizzle[1]!=3||bt.texture.tex.swizzle[2]!=4)continue;
+                    switch(im->vk_format){
+                        case VK_FORMAT_R8G8B8A8_UNORM:case VK_FORMAT_R8G8B8A8_SRGB:case VK_FORMAT_B8G8R8A8_UNORM:
+                        case VK_FORMAT_R16G16B16A16_SFLOAT:case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+                        case VK_FORMAT_R32G32B32A32_SFLOAT:break;
+                        default:continue;
                     }
-                    if(!valid||resources[0]==resources[1]||resources[0]==resources[2]||resources[1]==resources[2])continue;
-                    uint32_t free=32;
+                    // Planar color render target should share the scene aspect;
+                    // reject unrelated square lookup / normal / shadow textures.
+                    if(std::abs(double(im->width)*colors[0]->height-double(im->height)*colors[0]->width)>
+                       double(im->height)*colors[0]->width*.10)continue;
+                    reflection=slot;++count;mask|=1u<<slot;
+                }
+                if(count!=1||!water_native_.Reflective(vhash,fhash))reflection=32;
+                bool reviewed=false;
+                for(const auto& m:water_profiles_)if(m.vs==vhash&&m.fs==fhash&&(mask&(1u<<m.reflection))){reflection=m.reflection;reviewed=true;break;}
+                if(water_candidate_pairs_.size()<48&&water_candidate_pairs_.insert({vhash,fhash}).second)
+                    LOGI(kTag,"VesperWater reflect candidates vs=%016llx fs=%016llx mask=%08x chosen=%u reviewed=%d",(unsigned long long)vhash,(unsigned long long)fhash,mask,reflection,int(reviewed));
+                if(reflection<32){
+                    uint32_t free=32,location=32;
                     for(uint32_t slot=0;slot<32;++slot)if(!((fs->info.texture_mask|fs->info.shadow_mask)&(1u<<slot))){free=slot;break;}
-                    if(free==32)continue;
-                    auto* candidate=PerfectWaterShader(*fs,m,free);
-                    if(!candidate)continue;
-                    perfect_normal=PerfectWaterNormal();
-                    if(!perfect_normal)continue;
-                    perfect_slot=free;legacy_water_fs=fs;fs=candidate;break;
+                    // Varying limit counts components, not just locations.
+                    const uint32_t maxloc=std::min(32u,std::min(props_.limits.maxVertexOutputComponents,props_.limits.maxFragmentInputComponents)/4u);
+                    for(uint32_t k=0;k<maxloc;++k)if(!((vs->info.output_mask|fs->info.input_mask)&(1u<<k))){location=k;break;}
+                    if(free<32&&location<32){
+                        auto vertex_opt=vopt;vertex_opt.vesper_position_output=location+1;
+                        auto* vertex=GetShader(*st_.program[0],vertex_opt);
+                        dsr::reforged_water::Material m{vhash,fhash,reflection};
+                        auto* candidate=PerfectWaterShader(*fs,m,free,location);
+                        if(vertex&&vertex->ok&&candidate&&vertex->info.input_mask==vs->info.input_mask&&
+                           vertex->info.output_mask==(vs->info.output_mask|(1u<<location))){
+                            perfect_normal=PerfectWaterNormal();
+                            if(perfect_normal){perfect_slot=free;legacy_water_fs=fs;vs=vertex;fs=candidate;}
+                        }
+                    }
                 }
             }
         }
@@ -7478,8 +7509,11 @@ private:
         if ((dsr::GetRuntime().config.hole_test & 1) && st_.program[1] &&
             (st_.program[1]->hash == 0x6f634579337b2b69ull || st_.program[1]->hash == 0x3fc1b1baa8114318ull))
             st_.depth.depth_test = false;
+        const auto saved_water_blend=st_.blend[0];
+        if(legacy_water_fs){st_.color.blend_enable|=1u;st_.blend[0].src_rgb=2;st_.blend[0].dst_rgb=6;st_.blend[0].eq_rgb=1;st_.blend[0].src_a=1;st_.blend[0].dst_a=2;st_.blend[0].eq_a=1;}
         VkPipeline pipeline = GetPipeline(vs, fs, vin, topology, color_formats, depth ? depth->nvn_format : 0,
                                           depth_format, layout);
+        st_.blend[0]=saved_water_blend;st_.color.blend_enable=saved_blend_enable;
         // The receiver variant changes arithmetic only; resource layouts
         // are identical. Keep drawing with the original pipeline while the
         // new one compiles, or if the driver rejects the new variant.
@@ -7586,7 +7620,7 @@ private:
         d.push[0] = st_.alpha_ref;
         if(fs->info.reforged_water_applied){
             const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            d.push[0]=float(std::fmod(seconds,100.0));d.push[1]=float(config.enhanced_water_quality);
+            d.push[0]=float(std::fmod(seconds,1000.0));d.push[1]=float(config.enhanced_water_quality);
             d.push[2]=1.0f/float(std::max(1u,extent.width));d.push[3]=1.0f/float(std::max(1u,extent.height));
         }
         d.indexed = use_indices;
@@ -7750,7 +7784,7 @@ private:
         if(fs->info.reforged_water_applied && st_.program[1]) {
             const auto pair=std::make_pair(st_.program[0]->hash,st_.program[1]->hash);
             if(water_applied_logged_.size()<48 && water_applied_logged_.insert(pair).second)
-                LOGI(kTag,"Enhanced Water applied vs=%016llx fs=%016llx quality=%d",(unsigned long long)pair.first,(unsigned long long)pair.second,config.enhanced_water_quality);
+                LOGI(kTag,"VesperWater independent shader queued vs=%016llx fs=%016llx quality=%d",(unsigned long long)pair.first,(unsigned long long)pair.second,config.enhanced_water_quality);
         }
         if (render_trace_.Active()) TraceDraw(p, *vs, *fs, colors, depth, extent, trace_inputs, shader_depth_test, shadow_reason);
         if (unlit_draw) ++unlit_draws_;

@@ -9,13 +9,12 @@
 #include <cmath>
 #include <algorithm>
 namespace dsr::reforged_water {
+// Optional reviewed override for reflection binding only. Native registry identity
+// remains required. The automatic path needs exactly one eligible color input.
 struct Material {
     uint64_t vs=0,fs=0;
-    uint32_t reflection=32,scene=32,depth=32,uv=32,projected=32,view=32;
-    bool Valid() const {
-        return vs&&fs&&reflection<32&&scene<32&&depth<32&&uv<32&&projected<32&&view<32&&
-            reflection!=scene&&reflection!=depth&&scene!=depth&&uv!=projected&&uv!=view&&projected!=view;
-    }
+    uint32_t reflection=32;
+    bool Valid() const {return vs&&fs&&reflection<32;}
 };
 inline std::vector<Material> LoadMaterials(const std::string& path,const std::string& build){
     std::vector<Material> out;
@@ -26,38 +25,32 @@ inline std::vector<Material> LoadMaterials(const std::string& path,const std::st
     f.seekg(0);std::string line;
     while(out.size()<32&&std::getline(f,line)){
         std::istringstream s(line);std::string id,abi,extra;Material p;
-        if(!(s>>id>>std::hex>>p.vs>>p.fs>>std::dec>>p.reflection>>p.scene>>p.depth>>p.uv>>p.projected>>p.view>>abi)||(s>>extra))continue;
-        if(lower(id)==lower(build)&&abi=="PERFECT_WATER_PLANAR_V1"&&p.Valid())out.push_back(p);
+        if(!(s>>id>>std::hex>>p.vs>>p.fs>>std::dec>>p.reflection>>abi)||(s>>extra))continue;
+        if(lower(id)==lower(build)&&abi=="VESPER_PLANAR_V2"&&p.Valid())out.push_back(p);
     }
     return out;
 }
-// GLSL template has set 1 bindings 32..35 and input locations 0..2.
-// Remap only input variables and sampler bindings; never change output location.
-inline bool Remap(std::vector<uint32_t>& words,const Material& p,uint32_t normal){
-    if(words.size()<5||words[0]!=0x07230203||!p.Valid()||normal>=32||
-        normal==p.reflection||normal==p.scene||normal==p.depth)return false;
+// Remap two sampler bindings and the one newly emitted vertex varying.
+inline bool Remap(std::vector<uint32_t>& words,const Material& p,uint32_t normal,uint32_t location){
+    if(words.size()<5||words[0]!=0x07230203||!p.Valid()||normal>=32||location>=32||normal==p.reflection)return false;
     std::vector<uint32_t> inputs;
     for(size_t i=5;i<words.size();){
         const uint32_t n=words[i]>>16,op=words[i]&0xffff;
         if(!n||n>words.size()-i)return false;
-        if(op==59&&n>=4&&words[i+3]==1)inputs.push_back(words[i+2]); // OpVariable, Input
+        if(op==59&&n>=4&&words[i+3]==1)inputs.push_back(words[i+2]);
         i+=n;
     }
-    const uint32_t slots[]={p.reflection,p.scene,p.depth,normal};
-    const uint32_t locs[]={p.uv,p.projected,p.view};
     uint32_t bindings=0,locations=0;
     for(size_t i=5;i<words.size();){
         const uint32_t n=words[i]>>16,op=words[i]&0xffff;
-        if(op==71&&n==4){ // OpDecorate
+        if(op==71&&n==4){
             auto& value=words[i+3];
-            if(words[i+2]==33&&value>=32&&value<=35){bindings|=1u<<(value-32);value=32+slots[value-32];}
-            else if(words[i+2]==30&&value<3&&std::find(inputs.begin(),inputs.end(),words[i+1])!=inputs.end()){
-                locations|=1u<<value;value=locs[value];
-            }
+            if(words[i+2]==33&&(value==32||value==33)){bindings|=1u<<(value-32);value=32+(value==32?p.reflection:normal);}
+            else if(words[i+2]==30&&value==0&&std::find(inputs.begin(),inputs.end(),words[i+1])!=inputs.end()){locations|=1;value=location;}
         }
         i+=n;
     }
-    return bindings==15&&locations==7;
+    return bindings==3&&locations==1;
 }
 // Same original periodic wave field as tools/gen_reforged_water_normal.py.
 // Generates linear RGBA8 normal+foam locally; no game texture or filesystem I/O.
