@@ -98,6 +98,11 @@ jobs:
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/stream_memory_tests.cpp src/hle/nvn/tex_disk_cache.cpp src/common/log.cpp -pthread -o "$RUNNER_TEMP/stream-memory-tests"
           "$RUNNER_TEMP/stream-memory-tests"
 
+      - name: Verify asynchronous renderer status writer
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/async_status_writer_tests.cpp -o "$RUNNER_TEMP/async-status-writer-tests"
+          "$RUNNER_TEMP/async-status-writer-tests" "$RUNNER_TEMP/async-status-test.txt"
+
       - name: Verify Reforged Shadows policy
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/reforged_shadows_tests.cpp -o "$RUNNER_TEMP/reforged-shadows-tests"
