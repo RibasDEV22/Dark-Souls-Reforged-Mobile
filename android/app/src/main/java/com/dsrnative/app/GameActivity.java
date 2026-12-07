@@ -649,6 +649,8 @@ public class GameActivity extends NativeActivity {
             w.setAttributes(lp);
         }
         hideSystemBars();
+        if (pickupNotices == null) pickupNotices = new PickupNotices(this);
+        pickupNotices.prepare();
     }
 
     private static boolean uiGpuSetting() {
@@ -816,7 +818,7 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onDestroy() {
         if(updater!=null)updater.close();
-        if (pickupNotices != null) pickupNotices.stop();
+        if (pickupNotices != null) pickupNotices.close();
         if (runtimePanel != null) runtimePanel.close();
         if (playerHealthOverlay != null) playerHealthOverlay.close();
         if (communicationOverlay != null) communicationOverlay.close();
