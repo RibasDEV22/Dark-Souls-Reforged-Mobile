@@ -19,6 +19,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -207,9 +208,39 @@ final class CommunicationOverlay {
         items.setOrientation(LinearLayout.VERTICAL);
         addPreference(items, "comm_coop_option", MultiplayerCommunication.COOP_ON_INVASION);
         addPreference(items, "comm_invader_option", MultiplayerCommunication.INVADERS_ONLY);
+        addVoiceVolume(items);
         EnhancedDialog dialog = new EnhancedDialog.Builder(activity).setTitle(Strings.t("comm_settings"))
                 .setView(items).setPositiveButton(Strings.t("close"), null).create();
         GameActivity.showImmersive(dialog);
+    }
+
+    private void addVoiceVolume(LinearLayout parent) {
+        TextView label = EnhancedDialog.text(activity, "", 14, SettingsMenu.TEXT);
+        TextView detail = EnhancedDialog.text(activity, "", 12, SettingsMenu.DIM);
+        SeekBar slider = new SeekBar(activity);
+        slider.setMax(200);
+        slider.setProgress(chat.voiceVolume());
+        slider.setContentDescription(Strings.t("comm_voice_volume"));
+        slider.setProgressTintList(android.content.res.ColorStateList.valueOf(SettingsMenu.GOLD));
+        slider.setThumbTintList(android.content.res.ColorStateList.valueOf(SettingsMenu.GOLD));
+        Runnable renderVolume = () -> {
+            int value = chat.voiceVolume();
+            label.setText(Strings.t("comm_voice_volume") + "  ·  " + value + "%");
+            detail.setText(Strings.t("comm_game_volume_voice", MultiplayerCommunication.duckedGameVolume(value)));
+        };
+        renderVolume.run();
+        parent.addView(label);
+        parent.addView(slider, new LinearLayout.LayoutParams(-1, -2));
+        parent.addView(detail);
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (!fromUser) return;
+                chat.setVoiceVolume(value);
+                renderVolume.run();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
     }
 
     private void addPreference(LinearLayout parent, String key, int option) {
