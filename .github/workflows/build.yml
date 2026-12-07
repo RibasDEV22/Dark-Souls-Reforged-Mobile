@@ -12,7 +12,7 @@ on:
       production:
         description: 'Build a privately signed production APK (owner, main only)'
         type: boolean
-        default: false
+        default: true
   issues:
     types: [opened]
 
@@ -20,16 +20,17 @@ permissions:
   contents: read
 
 jobs:
-  # Development CI by default. Production signing requires explicit owner dispatch on main.
+  # Owner pushes to main and production dispatches use private release signing.
+  # Untrusted refs, pull requests and issue requests remain development-only.
   android-apk:
     if: ${{ github.event_name != 'issues' || (github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ')) }}
     runs-on: ubuntu-latest
     env:
-      APK_VARIANT: ${{ github.event_name == 'workflow_dispatch' && inputs.production && 'release' || 'debug' }}
+      APK_VARIANT: ${{ github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.production)) && 'release' || 'debug' }}
     outputs:
       apk-url: ${{ steps.apk.outputs.artifact-url }}
     steps:
-      - name: Require trusted production dispatch
+      - name: Require trusted production trigger
         if: env.APK_VARIANT == 'release'
         env:
           OWNER: ${{ github.repository_owner }}
@@ -37,7 +38,8 @@ jobs:
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" == refs/heads/main && "$ACTOR" == "$OWNER" && "$TRIGGERING_ACTOR" == "$OWNER" ]] || { echo 'Production requires owner dispatch on main'; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/main && "$ACTOR" == "$OWNER" && "$TRIGGERING_ACTOR" == "$OWNER" ]] || { echo 'Production requires an owner trigger on main'; exit 1; }
+          [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || { echo 'Untrusted production event'; exit 1; }
 
       - uses: actions/checkout@v5
         with:
@@ -243,6 +245,7 @@ jobs:
           unzip -tq "$apk"
           "$tools/zipalign" -c 4 "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          "$tools/aapt" dump permissions "$apk" > "$RUNNER_TEMP/apk-permissions.txt"
           if [[ "$APK_VARIANT" == release ]]; then
             code=$((1000 + GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))
             if grep -q '^application-debuggable' "$RUNNER_TEMP/apk-badging.txt"; then
@@ -302,6 +305,10 @@ jobs:
             echo 'Keep Play Protect enabled. An APK checksum alone does not establish publisher authenticity.'
             echo '```'
             sha256sum "$DSRM_APK"
+            echo '```'
+            echo '### APK permissions (audit before distribution)'
+            echo '```'
+            cat "$RUNNER_TEMP/apk-permissions.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
