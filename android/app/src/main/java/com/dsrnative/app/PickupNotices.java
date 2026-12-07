@@ -128,7 +128,7 @@ final class PickupNotices {
                 Canvas iconCanvas=new Canvas(fallback);iconCanvas.scale(2,2);glyph(iconCanvas,id);
                 entry.item=NativeItemResolver.fallback(name(id),fallback);
                 updateNativeName(entry,nativeName);
-                if(resolver!=null)resolver.resolve(id,iconCandidate,entry.item,item->{
+                if(resolver!=null)resolver.resolve(id,iconCandidate,nativeName,entry.item,item->{
                     if(feed!=this)return;
                     entry.item=entry.nativeName.isEmpty()?item:NativeItemResolver.fallback(entry.nativeName,item.icon);
                     entry.shade=null;entry.label=null;invalidate();
