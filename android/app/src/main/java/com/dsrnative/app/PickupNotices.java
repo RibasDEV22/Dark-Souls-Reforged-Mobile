@@ -19,10 +19,12 @@ final class PickupNotices {
     private FrameLayout panel;
     private boolean active;
     private NativeItemResolver resolver;
+    private java.io.File resolverDir;
     PickupNotices(GameActivity activity){this.activity=activity;}
     private final Runnable poll=new Runnable(){
         @Override public void run(){
             if(!active)return;
+            if(resolver!=null)resolver.warmUp();
             try{
                 int[] data=SettingsMenu.nativePickupNotices();
                 if(data!=null&&data.length%3==0&&activity.hasWindowFocus()){
@@ -34,16 +36,27 @@ final class PickupNotices {
             if(active)ui.postDelayed(this,150);
         }
     };
+    void prepare(){
+        java.io.File dir=activity.itemResourceDir();
+        if(resolver==null||!dir.equals(resolverDir)){
+            if(resolver!=null)resolver.close();
+            resolverDir=dir;resolver=new NativeItemResolver(dir,ui);
+        }
+        resolver.warmUp();
+    }
     void start(){
         if(active)return;active=true;
-        resolver=new NativeItemResolver(activity.itemResourceDir(),ui);
+        prepare();
         try{SettingsMenu.nativePickupNotices();}catch(UnsatisfiedLinkError ignored){}
         ui.post(poll);
     }
     void stop(){
         active=false;ui.removeCallbacks(poll);detach();
-        if(resolver!=null){resolver.close();resolver=null;}
         try{SettingsMenu.nativePickupNotices();}catch(UnsatisfiedLinkError ignored){}
+    }
+    void close(){
+        stop();
+        if(resolver!=null){resolver.close();resolver=null;resolverDir=null;}
     }
     private int dp(float n){return Math.round(n*activity.getResources().getDisplayMetrics().density);}
     private boolean attach(){
@@ -75,6 +88,7 @@ final class PickupNotices {
     private static final class Entry{
         final int id;long qty,created,expires,moved;
         NativeItemResolver.Item item;
+        boolean ready;
         Shader shade;
         String label;
         float labelWidth=-1;
@@ -104,15 +118,17 @@ final class PickupNotices {
                 entry.item=NativeItemResolver.fallback(name(id),null);
                 if(resolver!=null)resolver.resolve(id,iconCandidate,entry.item,item->{
                     if(feed!=this)return;
-                    entry.item=item;entry.shade=null;entry.label=null;invalidate();
+                    entry.item=item;entry.ready=true;entry.shade=null;entry.label=null;
+                    advance(SystemClock.uptimeMillis());invalidate();
                 });
+                else entry.ready=true;
             }
             advance(now);invalidate();
         }
         void advance(long now){
             boolean changed=false;
             for(int i=rows.size()-1;i>=0;i--)if(now>=rows.get(i).expires+OUT){rows.remove(i);changed=true;}
-            while(rows.size()<MAX&&!pending.isEmpty()){
+            while(rows.size()<MAX&&!pending.isEmpty()&&pending.get(0).ready){
                 Entry e=pending.remove(0);e.created=now;e.expires=now+IN+HOLD;e.from=-dp(12);e.to=0;e.moved=now;
                 rows.add(0,e);changed=true;
             }
@@ -122,7 +138,7 @@ final class PickupNotices {
         }
         @Override protected void onDraw(Canvas c){
             super.onDraw(c);long now=SystemClock.uptimeMillis();advance(now);
-            if(rows.isEmpty()){if(feed==this)ui.post(()->{if(feed==this&&rows.isEmpty()&&pending.isEmpty())detach();});return;}
+            if(rows.isEmpty()){if(feed==this&&pending.isEmpty())ui.post(()->{if(feed==this&&rows.isEmpty()&&pending.isEmpty())detach();});return;}
             for(int i=rows.size()-1;i>=0;i--){
                 Entry e=rows.get(i);float a=ease((now-e.created)/(float)IN);
                 if(now>=e.expires)a*=1-ease((now-e.expires)/(float)OUT);
