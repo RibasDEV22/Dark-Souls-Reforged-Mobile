@@ -25,25 +25,9 @@ final class PickupNotices {
             if(!active)return;
             try{
                 int[] data=SettingsMenu.nativePickupNotices();
-                if(data!=null&&activity.hasWindowFocus()){
-                    // Versioned payload; legacy triples remain compatible.
-                    if(data.length>0&&data[0]==0x52504632){
-                        for(int i=1;i+4<=data.length;){
-                            int id=data[i++],qty=data[i++],icon=data[i++],length=data[i++];
-                            if(length<0||length>256||length>data.length-i)break;
-                            StringBuilder name=new StringBuilder(length);
-                            boolean valid=true;
-                            for(int n=0;n<length;n++){
-                                int ch=data[i++];
-                                if(ch<=0||ch>65535)valid=false;
-                                else name.append((char)ch);
-                            }
-                            String nativeName=valid?name.toString().trim():"";
-                            if(qty>0&&attach())feed.add(id,qty,icon,nativeName);
-                        }
-                    }else if(data.length%3==0){
-                        for(int i=0;i<data.length;i+=3)
-                            if(data[i+1]>0&&attach())feed.add(data[i],data[i+1],data[i+2],"");
+                if(data!=null&&data.length%3==0&&activity.hasWindowFocus()){
+                    for(int i=0;i<data.length;i+=3){
+                        if(data[i+1]>0&&attach())feed.add(data[i],data[i+1],data[i+2]);
                     }
                 }
             }catch(UnsatisfiedLinkError ignored){}
@@ -91,7 +75,6 @@ final class PickupNotices {
     private static final class Entry{
         final int id;long qty,created,expires,moved;
         NativeItemResolver.Item item;
-        String nativeName="";
         Shader shade;
         String label;
         float labelWidth=-1;
@@ -110,28 +93,20 @@ final class PickupNotices {
         @Override protected void onSizeChanged(int w,int h,int ow,int oh){
             for(Entry e:rows){e.shade=null;e.label=null;}
         }
-        void updateNativeName(Entry e,String nativeName){
-            if(nativeName.isEmpty())return;
-            e.nativeName=nativeName;
-            if(e.item!=null)e.item=NativeItemResolver.fallback(nativeName,e.item.icon);
-            e.label=null;
-        }
-        void add(int id,int qty,int iconCandidate,String nativeName){
+        void add(int id,int qty,int iconCandidate){
             long now=SystemClock.uptimeMillis();
             for(Entry e:rows)if(e.id==id&&now<e.expires+OUT){
-                e.qty=Math.min(999999999L,e.qty+qty);updateNativeName(e,nativeName);e.label=null;e.expires=now+HOLD;invalidate();return;
+                e.qty=Math.min(999999999L,e.qty+qty);e.label=null;e.expires=now+HOLD;invalidate();return;
             }
-            for(Entry e:pending)if(e.id==id){e.qty=Math.min(999999999L,e.qty+qty);updateNativeName(e,nativeName);return;}
+            for(Entry e:pending)if(e.id==id){e.qty=Math.min(999999999L,e.qty+qty);return;}
             if(pending.size()<PENDING){
                 Entry entry=new Entry(id,qty);pending.add(entry);
                 Bitmap fallback=Bitmap.createBitmap(48,48,Bitmap.Config.ARGB_8888);
                 Canvas iconCanvas=new Canvas(fallback);iconCanvas.scale(2,2);glyph(iconCanvas,id);
                 entry.item=NativeItemResolver.fallback(name(id),fallback);
-                updateNativeName(entry,nativeName);
-                if(resolver!=null)resolver.resolve(id,iconCandidate,nativeName,entry.item,item->{
+                if(resolver!=null)resolver.resolve(id,iconCandidate,entry.item,item->{
                     if(feed!=this)return;
-                    entry.item=entry.nativeName.isEmpty()?item:NativeItemResolver.fallback(entry.nativeName,item.icon);
-                    entry.shade=null;entry.label=null;invalidate();
+                    entry.item=item;entry.shade=null;entry.label=null;invalidate();
                 });
             }
             advance(now);invalidate();
