@@ -18,7 +18,26 @@ static_assert(CompositeEffects(VisualTest | Bloom, true, true) == VisualTest);
 static_assert(ActiveDepthEffects(3, 0, true) == 0);
 static_assert(ActiveDepthEffects(3, 1, true) == AmbientOcclusion);
 static_assert(ActiveDepthEffects(2, 1, true) == 0);
-static_assert(ActiveDepthEffects(3, 0, false) == 3);
+static_assert(ActiveDepthEffects(3, 0, false) == 0);
+static_assert(ActiveDepthEffects(3, 1, false) == AmbientOcclusion);
+static_assert(NativeDepthBypass(false, 3, 0) == 0);
+static_assert(NativeDepthBypass(false, 1, 0) == 2);
+static_assert(NativeDepthBypass(false, 1, 1) == 3);
+static_assert(NativeDepthBypass(false, 0, 0) == 3);
+static_assert(NativeDepthBypass(true, 1, 0) == 0);
+static_assert(NativeDepthBypass(true, 1, 1) == 1);
+static_assert(NativeDepthBypass(false, 3, 2) == 2);
+static_assert(G720SystemCompatibility(true, false, "Mali-G720 MC7"));
+static_assert(!G720SystemCompatibility(true, true, "Mali-G720"));
+static_assert(!G720SystemCompatibility(true, false, "Mali-G610"));
+static_assert(!G720SystemCompatibility(false, false, "Xclipse"));
+static_assert(!BypassNativeBloom(false, true, true));
+static_assert(BypassNativeBloom(false, false, true));
+static_assert(BypassNativeBloom(false, true, false));
+static_assert(!BypassNativeBloom(true, false, false));
+static_assert(WithoutDuplicateBloom(Bloom | Glow | Grade, true) == (Glow | Grade));
+static_assert(WithoutDuplicateBloom(Bloom | Glow, false) == (Bloom | Glow));
+static_assert(!BypassNativeShafts());
 
 static_assert(GameControlledDepthEffects(3, 0) == 3); // no observation: V4 fallback
 static_assert(GameControlledDepthEffects(3, 0x300) == 0); // both disabled

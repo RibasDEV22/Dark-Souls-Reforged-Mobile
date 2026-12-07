@@ -1911,7 +1911,8 @@ public:
     void Abandon() {
         std::lock_guard<std::mutex> lk(m_);
         render_trace_.Abort();
-        dsr::SetNativeDepthFxLive(dsr::GetRuntime().config.original_post_fx, 0);
+        const auto& fx_config = dsr::GetRuntime().config;
+        dsr::SetNativeDepthFxLive(fx_config.original_post_fx, 0, dsr::enhanced_rendering::RequestedDepthEffects(fx_config));
         if (prof_trace_token_) dsr::enhanced_rendering::render_profiler::FinishTiming(
             prof_trace_token_, "GPU timing unavailable: renderer was recovered.\n");
         prof_trace_token_ = 0;
@@ -2516,6 +2517,9 @@ private:
         // textures are used as they are), 2 = never native BC on Mali: converted to ASTC / ETC2 / decoded.
         const bool xclipse = props_.vendorID == 0x144D || strstr(props_.deviceName, "Xclipse") != nullptr;
         is_mali_ = props_.vendorID == 0x13B5 || strstr(props_.deviceName, "Mali") != nullptr;
+        g720_compat_ = dsr::enhanced_rendering::G720SystemCompatibility(is_mali_, g_custom_driver, props_.deviceName);
+        reforged_shadows_frame_ = !g720_compat_;
+        if (g720_compat_) LOGI(kTag, "Mali-G720 system compatibility: reference shadow filtering, native bloom when requested, protected shadow grade");
         mali_bc_ = is_mali_ ? GetRuntime().config.mali_bc : 0;
         // Qualcomm's Adreno 6xx drivers (512.x before 512.514) do not expose the BC texture formats the GPU
         // supports; BCeNabler (libadrenotools) patches the driver in memory to expose them, which saves the
@@ -2691,7 +2695,7 @@ private:
         const bool is_mali = is_mali_;
         tile_turbo_ = dsr::GetRuntime().config.mali_tile_turbo && is_mali;
         late_depth_ = dsr::GetRuntime().config.late_depth;
-        no_bloom_ = dsr::enhanced_rendering::BypassNativeOptional(dsr::GetRuntime().config);
+        UpdateBloomPolicy();
         if (late_depth_) LOGI(kTag, "settings late_depth = 1: depth read by shaders is copied at pass ends (no split)");
         if (tile_turbo_)
             LOGI(kTag, "settings mali_tile_turbo = 1: layout-scoped barriers (unknown layouts keep the full barrier)");
@@ -6202,9 +6206,15 @@ private:
         return dsr::enhanced_rendering::IsNativeBloom(h);
     }
     bool no_bloom_ = false;
+    bool g720_compat_ = false;
+    void UpdateBloomPolicy() {
+        const auto& c = dsr::GetRuntime().config;
+        no_bloom_ = dsr::enhanced_rendering::BypassNativeBloom(c.original_post_fx,
+            c.enhanced_post_fx && c.enhanced_bloom, g720_compat_);
+    }
     bool unlit_frame_ = false;
-    // Reforged is the sole selectable receiver backend; unsupported draws retain safe fallback.
-    static constexpr bool reforged_shadows_frame_ = true;
+    // Affected G720 system drivers retain reference PCF and identical shadow resolution.
+    bool reforged_shadows_frame_ = true;
     uint32_t reforged_seen_ = 0, reforged_selected_ = 0, reforged_applied_ = 0, reforged_wide_ = 0, reforged_fallback_ = 0;
     uint32_t reforged_retry_ = 0, reforged_queued_ = 0;
     uint32_t reforged_occluded_ = 0, reforged_prepass_skipped_ = 0, reforged_deferred_ = 0;
@@ -8175,8 +8185,8 @@ private:
             colors[0]->vk_format == frame_clean_.vk_format) frame_clean_owner_ = colors[0]->serial;
         // Require world-sized color geometry with depth, not a specific lighting/shadow shader.
         if ((!enhanced_world_seen_ || !enhanced_depth_serial_) &&
-            (RepeatPresentationEnabled() || dsr::enhanced_rendering::LiveEffects(dsr::GetRuntime().config) ||
-             dsr::enhanced_rendering::RequestedDepthEffects(dsr::GetRuntime().config)) &&
+            (RepeatPresentationEnabled() || config.fxaa || config.fsr || config.rcas_only || config.color_grade ||
+             dsr::enhanced_rendering::LiveEffects(config) || dsr::enhanced_rendering::RequestedDepthEffects(config)) &&
             depth && !colors.empty() && colors[0] && !sharp_src && st_.program[1] &&
             (p.count > 6 || (p.count >= 3 && !(st_.color.blend_enable & 1) && fs->info.shadow_mask)) &&
             (st_.depth.depth_test || shader_depth_test || st_.depth.depth_write) &&
@@ -10223,7 +10233,7 @@ private:
             const auto effect = dsr::enhanced_rendering::ApplySetting(c, key, value);
             swap |= effect == dsr::enhanced_rendering::Change::Swapchain;
         }
-        no_bloom_ = dsr::enhanced_rendering::BypassNativeOptional(c);
+        UpdateBloomPolicy();
         // Device feature flags stay fixed; only switch runtime policy on resources already supported.
         mip_skip_ = c.texture_mip_skip > 0;
         mali_barriers_ = c.mali_barriers;
@@ -10366,10 +10376,11 @@ private:
     uint32_t enhanced_depth_armed_ = 0, enhanced_depth_ready_ = 0, enhanced_depth_applied_ = 0;
     void UpdateDepthReplacement() {
         const auto& c = dsr::GetRuntime().config;
-        const uint32_t wanted = EnhancedFinalBoundary() ? dsr::enhanced_rendering::RequestedDepthEffects(c) : 0;
+        const uint32_t requested = dsr::enhanced_rendering::RequestedDepthEffects(c);
+        const uint32_t wanted = EnhancedFinalBoundary() ? requested : 0;
         const uint32_t next = wanted & enhanced_depth_ready_;
         enhanced_depth_ready_ = 0;
-        enhanced_depth_armed_ = dsr::SetNativeDepthFxLive(c.original_post_fx, next) ? next : 0;
+        enhanced_depth_armed_ = dsr::SetNativeDepthFxLive(c.original_post_fx, next, requested) ? next : 0;
     }
     int exposure_index_ = -1;
     uint64_t exposure_frame_ = UINT64_MAX;
@@ -10945,6 +10956,7 @@ private:
         uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::LiveEffects(c) : 0;
         effects = dsr::enhanced_rendering::CompositeEffects(effects, c.original_post_fx,
             (c.fsr || c.rcas_only) && c.fsr_sharpness > 0.0f);
+        effects = dsr::enhanced_rendering::WithoutDuplicateBloom(effects, !no_bloom_);
         const int motion_quality = std::clamp(c.enhanced_motion_blur,0,3);
         dsr::enhanced_rendering::MotionUV motion{};
         if ((effects & dsr::enhanced_rendering::MotionBlur) && EnhancedFinalBoundary() &&
@@ -10995,11 +11007,11 @@ private:
                 const auto nf=dsr::GetNativeFxParameters();
                 const float vivid=(nf.valid&16u)?std::clamp(nf.saturation,0.0f,1.0f):1.0f;
                 const float glow=(nf.valid&4u)?std::clamp(std::max(nf.bloom_near_strength,nf.bloom_far_strength),0.0f,1.5f):1.0f;
-                const uint32_t push[12]={effects,PostPerceptual(src.vk_format)?1u:0u,
+                const uint32_t push[13]={effects,PostPerceptual(src.vk_format)?1u:0u,
                     FloatBits(1.0f/float(target->width)),FloatBits(1.0f/float(target->height)),
                     FloatBits(1.0f/float(src.width)),FloatBits(1.0f/float(src.height)),aa,FloatBits(vivid),FloatBits(glow),
-                    uint32_t(motion_quality),FloatBits(motion.x),FloatBits(motion.y)};
-                if(effects&&PostPass(kPostEnhanced,*in,*target,push,12,bloom,exposure)) {
+                    uint32_t(motion_quality),FloatBits(motion.x),FloatBits(motion.y),g720_compat_?1u:0u};
+                if(effects&&PostPass(kPostEnhanced,*in,*target,push,13,bloom,exposure)) {
                     ++enhanced_queued_;
                     aa_fused = aa != 0;
                     if (!legacy) return true;

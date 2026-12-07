@@ -10,6 +10,7 @@ layout(push_constant) uniform Params {
     highp vec2 invSource;
     uint aaMode; float vividScale; float nativeGlow;
     uint motionQuality; highp vec2 motionUv;
+    uint preserveShadowLuma;
 } pc;
 layout(location=0) out vec4 outColor;
 
@@ -163,6 +164,12 @@ void main() {
         // Restrained cool shadows / warm highlights, zero at black and white.
         c += mid * globalGradeBoost * mix(vec3(-0.022, 0.004, 0.030),
                        vec3(0.039, 0.014, -0.027), y);
+        // Protect the toe on the reported system driver; do not raise true black.
+        if (pc.preserveShadowLuma != 0u && y > 0.0 && y < 0.35) {
+            highp float floorY = y * mix(0.85, 0.0, smoothstep(0.12, 0.35, y));
+            highp float gradedY = dot(max(c, vec3(0.0)), LUMA);
+            if (gradedY < floorY) c += vec3(floorY - gradedY);
+        }
     }
 
     if ((pc.effects & 8u) != 0u) {
