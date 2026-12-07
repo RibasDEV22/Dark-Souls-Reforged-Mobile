@@ -75,6 +75,7 @@
 #include "hle/os/os.h"
 #include "hle/os/heap.h"
 #include <cstdio>
+#include <cstdlib>
 #include "hle/os/write_watch.h"
 #include "hle/nvn/shader/translator.h"
 #include "hle/nvn/tex_disk_cache.h"
@@ -7236,8 +7237,8 @@ private:
             for (size_t i = 1; i < colors.size(); i++) only = only && !colors[i];
             const bool active = SharpActive(*colors[0]) != nullptr;
             const bool final_boundary = EnhancedFinalBoundary();
-            const bool filter_boundary = VerifiedToneBoundary() && enhanced_world_seen_ &&
-                (config.fxaa || config.fsr || config.rcas_only || config.color_grade);
+            const bool filter_boundary = enhanced_world_seen_ &&
+                (config.fxaa || config.fsr || config.rcas_only || config.color_grade) && VerifiedToneBoundary();
             const bool tone_ready = enhanced_tone_target_ && colors[0]->serial == enhanced_tone_target_;
             const char* why = active ? "in use" : nullptr;
             // On the captured build, a fullscreen blend before tone mapping is not a HUD.
@@ -7252,8 +7253,8 @@ private:
                 }
             }
             if (!why && !fs->info.reforged_water_applied && only && st_.program[1])
-                for (uint32_t slot = 0; slot < 32 && !why; slot++) {
-                    if (!((fs->info.texture_mask | fs->info.shadow_mask) >> slot & 1)) continue;
+                for (uint32_t slots = fs->info.texture_mask | fs->info.shadow_mask; slots && !why; slots &= slots - 1) {
+                    const uint32_t slot = uint32_t(__builtin_ctz(slots));
                     BoundTexture bt = st_.textures[1][slot];
                     if (!bt.valid) bt = HandleFromUniforms(1, slot);
                     if (!bt.valid) continue;
@@ -7303,9 +7304,10 @@ private:
         std::string trace_inputs;
         for (int stage = 0; stage < 2; stage++) {
             const shader::ShaderInfo& info = stage == 0 ? vs->info : fs->info;
-            for (uint32_t slot = 0; slot < 32; slot++) {
+            // Walk only the shader's active slots, in the same ascending binding order.
+            for (uint32_t slots = info.texture_mask | info.shadow_mask; slots; slots &= slots - 1) {
+                const uint32_t slot = uint32_t(__builtin_ctz(slots));
                 const bool plain = info.texture_mask >> slot & 1, shadow = info.shadow_mask >> slot & 1;
-                if (!plain && !shadow) continue;
                 if(stage==1&&slot==perfect_slot&&perfect_normal){
                     const uint8_t swz[4]={2,3,4,5};
                     const auto view=SampledView(*perfect_normal,shader::TexDim::D2,false,swz,nullptr);
@@ -8127,10 +8129,11 @@ private:
             if (render_trace_.Active()) render_trace_.Event("enhanced_depth verified_consumer=" +
                 std::to_string(effect_hash) + " serial=" + std::to_string(verified_depth_serial), true);
         }
-        if (VerifiedToneBoundary() && SharpPathEnabled() && !sharp_src && st_.program[1] &&
-            st_.program[1]->hash == kToneMapShaderHash && !depth && !colors.empty() && colors[0] &&
+        if (!sharp_src && st_.program[1] && st_.program[1]->hash == kToneMapShaderHash &&
+            !depth && !colors.empty() && colors[0] &&
             colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
-            p.count == 4 && p.instances == 1 && !st_.color.blend_enable)
+            p.count == 4 && p.instances == 1 && !st_.color.blend_enable &&
+            VerifiedToneBoundary() && SharpPathEnabled())
             enhanced_tone_target_ = colors[0]->serial;
         if (shadow_receiver) ++reforged_queued_;
         if (fs->info.reforged_shadow_applied) {
@@ -10575,10 +10578,13 @@ private:
         ci.layout = post_layout_;
         ci.renderPass = rp;
         VkPipeline pipe = VK_NULL_HANDLE;
+        const auto compile_begin = std::chrono::steady_clock::now();
         if (vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &ci, nullptr, &pipe) != VK_SUCCESS) {
             LOGW(kTag, "post-processing pipeline %d (format %d) failed", kind, int(fmt));
             pipe = VK_NULL_HANDLE;
         }
+        const double compile_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_begin).count();
+        if (compile_ms >= 8.0) LOGI(kTag, "post pipeline compile kind=%d format=%d ms=%.2f", kind, int(fmt), compile_ms);
         if (pipe) cache_revision_.fetch_add(1);
         post_pipes_.push_back({pipe, rp, fmt, kind});
         *rp_out = rp;
