@@ -110,7 +110,10 @@ final class GameItemArchive {
         try{
             byte[] raw=nameBundles.get(lang);
             if(raw==null){
-                raw=resource("msg/"+language(lang)+"/item.msgbnd.dcx");
+                String root="msg/"+language(lang)+"/item.msgbnd";
+                // The Switch executable mounts item.msgbnd without a DCX suffix.
+                raw=resource(root);
+                if(raw==null)raw=resource(root+".dcx");
                 if(raw==null)return null;
                 if(nameBundles.size()>=2)nameBundles.clear();nameBundles.put(lang,raw);
             }
@@ -124,19 +127,29 @@ final class GameItemArchive {
                 String file=path.substring(path.lastIndexOf('/')+1);
                 boolean match=false;
                 switch(type){
-                    case "goods":match=file.equals("アイテム名.fmg")||file.equals("goodsname.fmg")||file.equals("goodsnames.fmg")||file.equals("item_name_.fmg");break;
-                    case "weapon":match=file.equals("武器名.fmg")||file.equals("weaponname.fmg")||file.equals("weaponnames.fmg");break;
-                    case "protector":match=file.equals("防具名.fmg")||file.equals("armorname.fmg")||file.equals("armornames.fmg");break;
-                    case "accessory":match=file.equals("アクセサリ名.fmg")||file.equals("ringname.fmg")||file.equals("ringnames.fmg");break;
+                    case "goods":match=file.equals("アイテム名.fmg")||matchesName(file,"goods","item");break;
+                    case "weapon":match=file.equals("武器名.fmg")||matchesName(file,"weapon");break;
+                    case "protector":match=file.equals("防具名.fmg")||matchesName(file,"armor","armour","protector");break;
+                    case "accessory":match=file.equals("アクセサリ名.fmg")||matchesName(file,"ring","accessory");break;
                 }
                 if(!match||size<=0||size>8*1024*1024||!fits(off,size,raw.length))continue;
                 byte[] f=Arrays.copyOfRange(raw,(int)off,(int)off+size);
-                if(tag(f,0,4).equals("DCX\0"))return unpack(f);
+                if(tag(f,0,4).equals("DCX\0")){
+                    byte[] unpacked=unpack(f);if(unpacked!=null)return unpacked;
+                    continue;
+                }
                 if(f.length>=4&&f[0]==0&&f[2]==1)return f;
                 if(full>0&&full<=8*1024*1024)return inflate(f,0,f.length,full);
             }
         }catch(RuntimeException ex){Log.w("ItemArchive","Name bundle rejected",ex);}
         return null;
+    }
+    // Accept explicit localized name filenames only; descriptions must never match.
+    static boolean matchesName(String file,String... prefixes){
+        if(!file.endsWith(".fmg"))return false;
+        String stem=file.substring(0,file.length()-4).replace("_","").replace(" ","");
+        for(String prefix:prefixes)if(stem.equals(prefix+"name")||stem.equals(prefix+"names"))return true;
+        return false;
     }
     private static final class Block{final int start,size,count;Block(int s,int z,int n){start=s;size=z;count=n;}}
     private void layout(){
