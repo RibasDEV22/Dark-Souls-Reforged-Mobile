@@ -241,15 +241,54 @@ final class GameItemArchive {
         ArrayList<String> found=new ArrayList<>();for(String p:paths)if(exists(p))found.add(p);
         return found;
     }
+    // Switch retail icon sheets (dvdbnd1 path hashes, independently documented).
+    // No texture assets are embedded; the bytes always come from the installed game.
+    private static final int[] ICON_PACKS={0x505A064C,0xC09F3EEF};
+    private static final String[] SHEETS={"Icon00","Icon01","Icon10","Icon11","Icon12","Icon20","Icon21","Icon30","Icon40"};
+    private static final int[] FIRST={0,132,1000,1132,1264,2000,2132,3000,4000};
+    private static final int[] CAPACITY={132,132,132,132,132,132,132,132,132};
+    private byte[] iconPack(int hash){
+        index();Slice slice=index.get(hash);
+        if(slice==null||slice.size>LIMIT||!slice.file.getName().equals("dvdbnd1.bdt"))return null;
+        String key="switch-icon:"+Integer.toHexString(hash);
+        if(key.equals(cachedAtlasPath))return cachedAtlas;
+        cachedAtlas=null;cachedAtlasPath="";
+        try(RandomAccessFile in=new RandomAccessFile(slice.file,"r")){
+            byte[] packed=new byte[slice.size];in.seek(slice.offset);in.readFully(packed);
+            byte[] raw=unpack(packed);
+            if(raw!=null&&raw.length<=LIMIT&&tag(raw,0,4).equals("TPF\\0")){
+                cachedAtlas=raw;cachedAtlasPath=key;return raw;
+            }
+        }catch(IOException|RuntimeException ex){Log.w("ItemArchive","Switch icon pack unreadable",ex);}
+        return null;
+    }
+    private Bitmap switchIcon(int id,Region exact){
+        for(int i=0;i<SHEETS.length;i++){
+            int cell=id-FIRST[i];if(cell<0||cell>=CAPACITY[i])continue;
+            Region grid=new Region(SHEETS[i],"",cell%12*164,cell/12*184,164,184,0);
+            Region selected=exact==null?grid:exact;
+            for(int hash:ICON_PACKS){
+                byte[] raw=iconPack(hash);if(raw==null)continue;
+                Bitmap b=atlasBytes(raw,"switch:"+Integer.toHexString(hash),selected);
+                if(b!=null){Log.i("ItemArchive","Switch original icon="+id+" atlas="+selected.texture);return b;}
+            }
+            return null;
+        }
+        return null;
+    }
     Bitmap icon(int id){
         try{
             layout();Region region=regions.get(id);
-            if(region==null){if(missingIds.size()<256&&missingIds.add(id))Log.w("ItemArchive","No DRB region for iconId="+id+" indexed="+regions.size());return null;}
-            String key=textureKey(region.texture);
+            String key=region==null?"":textureKey(region.texture);
             long now=android.os.SystemClock.elapsedRealtime();
             Long retry=iconRetryAfter.get(id);
             if(retry!=null&&now<retry)return null;
             iconRetryAfter.remove(id);
+            Bitmap original=switchIcon(id,region);if(original!=null)return original;
+            if(region==null){
+                if(missingIds.size()<256&&missingIds.add(id))Log.w("ItemArchive","No original Switch icon or DRB region for "+id+" indexed="+regions.size());
+                if(iconRetryAfter.size()>=256)iconRetryAfter.clear();iconRetryAfter.put(id,now+10000L);return null;
+            }
             String hint=atlasFiles.get(key);
             if(hint!=null){Bitmap b=atlas(hint,region);if(b!=null)return b;}
             List<String> paths=atlasPaths(region);
@@ -270,6 +309,9 @@ final class GameItemArchive {
             raw=resource(path);
             if(raw!=null&&raw.length<=24*1024*1024){cachedAtlas=raw;cachedAtlasPath=path;}
         }
+        return atlasBytes(raw,path,region);
+    }
+    private Bitmap atlasBytes(byte[] raw,String path,Region region){
         boolean log=checkedAtlases.add(path);
         if(raw==null||!tag(raw,0,4).equals("TPF\0")||raw.length<36){
             if(log)Log.w("ItemArchive","TPF unavailable "+path+" magic="+(raw==null?"null":tag(raw,0,4)));
@@ -278,15 +320,16 @@ final class GameItemArchive {
         ByteBuffer b=le(raw);int n=b.getInt(8),platform=raw[12]&255,encoding=raw[14]&255;
         if((platform!=0&&platform!=4&&platform!=67)||n<=0||n>4096||encoding>2){if(log)Log.w("ItemArchive","TPF header unsupported "+path+" platform="+platform+" count="+n);return null;}
         if(log)Log.i("ItemArchive","TPF "+path+" count="+n+" platform="+platform+" encoding="+encoding);
-        int p=16;
+        int stride=raw[13]==0?16:20,p=16;
         for(int i=0;i<n;i++){
-            if(!fits(p,20,raw.length))return null;
-            int off=b.getInt(p),size=b.getInt(p+4),flags=raw[p+11]&255,name=b.getInt(p+12),extra=b.getInt(p+16);
+            if(!fits(p,stride,raw.length))return null;
+            int off=b.getInt(p),size=b.getInt(p+4),flags=raw[p+11]&255,name=b.getInt(p+12),extra=stride==20?b.getInt(p+16):0;
             if(!fits(off,size,raw.length)||name<0||name>=raw.length||(extra!=0&&extra!=1))return null;
             String t=zstr(raw,name,raw.length,encoding==1,encoding==1?StandardCharsets.UTF_16LE:Charset.forName("Shift_JIS"));
             if(textureKey(t).equals(textureKey(region.texture))||(!region.path.isEmpty()&&textureKey(t).equals(textureKey(region.path)))){
                 Bitmap out=null;
-                if(flags<=1||flags==128)out=decodeDDS(raw,off,size,region);
+                if(tag(raw,off,4).equals("DFvN"))out=decodeSwitch(raw,off,size,raw[p+8]&255,region);
+                else if(flags<=1||flags==128)out=decodeDDS(raw,off,size,region);
                 else if(flags==2||flags==3){
                     byte[] un=unpack(Arrays.copyOfRange(raw,off,off+size));
                     if(un!=null)out=decodeDDS(un,0,un.length,region);
@@ -294,7 +337,7 @@ final class GameItemArchive {
                 if(out!=null)return out;
                 Log.w("ItemArchive","Texture matched but decode rejected "+t+" file="+path+" flags="+flags+" magic="+tag(raw,off,4)+" format="+tag(raw,off+84,4)+" bytes="+size);
             }
-            p+=20;
+            p+=stride;
             if(extra==1){
                 if(!fits(p,8,raw.length))return null;
                 int len=b.getInt(p+4);
@@ -303,6 +346,30 @@ final class GameItemArchive {
             }
         }
         return null;
+    }
+    // Decode NVN block-linear BC1/BC3, reading only blocks intersecting the icon.
+    private static Bitmap decodeSwitch(byte[] raw,int off,int size,int format,Region r){
+        if(size<0x200||!fits(off,size,raw.length)||!tag(raw,off,4).equals("DFvN"))return null;
+        ByteBuffer b=le(raw);
+        int w=b.getInt(off+0x40),h=b.getInt(off+0x44),depth=b.getInt(off+0x48),imageSize=b.getInt(off+0x58);
+        if(w<=0||h<=0||w>8192||h>8192||depth!=1||imageSize<=0||!fits(0x200,imageSize,size)||
+            !fits(r.x,r.w,w)||!fits(r.y,r.h,h))return null;
+        int kind=(format==0||format==1)?1:(format==3||format==5)?3:0;
+        if(kind==0)return null;
+        int bw=(w+3)/4,bh=(h+3)/4,blockHeight=1;
+        while(blockHeight<16&&blockHeight*8<bh)blockHeight*=2;
+        int bytes=kind==1?8:16;
+        long pitchGobs=((long)bw*bytes+63)/64;
+        long topBytes=pitchGobs*((bh+8L*blockHeight-1)/(8L*blockHeight))*512L*blockHeight;
+        if(topBytes>imageSize)return null;
+        return decodeBC(raw,off+0x200,imageSize,bw,kind,blockHeight,r);
+    }
+    private static long blockOffset(int bx,int by,int bw,int bytes,int blockHeight){
+        if(blockHeight==0)return ((long)by*bw+bx)*bytes;
+        long x=(long)bx*bytes,pitchGobs=((long)bw*bytes+63)/64;
+        long tileRow=by/(8L*blockHeight),tileColumn=x/64;
+        long base=(tileRow*pitchGobs+tileColumn)*512L*blockHeight+((by/8)%blockHeight)*512L;
+        return base+((x%64)/32)*256+((by%8)/2)*64+((x%32)/16)*32+(by%2)*16+x%16;
     }
     // Decode only the requested rectangle (no full-atlas Bitmap allocation).
     private static Bitmap decodeDDS(byte[] raw,int off,int size,Region r){
@@ -333,9 +400,15 @@ final class GameItemArchive {
         }
         int bytes=kind==1?8:16,bw=(w+3)/4,bh=(h+3)/4;
         if(!fits(start-off,(long)bw*bh*bytes,size))return null;
+        return decodeBC(raw,start,size-(start-off),bw,kind,0,r);
+    }
+    private static Bitmap decodeBC(byte[] raw,int start,int size,int bw,int kind,int blockHeight,Region r){
+        int bytes=kind==1?8:16;ByteBuffer b=le(raw);
         int[] pixels=new int[r.w*r.h],colors=new int[4],alpha=new int[8];
         for(int by=r.y/4;by<=(r.y+r.h-1)/4;by++)for(int bx=r.x/4;bx<=(r.x+r.w-1)/4;bx++){
-            int block=start+(by*bw+bx)*bytes,c=block+(kind==1?0:8);
+            long relative=blockOffset(bx,by,bw,bytes,blockHeight);
+            if(!fits(relative,bytes,size)||!fits(start+relative,bytes,raw.length))return null;
+            int block=start+(int)relative,c=block+(kind==1?0:8);
             int c0=b.getShort(c)&65535,c1=b.getShort(c+2)&65535,selectors=b.getInt(c+4);
             colors[0]=rgb565(c0);colors[1]=rgb565(c1);
             boolean four=kind!=1||c0>c1;
@@ -356,7 +429,8 @@ final class GameItemArchive {
                 pixels[y*r.w+x]=(color&0xffffff)|(a<<24);
             }
         }
-        return finish(pixels,r);
+        boolean visible=false;for(int pixel:pixels)if((pixel>>>24)!=0){visible=true;break;}
+        return visible?finish(pixels,r):null;
     }
     private static int channel(int v,int mask){int shift=Integer.numberOfTrailingZeros(mask);long max=Integer.toUnsignedLong(mask>>>shift);return max==0?0:(int)(Integer.toUnsignedLong((v&mask)>>>shift)*255/max);}
     private static Bitmap finish(int[] pixels,Region r){
