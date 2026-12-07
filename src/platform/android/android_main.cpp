@@ -55,6 +55,9 @@
 #include "runtime/ground_items/ground_item_sync.h"
 #include "runtime/cheats.h"
 
+// Defined in hle/audio.cpp; NativeActivity loads the runtime outside Java's normal library lookup.
+extern "C" JNIEXPORT void JNICALL Java_com_dsrnative_app_MultiplayerCommunication_nativeSetGameVoiceGain(JNIEnv*, jclass, jint);
+
 namespace {
 constexpr const char* kTag = "android";
 
@@ -1675,6 +1678,26 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         env->ExceptionClear();
         LOGW(kTag, "settings menu: could not register natives");
         return;
+    }
+    // Register voice gain independently: a missing optional binding must never prevent menu startup.
+    jstring voiceName = env->NewStringUTF("com.dsrnative.app.MultiplayerCommunication");
+    jclass voiceClass = voiceName ? static_cast<jclass>(env->CallObjectMethod(loader, load, voiceName)) : nullptr;
+    if (voiceName) env->DeleteLocalRef(voiceName);
+    if (env->ExceptionCheck() || !voiceClass) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        LOGW(kTag, "voice gain: class unavailable; optional attenuation disabled");
+    } else {
+        JNINativeMethod voiceMethod{const_cast<char*>("nativeSetGameVoiceGain"),
+                                    const_cast<char*>("(I)V"),
+                                    reinterpret_cast<void*>(&Java_com_dsrnative_app_MultiplayerCommunication_nativeSetGameVoiceGain)};
+        const jint result = env->RegisterNatives(voiceClass, &voiceMethod, 1);
+        if (result != JNI_OK || env->ExceptionCheck()) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            LOGW(kTag, "voice gain: registration failed; optional attenuation disabled");
+        } else {
+            LOGI(kTag, "voice gain: native binding registered");
+        }
+        env->DeleteLocalRef(voiceClass);
     }
     g_menu_cls = static_cast<jclass>(env->NewGlobalRef(cls));
     jmethodID configure = env->GetStaticMethodID(
