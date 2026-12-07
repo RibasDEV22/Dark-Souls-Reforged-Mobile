@@ -31,15 +31,18 @@ final class NativeItemResolver {
     void close(){closed=true;io.shutdownNow();cache.evictAll();}
     static Item fallback(String name,Bitmap bitmap){return new Item(name,bitmap);}
     void resolve(int id,int candidate,Item fallback,Result result){
+        resolve(id,candidate,"",fallback,result);
+    }
+    void resolve(int id,int candidate,String nativeName,Item fallback,Result result){
         if(closed)return;
         String lang=Strings.itemLanguage();
-        String key=SettingsMenu.itemGameDirectory()+":"+id+":"+candidate+":"+lang;
+        String key=SettingsMenu.itemGameDirectory()+":"+id+":"+candidate+":"+lang+":"+nativeName;
         Item cached=cache.get(key);
         if(cached!=null){result.accept(cached);return;}
         try{io.execute(()->{
             if(closed)return;
             Item item;
-            try{item=load(id,candidate,lang,fallback);}catch(Exception ex){item=fallback;}
+            try{item=load(id,candidate,lang,nativeName,fallback);}catch(Exception ex){item=fallback;}
             if(closed)return;
             // Keep names but retry unresolved original artwork on subsequent pickups.
             if(item.icon!=fallback.icon)cache.put(key,item);
@@ -47,36 +50,43 @@ final class NativeItemResolver {
             ui.post(()->{if(!closed)result.accept(ready);});
         });}catch(RejectedExecutionException ignored){}
     }
-    private Item load(int code,int candidate,String lang,Item fallback)throws IOException{
+    private Item load(int code,int candidate,String lang,String nativeName,Item fallback)throws IOException{
         String current=SettingsMenu.itemGameDirectory();
         if(current!=null&&!current.isEmpty()&&!current.equals(gamePath)){
             gamePath=current;gameArchive=new GameItemArchive(new File(current));fmgNames.clear();
         }
-        if(catalog==null)catalog=loadCatalog();
+        if(catalog==null){
+            try{catalog=loadCatalog();}catch(IOException ex){catalog=new HashMap<>();}
+        }
         String[] row=catalog.get(code);
         int id=code&0xfffffff,cat=code&0xf0000000;
         String name=fallback.name;
-        if(row!=null){
+        if(nativeName.isEmpty()&&row!=null){
             String selected="pt".equals(lang)&&row.length>2&&!row[2].isEmpty()?row[2]:row[1];
             if(!selected.isEmpty())name=selected;
         }
         // Prefer localized names from a user's unpacked FMG tables, if present.
-        String localized=lookupFmgName(cat,id,lang);
+        String localized=nativeName.isEmpty()?lookupFmgName(cat,id,lang):null;
         if(localized!=null&&!localized.isEmpty())name=localized;
+        if(!nativeName.isEmpty())name=nativeName;
         // Exact item-category filename always wins over an unverified native candidate.
         File direct=new File(new File(dir,"icons"),String.format(Locale.ROOT,"%08x_%d.png",cat,id));
         Bitmap icon=null;
         if(gameArchive!=null&&candidate>=0){
             try{gameArchive.setNativeTextureNames(SettingsMenu.nativeItemTextureNames());}catch(UnsatisfiedLinkError ignored){}
-            icon=gameArchive.icon(candidate);
+            try{icon=gameArchive.icon(candidate);}catch(RuntimeException ex){
+                android.util.Log.w("ItemResolver","Icon lookup failed; preserving resolved name",ex);
+            }
         }
         else if(candidate<0&&unresolved.size()<512)android.util.Log.w("ItemResolver","Native icon ID unavailable for "+Integer.toHexString(code));
         if(icon==null)icon=readBitmap(direct);
         // Only trust candidate-based textures with an explicit per-item catalog cross-check.
         if(icon==null&&row!=null&&row.length>3&&!row[3].isEmpty()){
-            int verified=Integer.parseInt(row[3]);
-            if(verified>=0&&verified<=65535&&(candidate<0||candidate==verified))
-                icon=readBitmap(new File(new File(dir,"by_icon"),verified+".png"));
+            try{
+                int verified=Integer.parseInt(row[3]);
+                if(verified>=0&&verified<=65535&&(candidate<0||candidate==verified))
+                    icon=readBitmap(new File(new File(dir,"by_icon"),verified+".png"));
+            }catch(NumberFormatException ignored){}
         }
         if((icon==null||name.equals(fallback.name))&&unresolved.size()<512&&unresolved.add(code))
             android.util.Log.i("ItemResolver",String.format(Locale.ROOT,"item=%08x candidate=%d localized=%s originalIcon=%s",code,candidate,!name.equals(fallback.name),icon!=null));
@@ -92,7 +102,8 @@ final class NativeItemResolver {
         if(table==null){
             table=gameArchive==null?new HashMap<>():readFmgBytes(gameArchive.names(lang,type));
             if(table.isEmpty())table=readFmg(new File(new File(new File(dir,"fmg"),lang),type+".fmg"));
-            fmgNames.put(key,table);
+            // A temporarily unavailable archive or local file must not become a permanent miss.
+            if(!table.isEmpty())fmgNames.put(key,table);
         }
         return table.get(id);
     }
