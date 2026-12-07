@@ -40,6 +40,11 @@ precision mediump float;
 #define ffxBroadcast4(x) vec4(x)
 
 #define FSR_RCAS_LIMIT (0.25 - (1.0 / 16.0))
+// Exact division must not introduce NaNs on pure black/white or flat fog.
+// A zero denominator in the limiter means that constraint has no contribution.
+highp float SafeRcasRatio(highp float numerator, highp float denominator) {
+    return denominator != 0.0 ? numerator / denominator : 0.0;
+}
 layout(set = 0, binding = 0) uniform FSR_SAMPLER uTex;
 layout(push_constant) uniform PC { uvec4 con; } pc;
 layout(location = 0) out vec4 outColor;
@@ -93,7 +98,7 @@ void FsrRcasInputF(inout float r, inout float g, inout float b) {}
      FfxFloat32 hL = hB * FfxFloat32(0.5) + (hR * FfxFloat32(0.5) + hG);
      // Noise detection.
      FfxFloat32 nz = FfxFloat32(0.25) * bL + FfxFloat32(0.25) * dL + FfxFloat32(0.25) * fL + FfxFloat32(0.25) * hL - eL;
-     nz            = ffxSaturate(abs(nz) * ffxApproximateReciprocalMedium(ffxMax3(ffxMax3(bL, dL, eL), fL, hL) - ffxMin3(ffxMin3(bL, dL, eL), fL, hL)));
+     nz            = ffxSaturate(SafeRcasRatio(abs(nz), ffxMax3(ffxMax3(bL, dL, eL), fL, hL) - ffxMin3(ffxMin3(bL, dL, eL), fL, hL)));
      nz            = FfxFloat32(-0.5) * nz + FfxFloat32(1.0);
      // Min and max of ring.
      FfxFloat32 mn4R = ffxMin(ffxMin3(bR, dR, fR), hR);
@@ -105,12 +110,12 @@ void FsrRcasInputF(inout float r, inout float g, inout float b) {}
      // Immediate constants for peak range.
      FfxFloat32x2 peakC = FfxFloat32x2(1.0, -1.0 * 4.0);
      // Limiters, these need to be high precision RCPs.
-     FfxFloat32 hitMinR = mn4R * ffxReciprocal(FfxFloat32(4.0) * mx4R);
-     FfxFloat32 hitMinG = mn4G * ffxReciprocal(FfxFloat32(4.0) * mx4G);
-     FfxFloat32 hitMinB = mn4B * ffxReciprocal(FfxFloat32(4.0) * mx4B);
-     FfxFloat32 hitMaxR = (peakC.x - mx4R) * ffxReciprocal(FfxFloat32(4.0) * mn4R + peakC.y);
-     FfxFloat32 hitMaxG = (peakC.x - mx4G) * ffxReciprocal(FfxFloat32(4.0) * mn4G + peakC.y);
-     FfxFloat32 hitMaxB = (peakC.x - mx4B) * ffxReciprocal(FfxFloat32(4.0) * mn4B + peakC.y);
+     FfxFloat32 hitMinR = SafeRcasRatio(mn4R, FfxFloat32(4.0) * mx4R);
+     FfxFloat32 hitMinG = SafeRcasRatio(mn4G, FfxFloat32(4.0) * mx4G);
+     FfxFloat32 hitMinB = SafeRcasRatio(mn4B, FfxFloat32(4.0) * mx4B);
+     FfxFloat32 hitMaxR = SafeRcasRatio(peakC.x - mx4R, FfxFloat32(4.0) * mn4R + peakC.y);
+     FfxFloat32 hitMaxG = SafeRcasRatio(peakC.x - mx4G, FfxFloat32(4.0) * mn4G + peakC.y);
+     FfxFloat32 hitMaxB = SafeRcasRatio(peakC.x - mx4B, FfxFloat32(4.0) * mn4B + peakC.y);
      FfxFloat32 lobeR   = max(-hitMinR, hitMaxR);
      FfxFloat32 lobeG   = max(-hitMinG, hitMaxG);
      FfxFloat32 lobeB   = max(-hitMinB, hitMaxB);

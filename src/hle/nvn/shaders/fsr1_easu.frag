@@ -39,6 +39,12 @@ precision mediump float;
 #define ffxBroadcast3(x) vec3(x)
 #define ffxBroadcast4(x) vec4(x)
 
+// The reference reciprocal approximation is finite at zero; exact division is not.
+// Keep the ratio in high precision so tiny gradients do not overflow mediump.
+highp float SafeGradientRatio(highp float numerator, highp float denominator) {
+    return denominator > 0.0 ? clamp(numerator / denominator, 0.0, 1.0) : 0.0;
+}
+
 layout(set = 0, binding = 0) uniform FSR_SAMPLER uTex;
 layout(push_constant) uniform PC { uvec4 con0; uvec4 con1; uvec4 con2; uvec4 con3; } pc;
 layout(location = 0) out vec4 outColor;
@@ -126,10 +132,9 @@ void fsrEasuSetFloat(
     FfxFloat32 dc = lD - lC;
     FfxFloat32 cb = lC - lB;
     FfxFloat32 lengthX = max(abs(dc), abs(cb));
-    lengthX = ffxApproximateReciprocal(lengthX);
     FfxFloat32 directionX = lD - lB;
     direction.x += directionX * weight;
-    lengthX = ffxSaturate(abs(directionX) * lengthX);
+    lengthX = SafeGradientRatio(abs(directionX), lengthX);
     lengthX *= lengthX;
     length += lengthX * weight;
 
@@ -137,10 +142,9 @@ void fsrEasuSetFloat(
     FfxFloat32 ec = lE - lC;
     FfxFloat32 ca = lC - lA;
     FfxFloat32 lengthY = max(abs(ec), abs(ca));
-    lengthY = ffxApproximateReciprocal(lengthY);
     FfxFloat32 directionY = lE - lA;
     direction.y += directionY * weight;
-    lengthY = ffxSaturate(abs(directionY) * lengthY);
+    lengthY = SafeGradientRatio(abs(directionY), lengthY);
     lengthY *= lengthY;
     length += lengthY * weight;
 }
@@ -164,7 +168,10 @@ void ffxFsrEasuFloat(
     FFX_PARAMETER_IN FfxUInt32x4 con3)
 {
     // Get position of 'f'.
-    highp vec2 pp = FfxFloat32x2(ip) * ffxAsFloat(con0.xy) + ffxAsFloat(con0.zw);
+    highp vec2 outputPixel = vec2(ip);
+    highp vec2 scale = uintBitsToFloat(con0.xy);
+    highp vec2 offset = uintBitsToFloat(con0.zw);
+    highp vec2 pp = outputPixel * scale + offset;
     highp vec2 fp = floor(pp);
     pp -= fp;
 
@@ -236,10 +243,8 @@ void ffxFsrEasuFloat(
     FfxFloat32x2 dir2 = dir * dir;
     FfxFloat32 dirR = dir2.x + dir2.y;
     FfxBoolean zro  = dirR < FfxFloat32(1.0 / 32768.0);
-    dirR = ffxApproximateReciprocalSquareRoot(dirR);
-    dirR = zro ? FfxFloat32(1.0) : dirR;
-    dir.x = zro ? FfxFloat32(1.0) : dir.x;
-    dir *= ffxBroadcast2(dirR);
+    if (zro) dir = FfxFloat32x2(1.0, 0.0);
+    else dir *= ffxBroadcast2(ffxApproximateReciprocalSquareRoot(dirR));
 
     // Transform from {0 to 2} to {0 to 1} range, and shape with square.
     len = len * FfxFloat32(0.5);
@@ -288,7 +293,10 @@ void ffxFsrEasuFloat(
     fsrEasuTapFloat(aC, aW, FfxFloat32x2(0.0, 2.0) - ppf, dir, len2, lob, clp, FfxFloat32x3(zzonR.w, zzonG.w, zzonB.w));   // n
 
     // Normalize and dering.
-    pix = ffxMin(max4, max(min4, aC * ffxBroadcast3(ffxReciprocal(aW))));
+    // A degenerate accumulated weight must never contaminate the output.
+    pix = abs(aW) >= 0.00006103515625
+        ? ffxMin(max4, max(min4, aC * ffxBroadcast3(ffxReciprocal(aW))))
+        : clamp(FfxFloat32x3(ijfeR.z, ijfeG.z, ijfeB.z), min4, max4);
 }
 
 void main() {

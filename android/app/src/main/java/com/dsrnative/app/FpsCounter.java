@@ -48,7 +48,7 @@ public final class FpsCounter {
             fontScale=getResources().getDisplayMetrics().scaledDensity/density;
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
-        void compact(String value){rate=value;invalidate();}
+        void compact(String value){if(!value.equals(rate)){rate=value;invalidate();}}
         void update(String value,String low,String frame,String cpu,String gpu,String rss,String output,String power,int[] samples){
             this.rate=value;this.low=low;this.frame=frame;this.cpu=cpu;this.gpu=gpu;
             this.rss=rss;this.output=output;this.power=power;this.samples=samples;
