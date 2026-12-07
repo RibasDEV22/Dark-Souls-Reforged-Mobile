@@ -188,6 +188,7 @@ void StartLogcatMirror(int fd) {
 }
 
 android_app* g_app_for_files = nullptr;
+std::atomic<bool> g_diagnostic_access{false};
 
 }  // namespace
 extern "C" JNIEXPORT void JNICALL Java_com_dsrnative_app_TextInput_onResult(JNIEnv* env, jclass, jstring text,
@@ -314,7 +315,7 @@ void ApplyLogMode(android_app* app, const dsr::RuntimeConfig& cfg, const std::st
             if (attached_here) vm->DetachCurrentThread();
         }
     }
-    if (g_log_via_media_store) {
+    if (g_diagnostic_access.load() && g_log_via_media_store) {
         char logcat_name[80];
         strftime(logcat_name, sizeof(logcat_name), "dsr_%Y%m%d_%H%M%S_logcat.txt", &g_log_time);
         std::string why;
@@ -367,6 +368,7 @@ void SetupLogFile(android_app* app) {
     dsr::platform::SetCreateUserFile(&CreateUserFileImpl);
     dsr::platform::SetRequestText(&RequestTextImpl);
     dsr::platform::SetShowNotice(&ShowNoticeImpl);
+    if (!g_diagnostic_access.load()) return;
     time_t now = time(nullptr);
     tm t;
     localtime_r(&now, &t);
@@ -1244,6 +1246,7 @@ std::string JString(JNIEnv* env, jstring js) {
 // A setting changed in the menu (already saved to settings.txt by the menu): applied now if it can be, else at the
 // next start. Returns whether it took effect now.
 void JNICALL MenuDeveloperAccess(JNIEnv*, jclass, jboolean allowed) {
+    g_diagnostic_access.store(allowed == JNI_TRUE);
     dsr::enhanced_rendering::SetDeveloperAccess(allowed == JNI_TRUE);
     dsr::enhanced_rendering::render_profiler::SetAccess(allowed == JNI_TRUE);
 }
@@ -1351,7 +1354,7 @@ jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass, jboolean includeMimic
         (includeMimicDraft == JNI_TRUE ? "\n"+dsr::player_mimic::AnimationStatus() : std::string()));
 }
 
-void JNICALL MenuWorldDiagnostics(JNIEnv*,jclass,jboolean enabled){dsr::player_mimic::SetWorldDiagnostics(enabled==JNI_TRUE);}
+void JNICALL MenuWorldDiagnostics(JNIEnv*,jclass,jboolean enabled){dsr::player_mimic::SetWorldDiagnostics(enabled==JNI_TRUE && g_diagnostic_access.load());}
 void JNICALL MenuHacTrial(JNIEnv*,jclass){dsr::player_mimic::RequestHacTrial();}
 
 void JNICALL MenuPlayerMimic(JNIEnv*, jclass, jboolean enabled) {
@@ -1860,6 +1863,10 @@ void StartGame(android_app* app) {
         mkdir(cfg.cheats_dir.c_str(), 0775);
         cfg.display_hz = CallActivityStaticInt(app, "displayMaxHz", 60);
         LoadSettings(st.base + "/settings.txt", &cfg);
+        // Persisted preferences are not authorization; start with diagnostics disabled.
+        cfg.detailed_logs = false;
+        cfg.auto_capture = false;
+        cfg.profile = false;
         if (FileExists(st.base + "/safe_boot.txt")) {
             cfg.gpu_driver = "system";
             cfg.xclipse_enhanced = cfg.bc_enabler = cfg.async_pipelines = cfg.adaptive_output = cfg.low_latency = false;
@@ -2184,7 +2191,7 @@ void OnCmd(android_app* app, int32_t cmd) {
 }  // namespace
 
 void android_main(android_app* app) {
-    dsr::SetLogLevel(dsr::LogLevel::Debug);
+    dsr::SetLogLevel(dsr::LogLevel::Info);
     SetupLogFile(app);
     dsr::InstallCrashHandler();
     LOGI(kTag, "Dark Souls Remastered native runtime starting");
