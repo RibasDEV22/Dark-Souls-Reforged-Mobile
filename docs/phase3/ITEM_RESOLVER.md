@@ -54,3 +54,17 @@ The name transport now reads the same live FMG tables used by +0x5e7274 and the 
 The archive fallback now probes the original executable's item.msgbnd path without .dcx as well as the documented compressed variant. Name filename aliases recognize separators and category synonyms, but never descriptions. Java caches an item only when both name and icon are genuinely resolved, so an icon-only result no longer freezes an ID placeholder. Game-directory changes reset the archive/table state, including removal of the directory. Native names remain authoritative.
 
 References: https://github.com/JKAnderson/SoulsFormats/blob/master/SoulsFormats/Formats/FMG.cs and https://soulsmodding.com/doku.php?id=format:fmg . No original game assets are bundled. Build and gameplay validation are separate; inspect nativeNameUnits and resolvedName on actual pickups, including reinforced equipment, keys and accessories.
+
+## Android-only name recovery after rollback
+
+No native files, hooks, JNI payloads, or guest memory access were changed. The standalone ItemNameTable decodes bounded on-disk FMG v1 files with exact IDs, category-separated aliases and both byte orders. The archive resolver probes item.msgbnd and item.msgbnd.dcx, retains one language bundle, and skips invalid candidate tables. Exported FMGs fill missing entries rather than replacing valid archive entries. Names remain independent of icon failures; incomplete results are not permanently cached. No language substitution or guessed reinforcement suffix is used. References: https://github.com/JKAnderson/SoulsFormats/blob/master/SoulsFormats/Formats/FMG.cs and https://www.soulsmodding.com/doku.php?id=common-refmat:fmg_names .
+
+Host JDK regression test: 25 assertions and 1000 randomized malformed inputs passed against the exact ItemNameTable.java blob d412763141b4a552f0ad8c06a83eea605a2da73b. Run from repository root:
+
+```sh
+mkdir -p /tmp/dsrm-fmg-test
+javac -encoding UTF-8 -d /tmp/dsrm-fmg-test android/app/src/main/java/com/dsrnative/app/ItemNameTable.java tests/java/ItemNameTableTest.java
+java -cp /tmp/dsrm-fmg-test com.dsrnative.app.ItemNameTableTest
+```
+
+Synthetic tests validate the decoder, not the actual installed Switch archive, Android integration or gameplay stability. Obtain logcat ItemArchive/ItemResolver messages and crash traces before changing native code again.
