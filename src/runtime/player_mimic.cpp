@@ -3641,7 +3641,7 @@ void SetEnemyHealthAccess(bool enabled){entity_sync::SetAccess(enabled);}
 bool EnemyHealthSubmit(const int32_t* words,size_t count){
     if(!words||!count){entity_sync::ClearRemote();return false;}
     if(!installed.load()||!netEnabled.load()||netHosting.load()||netLocalRole.load()!=invasion::Role::Ally||
-       clientReturnStage.load()!=2)return false;
+       clientReturnStage.load()!=2){entity_sync::ClearRemote();return false;}
     return entity_sync::Submit(words,count);
 }
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}

@@ -17,6 +17,7 @@ final class EnemyHealthSync {
     boolean due(long now){if(now<nextPoll)return false;nextPoll=now+1000;return true;}
     JSONObject sample(boolean host,String room,int map,int[] values,boolean developer)throws JSONException{
         local=EnemyHealthPolicy.valid(values)&&values[0]==map?values:null;
+        if(!host&&(!developer||local==null))clearNative();
         if(!host||local==null)return null;
         JSONArray rows=new JSONArray();
         for(int v:local)rows.put(v);

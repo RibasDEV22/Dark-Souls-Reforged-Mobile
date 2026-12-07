@@ -17,12 +17,13 @@ inline std::vector<int32_t> sample;
 inline Clock::time_point sampled{},remoteAt{};
 inline Words remote,previousRemote;
 inline std::vector<uintptr_t> previousActors;
+inline size_t nextActor=0;
 inline std::atomic<bool> access{false};
 inline std::atomic<unsigned> applied{0},rejected{0},blocked{0};
 inline void ClearRemoteLocked(){remote.clear();previousRemote.clear();remoteAt={};}
 inline void ClearRemote(){std::lock_guard lock(sampleMutex);ClearRemoteLocked();}
 inline void Clear(){
-    std::lock_guard lock(sampleMutex);sample.clear();sampled={};previousActors.clear();ClearRemoteLocked();
+    std::lock_guard lock(sampleMutex);sample.clear();sampled={};previousActors.clear();nextActor=0;ClearRemoteLocked();
 }
 inline void SetAccess(bool enabled){access=enabled;if(!enabled)ClearRemote();}
 inline bool Submit(const int32_t* words,size_t count){
@@ -37,7 +38,7 @@ inline bool Submit(const int32_t* words,size_t count){
     remote=std::move(next);remoteAt=now;return true;
 }
 inline std::string Status(){
-    return "\\nEntity HP trial · aplicados "+std::to_string(applied.load())+
+    return "\nEntity HP trial · aplicados "+std::to_string(applied.load())+
         " · setter sem convergência "+std::to_string(rejected.load())+
         " · catálogos bloqueados "+std::to_string(blocked.load());
 }
@@ -92,7 +93,9 @@ inline void Capture(const Runtime& rt,const Heap& heap,uintptr_t manager,uintptr
         if(SameCatalog(out,remote)&&SameCatalog(out,previousRemote)&&SameCatalog(out,sample)&&
            actors==previousActors&&TextTarget(rt,rt.main.Addr(0x2cf8cc))){
             unsigned budget=4;
-            for(size_t i=3;i<out.size()&&budget;i+=4){
+            const size_t rows=(out.size()-3)/4;
+            for(size_t visited=0;visited<rows&&budget&&access.load()&&netEnabled.load()&&!netHosting.load();++visited){
+                const size_t i=3+4*(nextActor++%rows);
                 if(!UniqueSecondary(out,i)||!NonfatalChange(out[i+2],remote[i+2],out[i+3]))continue;
                 const auto actor=actors[(i-3)/4];
                 const uint32_t key=uint32_t(out[i]),group=key>>11,index=key&0x7ff;
