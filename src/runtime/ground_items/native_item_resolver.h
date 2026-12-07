@@ -25,52 +25,68 @@ inline int32_t ResolveNativeItemIcon(const Runtime& rt,uint32_t code){
     return id<=0xffffu?static_cast<int32_t>(id):-1;
 }
 
-// Switch 1.0.0: FrpgMenuDlgItemGet at main+0x510f28 invokes main+0x511118
-// for text_name, with the same packed ID used for the icon. The getter validates
-// the category-specific parameter and then dispatches to the localized FMG lookup.
-// Copy the result immediately on the guest thread; never retain guest pointers.
+// The native popup uses exact packed IDs for names. The parameter lookup rounds
+// weapon/protector IDs to a multiple of 100, but the FMG lookup does not.
+// Reproduce the read-only FMG dispatch at +0x5e7274, with the original
+// override/base priority. This avoids invoking game code on an incomplete
+// parameter manager and also covers confirmed pickups with no parameter row.
 inline std::u16string ResolveNativeItemName(const Runtime& rt,uint32_t code){
     using namespace player_mimic::runtime_access;
-    constexpr uint64_t getter=0x511118,msgSlot=0x2313468,paramSlot=0x2313a00;
+    constexpr uint64_t msgSlot=0x2313468, offsetsSlot=0x22d63d8, ownersSlot=0x22e63d8;
+    constexpr uint32_t slotCount=0x2000;
     if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId ||
        !arch::CanExecuteGuest() || rt.config.dry_run ||
-       !TextTarget(rt,rt.main.Addr(getter)))return {};
-    const uint32_t cat=code>>28;
-    if((cat!=0&&cat!=1&&cat!=2&&cat!=4)||(code&0xfffffffu)==0xfffffffu)return {};
-    if(rt.main.size()<paramSlot+sizeof(uintptr_t))return {};
+       rt.main.size()<msgSlot+sizeof(uintptr_t) ||
+       rt.main.size()<ownersSlot+slotCount*sizeof(uintptr_t))return {};
+    const uint32_t cat=code>>28,id=code&0xfffffffu;
+    if((cat!=0&&cat!=1&&cat!=2&&cat!=4)||id==0xfffffffu)return {};
     Heap heap;
-    uintptr_t messages=0,params=0;
+    uintptr_t messages=0;
     std::memcpy(&messages,reinterpret_cast<const void*>(rt.main.Addr(msgSlot)),sizeof(messages));
-    std::memcpy(&params,reinterpret_cast<const void*>(rt.main.Addr(paramSlot)),sizeof(params));
     if(!heap.Contains(messages,0x3b8))return {};
-    const uint32_t index=cat==4?3:cat;
-    if(!heap.Contains(params,0x48*index+0x20) ||
-       heap.Read<int32_t>(params+0x48*index+0x10)<=0)return {};
-    const auto param=heap.Read<uintptr_t>(params+0x48*index+0x18);
-    if(!heap.Contains(param,0x40))return {};
-    // The game tries the localized override table first, then the base table.
     const uint64_t localized=cat==0?0x3a0:cat==1?0x3b0:cat==2?0x390:0x380;
     const uint64_t base=cat==0?0x60:cat==1?0x68:cat==2?0x70:0x58;
-    const auto a=heap.Read<uintptr_t>(messages+localized);
-    const auto b=heap.Read<uintptr_t>(messages+base);
-    if(!a&&!b)return {};
-    if((a&&!heap.Contains(a,0x28,1))||(b&&!heap.Contains(b,0x28,1)))return {};
-    const auto ptr=Call<uintptr_t>(rt,getter,code);
-    if(!ptr||ptr%2)return {};
-    const auto& ro=rt.main_nso.rodata;
-    const uintptr_t roStart=rt.main.Addr(ro.mem_offset);
-    std::u16string name;
-    for(size_t i=0;i<=256;++i){
-        const auto at=ptr+i*sizeof(uint16_t);
-        if(!heap.Contains(at,sizeof(uint16_t),2)&&!InRange(roStart,ro.size,at,sizeof(uint16_t)))return {};
-        uint16_t ch=0;std::memcpy(&ch,reinterpret_cast<const void*>(at),sizeof(ch));
-        if(!ch){
-            if(name.empty()||name==u"?WeaponName?"||name==u"?ProtectorName?"||
-               name==u"?AccessoryName?"||name==u"?GoodsName?"||name==u"?ItemName?")return {};
-            return name;
+    for(uint64_t slot:{localized,base}){
+        const auto table=heap.Read<uintptr_t>(messages+slot);
+        if(!heap.Contains(table,0x1c,4))continue;
+        const auto size=heap.Read<uint32_t>(table+4);
+        const auto groups=heap.Read<uint32_t>(table+0xc);
+        const auto strings=heap.Read<uint32_t>(table+0x10);
+        const auto mapping=heap.Read<uint32_t>(table+0x14);
+        if(size<0x1c||size>8*1024*1024||!heap.Contains(table,size,4)||
+           !groups||groups>16000||strings>32000||mapping>=slotCount||
+           0x1c+uint64_t(groups)*12>size)continue;
+        uintptr_t offsets=0,owner=0;
+        std::memcpy(&offsets,reinterpret_cast<const void*>(rt.main.Addr(offsetsSlot+mapping*sizeof(uintptr_t))),sizeof(offsets));
+        std::memcpy(&owner,reinterpret_cast<const void*>(rt.main.Addr(ownersSlot+mapping*sizeof(uintptr_t))),sizeof(owner));
+        // MappingPointer's owner table must identify this same FMG allocation.
+        if(owner!=table||offsets<table+0x1c+uint64_t(groups)*12||
+           offsets>table+size||uint64_t(strings)*4>table+size-offsets||
+           !heap.Contains(offsets,uint64_t(strings)*4,4))continue;
+        uint32_t lo=0,hi=groups;
+        while(lo<hi){
+            const uint32_t mid=lo+(hi-lo)/2;
+            const auto row=table+0x1c+uint64_t(mid)*12;
+            const auto first=heap.Read<uint32_t>(row+4),last=heap.Read<uint32_t>(row+8);
+            if(first>last)break;
+            if(id<first){hi=mid;continue;}
+            if(id>last){lo=mid+1;continue;}
+            const uint64_t index=uint64_t(heap.Read<uint32_t>(row))+id-first;
+            if(index>=strings)break;
+            const auto off=heap.Read<uint32_t>(offsets+index*4);
+            if(!off||off%2||off>=size||table+off<offsets+uint64_t(strings)*4)break;
+            std::u16string name;
+            bool terminated=false;
+            for(size_t i=0;i<=256&&uint64_t(off)+i*2+2<=size;++i){
+                const auto ch=heap.Read<uint16_t>(table+off+i*2);
+                if(!ch){terminated=true;break;}
+                if(i==256||ch<0x20||ch==0x7f)break;
+                name.push_back(static_cast<char16_t>(ch));
+            }
+            if(terminated&&!name.empty()&&name!=u"?WeaponName?"&&name!=u"?ProtectorName?"&&
+               name!=u"?AccessoryName?"&&name!=u"?GoodsName?"&&name!=u"?ItemName?")return name;
+            break;
         }
-        if(i==256||ch<0x20||ch==0x7f)return {};
-        name.push_back(static_cast<char16_t>(ch));
     }
     return {};
 }
