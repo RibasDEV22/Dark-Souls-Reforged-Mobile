@@ -32,7 +32,11 @@ struct Transfer {
 thread_local Transfer* transfer=nullptr;
 thread_local bool localPickup=false;
 std::mutex noticesMu;
-std::deque<std::array<int32_t,3>> notices;
+struct PickupNotice {
+    int32_t id,quantity,icon;
+    std::u16string name;
+};
+std::deque<PickupNotice> notices;
 std::string nativeMenuTextureNames;
 unsigned iconLogCount=0;
 void NotifyPickup(uint32_t id,uint32_t quantity){
@@ -40,14 +44,15 @@ void NotifyPickup(uint32_t id,uint32_t quantity){
     // Resolve on the native pickup thread, not from the Android UI thread.
     const auto& runtime=GetRuntime();
     const auto icon=ResolveNativeItemIcon(runtime,id);
+    auto name=ResolveNativeItemName(runtime,id);
     std::lock_guard lock(noticesMu);
     if(nativeMenuTextureNames.empty()){
         nativeMenuTextureNames=ReadNativeMenuTextureNames(runtime);
         if(!nativeMenuTextureNames.empty())LOGI("ItemResolver","Native menu TPF names: %s",nativeMenuTextureNames.c_str());
     }
-    if(iconLogCount<128){++iconLogCount;LOGI("ItemResolver","Native item=%08x iconId=%d",id,icon);}
+    if(iconLogCount<128){++iconLogCount;LOGI("ItemResolver","Native item=%08x iconId=%d nativeNameUnits=%u",id,icon,static_cast<unsigned>(name.size()));}
     if(notices.size()>=128)notices.pop_front();
-    notices.push_back({static_cast<int32_t>(id),static_cast<int32_t>(quantity),icon});
+    notices.push_back({static_cast<int32_t>(id),static_cast<int32_t>(quantity),icon,std::move(name)});
 }
 std::recursive_mutex mu;
 std::map<int32_t,Record> records;
@@ -368,8 +373,15 @@ int GrantInvasionGood(const Runtime& rt,uint32_t id,int quantity){
 }
 std::vector<int32_t> PollPickupNotices(){
     std::lock_guard lock(noticesMu);std::vector<int32_t> out;
-    out.reserve(notices.size()*3);
-    for(const auto& event:notices)out.insert(out.end(),event.begin(),event.end());
+    if(notices.empty())return out;
+    // Version 2: event-local UTF-16 code units travel with the packed ID.
+    out.reserve(1+notices.size()*4);
+    out.push_back(0x52504632);
+    for(const auto& event:notices){
+        out.push_back(event.id);out.push_back(event.quantity);out.push_back(event.icon);
+        out.push_back(static_cast<int32_t>(event.name.size()));
+        for(char16_t unit:event.name)out.push_back(static_cast<int32_t>(unit));
+    }
     notices.clear();return out;
 }
 std::string MenuTextureNames(){
