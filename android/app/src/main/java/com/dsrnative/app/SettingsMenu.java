@@ -475,7 +475,7 @@ public final class SettingsMenu {
         for (int t : NAV_ORDER) {
             mTabs[t] = chip("", true);
             MenuIcons.apply(mTabs[t],TAB_ICONS[t]);
-            mTabs[t].setOnClickListener(v -> showTab(t));
+            mTabs[t].setOnClickListener(v -> { if (mTab != t) showTab(t); });
             mTabs[t].setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             mTabs[t].setMinHeight(dp(44));
             mTabs[t].setPadding(dp(9),dp(8),dp(6),dp(8));
@@ -612,7 +612,10 @@ public final class SettingsMenu {
         stopMultiplayer();
         mTab = tab;
         mPageTitle.setText(Strings.t(TAB_KEYS[tab]));
-        for (int i = 0; i < mTabs.length; i++) mTabs[i].setSelected(i == tab);
+        for (int i = 0; i < mTabs.length; i++) {
+            boolean selected = i == tab;
+            if (mTabs[i].isSelected() != selected) mTabs[i].setSelected(selected);
+        }
         mBody.removeAllViews();
         mScaleLabel = null;
         preset = null;
@@ -1003,7 +1006,7 @@ public final class SettingsMenu {
 
     private static String packageExportFormat = "json";
     private static boolean packageBusy;
-    private boolean ptPackages() { return "pt".equals(readSettings().get("language")); }
+    private boolean ptPackages() { return "pt".equals(mValues.get("language")); }
     private String pkgText(String en, String pt) { return ptPackages() ? pt : en; }
     private void packageButton(String label, String icon, Runnable action) {
         TextView b = chip(label, false);

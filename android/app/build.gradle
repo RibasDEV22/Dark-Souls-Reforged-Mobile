@@ -2,7 +2,77 @@ plugins {
     id 'com.android.application'
 }
 
+// Build a single optimized asset tree. The original artwork is kept in source control,
+// but only the generated tree is packaged (also for local builds).
+@org.gradle.api.tasks.CacheableTask
+abstract class OptimizeLauncherAssets extends DefaultTask {
+    @org.gradle.api.tasks.InputDirectory
+    @org.gradle.api.tasks.PathSensitive(org.gradle.api.tasks.PathSensitivity.RELATIVE)
+    abstract org.gradle.api.file.DirectoryProperty getInputDirectory()
+
+    @org.gradle.api.tasks.OutputDirectory
+    abstract org.gradle.api.file.DirectoryProperty getOutputDirectory()
+
+    @org.gradle.api.tasks.TaskAction
+    void optimize() {
+        File source = inputDirectory.get().asFile
+        File target = outputDirectory.get().asFile
+        // Remove stale files, so renamed/removed assets cannot survive in the APK.
+        if (target.exists() && !target.deleteDir()) throw new GradleException("Cannot clear optimized assets")
+        if (!target.mkdirs() && !target.isDirectory()) throw new GradleException("Cannot create optimized assets")
+        long before = 0, after = 0
+        int buttons = 0
+        source.eachFileRecurse(groovy.io.FileType.FILES) { File file ->
+            String relative = source.toPath().relativize(file.toPath()).toString().replace(File.separator, '/')
+            File out = new File(target, relative)
+            out.parentFile.mkdirs()
+            boolean button = relative.startsWith('skins/dark_souls/') && relative.endsWith('.png')
+            if (button) {
+                before += file.length()
+                buttons++
+                def original = javax.imageio.ImageIO.read(file)
+                if (original == null) throw new GradleException("Invalid UI PNG: " + relative)
+                int limit = file.name == 'stick_base.png' ? 512 : 384
+                int largest = Math.max(original.width, original.height)
+                if (largest > limit) {
+                    int width = Math.max(1, (int)Math.round(original.width * limit / (double)largest))
+                    int height = Math.max(1, (int)Math.round(original.height * limit / (double)largest))
+                    // Progressive downsampling avoids losing thin outlines and transparent edges.
+                    def image = original
+                    while (image.width != width || image.height != height) {
+                        int nextWidth = Math.max(width, (int)Math.ceil(image.width / 2.0))
+                        int nextHeight = Math.max(height, (int)Math.ceil(image.height / 2.0))
+                        def scaled = new java.awt.image.BufferedImage(nextWidth, nextHeight, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+                        def graphics = scaled.createGraphics()
+                        try {
+                            graphics.setComposite(java.awt.AlphaComposite.Src)
+                            graphics.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+                            graphics.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING, java.awt.RenderingHints.VALUE_RENDER_QUALITY)
+                            graphics.drawImage(image, 0, 0, nextWidth, nextHeight, null)
+                        } finally {
+                            graphics.dispose()
+                        }
+                        image.flush()
+                        image = scaled
+                    }
+                    if (!javax.imageio.ImageIO.write(image, 'png', out)) throw new GradleException("Cannot encode " + relative)
+                    image.flush()
+                } else {
+                    original.flush()
+                    java.nio.file.Files.copy(file.toPath(), out.toPath())
+                }
+                after += out.length()
+            } else {
+                java.nio.file.Files.copy(file.toPath(), out.toPath())
+            }
+        }
+        logger.lifecycle("Launcher UI: ${buttons} PNGs, ${before} -> ${after} bytes")
+    }
+}
+
 android {
+    // The generated asset directory below replaces, rather than overlays, src/main/assets.
+    sourceSets.main.assets.setSrcDirs([])
     namespace 'com.dsrnative.app'
     compileSdk 34
     ndkVersion '26.1.10909125'
@@ -103,6 +173,16 @@ android {
     }
 }
  
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def task = tasks.register("optimize${variant.name.capitalize()}LauncherAssets", OptimizeLauncherAssets) {
+            inputDirectory.set(layout.projectDirectory.dir("src/main/assets"))
+            outputDirectory.set(layout.buildDirectory.dir("generated/optimizedLauncherAssets/${variant.name}"))
+        }
+        variant.sources.assets.addGeneratedSourceDirectory(task, { it.outputDirectory })
+    }
+}
+
 // Fail closed: never fall back to the known public development certificate for production.
 gradle.taskGraph.whenReady { graph ->
     if (graph.allTasks.any { it.project == project && it.name in ['assembleRelease', 'bundleRelease', 'packageRelease', 'validateSigningRelease'] }) {

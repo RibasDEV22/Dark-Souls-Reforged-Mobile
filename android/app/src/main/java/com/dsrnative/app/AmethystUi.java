@@ -47,6 +47,9 @@ final class AmethystUi {
         final RectF bounds=new RectF(),dest=new RectF();final Rect src=new Rect();
         final Path clip=new Path();
         final BitmapShader grain;
+        private Bitmap cachedFrame;
+        private boolean frameAttempted;
+        private final Paint cachedPaint=new Paint(Paint.FILTER_BITMAP_FLAG);
         final Matrix grainMatrix=new Matrix();
         final RectF tile=new RectF();
         final ColorFilter tint=new PorterDuffColorFilter(0xFF9C70E4,PorterDuff.Mode.MULTIPLY);
@@ -55,7 +58,9 @@ final class AmethystUi {
             grain=bitmap==null?null:new BitmapShader(bitmap,Shader.TileMode.MIRROR,Shader.TileMode.MIRROR);
         }
         @Override protected void onBoundsChange(Rect b){
-            bounds.set(b);clip.reset();clip.addRoundRect(bounds,radius,radius,Path.Direction.CW);
+            cachedFrame=null;frameAttempted=false;
+            bounds.set(b);clip.reset();
+            if(frame!=null)clip.addRoundRect(bounds,radius,radius,Path.Direction.CW);
             if(grain!=null){
                 // Same scale on X and Y. Large surfaces repeat instead of stretching;
                 // small controls show a crop of the same grain, independent of aspect ratio.
@@ -69,18 +74,39 @@ final class AmethystUi {
         }
         @Override public void draw(Canvas c){
             if(bounds.isEmpty())return;
+            // The ornate nine-slice frame is static. Rasterize it once per size instead
+            // of replaying dozens of clipped bitmap draws on every software scroll.
+            if(frame!=null){
+                if(!frameAttempted){
+                    frameAttempted=true;
+                    int w=getBounds().width(),h=getBounds().height();
+                    if(w>0&&h>0&&(long)w*h<=3_000_000L){
+                        try{
+                            Bitmap image=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+                            Canvas cached=new Canvas(image);
+                            cached.translate(-bounds.left,-bounds.top);
+                            drawSurface(cached);
+                            cachedFrame=image;
+                        }catch(OutOfMemoryError ignored){ /* direct draw fallback */ }
+                    }
+                }
+                if(cachedFrame!=null){c.drawBitmap(cachedFrame,null,bounds,cachedPaint);return;}
+            }
+            drawSurface(c);
+        }
+        private void drawSurface(Canvas c){
             paint.setStyle(Paint.Style.FILL);paint.setColor(fill);paint.setColorFilter(null);
             c.drawRoundRect(bounds,radius,radius,paint);
-            int save=c.save();c.clipPath(clip);
             if(grain!=null){
                 paint.setColor(Color.WHITE);
                 paint.setAlpha(accent?34:68);
                 paint.setColorFilter(accent?tint:null);
                 paint.setShader(grain);
-                c.drawRect(bounds,paint);
+                c.drawRoundRect(bounds,radius,radius,paint);
                 paint.setShader(null);paint.setColorFilter(null);paint.setAlpha(255);
             }
             if(frame!=null){
+                int save=c.save();c.clipPath(clip);
                 int w=frame.getWidth(),h=frame.getHeight(), edge=Math.min(w,h)/6;
                 float corner=Math.min(22*density,Math.min(bounds.width(),bounds.height())*.25f);
                 paint.setAlpha(145);
@@ -96,8 +122,8 @@ final class AmethystUi {
                     else drawEdge(c,x==1,corner/edge);
                 }
                 paint.setAlpha(255);
+                c.restoreToCount(save);
             }
-            c.restoreToCount(save);
             if(stroke!=0){
                 paint.setColor(stroke);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(Math.max(1,density));
                 c.drawRoundRect(bounds,radius,radius,paint);paint.setStyle(Paint.Style.FILL);
@@ -133,23 +159,28 @@ final class AmethystUi {
     /** Android compositor blur: covers the game surface and HUD behind the dialog.
      * Unsupported/disabled cross-window blur falls back to dim, not CPU readback. */
     static final class Backdrop {
-        private final Activity activity;private final Dialog dialog;private final View content;
+        private final Activity activity;private final Dialog dialog;
         private ValueAnimator animator;private float progress;private boolean closing,disposed;
-        Backdrop(Activity a,Dialog d,View v){activity=a;dialog=d;content=v;
+        Backdrop(Activity a,Dialog d,View v){activity=a;dialog=d;
             Window w=d.getWindow();if(w!=null){w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(0);}
-            content.setAlpha(0);
+            // Fade the composited window instead of alpha-blending the entire software view tree.
+            if(w!=null){WindowManager.LayoutParams lp=w.getAttributes();lp.alpha=0;w.setAttributes(lp);}
         }
         private void apply(float f){
-            progress=f;content.setAlpha(f);
+            progress=f;
             Window w=dialog.getWindow();if(w==null)return;
             WindowManager.LayoutParams lp=w.getAttributes();
+            lp.alpha=f;
             lp.dimAmount=.40f*f;
             if(Build.VERSION.SDK_INT>=31){
                 WindowManager wm=activity.getSystemService(WindowManager.class);
                 boolean enabled=blurEnabled(activity)&&wm!=null&&wm.isCrossWindowBlurEnabled();
                 if(enabled)lp.flags|=WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
                 else lp.flags&=~WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
-                lp.setBlurBehindRadius(enabled?Math.round(Math.min(64,24*activity.getResources().getDisplayMetrics().density)*f):0);
+                // Use a few discrete blur steps; changing the kernel every frame is expensive.
+                int max=Math.round(Math.min(64,24*activity.getResources().getDisplayMetrics().density));
+                int radius=f>=1f?max:Math.min(max,Math.round(max*f/8f)*8);
+                lp.setBlurBehindRadius(enabled?radius:0);
             }
             w.setAttributes(lp);
         }
