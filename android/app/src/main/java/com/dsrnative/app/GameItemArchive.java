@@ -267,7 +267,7 @@ final class GameItemArchive {
             for(int i=0;i<count;i++){
                 int p=32+i*28,size=b.getInt(p+4),name=b.getInt(p+20),full=b.getInt(p+24);
                 long off=b.getLong(p+8);
-                String path=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace('\\\\','/').toLowerCase(Locale.ROOT);
+                String path=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace('\\','/').toLowerCase(Locale.ROOT);
                 String file=path.substring(path.lastIndexOf('/')+1);
                 int cat,field,second=-1;String type;
                 switch(file){
@@ -279,7 +279,7 @@ final class GameItemArchive {
                 }
                 if(size<=0||size>8*1024*1024||!fits(off,size,raw.length))continue;
                 byte[] param=Arrays.copyOfRange(raw,(int)off,(int)off+size);
-                if(tag(param,0,4).equals("DCX\\0"))param=unpack(param);
+                if(tag(param,0,4).equals("DCX\0"))param=unpack(param);
                 else if(!paramType(param,type)&&full>0&&full<=8*1024*1024)param=inflate(param,0,param.length,full);
                 if(!paramType(param,type))continue;
                 readIconRows(param,cat,field,second);
@@ -328,7 +328,7 @@ final class GameItemArchive {
         try(RandomAccessFile in=new RandomAccessFile(slice.file,"r")){
             byte[] packed=new byte[slice.size];in.seek(slice.offset);in.readFully(packed);
             byte[] raw=unpack(packed);
-            if(raw!=null&&raw.length<=LIMIT&&tag(raw,0,4).equals("TPF\\0")){
+            if(raw!=null&&raw.length<=LIMIT&&tag(raw,0,4).equals("TPF\0")){
                 cachedAtlas=raw;cachedAtlasPath=key;return raw;
             }
         }catch(IOException|RuntimeException ex){Log.w("ItemArchive","Switch icon pack unreadable",ex);}
