@@ -615,6 +615,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }
             // Acquire/report the local world even when hosting an empty
             // room. Transmit only to authenticated connected allies.
+            if(targets.isEmpty()&&enemyHealth.due(now))enemyHealth.sample(host(),room.id,validState(own)?own[0]:0,SettingsMenu.nativeEnemyHealthSample());
             if(targets.isEmpty()&&worldRegistry.due(now)){
                 worldRegistry.tick(host(),SettingsMenu.nativeWorldRegistrySample(),now);
             }
