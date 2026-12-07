@@ -75,27 +75,30 @@ final class NativeItemResolver {
             android.util.Log.w("ItemResolver","Name lookup failed",ex);
         }
         if(ItemNameTable.validName(localized)){name=localized;resolvedName=true;}
-        // Exact item-category filename always wins over an unverified native candidate.
+        // Icon resolution is independent of localized names.
+        // An exact per-item export or verified catalog ID takes precedence.
         File direct=new File(new File(dir,"icons"),String.format(Locale.ROOT,"%08x_%d.png",cat,id));
         Bitmap icon=null;
-        if(gameArchive!=null&&candidate>=0){
-            try{
-                gameArchive.setNativeTextureNames(SettingsMenu.nativeItemTextureNames());
-                icon=gameArchive.icon(candidate);
-            }catch(UnsatisfiedLinkError|RuntimeException ex){
-                android.util.Log.w("ItemResolver","Icon unavailable; keeping name",ex);
+        try{icon=readBitmap(direct);}catch(RuntimeException ignored){}
+        int verified=-1;
+        if(row!=null&&row.length>3){
+            try{int v=Integer.parseInt(row[3]);if(v>=0&&v<=65535)verified=v;}catch(NumberFormatException ignored){}
+        }
+        int iconId=verified>=0?verified:candidate;
+        if(icon==null&&verified>=0){
+            try{icon=readBitmap(new File(new File(dir,"by_icon"),verified+".png"));}catch(RuntimeException ignored){}
+        }
+        if(icon==null&&gameArchive!=null&&iconId>=0&&iconId<=65535){
+            // A missing optional JNI hint must not prevent the independent archive lookup.
+            try{gameArchive.setNativeTextureNames(SettingsMenu.nativeItemTextureNames());}
+            catch(UnsatisfiedLinkError|RuntimeException ex){
+                android.util.Log.d("ItemResolver","Optional texture hints unavailable",ex);
             }
+            try{icon=gameArchive.icon(iconId);}
+            catch(RuntimeException ex){android.util.Log.w("ItemResolver","Icon unavailable; keeping name",ex);}
         }
-        else if(candidate<0&&unresolved.size()<512)android.util.Log.w("ItemResolver","Native icon ID unavailable for "+Integer.toHexString(code));
-        if(icon==null)try{icon=readBitmap(direct);}catch(RuntimeException ignored){}
-        // Only trust candidate-based textures with an explicit per-item catalog cross-check.
-        if(icon==null&&row!=null&&row.length>3&&!row[3].isEmpty()){
-            try{
-                int verified=Integer.parseInt(row[3]);
-                if(verified>=0&&verified<=65535&&(candidate<0||candidate==verified))
-                    icon=readBitmap(new File(new File(dir,"by_icon"),verified+".png"));
-            }catch(RuntimeException ignored){}
-        }
+        if(icon==null&&iconId<0&&unresolved.size()<512&&!unresolved.contains(code))
+            android.util.Log.w("ItemResolver","Icon ID unavailable for "+Integer.toHexString(code));
         if(unresolved.size()<512&&unresolved.add(code))
             android.util.Log.i("ItemResolver",String.format(Locale.ROOT,"item=%08x candidate=%d resolvedName=%s originalIcon=%s",code,candidate,resolvedName,icon!=null));
         return new Item(name,icon!=null?icon:fallback.icon,resolvedName,icon!=null);
