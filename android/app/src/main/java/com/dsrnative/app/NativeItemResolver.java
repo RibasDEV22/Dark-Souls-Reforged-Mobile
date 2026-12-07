@@ -14,7 +14,11 @@ final class NativeItemResolver {
     static final class Item {
         final String name;
         final Bitmap icon;
-        Item(String name,Bitmap icon){this.name=name;this.icon=icon;}
+        final boolean resolvedName, resolvedIcon;
+        Item(String name,Bitmap icon){this(name,icon,false,false);}
+        Item(String name,Bitmap icon,boolean resolvedName,boolean resolvedIcon){
+            this.name=name;this.icon=icon;this.resolvedName=resolvedName;this.resolvedIcon=resolvedIcon;
+        }
     }
     interface Result { void accept(Item item); }
     private final File dir;
@@ -33,103 +37,93 @@ final class NativeItemResolver {
     void resolve(int id,int candidate,Item fallback,Result result){
         if(closed)return;
         String lang=Strings.itemLanguage();
-        String key=SettingsMenu.itemGameDirectory()+":"+id+":"+candidate+":"+lang;
+        String current=SettingsMenu.itemGameDirectory();
+        String key=(current==null?"":current)+":"+id+":"+candidate+":"+lang;
         Item cached=cache.get(key);
         if(cached!=null){result.accept(cached);return;}
         try{io.execute(()->{
             if(closed)return;
             Item item;
-            try{item=load(id,candidate,lang,fallback);}catch(Exception ex){item=fallback;}
+            try{item=load(id,candidate,lang,current,fallback);}catch(Exception ex){item=fallback;}
             if(closed)return;
             // Keep names but retry unresolved original artwork on subsequent pickups.
-            if(item.icon!=fallback.icon)cache.put(key,item);
+            if(item.resolvedName&&item.resolvedIcon)cache.put(key,item);
             final Item ready=item;
             ui.post(()->{if(!closed)result.accept(ready);});
         });}catch(RejectedExecutionException ignored){}
     }
-    private Item load(int code,int candidate,String lang,Item fallback)throws IOException{
-        String current=SettingsMenu.itemGameDirectory();
-        if(current!=null&&!current.isEmpty()&&!current.equals(gamePath)){
-            gamePath=current;gameArchive=new GameItemArchive(new File(current));fmgNames.clear();
+    private Item load(int code,int candidate,String lang,String current,Item fallback){
+        if(current==null)current="";
+        if(!current.equals(gamePath)){
+            gamePath=current;gameArchive=current.isEmpty()?null:new GameItemArchive(new File(current));
+            fmgNames.clear();unresolved.clear();
         }
-        if(catalog==null)catalog=loadCatalog();
+        if(catalog==null){
+            try{catalog=loadCatalog();}catch(IOException|RuntimeException ex){catalog=new HashMap<>();}
+        }
         String[] row=catalog.get(code);
         int id=code&0xfffffff,cat=code&0xf0000000;
         String name=fallback.name;
+        boolean resolvedName=false;
         if(row!=null){
             String selected="pt".equals(lang)&&row.length>2&&!row[2].isEmpty()?row[2]:row[1];
-            if(!selected.isEmpty())name=selected;
+            if(ItemNameTable.validName(selected)){name=selected;resolvedName=true;}
         }
         // Prefer localized names from a user's unpacked FMG tables, if present.
-        String localized=lookupFmgName(cat,id,lang);
-        if(localized!=null&&!localized.isEmpty())name=localized;
+        String localized=null;
+        try{localized=lookupFmgName(code,lang);}catch(RuntimeException ex){
+            android.util.Log.w("ItemResolver","Name lookup failed",ex);
+        }
+        if(ItemNameTable.validName(localized)){name=localized;resolvedName=true;}
         // Exact item-category filename always wins over an unverified native candidate.
         File direct=new File(new File(dir,"icons"),String.format(Locale.ROOT,"%08x_%d.png",cat,id));
         Bitmap icon=null;
         if(gameArchive!=null&&candidate>=0){
-            try{gameArchive.setNativeTextureNames(SettingsMenu.nativeItemTextureNames());}catch(UnsatisfiedLinkError ignored){}
-            icon=gameArchive.icon(candidate);
+            try{
+                gameArchive.setNativeTextureNames(SettingsMenu.nativeItemTextureNames());
+                icon=gameArchive.icon(candidate);
+            }catch(UnsatisfiedLinkError|RuntimeException ex){
+                android.util.Log.w("ItemResolver","Icon unavailable; keeping name",ex);
+            }
         }
         else if(candidate<0&&unresolved.size()<512)android.util.Log.w("ItemResolver","Native icon ID unavailable for "+Integer.toHexString(code));
-        if(icon==null)icon=readBitmap(direct);
+        if(icon==null)try{icon=readBitmap(direct);}catch(RuntimeException ignored){}
         // Only trust candidate-based textures with an explicit per-item catalog cross-check.
         if(icon==null&&row!=null&&row.length>3&&!row[3].isEmpty()){
-            int verified=Integer.parseInt(row[3]);
-            if(verified>=0&&verified<=65535&&(candidate<0||candidate==verified))
-                icon=readBitmap(new File(new File(dir,"by_icon"),verified+".png"));
+            try{
+                int verified=Integer.parseInt(row[3]);
+                if(verified>=0&&verified<=65535&&(candidate<0||candidate==verified))
+                    icon=readBitmap(new File(new File(dir,"by_icon"),verified+".png"));
+            }catch(RuntimeException ignored){}
         }
-        if((icon==null||name.equals(fallback.name))&&unresolved.size()<512&&unresolved.add(code))
-            android.util.Log.i("ItemResolver",String.format(Locale.ROOT,"item=%08x candidate=%d localized=%s originalIcon=%s",code,candidate,!name.equals(fallback.name),icon!=null));
-        return new Item(name,icon!=null?icon:fallback.icon);
+        if(unresolved.size()<512&&unresolved.add(code))
+            android.util.Log.i("ItemResolver",String.format(Locale.ROOT,"item=%08x candidate=%d resolvedName=%s originalIcon=%s",code,candidate,resolvedName,icon!=null));
+        return new Item(name,icon!=null?icon:fallback.icon,resolvedName,icon!=null);
     }
     // A lightweight, bounded FMG reader for locally unpacked DS1R tables.
     // No archive guessing, network downloads, or asset redistribution.
-    private String lookupFmgName(int cat,int id,String lang){
-        String type=cat==0?"weapon":cat==0x10000000?"protector":cat==0x20000000?"accessory":cat==0x40000000?"goods":null;
+    private String lookupFmgName(int code,String lang){
+        String type=ItemNameTable.category(code);
+        int id=code&0xfffffff;
         if(type==null)return null;
         String key=lang+"/"+type;
         Map<Integer,String> table=fmgNames.get(key);
         if(table==null){
-            table=gameArchive==null?new HashMap<>():readFmgBytes(gameArchive.names(lang,type));
-            if(table.isEmpty())table=readFmg(new File(new File(new File(dir,"fmg"),lang),type+".fmg"));
-            fmgNames.put(key,table);
+            table=gameArchive==null?new HashMap<>():ItemNameTable.decode(gameArchive.names(lang,type));
+            Map<Integer,String> exported=readFmg(new File(new File(new File(dir,"fmg"),lang),type+".fmg"));
+            for(Map.Entry<Integer,String> entry:exported.entrySet())table.putIfAbsent(entry.getKey(),entry.getValue());
+            if(!table.isEmpty()){
+                if(fmgNames.size()>=8)fmgNames.clear();
+                fmgNames.put(key,table);
+            }
         }
         return table.get(id);
     }
     private static Map<Integer,String> readFmg(File file){
         if(!file.isFile()||file.length()<28||file.length()>8*1024*1024)return new HashMap<>();
         try(RandomAccessFile in=new RandomAccessFile(file,"r")){
-            byte[] raw=new byte[(int)in.length()];in.readFully(raw);return readFmgBytes(raw);
+            byte[] raw=new byte[(int)in.length()];in.readFully(raw);return ItemNameTable.decode(raw);
         }catch(IOException|RuntimeException ignored){return new HashMap<>();}
-    }
-    private static Map<Integer,String> readFmgBytes(byte[] raw){
-        Map<Integer,String> out=new HashMap<>();
-        if(raw==null||raw.length<28||raw.length>8*1024*1024)return out;
-        try{
-            // DS1/DS1R FMG version 1: 32-bit offsets and grouped string IDs.
-            if(raw[0]!=0||(raw[1]!=0&&raw[1]!=1)||raw[2]!=1||raw[3]!=0)return out;
-            java.nio.ByteOrder order=raw[1]==1?java.nio.ByteOrder.BIG_ENDIAN:java.nio.ByteOrder.LITTLE_ENDIAN;
-            java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(raw).order(order);
-            int groups=b.getInt(12),strings=b.getInt(16),offsets=b.getInt(20);
-            if(groups<0||groups>16000||strings<0||strings>32000||offsets<28||28L+groups*12L>offsets||offsets+strings*4L>raw.length)return out;
-            java.nio.charset.Charset encoding=order==java.nio.ByteOrder.BIG_ENDIAN?StandardCharsets.UTF_16BE:StandardCharsets.UTF_16LE;
-            for(int i=0;i<groups;i++){
-                int pos=28+i*12,firstIndex=b.getInt(pos),first=b.getInt(pos+4),last=b.getInt(pos+8);
-                long n=(long)last-first+1;
-                if(firstIndex<0||first<0||n<=0||n>strings||firstIndex+n>strings)return new HashMap<>();
-                for(int j=0;j<n&&out.size()<16000;j++){
-                    int start=b.getInt(offsets+(firstIndex+j)*4);
-                    if(start==0)continue;
-                    if(start<offsets+strings*4L||start>=raw.length-1||(start&1)!=0)continue;
-                    int end=start;
-                    while(end+1<raw.length&&end-start<=512&&(raw[end]!=0||raw[end+1]!=0))end+=2;
-                    if(end+1>=raw.length||end-start>512||end==start)continue;
-                    String value=new String(raw,start,end-start,encoding).trim();
-                    if(!value.isEmpty())out.put(first+j,value);
-                }
-            }
-        }catch(RuntimeException ignored){out.clear();}
-        return out;
     }
     private Map<Integer,String[]> loadCatalog()throws IOException{
         Map<Integer,String[]> result=new HashMap<>();
