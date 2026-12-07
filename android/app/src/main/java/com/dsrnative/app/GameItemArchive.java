@@ -110,11 +110,13 @@ final class GameItemArchive {
         try{
             byte[] raw=nameBundles.get(lang);
             if(raw==null){
-                raw=resource("msg/"+language(lang)+"/item.msgbnd.dcx");
-                if(raw==null)return null;
-                if(nameBundles.size()>=2)nameBundles.clear();nameBundles.put(lang,raw);
+                String root="msg/"+language(lang)+"/item.msgbnd";
+                raw=resource(root+".dcx");
+                if(raw==null)raw=resource(root);
+                if(raw==null||raw.length>16*1024*1024)return null;
+                nameBundles.clear();nameBundles.put(lang,raw);
             }
-            if(!tag(raw,0,4).equals("BND3")||raw.length<32||(raw[13]&255)!=0)return null;
+            if(!tag(raw,0,4).equals("BND3")||raw.length<32||(raw[13]&255)!=0){nameBundles.remove(lang);return null;}
             int fmt=raw[12]&255;if(fmt!=0x5c&&fmt!=0x7c)return null;
             ByteBuffer b=le(raw);int n=b.getInt(16);
             if(n<0||n>4096||!fits(32,n*28L,raw.length))return null;
@@ -122,18 +124,17 @@ final class GameItemArchive {
                 int p=32+i*28,size=b.getInt(p+4);long off=b.getLong(p+8);int name=b.getInt(p+20),full=b.getInt(p+24);
                 String path=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace('\\','/').toLowerCase(Locale.ROOT);
                 String file=path.substring(path.lastIndexOf('/')+1);
-                boolean match=false;
-                switch(type){
-                    case "goods":match=file.equals("アイテム名.fmg")||file.equals("goodsname.fmg")||file.equals("goodsnames.fmg")||file.equals("item_name_.fmg");break;
-                    case "weapon":match=file.equals("武器名.fmg")||file.equals("weaponname.fmg")||file.equals("weaponnames.fmg");break;
-                    case "protector":match=file.equals("防具名.fmg")||file.equals("armorname.fmg")||file.equals("armornames.fmg");break;
-                    case "accessory":match=file.equals("アクセサリ名.fmg")||file.equals("ringname.fmg")||file.equals("ringnames.fmg");break;
-                }
+                boolean match=ItemNameTable.matchesFile(type,file);
                 if(!match||size<=0||size>8*1024*1024||!fits(off,size,raw.length))continue;
                 byte[] f=Arrays.copyOfRange(raw,(int)off,(int)off+size);
-                if(tag(f,0,4).equals("DCX\0"))return unpack(f);
-                if(f.length>=4&&f[0]==0&&f[2]==1)return f;
-                if(full>0&&full<=8*1024*1024)return inflate(f,0,f.length,full);
+                byte[] decoded=f;
+                if(tag(f,0,4).equals("DCX\0"))decoded=unpack(f);
+                else if(!ItemNameTable.headerValid(f)&&full>0&&full<=8*1024*1024)
+                    decoded=inflate(f,0,f.length,full);
+                if(ItemNameTable.headerValid(decoded)){
+                    Log.i("ItemArchive","Name table "+lang+"/"+type+" = "+file);
+                    return decoded;
+                }
             }
         }catch(RuntimeException ex){Log.w("ItemArchive","Name bundle rejected",ex);}
         return null;
