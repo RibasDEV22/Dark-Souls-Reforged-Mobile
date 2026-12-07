@@ -48,6 +48,8 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
     private Runnable listener;
     private Consumer<Message> incomingListener;
     private boolean supported, voice;
+    private int voiceVolume;
+    private static native void nativeSetGameVoiceGain(int percent);
     private String roomId, channel, notice;
     private int options, advertisedOptions, pendingOptions, request;
     private long nextSend;
@@ -57,6 +59,7 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
         this.lobby = lobby;
         settings = context.getSharedPreferences("multiplayer_communication", Context.MODE_PRIVATE);
         options = settings.getInt("channel_options", 0);
+        voiceVolume = Math.max(0, Math.min(200, settings.getInt("voice_volume", 100)));
     }
 
     void setListener(Runnable listener, Consumer<Message> incomingListener) {
@@ -182,6 +185,16 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
     String channel() { return channel; }
     String notice() { return notice; }
     boolean voiceOn() { return voice; }
+    int voiceVolume() { return voiceVolume; }
+    // At activation, retain half the game's original mix; extra voice gain ducks it further.
+    static int duckedGameVolume(int volume) { return 50 - Math.max(0, Math.min(200, volume) - 100) / 4; }
+    void setVoiceVolume(int percent) {
+        int next = Math.max(0, Math.min(200, percent));
+        if (next == voiceVolume) return;
+        voiceVolume = next;
+        settings.edit().putInt("voice_volume", next).apply();
+        applyVoice();
+    }
     int contacts() { return links.size(); }
     boolean connecting() {
         for (Link link : links.values()) {
@@ -213,7 +226,12 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
     }
 
     private void applyVoice() {
-        if (transport != null) transport.setVoice(voice && ready() && hasRecordPermission());
+        boolean active = voice && ready() && hasRecordPermission();
+        nativeSetGameVoiceGain(active ? duckedGameVolume(voiceVolume) : 100);
+        if (transport != null) {
+            transport.setVoiceVolume(voiceVolume / 100.0);
+            transport.setVoice(active);
+        }
     }
 
     void sendText(String input, Consumer<Boolean> result) {
@@ -264,6 +282,7 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
         links.clear();
         if (transport != null) transport.shutdown();
         transport = null;
+        nativeSetGameVoiceGain(100);
     }
 
     private Link matching(String id, String generation) {

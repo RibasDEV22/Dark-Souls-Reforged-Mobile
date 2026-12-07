@@ -147,6 +147,8 @@ final class Strings {
         put("mp_error_relay_unavailable", "Relay unavailable. Use automatic mode or retry later.", null, null, null, null, "Relay indisponível. Use o modo automático ou tente novamente.");
         put("comm_chat", "Chat", null, null, null, null, "Chat");
         put("comm_voice", "Voice", null, null, null, null, "Voz");
+        put("comm_voice_volume", "Voice volume", "Volume vocal", "Sprachlautstärke", "Volume voce", "Volumen de voz", "Volume da voz");
+        put("comm_game_volume_voice", "Game volume while voice is active: %d%%", null, null, null, "Volumen del juego con voz activa: %d%%", "Volume do jogo com voz ativa: %d%%");
         put("comm_voice_active", "Voice on", null, null, null, null, "Voz ativa");
         put("comm_voice_join", "Join voice", null, null, null, null, "Entrar na voz");
         put("comm_voice_leave", "Leave voice", null, null, null, null, "Sair da voz");

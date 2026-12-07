@@ -3,6 +3,7 @@
 //
 // Backends: AAudio on Android (blocking writes), or a real-time "null" sink elsewhere.
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <condition_variable>
 #include <vector>
@@ -21,6 +22,7 @@
 
 #if defined(__ANDROID__)
 #include <aaudio/AAudio.h>
+#include <jni.h>
 #endif
 
 namespace {
@@ -29,6 +31,8 @@ constexpr uint32_t kOk = 0;
 constexpr uint32_t kAudioInUnavailable = 153u | (1u << 9);
 constexpr int kSampleRate = 48000;
 constexpr int kChannels = 2;
+// Independent game PCM gain; does not change Android's media stream or WebRTC.
+std::atomic<int> g_voice_game_gain{100};
 constexpr int32_t kBufferFrames = 3072;  // host stream buffer: at least 64 ms at 48 kHz
 
 // Guest AudioOutBuffer: our layout within the SDK's struct.
@@ -163,6 +167,7 @@ private:
             }
             const size_t frames = b->data_size / (sizeof(int16_t) * size_t(channels_));
             const int16_t* pcm = ToStereo(static_cast<const int16_t*>(b->data), frames);
+            pcm = ApplyVoiceGain(pcm, frames);
             Report(pcm, frames);
             Play(pcm, frames);
             written_ += frames;
@@ -295,6 +300,21 @@ private:
         return stereo_.data();
     }
 
+    const int16_t* ApplyVoiceGain(const int16_t* in, size_t frames) {
+        const float target = g_voice_game_gain.load(std::memory_order_relaxed) * 0.01f;
+        if (target == 1.0f && voice_gain_ == 1.0f) return in;
+        ducked_.resize(frames * kChannels);
+        constexpr float step = 1.0f / (kSampleRate * 0.12f);
+        for (size_t frame = 0; frame < frames; ++frame) {
+            voice_gain_ += std::clamp(target - voice_gain_, -step, step);
+            for (int ch = 0; ch < kChannels; ++ch) {
+                const size_t i = frame * kChannels + ch;
+                ducked_[i] = static_cast<int16_t>(in[i] * voice_gain_);
+            }
+        }
+        return ducked_.data();
+    }
+
     // Every ~10 s of audio, log how many buffers were played and their peak level, so "no sound" can
     // be told apart from "the game produces only silence".
     void Report(const int16_t* pcm, size_t frames) {
@@ -385,7 +405,8 @@ private:
 
     void* event_;
     int channels_;
-    std::vector<int16_t> stereo_;
+    std::vector<int16_t> stereo_, ducked_;
+    float voice_gain_ = 1.0f;
     uint64_t frames_played_ = 0, buffers_played_ = 0, next_report_ = 0;
     int peak_ = 0;
     std::mutex m_;
@@ -413,6 +434,13 @@ private:
 
 AudioOut* Out(void* guest) { return *static_cast<AudioOut**>(guest); }
 }  // namespace
+
+#if defined(__ANDROID__)
+extern "C" JNIEXPORT void JNICALL
+Java_com_dsrnative_app_MultiplayerCommunication_nativeSetGameVoiceGain(JNIEnv*, jclass, jint percent) {
+    g_voice_game_gain.store(std::clamp(static_cast<int>(percent), 0, 100), std::memory_order_relaxed);
+}
+#endif
 
 HLE_FUNC(_ZN2nn5audio27InitializeAudioOutParameterEPNS0_17AudioOutParameterE, void, audio_InitializeAudioOutParameter,
          (AudioOutParameter * p)) {

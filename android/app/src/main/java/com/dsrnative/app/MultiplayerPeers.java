@@ -14,6 +14,7 @@ import org.webrtc.MediaStreamTrack;
 import org.webrtc.PeerConnection;
 import org.webrtc.PeerConnectionFactory;
 import org.webrtc.RtpSender;
+import org.webrtc.RtpReceiver;
 import org.webrtc.RtpTransceiver;
 import org.webrtc.SdpObserver;
 import org.webrtc.SessionDescription;
@@ -58,6 +59,7 @@ final class MultiplayerPeers {
     private AudioSource audioSource;
     private AudioTrack voiceTrack;
     private boolean voice;
+    private double voiceVolume = 1.0;
     private static boolean initialized;
     private static final okhttp3.OkHttpClient RELAY_HTTP=new okhttp3.OkHttpClient.Builder().connectTimeout(12,java.util.concurrent.TimeUnit.SECONDS).pingInterval(20,java.util.concurrent.TimeUnit.SECONDS).build();
 
@@ -222,6 +224,16 @@ final class MultiplayerPeers {
         });
     }
 
+    void setVoiceVolume(double gain) {
+        if (!communication || worker == null) return;
+        worker.post(() -> {
+            double next = Math.max(0.0, Math.min(2.0, gain));
+            if (next == voiceVolume) return;
+            voiceVolume = next;
+            for (Peer peer : peers.values()) peer.applyRemoteVolume();
+        });
+    }
+
     private PeerConnectionFactory createFactory() {
         PeerConnectionFactory.Builder builder = PeerConnectionFactory.builder();
         if (!communication) return builder.createPeerConnectionFactory();
@@ -356,6 +368,7 @@ final class MultiplayerPeers {
                 for(IceCandidate candidate:pendingRemoteIce)addRemoteIce(candidate);
                 pendingRemoteIce.clear();
                 if (!host) answer();
+                applyRemoteVolume();
             }), new SessionDescription(type, sdp));
         }
 
@@ -540,6 +553,18 @@ final class MultiplayerPeers {
                 channel.send(new DataChannel.Buffer(ByteBuffer.wrap(new byte[]{voice ? VOICE_ON : VOICE_OFF}), true));
         }
 
+        void applyRemoteVolume() {
+            if (!communication || closed || pc == null) return;
+            try {
+                for (RtpReceiver receiver : pc.getReceivers()) {
+                    MediaStreamTrack track = receiver.track();
+                    if (track instanceof AudioTrack) ((AudioTrack) track).setVolume(voiceVolume);
+                }
+            } catch (RuntimeException | LinkageError failure) {
+                android.util.Log.w("DSRM-Voice", "Unable to adjust remote audio gain", failure);
+            }
+        }
+
         void updateVoice() {
             if (closed || audioSender == null) return;
             boolean enabled = voice && remoteVoice && state == State.CONNECTED;
@@ -549,6 +574,7 @@ final class MultiplayerPeers {
                     events.voiceError(MultiplayerPeers.this);
                     return;
                 }
+                if (enabled) applyRemoteVolume();
                 pc.setAudioRecording(enabled);
                 pc.setAudioPlayout(enabled);
                 if (!enabled) audioSender.setTrack(null, false);
