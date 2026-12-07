@@ -241,6 +241,78 @@ final class GameItemArchive {
         ArrayList<String> found=new ArrayList<>();for(String p:paths)if(exists(p))found.add(p);
         return found;
     }
+    // Independent icon-only lookup from the local GameParam bundle. No FMG changes.
+    private final Map<Integer,Integer> paramIcons=new HashMap<>();
+    private boolean paramIconsLoaded;
+    int paramIcon(int code){
+        if(!paramIconsLoaded){paramIconsLoaded=true;loadParamIcons();}
+        int cat=code&0xf0000000,id=code&0x0fffffff;
+        Integer exact=paramIcons.get(code);
+        if(exact!=null)return exact;
+        if(cat==0||cat==0x10000000){
+            Integer base=paramIcons.get(cat|(id-id%100));
+            if(base!=null)return base;
+        }
+        return -1;
+    }
+    private void loadParamIcons(){
+        try{
+            byte[] raw=resource("param/gameparam/gameparam.parambnd.dcx");
+            if(raw==null)raw=resource("param/gameparam/gameparam.parambnd");
+            if(raw==null||raw.length<32||raw.length>16*1024*1024||!tag(raw,0,4).equals("BND3")||
+                raw[13]!=0)return;
+            int format=raw[12]&255;if(format!=0x5c&&format!=0x7c)return;
+            ByteBuffer b=le(raw);int count=b.getInt(16);
+            if(count<1||count>4096||!fits(32,count*28L,raw.length))return;
+            for(int i=0;i<count;i++){
+                int p=32+i*28,size=b.getInt(p+4),name=b.getInt(p+20),full=b.getInt(p+24);
+                long off=b.getLong(p+8);
+                String path=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace('\\\\','/').toLowerCase(Locale.ROOT);
+                String file=path.substring(path.lastIndexOf('/')+1);
+                int cat,field,second=-1;String type;
+                switch(file){
+                    case "equipparamgoods.param":cat=0x40000000;field=0x2c;type="EQUIP_PARAM_GOODS_ST";break;
+                    case "equipparamweapon.param":cat=0;field=0xba;type="EQUIP_PARAM_WEAPON_ST";break;
+                    case "equipparamprotector.param":cat=0x10000000;field=0xa2;second=0xa4;type="EQUIP_PARAM_PROTECTOR_ST";break;
+                    case "equipparamaccessory.param":cat=0x20000000;field=0x22;type="EQUIP_PARAM_ACCESSORY_ST";break;
+                    default:continue;
+                }
+                if(size<=0||size>8*1024*1024||!fits(off,size,raw.length))continue;
+                byte[] param=Arrays.copyOfRange(raw,(int)off,(int)off+size);
+                if(tag(param,0,4).equals("DCX\\0"))param=unpack(param);
+                else if(!paramType(param,type)&&full>0&&full<=8*1024*1024)param=inflate(param,0,param.length,full);
+                if(!paramType(param,type))continue;
+                readIconRows(param,cat,field,second);
+            }
+            Log.i("ItemArchive","Local PARAM icon IDs="+paramIcons.size());
+        }catch(RuntimeException ex){Log.w("ItemArchive","Local icon PARAM rejected",ex);}
+    }
+    private static boolean paramType(byte[] raw,String type){
+        return raw!=null&&raw.length>=48&&zstr(raw,12,44,false,StandardCharsets.US_ASCII).equals(type);
+    }
+    private void readIconRows(byte[] raw,int cat,int field,int second){
+        ByteBuffer b=le(raw);int count=b.getShort(10)&65535;
+        if(count==0||count>16000||!fits(48,count*12L,raw.length))return;
+        int tableEnd=48+count*12,strings=b.getInt(0);
+        if(strings<tableEnd||strings>raw.length)return;
+        TreeSet<Integer> offsets=new TreeSet<>();
+        for(int i=0;i<count;i++){
+            int off=b.getInt(48+i*12+4);
+            if(off>=tableEnd&&off<strings)offsets.add(off);
+        }
+        int maxField=Math.max(field,second)+2;
+        for(int i=0;i<count&&paramIcons.size()<32000;i++){
+            int pos=48+i*12,id=b.getInt(pos),off=b.getInt(pos+4);
+            if(id<0||id>0x0fffffff||!offsets.contains(off))continue;
+            Integer next=offsets.higher(off);int end=next==null?strings:next;
+            if(!fits(off,maxField,end))continue;
+            int icon=b.getShort(off+field)&65535;
+            // Different male/female artwork must use the game's live selection instead.
+            if(second>=0&&(b.getShort(off+second)&65535)!=icon)continue;
+            if(icon==65535)continue;
+            paramIcons.put(cat|id,icon);
+        }
+    }
     // Switch retail icon sheets (dvdbnd1 path hashes, independently documented).
     // No texture assets are embedded; the bytes always come from the installed game.
     private static final int[] ICON_PACKS={0x505A064C,0xC09F3EEF};
