@@ -10,6 +10,7 @@ namespace dsr::enhanced_rendering {
 namespace {
 std::mutex mutex;
 std::map<std::string,std::string> pending;
+std::atomic<bool> has_pending{false};
 std::atomic<bool> developer_allowed{false};
 std::atomic<bool> visual_requested{false};
 std::atomic<bool> unlit_requested{false};
@@ -32,6 +33,7 @@ bool QueueSetting(const std::string& key, const std::string& value) {
         requested.store(value == "1", std::memory_order_release);
     }
     pending[key] = value;
+    has_pending.store(true, std::memory_order_release);
     return true;
 }
 void SetDeveloperAccess(bool allowed) {
@@ -42,6 +44,7 @@ void SetDeveloperAccess(bool allowed) {
         if (was || requested) pending["enhanced_visual_test"] = "0";
         const bool unlit = unlit_requested.exchange(false, std::memory_order_acq_rel);
         if (was || unlit) pending["enhanced_unlit_test"] = "0";
+        if (!pending.empty()) has_pending.store(true, std::memory_order_release);
     }
 }
 uint32_t LiveEffects(const RuntimeConfig& c) {
@@ -56,9 +59,11 @@ bool LiveUnlitTest(const RuntimeConfig& c) {
         unlit_requested.load(std::memory_order_acquire);
 }
 std::map<std::string,std::string> TakeSettings() {
+    if (!has_pending.load(std::memory_order_acquire)) return {};
     std::lock_guard<std::mutex> lock(mutex);
     std::map<std::string,std::string> result;
     result.swap(pending);
+    has_pending.store(false, std::memory_order_release);
     return result;
 }
 Change ApplySetting(RuntimeConfig& c, const std::string& k, const std::string& value) {

@@ -52,6 +52,7 @@
 #include "hle/nvn/backend.h"
 #include "hle/nvn/render_batch_policy.h"
 #include "hle/nvn/stream_memory_policy.h"
+#include "hle/nvn/async_status_writer.h"
 #include "hle/nvn/bc_decode.h"
 #include "hle/nvn/astc_encode.h"
 #include "hle/nvn/postfx_spv.h"
@@ -1318,6 +1319,9 @@ public:
     uint64_t prof_presented_ = 0;
     bool prof_frame_start_ = false;  // no list since the last Present
     std::chrono::steady_clock::time_point prof_next_{};
+    void ProfStamp(const char* label) {
+        if (prof_state_ == kProfRecording && prof_count_ < kProfMax) ProfStamp(std::string(label));
+    }
     void ProfStamp(std::string label) {
         if (prof_state_ != kProfRecording || prof_count_ >= kProfMax) return;
         prof_label_[prof_count_] = std::move(label);
@@ -1330,9 +1334,11 @@ public:
     // Start of a list (no pass open): starts a profile when one is due.
     void ProfListStart() {
         if (prof_state_ == kProfIdle) {
+            const bool trace = render_trace_.Active();
+            // Periodic GPU diagnostics are opt-in, explicit render captures still work.
+            if (!trace && !dsr::GetRuntime().config.profile) return;
             const auto now = std::chrono::steady_clock::now();
             // Only from a frame's first list, so the whole frame is measured.
-            const bool trace = render_trace_.Active();
             if (!prof_frame_start_ || prof_failed_ || capture_active_ ||
                 (!trace && (last_list_draws_ < 100 || now < prof_next_))) return;
             if (!prof_pool_) {
@@ -6606,12 +6612,15 @@ private:
     std::map<std::pair<uint64_t,uint64_t>,uint64_t> water_partial_pairs_;
     std::array<uint64_t,6> water_guard_rejects_{};
     const char* water_registry_status_="not scanned";
+    AsyncStatusWriter water_status_writer_;
     void ReportWaterStatus(){
         const auto& rt=dsr::GetRuntime();const auto& c=rt.config;
         if(!c.enhanced_water)return;
         if((occ_frame_%120)!=0)return;
         const auto path=c.cache_dir+"/enhanced_water_status.txt";
-        FILE* out=std::fopen((path+".tmp").c_str(),"w");if(!out)return;
+        // Snapshot only on the render thread; the worker owns the bytes and all disk I/O.
+        char* bytes = nullptr; size_t size = 0;
+        FILE* out=::open_memstream(&bytes, &size);if(!out)return;
         std::fprintf(out,"Vesper Water V3.10 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
         std::fprintf(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
         std::fprintf(out,"Procedural attempts: %llu queued: %llu\nVariant failures: slots=%llu vertex=%llu fragment=%llu normal=%llu\n",
@@ -6644,7 +6653,9 @@ private:
             std::fprintf(out,"reflection candidate vs=%016llx fs=%016llx slot=%u count=%llu producer=%016llx size=%dx%d format=%d\n",
                 (unsigned long long)key.first.first,(unsigned long long)key.first.second,key.second,(unsigned long long)stat.count,(unsigned long long)stat.producer,stat.width,stat.height,stat.format);
         for(const auto& pair:water_native_.pairs)std::fprintf(out,"pair vs=%016llx fs=%016llx reflective=%d\n",(unsigned long long)pair.vs,(unsigned long long)pair.fs,int(pair.reflective));
-        if(std::fclose(out)==0)std::rename((path+".tmp").c_str(),path.c_str());
+        const bool ok = std::fclose(out) == 0;
+        if (ok && bytes) water_status_writer_.Submit(path, std::string(bytes, size));
+        std::free(bytes);
     }
     std::set<std::pair<uint64_t,uint64_t>> water_native_logged_, water_applied_logged_;
     void RefreshNativeWater(bool urgent=false) {
@@ -7225,11 +7236,13 @@ private:
             for (size_t i = 1; i < colors.size(); i++) only = only && !colors[i];
             const bool active = SharpActive(*colors[0]) != nullptr;
             const bool final_boundary = EnhancedFinalBoundary();
+            const bool filter_boundary = VerifiedToneBoundary() && enhanced_world_seen_ &&
+                (config.fxaa || config.fsr || config.rcas_only || config.color_grade);
             const bool tone_ready = enhanced_tone_target_ && colors[0]->serial == enhanced_tone_target_;
             const char* why = active ? "in use" : nullptr;
             // On the captured build, a fullscreen blend before tone mapping is not a HUD.
             // Keep intermediate images at guest resolution instead of grading/upscaling them.
-            if (!why && !fs->info.reforged_water_applied && only && (!final_boundary || tone_ready) && (st_.color.blend_enable & 1)) {
+            if (!why && !fs->info.reforged_water_applied && only && (!(final_boundary || filter_boundary) || tone_ready) && (st_.color.blend_enable & 1)) {
                 float sx, sy;
                 if (Projection2D(&sx, &sy) &&
                     ((std::fabs(sx - 2.0f / 1280.0f) < 1e-6f && std::fabs(sy + 2.0f / 720.0f) < 1e-6f) ||
@@ -8114,7 +8127,7 @@ private:
             if (render_trace_.Active()) render_trace_.Event("enhanced_depth verified_consumer=" +
                 std::to_string(effect_hash) + " serial=" + std::to_string(verified_depth_serial), true);
         }
-        if (EnhancedFinalBoundary() && !sharp_src && st_.program[1] &&
+        if (VerifiedToneBoundary() && SharpPathEnabled() && !sharp_src && st_.program[1] &&
             st_.program[1]->hash == kToneMapShaderHash && !depth && !colors.empty() && colors[0] &&
             colors[0]->width == sharp_rw_ && colors[0]->height == sharp_rh_ &&
             p.count == 4 && p.instances == 1 && !st_.color.blend_enable)
@@ -10379,9 +10392,12 @@ private:
     }
     bool enhanced_world_seen_ = false, enhanced_hud_seen_ = false;
     uint64_t enhanced_tone_target_ = 0; // serial of the verified final guest tone-map output, current frame
-    bool EnhancedFinalBoundary() const {
+    bool VerifiedToneBoundary() const {
         const char* version = dsr::GameVersion();
-        return dsr::GetRuntime().config.enhanced_post_fx && version && strcmp(version, "1.0.0") == 0;
+        return version && strcmp(version, "1.0.0") == 0;
+    }
+    bool EnhancedFinalBoundary() const {
+        return dsr::GetRuntime().config.enhanced_post_fx && VerifiedToneBoundary();
     }
     uint64_t enhanced_enabled_frames_ = 0, enhanced_world_frames_ = 0, enhanced_hud_frames_ = 0;
     uint64_t enhanced_queued_ = 0, enhanced_recorded_ = 0, enhanced_presented_ = 0;
@@ -10992,9 +11008,15 @@ private:
             SharpBlit(*in, dst);
             return true;
         }
-        if (!aa_fused && c.fxaa && PostEnsureImage(post_fxaa_img_, src, src.width, src.height)) {
+        if (!aa_fused && c.fxaa) {
             const uint32_t push[1] = {PostPerceptual(src.vk_format) ? 1u : 0u};
-            if (PostPass(c.fxaa >= 2 ? kPostFxaaQuality : kPostFxaaFast, *in, post_fxaa_img_, push, 1)) in = &post_fxaa_img_;
+            const int kind = c.fxaa >= 2 ? kPostFxaaQuality : kPostFxaaFast;
+            const bool tail = c.color_grade || ((c.fsr || c.rcas_only) && c.fsr_sharpness > 0.0f);
+            // At native size with no sharpening/grading, FXAA already is the final picture.
+            if (!tail && in->width == dst.width && in->height == dst.height &&
+                PostPass(kind, *in, dst, push, 1)) return true;
+            if (PostEnsureImage(post_fxaa_img_, src, src.width, src.height) &&
+                PostPass(kind, *in, post_fxaa_img_, push, 1)) in = &post_fxaa_img_;
         }
         bool done = false;
         const bool same_size = in->width == dst.width && in->height == dst.height;
@@ -11023,7 +11045,11 @@ private:
                 bool ready = true;
                 if (c.fsr) ready = PostPass(easu_kind, *in, post_fsr_tmp_, easu, 16);
                 else SharpBlit(*in, post_fsr_tmp_);
-                if (ready) done = PostPass(rcas_kind, post_fsr_tmp_, dst, rcas, 4);
+                if (ready) {
+                    done = PostPass(rcas_kind, post_fsr_tmp_, dst, rcas, 4);
+                    // A failed RCAS pass must not discard a successful EASU result.
+                    if (!done) { SharpBlit(post_fsr_tmp_, dst); done = true; }
+                }
             }
         } else if ((c.fsr || c.rcas_only || c.color_grade) && !selected_fsr_ready) {
             LogOnce("fsr_missing", "fsr: FSR 1 is not available (not in this build, or its shaders failed): plain blit");

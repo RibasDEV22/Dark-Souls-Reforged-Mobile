@@ -41,3 +41,10 @@ Compare identical routes in Asylum, Burg and a particle-heavy scene; validate me
 - Copy-worker completion uses bounded spin followed by condition variable; maintain original completion sequence before GPU submissions and guest writes. Recycle at most eight idle copy batches.
 - Disk cache writer reuses batch metadata buffers, releases payloads when idle, fixes reservation accounting if a write fails while a producer copies.
 - Test LRU, byte bounds, padding, disk roundtrip/promotion in CI. Profile cold/warm streaming, RSS, page faults and frame-time percentiles; no measured FPS gains yet. GPU heap suballocation and dynamic cache budget tuning deferred pending measurements.
+
+## Wave 5 — frame stability and no-quality-loss reductions
+- EASU and RCAS exact reciprocals now handle zero gradients and black/white limiters without NaNs. EASU coordinates explicitly retain high precision; no tap or quality preset removed.
+- On the verified 1.0.0 tone-map path, FXAA/FSR cannot promote a world intermediate solely on the HUD heuristic before the final tone map, even when Enhanced post FX is off. Unknown builds retain existing behavior. Validate fog gates and bonfire transitions with AA only, FSR only, both and neither.
+- At native output size, standalone FXAA can write directly to its destination when no later sharpening or grading is requested. A successful EASU result survives RCAS pipeline failure.
+- GPU per-pass profiling is opt-in through profile=1; explicit render traces still capture timestamps. Vesper diagnostic reports keep their cadence and atomic rename, while file writes use a bounded latest-snapshot worker. Live graphics settings skip locking when idle; compact FPS overlay avoids identical redraws.
+- Multiplayer, visual presets, render scale, texture and shadow quality, frame generation settings and Enhanced effect shader algorithms are unchanged. No FPS or artifact-fix claim until Android validation. Test cold/warm cache, native and scaled output, both FSR precisions, AA modes and sustained p95/p99.
