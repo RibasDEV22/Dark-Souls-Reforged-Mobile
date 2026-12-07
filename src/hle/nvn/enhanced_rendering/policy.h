@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string_view>
 namespace dsr::enhanced_rendering {
 // Central opt-in policy. Guest composition is not an optional effect.
 enum Effect : uint32_t { Grade = 1, Glow = 2, Detail = 4, Vignette = 8, VisualTest = 16, Bloom = 32, Exposure = 64, MotionBlur = 128 };
@@ -27,10 +28,24 @@ template<class Config> constexpr uint32_t RequestedDepthEffects(const Config& c)
     return c.enhanced_post_fx && !c.enhanced_visual_test && !c.enhanced_unlit_test ?
         (c.enhanced_ao ? AmbientOcclusion : 0u) | (c.enhanced_dof ? DepthOfField : 0u) : 0u;
 }
-// When native optional effects are on, wait for a compatible frame before replacing.
-constexpr uint32_t ActiveDepthEffects(uint32_t requested, uint32_t armed, bool original) {
-    return requested & (original ? armed : 3u);
+// Keep requested guest effects until their replacement is armed; explicit off stays off.
+constexpr uint32_t NativeDepthBypass(bool original, uint32_t requested, uint32_t armed) {
+    return (original ? (requested & armed) : (~requested | armed)) & 3u;
 }
+constexpr uint32_t ActiveDepthEffects(uint32_t requested, uint32_t armed, bool /*original*/) {
+    return requested & armed & 3u;
+}
+constexpr bool G720SystemCompatibility(bool mali, bool custom, std::string_view device) {
+    return mali && !custom && device.find("G720") != std::string_view::npos;
+}
+constexpr bool BypassNativeBloom(bool original, bool enhancedBloom, bool compatibility) {
+    return !original && !(compatibility && enhancedBloom);
+}
+constexpr uint32_t WithoutDuplicateBloom(uint32_t effects, bool nativeBloom) {
+    return nativeBloom && !(effects & VisualTest) ? effects & ~uint32_t(Bloom) : effects;
+}
+// No equivalent Enhanced light-shaft replacement exists yet.
+constexpr bool BypassNativeShafts() { return false; }
 // An unknown/invalid native value preserves the tested Enhanced fallback. An observed
 // disabled effect never runs, even if the user selected it as an available replacement.
 constexpr uint32_t GameControlledDepthEffects(uint32_t eligible, uint32_t observed) {

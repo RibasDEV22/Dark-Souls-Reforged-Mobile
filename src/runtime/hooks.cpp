@@ -542,8 +542,12 @@ void ApplyLighterPostFx(Runtime& rt, const GameBuild& b) {
     if (observe) for (uint32_t i = 0; i < 2; ++i)
         __atomic_store_n(observed + i, 0u, __ATOMIC_RELEASE);
     auto* flag = reinterpret_cast<uint32_t*>(rt.main.ScratchPage() + flag_offset);
-    for (uint32_t i = 0; i < 4; ++i)
-        __atomic_store_n(flag + i, dsr::enhanced_rendering::BypassNativeOptional(rt.config) ? 1u : 0u, __ATOMIC_RELEASE);
+    const uint32_t depth_bypass = dsr::enhanced_rendering::NativeDepthBypass(rt.config.original_post_fx,
+        dsr::enhanced_rendering::RequestedDepthEffects(rt.config), 0);
+    for (uint32_t i = 0; i < 2; ++i)
+        __atomic_store_n(flag + i, (depth_bypass >> i) & 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(flag + 2, dsr::enhanced_rendering::BypassNativeOptional(rt.config) ? 1u : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(flag + 3, 0u, __ATOMIC_RELEASE);
     uint32_t branches[sizeof(patches) / sizeof(patches[0])] = {};
     std::string err;
     size_t done = 0;
@@ -1087,14 +1091,19 @@ NativeFxParameters GetNativeFxParameters(){
 }
 bool SetNativePostFxLive(bool enabled) {
     if (!g_post_bypass) return false;
-    for (uint32_t i = 0; i < 4; ++i)
-        __atomic_store_n(g_post_bypass + i, enabled ? 0u : 1u, __ATOMIC_RELEASE);
+    const uint32_t depth_bypass = dsr::enhanced_rendering::NativeDepthBypass(enabled,
+        dsr::enhanced_rendering::RequestedDepthEffects(GetRuntime().config), 0);
+    for (uint32_t i = 0; i < 2; ++i)
+        __atomic_store_n(g_post_bypass + i, (depth_bypass >> i) & 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(g_post_bypass + 2, enabled ? 0u : 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(g_post_bypass + 3, 0u, __ATOMIC_RELEASE);
     return true;
 }
-bool SetNativeDepthFxLive(bool original, uint32_t replacement) {
+bool SetNativeDepthFxLive(bool original, uint32_t replacement, uint32_t requested) {
     if (!g_post_bypass) return false;
+    const uint32_t bypass = dsr::enhanced_rendering::NativeDepthBypass(original, requested, replacement);
     for (uint32_t i = 0; i < 2; ++i)
-        __atomic_store_n(g_post_bypass + i, (!original || (replacement & (1u << i))) ? 1u : 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(g_post_bypass + i, (bypass >> i) & 1u, __ATOMIC_RELEASE);
     return true;
 }
 

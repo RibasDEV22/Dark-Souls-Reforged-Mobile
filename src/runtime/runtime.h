@@ -276,7 +276,7 @@ struct NativeFxParameters {
 };
 NativeFxParameters GetNativeFxParameters();
 bool SetNativePostFxLive(bool enabled);
-bool SetNativeDepthFxLive(bool original, uint32_t replacement);
+bool SetNativeDepthFxLive(bool original, uint32_t replacement, uint32_t requested = 3u);
 inline bool NativeFrameRepeatRequested(const RuntimeConfig& c) {
     return __atomic_load_n(&c.native_frame_repeat, __ATOMIC_ACQUIRE);
 }

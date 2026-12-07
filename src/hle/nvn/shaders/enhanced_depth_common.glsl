@@ -3,7 +3,8 @@
 highp float depthAt(highp vec2 uv) {
     highp ivec2 size=textureSize(depthImage,0);
     highp ivec2 p=clamp(ivec2(floor(uv*vec2(size))),ivec2(0),size-1);
-    return clamp(texelFetch(depthImage,p,0).r,0.0,1.0);
+    highp float z = texelFetch(depthImage,p,0).r;
+    return (isnan(z) || isinf(z)) ? 1.0 : clamp(z,0.0,1.0);
 }
 highp float invDistance(highp float z) { return max(1.0-z,0.0000005); }
 bool sky(highp float z) { return z>=0.9999995; }

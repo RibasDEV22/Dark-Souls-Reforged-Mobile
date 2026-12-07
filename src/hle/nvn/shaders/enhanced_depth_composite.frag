@@ -63,6 +63,9 @@ void main() {
     vec4 data=reconstruct(uv,z,raw.rgb);
     vec3 color=raw.rgb;
     if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.025,0.85,c));
-    if(ao) color*=mix(1.0,clamp(data.a,0.62,1.0),0.95);
+    if(ao) {
+        float visibility = (isnan(data.a) || isinf(data.a)) ? 1.0 : clamp(data.a,0.62,1.0);
+        color*=mix(1.0,visibility,0.95);
+    }
     outColor=vec4(color,raw.a);
 }
