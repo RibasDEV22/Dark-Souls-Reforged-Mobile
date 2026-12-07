@@ -319,6 +319,40 @@ final class GameItemArchive {
     private static final String[] SHEETS={"Icon00","Icon01","Icon10","Icon11","Icon12","Icon20","Icon21","Icon30","Icon40"};
     private static final int[] FIRST={0,132,1000,1132,1264,2000,2132,3000,4000};
     private static final int[] CAPACITY={132,132,132,132,132,132,132,132,132};
+    // At most 1188 original 64x64 thumbnails (about 19 MiB of pixels).
+    // Confined to the same resolver worker as the existing archive decoder.
+    private final android.util.LruCache<Integer,Bitmap> warmIcons=new android.util.LruCache<>(1200);
+    private static final int WARM_TOTAL=SHEETS.length*132;
+    static int warmPackCount(){return ICON_PACKS.length;}
+    // One small batch at a time so actual pickups can run between warm-up batches.
+    // Returns the next cursor, or -1 when the pack is finished/unavailable.
+    int warmIconBatch(int packIndex,int cursor){
+        if(packIndex<0||packIndex>=ICON_PACKS.length||cursor<0||cursor>=WARM_TOTAL||
+            Thread.currentThread().isInterrupted())return -1;
+        try{
+            layout();
+            int hash=ICON_PACKS[packIndex];byte[] raw=iconPack(hash);
+            if(raw==null)return -1;
+            int end=Math.min(WARM_TOTAL,cursor+24);
+            for(int pos=cursor;pos<end&&!Thread.currentThread().isInterrupted();pos++){
+                int i=pos/132,cell=pos%132,id=FIRST[i]+cell;
+                if(cell>=CAPACITY[i]||warmIcons.get(id)!=null)continue;
+                Region exact=regions.get(id);
+                Region grid=new Region(SHEETS[i],"",cell%12*164,cell/12*184,164,184,0);
+                Bitmap icon=atlasBytes(raw,"switch:"+Integer.toHexString(hash),exact==null?grid:exact);
+                if(icon!=null)warmIcons.put(id,icon);
+            }
+            if(end>=WARM_TOTAL){
+                Log.i("ItemArchive","Warm icon pack "+packIndex+" cached="+warmIcons.size());
+                return -1;
+            }
+            return end;
+        }catch(RuntimeException ex){Log.w("ItemArchive","Icon warm-up skipped",ex);return -1;}
+    }
+    void warmMetadata(){
+        index();layout();
+        if(!paramIconsLoaded){paramIconsLoaded=true;loadParamIcons();}
+    }
     private byte[] iconPack(int hash){
         index();Slice slice=index.get(hash);
         if(slice==null||slice.size>LIMIT||!slice.file.getName().equals("dvdbnd1.bdt"))return null;
@@ -349,6 +383,7 @@ final class GameItemArchive {
         return null;
     }
     Bitmap icon(int id){
+        Bitmap warmed=warmIcons.get(id);if(warmed!=null)return warmed;
         try{
             layout();Region region=regions.get(id);
             String key=region==null?"":textureKey(region.texture);
@@ -356,7 +391,7 @@ final class GameItemArchive {
             Long retry=iconRetryAfter.get(id);
             if(retry!=null&&now<retry)return null;
             iconRetryAfter.remove(id);
-            Bitmap original=switchIcon(id,region);if(original!=null)return original;
+            Bitmap original=switchIcon(id,region);if(original!=null){warmIcons.put(id,original);return original;}
             if(region==null){
                 if(missingIds.size()<256&&missingIds.add(id))Log.w("ItemArchive","No original Switch icon or DRB region for "+id+" indexed="+regions.size());
                 if(iconRetryAfter.size()>=256)iconRetryAfter.clear();iconRetryAfter.put(id,now+10000L);return null;
