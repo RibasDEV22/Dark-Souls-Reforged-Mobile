@@ -86,7 +86,6 @@ final class PickupNotices {
     private final class Feed extends View{
         final ArrayList<Entry> rows=new ArrayList<>(),pending=new ArrayList<>();
         final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
-        final Path path=new Path();
         final RectF iconRect=new RectF();
         final Typeface face=Typeface.create("serif",Typeface.NORMAL);
         Feed(){super(activity);setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
@@ -101,9 +100,8 @@ final class PickupNotices {
             for(Entry e:pending)if(e.id==id){e.qty=Math.min(999999999L,e.qty+qty);return;}
             if(pending.size()<PENDING){
                 Entry entry=new Entry(id,qty);pending.add(entry);
-                Bitmap fallback=Bitmap.createBitmap(48,48,Bitmap.Config.ARGB_8888);
-                Canvas iconCanvas=new Canvas(fallback);iconCanvas.scale(2,2);glyph(iconCanvas,id);
-                entry.item=NativeItemResolver.fallback(name(id),fallback);
+                // Do not display invented artwork while the original texture loads.
+                entry.item=NativeItemResolver.fallback(name(id),null);
                 if(resolver!=null)resolver.resolve(id,iconCandidate,entry.item,item->{
                     if(feed!=this)return;
                     entry.item=item;entry.shade=null;entry.label=null;invalidate();
@@ -134,7 +132,9 @@ final class PickupNotices {
                 p.setStyle(Paint.Style.FILL);p.setShader(e.shade);c.drawRect(0,0,getWidth(),dp(26),p);p.setShader(null);
                 p.setColor(0x737c6c4c);p.setStrokeWidth(Math.max(1,dp(.5f)));c.drawLine(dp(8),dp(25),getWidth(),dp(25),p);
                 iconRect.set(dp(10),dp(2),dp(32),dp(24));
-                p.setColor(Color.WHITE);p.setFilterBitmap(true);c.drawBitmap(e.item.icon,null,iconRect,p);
+                if(e.item.icon!=null){
+                    p.setColor(Color.WHITE);p.setFilterBitmap(true);c.drawBitmap(e.item.icon,null,iconRect,p);
+                }
                 p.setStyle(Paint.Style.FILL);p.setTypeface(face);p.setTextSize(dp(13));p.setColor(0xffe6ddc8);
                 p.setShadowLayer(dp(1),0,dp(1),Color.BLACK);
                 if(e.label==null){
@@ -146,37 +146,6 @@ final class PickupNotices {
                 c.restoreToCount(layer);c.restore();
             }
             postInvalidateOnAnimation();
-        }
-        void poly(Canvas c,float... xy){
-            path.reset();path.moveTo(xy[0],xy[1]);for(int i=2;i<xy.length;i+=2)path.lineTo(xy[i],xy[i+1]);path.close();c.drawPath(path,p);
-        }
-        void glyph(Canvas c,int code){
-            int cat=code>>>28,id=code&0xfffffff;
-            p.setStyle(Paint.Style.FILL);p.setColor(0xFFC6B48A);
-            if(cat==4&&(id==500||id==501)){
-                p.setColor(0xFFE1DBCE);path.reset();path.moveTo(12,1);path.cubicTo(23,9,21,18,12,23);path.cubicTo(2,18,1,9,12,1);path.close();c.drawPath(path,p);
-                p.setColor(0xFF171615);c.drawOval(7,7,17,19,p);if(id==501){p.setColor(0xFFB9B4A8);c.drawCircle(18,6,3,p);}
-            }else if(cat==4&&id==380){
-                // Original fallback drawing, not the game's texture: a small heap of rubble.
-                p.setColor(0xFF81776B);c.drawOval(2,18,22,23,p);
-                p.setColor(0xFFB4AAA0);poly(c,2,17,4,10,9,8,13,14,10,20);
-                p.setColor(0xFFD1CBC0);poly(c,8,10,10,4,16,5,20,12,16,17,12,15);
-                p.setColor(0xFF958C80);poly(c,13,18,17,11,23,14,21,21,16,22);
-                p.setColor(0xFFE0D9CF);poly(c,4,10,9,8,11,12,6,13);
-            }else if(cat==4&&id==1000){
-                p.setColor(0xFFABA59A);poly(c,3,17,6,6,15,2,22,11,16,22,8,21);p.setColor(0xFF615D55);poly(c,6,6,15,2,12,14,3,17);
-            }else if(cat==0){
-                poly(c,17,1,22,2,21,7,9,19,6,16);c.drawRect(4,15,12,18,p);c.drawRect(3,18,6,23,p);
-            }else if(cat==1){
-                poly(c,8,2,16,2,22,7,19,13,17,11,18,22,6,22,7,11,5,13,2,7);p.setColor(0xFF615744);c.drawRect(11,4,13,20,p);
-            }else if(cat==2){
-                p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(4);c.drawCircle(12,13,7,p);p.setStyle(Paint.Style.FILL);poly(c,7,5,12,1,17,5,12,9);
-            }else{
-                // Neutral unknown-goods emblem rather than a misleading potion bottle.
-                poly(c,12,2,22,8,22,17,12,23,2,17,2,8);
-                p.setColor(0xFF71614B);poly(c,12,5,19,9,12,13,5,9);
-                p.setColor(0xFF998A73);poly(c,12,14,19,10,19,16,12,20);
-            }
         }
     }
     private static String name(int code){
