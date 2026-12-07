@@ -14,7 +14,11 @@ final class NativeItemResolver {
     static final class Item {
         final String name;
         final Bitmap icon;
-        Item(String name,Bitmap icon){this.name=name;this.icon=icon;}
+        final boolean resolvedName, resolvedIcon;
+        Item(String name,Bitmap icon){this(name,icon,false,false);}
+        Item(String name,Bitmap icon,boolean resolvedName,boolean resolvedIcon){
+            this.name=name;this.icon=icon;this.resolvedName=resolvedName;this.resolvedIcon=resolvedIcon;
+        }
     }
     interface Result { void accept(Item item); }
     private final File dir;
@@ -36,24 +40,26 @@ final class NativeItemResolver {
     void resolve(int id,int candidate,String nativeName,Item fallback,Result result){
         if(closed)return;
         String lang=Strings.itemLanguage();
-        String key=SettingsMenu.itemGameDirectory()+":"+id+":"+candidate+":"+lang+":"+nativeName;
+        String current=SettingsMenu.itemGameDirectory();
+        String key=(current==null?"":current)+":"+id+":"+candidate+":"+lang+":"+nativeName;
         Item cached=cache.get(key);
         if(cached!=null){result.accept(cached);return;}
         try{io.execute(()->{
             if(closed)return;
             Item item;
-            try{item=load(id,candidate,lang,nativeName,fallback);}catch(Exception ex){item=fallback;}
+            try{item=load(id,candidate,lang,nativeName,current,fallback);}catch(Exception ex){item=fallback;}
             if(closed)return;
             // Keep names but retry unresolved original artwork on subsequent pickups.
-            if(item.icon!=fallback.icon)cache.put(key,item);
+            if(item.resolvedName&&item.resolvedIcon)cache.put(key,item);
             final Item ready=item;
             ui.post(()->{if(!closed)result.accept(ready);});
         });}catch(RejectedExecutionException ignored){}
     }
-    private Item load(int code,int candidate,String lang,String nativeName,Item fallback)throws IOException{
-        String current=SettingsMenu.itemGameDirectory();
-        if(current!=null&&!current.isEmpty()&&!current.equals(gamePath)){
-            gamePath=current;gameArchive=new GameItemArchive(new File(current));fmgNames.clear();
+    private Item load(int code,int candidate,String lang,String nativeName,String current,Item fallback)throws IOException{
+        if(current==null)current="";
+        if(!current.equals(gamePath)){
+            gamePath=current;gameArchive=current.isEmpty()?null:new GameItemArchive(new File(current));
+            fmgNames.clear();unresolved.clear();
         }
         if(catalog==null){
             try{catalog=loadCatalog();}catch(IOException ex){catalog=new HashMap<>();}
@@ -61,14 +67,15 @@ final class NativeItemResolver {
         String[] row=catalog.get(code);
         int id=code&0xfffffff,cat=code&0xf0000000;
         String name=fallback.name;
+        boolean resolvedName=false;
         if(nativeName.isEmpty()&&row!=null){
             String selected="pt".equals(lang)&&row.length>2&&!row[2].isEmpty()?row[2]:row[1];
-            if(!selected.isEmpty())name=selected;
+            if(validName(selected)){name=selected;resolvedName=true;}
         }
         // Prefer localized names from a user's unpacked FMG tables, if present.
         String localized=nativeName.isEmpty()?lookupFmgName(cat,id,lang):null;
-        if(localized!=null&&!localized.isEmpty())name=localized;
-        if(!nativeName.isEmpty())name=nativeName;
+        if(validName(localized)){name=localized;resolvedName=true;}
+        if(validName(nativeName)){name=nativeName;resolvedName=true;}
         // Exact item-category filename always wins over an unverified native candidate.
         File direct=new File(new File(dir,"icons"),String.format(Locale.ROOT,"%08x_%d.png",cat,id));
         Bitmap icon=null;
@@ -79,7 +86,7 @@ final class NativeItemResolver {
             }
         }
         else if(candidate<0&&unresolved.size()<512)android.util.Log.w("ItemResolver","Native icon ID unavailable for "+Integer.toHexString(code));
-        if(icon==null)icon=readBitmap(direct);
+        if(icon==null)try{icon=readBitmap(direct);}catch(RuntimeException ignored){}
         // Only trust candidate-based textures with an explicit per-item catalog cross-check.
         if(icon==null&&row!=null&&row.length>3&&!row[3].isEmpty()){
             try{
@@ -88,9 +95,15 @@ final class NativeItemResolver {
                     icon=readBitmap(new File(new File(dir,"by_icon"),verified+".png"));
             }catch(NumberFormatException ignored){}
         }
-        if((icon==null||name.equals(fallback.name))&&unresolved.size()<512&&unresolved.add(code))
-            android.util.Log.i("ItemResolver",String.format(Locale.ROOT,"item=%08x candidate=%d localized=%s originalIcon=%s",code,candidate,!name.equals(fallback.name),icon!=null));
-        return new Item(name,icon!=null?icon:fallback.icon);
+        if((icon==null||!resolvedName)&&unresolved.size()<512&&unresolved.add(code))
+            android.util.Log.i("ItemResolver",String.format(Locale.ROOT,"item=%08x candidate=%d resolvedName=%s originalIcon=%s",code,candidate,resolvedName,icon!=null));
+        return new Item(name,icon!=null?icon:fallback.icon,resolvedName,icon!=null);
+    }
+    private static boolean validName(String name){
+        if(name==null)return false;
+        String n=name.trim();
+        if(n.isEmpty()||n.length()>256)return false;
+        return !n.matches("(?i)\\?(Weapon|Protector|Accessory|Goods|Item)Name\\?");
     }
     // A lightweight, bounded FMG reader for locally unpacked DS1R tables.
     // No archive guessing, network downloads, or asset redistribution.
@@ -136,7 +149,7 @@ final class NativeItemResolver {
                     while(end+1<raw.length&&end-start<=512&&(raw[end]!=0||raw[end+1]!=0))end+=2;
                     if(end+1>=raw.length||end-start>512||end==start)continue;
                     String value=new String(raw,start,end-start,encoding).trim();
-                    if(!value.isEmpty())out.put(first+j,value);
+                    if(validName(value))out.put(first+j,value);
                 }
             }
         }catch(RuntimeException ignored){out.clear();}
