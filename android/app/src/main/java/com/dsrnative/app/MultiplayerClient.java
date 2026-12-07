@@ -615,7 +615,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }
             // Acquire/report the local world even when hosting an empty
             // room. Transmit only to authenticated connected allies.
-            if(targets.isEmpty()&&enemyHealth.due(now))enemyHealth.sample(host(),room.id,validState(own)?own[0]:0,SettingsMenu.nativeEnemyHealthSample());
+            if(targets.isEmpty()&&enemyHealth.due(now))enemyHealth.sample(host(),room.id,validState(own)?own[0]:0,SettingsMenu.nativeEnemyHealthSample(),developer.active());
             if(targets.isEmpty()&&worldRegistry.due(now)){
                 worldRegistry.tick(host(),SettingsMenu.nativeWorldRegistrySample(),now);
             }
@@ -677,7 +677,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if(validState(own))sendPvp(targets,own[0],now);
                 if(enemyHealth.due(now)){
                     JSONObject enemy=enemyHealth.sample(host(),room.id,validState(own)?own[0]:0,
-                        SettingsMenu.nativeEnemyHealthSample());
+                        SettingsMenu.nativeEnemyHealthSample(),developer.active());
                     if(enemy!=null&&!worldAllies.isEmpty())peers.sendText(worldAllies,enemy.toString(),n->{});
                 }
                 if(host()&&validState(own)&&combatReceipts.due(now)){
@@ -881,7 +881,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     if(stateActive()&&!host()&&"host".equals(sender.role)&&member(self)!=null&&
                        "ally".equals(member(self).role)&&room.id.equals(o.optString("room"))){
                         PlayerState own=playerStates.get(self);
-                        if(own!=null)enemyHealth.accept(sender.link,own.data[0],o,android.os.SystemClock.elapsedRealtime());
+                        if(own!=null)enemyHealth.accept(sender.link,own.data[0],o,android.os.SystemClock.elapsedRealtime(),developer.active());
                     }
                     return;
                 }

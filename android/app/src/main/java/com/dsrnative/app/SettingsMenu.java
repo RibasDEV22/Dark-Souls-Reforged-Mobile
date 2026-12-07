@@ -92,6 +92,7 @@ public final class SettingsMenu {
     static native int[] nativeNetworkLocal();
     static native int[] nativeCombatReceipts();
     static native int[] nativeEnemyHealthSample();
+    static native boolean nativeEnemyHealthSubmit(int[] values);
     static native int[] nativePvpReceipts();
     static native boolean nativePvpSubmit(int slot,int generation,int map,int damage);
     static native void nativeGroundSession(int token);
