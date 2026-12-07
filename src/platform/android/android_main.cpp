@@ -1429,6 +1429,12 @@ jint JNICALL MenuWorldRegistrySubmit(JNIEnv* env,jclass,jintArray values){
     env->GetIntArrayRegion(values,0,n,data.data());
     return env->ExceptionCheck()?-2:dsr::player_mimic::WorldRegistrySubmit(data.data(),data.size());
 }
+jintArray JNICALL MenuEnemyHealthSample(JNIEnv* env,jclass){
+    const auto data=dsr::player_mimic::EnemyHealthSample();
+    auto out=env->NewIntArray(static_cast<jsize>(data.size()));
+    if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());
+    return out;
+}
 jintArray JNICALL MenuWorldRegistrySample(JNIEnv* env,jclass){
     auto data=dsr::player_mimic::WorldRegistrySample();
     auto out=env->NewIntArray(static_cast<jsize>(data.size()));
@@ -1659,6 +1665,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeWorldReset"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuWorldReset)},
         {const_cast<char*>("nativeWorldResetStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldResetStatus)},
         {const_cast<char*>("nativeWorldRegistrySubmit"), const_cast<char*>("([I)I"), reinterpret_cast<void*>(&MenuWorldRegistrySubmit)},
+        {const_cast<char*>("nativeEnemyHealthSample"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuEnemyHealthSample)},
         {const_cast<char*>("nativeWorldRegistrySample"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldRegistrySample)},
         {const_cast<char*>("nativeWorldGateStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldGateStatus)},
         {const_cast<char*>("nativeWorldGateSubmit"), const_cast<char*>("([I)V"), reinterpret_cast<void*>(&MenuWorldGateSubmit)},

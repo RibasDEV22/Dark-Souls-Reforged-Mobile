@@ -329,6 +329,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private final WorldSync worldSync=new WorldSync();
     private final CombatReceipts combatReceipts=new CombatReceipts();
+    private final EnemyHealthSync enemyHealth=new EnemyHealthSync();
     private String pvpRoom,pvpEpoch;
     private long nextPvpPoll;
     private int pvpSent,pvpReceived;
@@ -510,7 +511,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void resetPlayerState(){
         if(room==null)groundItems.leave();
         hostReadySince=-1;
-        playerStates.clear();stateRoom=null;worldReset.suspend();worldEvents.suspend();worldRegistry.suspend();worldSync.reset();combatReceipts.suspend();worldRequests.clear();nextWorldProbe=0;
+        playerStates.clear();stateRoom=null;worldReset.suspend();worldEvents.suspend();worldRegistry.suspend();worldSync.reset();combatReceipts.suspend();enemyHealth.suspend();worldRequests.clear();nextWorldProbe=0;
         java.util.Arrays.fill(nativeIds,null);java.util.Arrays.fill(nativeGenerations,0);
         if(networkNative){networkNative=false;try{SettingsMenu.nativeNetworkEnabled(false);}catch(UnsatisfiedLinkError ignored){}}
     }
@@ -610,6 +611,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 String connectedHost=null;
                 for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){connectedHost=m.link;break;}
                 worldRegistry.maintainHostLink(connectedHost);
+                enemyHealth.maintainHostLink(connectedHost);
             }
             // Acquire/report the local world even when hosting an empty
             // room. Transmit only to authenticated connected allies.
@@ -672,6 +674,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 // State is always queued first. Diagnostic receipts use only
                 // spare channel capacity and are individually acknowledged.
                 if(validState(own))sendPvp(targets,own[0],now);
+                if(enemyHealth.due(now)){
+                    JSONObject enemy=enemyHealth.sample(host(),room.id,validState(own)?own[0]:0,
+                        SettingsMenu.nativeEnemyHealthSample());
+                    if(enemy!=null&&!worldAllies.isEmpty())peers.sendText(worldAllies,enemy.toString(),n->{});
+                }
                 if(host()&&validState(own)&&combatReceipts.due(now)){
                     Map<String,JSONObject> receipts=combatReceipts.outgoing(room.id,own[0],now,
                         SettingsMenu.nativeCombatReceipts(),nativeIds,nativeGenerations,targets);
@@ -786,7 +793,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         b.append("\nEntrada v2 · token Java ").append(joinSpawnToken).append(" · função ").append(member(self)==null?"indefinida":member(self).role);
         try { b.append("\n").append(new String(SettingsMenu.nativeNetworkReport(),java.nio.charset.StandardCharsets.UTF_8)); }
         catch (RuntimeException|UnsatisfiedLinkError failure) { b.append("\nWarp v2 · diagnóstico JNI indisponível: ").append(failure.getClass().getSimpleName()); }
-        return b.append(groundItems.report()).append("\n").append(SettingsMenu.nativeGroundStatus()).append(worldSync.report(now,host())).append(worldReset.report()).append(worldEvents.report()).append(worldRegistry.report(android.os.SystemClock.elapsedRealtime(),host())).append(combatReceipts.report(host())).append("\nPvP rede · enviados ").append(pvpSent).append(" · aceitos ").append(pvpReceived).toString();
+        return b.append(groundItems.report()).append("\n").append(SettingsMenu.nativeGroundStatus()).append(worldSync.report(now,host())).append(worldReset.report()).append(worldEvents.report()).append(worldRegistry.report(android.os.SystemClock.elapsedRealtime(),host())).append(combatReceipts.report(host())).append(enemyHealth.report(host(),now)).append("\nPvP rede · enviados ").append(pvpSent).append(" · aceitos ").append(pvpReceived).toString();
     }
     private JSONObject fallbackState(long now){
         if(!stateActive())return null;
@@ -867,6 +874,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 }
                 if(o.optInt("pvpv")==1){
                     if(stateActive()&&room.id.equals(o.optString("room")))receivePvp(sender,o,android.os.SystemClock.elapsedRealtime());
+                    return;
+                }
+                if(o.optInt("ehv")==1){
+                    if(stateActive()&&!host()&&"host".equals(sender.role)&&member(self)!=null&&
+                       "ally".equals(member(self).role)&&room.id.equals(o.optString("room"))){
+                        PlayerState own=playerStates.get(self);
+                        if(own!=null)enemyHealth.accept(sender.link,own.data[0],o,android.os.SystemClock.elapsedRealtime());
+                    }
                     return;
                 }
                 if(o.optInt("hcv")==CombatReceipts.VERSION){

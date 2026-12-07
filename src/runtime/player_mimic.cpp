@@ -1,4 +1,5 @@
 #include "runtime/player_mimic.h"
+#include "runtime/entity_sync/health_registry.h"
 #include "runtime/ground_items/ground_item_sync.h"
 #include "runtime/mimic_invasion.h"
 #include "runtime/mimic_invasion_runtime.h"
@@ -3487,6 +3488,24 @@ void FrameCall(uintptr_t object, float step) {
     if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4)TickNetwork(runtime);
     if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4&&ground_items::NeedsTick()){ Heap heap; const auto w=ReadWorld(runtime,heap); ground_items::Tick(runtime,w.local,netEnabled.load()&&!joinWarpActive.load()&&resetStage.load()<=0); }
     const auto now=Clock::now();
+    static Clock::time_point nextEntitySample{};
+    if(!netEnabled.load()||clientReturnStage.load()==1||clientReturnStage.load()>=3||
+       joinWarpActive.load()||resetPending.load()||resetStage.load()>0){
+        entity_sync::Clear();nextEntitySample={};
+    }else if(now>=nextEntitySample){
+        nextEntitySample=now+std::chrono::milliseconds(500);
+        Heap heap;const auto w=ReadWorld(runtime,heap);
+        const auto ctx=Root(runtime,world_sync::kEventGate);
+        if(!w.manager||!w.local||heap.Read<int32_t>(w.manager+0x544)!=0||
+           !heap.Contains(ctx,0xd2a)||heap.Read<uint8_t>(ctx+9)||
+           heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu||heap.Read<uint8_t>(ctx+0xd20)||
+           heap.Read<uint8_t>(ctx+0xd29))entity_sync::Clear();
+        else{
+            const auto map=player_reader::ReadMimicMap(runtime,heap.base,heap.size);
+            if(map)entity_sync::Capture(runtime,heap,w.manager,w.local,*map,now);
+            else entity_sync::Clear();
+        }
+    }
     if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4)TickLiveWorld(runtime,now);
     if(worldDiagEnabled.load())TickWorldDiagnostics(runtime,now);
     static Clock::time_point nextAnimationDiagnostic{};
@@ -3614,6 +3633,7 @@ bool ValidateNetworkState(const int32_t* words,size_t count){
     NetState v{};std::copy_n(words,kNetWords,v.begin());return NetValid(v);
 }
 std::vector<int32_t> CombatReceipts(){return combat::HostReceipts();}
+std::vector<int32_t> EnemyHealthSample(){return netEnabled.load()?entity_sync::Snapshot():std::vector<int32_t>{};}
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
 void SetWorldDiagnostics(bool enabled){
@@ -3767,6 +3787,7 @@ void SetNetwork(bool enabled){
     }
     if(!enabled){
         WorldRegistrySubmit(nullptr,0);
+        entity_sync::Clear();
         std::lock_guard lock(liveWorldMutex);liveWorldSample.clear();liveWorldSampleAt={};
     }
     if(!enabled)combat::Reset();

@@ -28,6 +28,7 @@ bool ValidateNetworkState(const int32_t* words,size_t count);
 std::string NetworkStatus();
 std::vector<int32_t> NetworkLocal();
 std::vector<int32_t> CombatReceipts();
+std::vector<int32_t> EnemyHealthSample();
 std::vector<int32_t> PvpReceipts();
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage);
 void SetWorldDiagnostics(bool enabled);

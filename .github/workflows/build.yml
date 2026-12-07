@@ -85,6 +85,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/combat-receipt-test"
           javac -d "$RUNNER_TEMP/combat-receipt-test" android/app/src/main/java/com/dsrnative/app/CombatReceiptPolicy.java tests/CombatReceiptPolicyTest.java
           java -cp "$RUNNER_TEMP/combat-receipt-test" com.dsrnative.app.CombatReceiptPolicyTest
+          mkdir -p "$RUNNER_TEMP/enemy-health-test"
+          javac -d "$RUNNER_TEMP/enemy-health-test" android/app/src/main/java/com/dsrnative/app/EnemyHealthPolicy.java tests/EnemyHealthPolicyTest.java
+          java -cp "$RUNNER_TEMP/enemy-health-test" com.dsrnative.app.EnemyHealthPolicyTest
 
       - name: Verify world transport timing and receipt rules
         run: |
