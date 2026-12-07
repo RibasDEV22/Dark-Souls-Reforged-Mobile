@@ -52,7 +52,7 @@ final class NativeItemResolver {
             ui.post(()->{if(!closed)result.accept(ready);});
         });}catch(RejectedExecutionException ignored){}
     }
-    private Item load(int code,int candidate,String lang,String current,Item fallback){
+    private void prepare(String current){
         if(current==null)current="";
         if(!current.equals(gamePath)){
             gamePath=current;gameArchive=current.isEmpty()?null:new GameItemArchive(new File(current));
@@ -61,6 +61,46 @@ final class NativeItemResolver {
         if(catalog==null){
             try{catalog=loadCatalog();}catch(IOException|RuntimeException ex){catalog=new HashMap<>();}
         }
+    }
+    private String requestedWarmPath="",requestedWarmLanguage="";
+    private GameItemArchive warmingArchive;
+    // Called on the UI thread at startup and when the native game path becomes available.
+    void warmUp(){
+        if(closed)return;
+        String current=SettingsMenu.itemGameDirectory(),lang=Strings.itemLanguage();
+        if(current==null||current.isEmpty())return;
+        if(current.equals(requestedWarmPath)&&Objects.equals(lang,requestedWarmLanguage))return;
+        requestedWarmPath=current;requestedWarmLanguage=lang;
+        try{io.execute(()->{
+            if(closed)return;
+            try{
+                prepare(current);
+                for(int category:new int[]{0,0x10000000,0x20000000,0x40000000}){
+                    if(closed||Thread.currentThread().isInterrupted())return;
+                    try{lookupFmgName(category,lang);}
+                    catch(RuntimeException ex){android.util.Log.w("ItemResolver","Name prewarm skipped for category "+category,ex);}
+                }
+                GameItemArchive archive=gameArchive;
+                if(archive!=null&&warmingArchive!=archive){
+                    archive.warmMetadata();
+                    warmingArchive=archive;
+                    enqueueWarmBatch(archive,0,0);
+                }
+                android.util.Log.i("ItemResolver","Startup metadata warm-up complete; language="+lang);
+            }catch(RuntimeException ex){android.util.Log.w("ItemResolver","Startup warm-up skipped",ex);}
+        });}catch(RejectedExecutionException ignored){}
+    }
+    private void enqueueWarmBatch(GameItemArchive archive,int pack,int cursor){
+        if(closed||pack>=GameItemArchive.warmPackCount())return;
+        try{io.execute(()->{
+            if(closed||gameArchive!=archive||Thread.currentThread().isInterrupted())return;
+            int next=archive.warmIconBatch(pack,cursor);
+            if(next<0)enqueueWarmBatch(archive,pack+1,0);
+            else enqueueWarmBatch(archive,pack,next);
+        });}catch(RejectedExecutionException ignored){}
+    }
+    private Item load(int code,int candidate,String lang,String current,Item fallback){
+        prepare(current);
         String[] row=catalog.get(code);
         int id=code&0xfffffff,cat=code&0xf0000000;
         String name=fallback.name;
