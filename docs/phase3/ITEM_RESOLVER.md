@@ -25,3 +25,20 @@ Icon lookup now accepts either validated TEXI record stride (8 or 16 bytes), per
 ## Switch executable investigation: native getter and resource names
 
 The Ghidra decompilation of Switch main (image base 0x7100000000) shows that the native item popup at main+0x510f28 calls main+0x511248 with the packed ID, and passes the result to the icon component. The getter returns the item icon ID, including armor selection from GameDataMan; failure returns 0xffffffff. The resolver now calls that getter on the pickup thread with the exact build guard and an armor data check. At main+0x58668c the game formats menutexture:/%s.tpf using 17 resource names at main+0x1b28548, stride 0x28. The bridge reads the relocated, bounded UTF-16 strings and exports them through JNI. Android probes archive paths for these actual resource basenames before legacy numbered guesses. The actual mapping of the virtual menutexture mount into BHD paths and original pixel extraction still require on-device validation; no native renderer calls or writes were added. The FMG name resolver is unchanged, and the notice uses a fixed dark palette instead of dominant-color extraction.
+
+## Original localized pickup text (native name transport v2)
+
+Rechecked against the original Switch `main.c` Ghidra export (image base 0x7100000000). `FrpgMenuDlgItemGet` at main+0x510f28 sets `text_name` using main+0x511118 on the packed ID at +0x3a0, `text_num` from +0x3a4, and the existing icon getter at +0x511248. The name getter performs category-specific parameter validation and routes to the original localized tables; the generic dispatcher at +0x5e7274 and the dedicated lookups corroborate the categories:
+
+| Category | Name lookup | Localized / base message-manager slot |
+| --- | --- | --- |
+| Weapon (0) | 0x5e72d4 | 0x3a0 / 0x60 |
+| Protector (1) | 0x5e7464 | 0x3b0 / 0x68 |
+| Accessory (2) | 0x5e75f4 | 0x390 / 0x70 |
+| Goods (4, including keys) | 0x5e7784 | 0x380 / 0x58 |
+
+The getter is called on the same guest execution path as the existing icon getter, guarded by exact build ID, mapped text, live message and parameter managers and table pointers. Names are copied immediately as bounded UTF-16 (max 256 code units); null, unsupported categories, invalid memory and native missing-name markers fall back without retaining guest pointers. Packed IDs and quantities are unchanged. No new writes to game memory.
+
+The existing JNI int array now carries a magic 0x52504632 followed by event-local [packed ID, quantity, icon ID, name length, UTF-16 units...] records. The Java reader also accepts the old triple format, bounds-checks lengths, keeps the native name authoritative across merged events and asynchronous icon updates, and avoids FMG lookup when the native name is present. The catalog/FMG path remains available on a guarded native miss. Empty FMG tables are no longer cached permanently.
+
+On-device verification remains required: compare names to original acquisition UI for weapons (including upgrades), shields, armor, rings, keys and goods in Portuguese and English, including several items collected together and unsupported build behavior. Check ItemResolver log for nativeNameUnits greater than zero. A zero length indicates fallback, not proof of a native name. No claim of runtime verification is made from decompilation alone.
