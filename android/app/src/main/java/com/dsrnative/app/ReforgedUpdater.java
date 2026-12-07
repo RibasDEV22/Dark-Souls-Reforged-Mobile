@@ -51,13 +51,14 @@ final class ReforgedUpdater {
         }
     }
     void onResume(){
-        if(closed)return;
+        if(closed||BuildConfig.DEBUG)return;
         if(!checked){checked=true;check(false);}
         if(busy&&readyToInstall){permissionOrInstall();return;}
         maybePrompt();
     }
     void manual(){
         if(closed||busy||dialog!=null)return;
+        if(BuildConfig.DEBUG){toast(Strings.t("up_dev_disabled"));return;}
         if(!activity.updateSafe()){toast(Strings.t("up_busy"));return;}
         toast(Strings.t("up_checking"));check(true);
     }
@@ -85,7 +86,7 @@ final class ReforgedUpdater {
     }
     void maybePrompt(){
         main.removeCallbacks(promptRetry);
-        if(closed||busy||checking||dialog!=null||pending==null||shown.equals(pending.build))return;
+        if(closed||BuildConfig.DEBUG||busy||checking||dialog!=null||pending==null||shown.equals(pending.build))return;
         if(!activity.updateSafe()||!activity.hasWindowFocus()||!SettingsMenu.canAutoUpdate()){
             if(activity.updateVisible())main.postDelayed(promptRetry,1500);
             return;
@@ -186,6 +187,8 @@ final class ReforgedUpdater {
     }
     private void finish(String message){
         dismiss();busy=false;readyToInstall=false;cancelled=false;installing=null;progressLabel=null;progressBar=null;hold(false);
+        try{activity.revokeUriPermission(UpdateApkProvider.uri(activity),Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(RuntimeException ignored){}
+        File cached=UpdateApkProvider.file(activity);if(cached.exists()&&!cached.delete())android.util.Log.w("ReforgedUpdater","Could not clear update cache");
         if(message!=null)toast(message);
     }
     void close(){
@@ -219,7 +222,7 @@ final class ReforgedUpdater {
         return out.toString("UTF-8");
     }
     private static Release parseRelease(JSONObject r)throws JSONException{
-        if(r.optBoolean("draft"))return null;
+        if(r.optBoolean("draft")||r.optBoolean("prerelease"))return null;
         String body=r.optString("body","").trim();int begin=body.lastIndexOf("$[");
         if(begin<0||!body.endsWith("]$")||body.length()-begin>8192)return null;
         JSONObject m=new JSONObject(body.substring(begin+2,body.length()-2).trim());
@@ -278,6 +281,7 @@ final class ReforgedUpdater {
     private void downloadVerified(Release release)throws Exception{
         File target=UpdateApkProvider.file(activity),dir=target.getParentFile();
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create update cache");
+        if(target.exists()&&!target.delete())throw new IOException("Cannot clear stale update cache");
         File temp=new File(dir,"download.apk");
         if(temp.exists()&&!temp.delete())throw new IOException("Cannot remove partial APK");
         try{
@@ -302,8 +306,11 @@ final class ReforgedUpdater {
             PackageInfo archive=pm.getPackageArchiveInfo(temp.getAbsolutePath(),PackageManager.GET_SIGNING_CERTIFICATES);
             if(archive==null||!activity.getPackageName().equals(archive.packageName)||
                     !release.build.equals(archive.versionName)||!UpdateBuild.newer(archive.versionName,installed.versionName)||
-                    archive.getLongVersionCode()<installed.getLongVersionCode()||
+                    archive.getLongVersionCode()<=installed.getLongVersionCode()||
+                    archive.applicationInfo==null||
+                    (archive.applicationInfo.flags&android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0||
                     archive.signingInfo==null||installed.signingInfo==null||
+                    signers(installed.signingInfo.getApkContentsSigners()).isEmpty()||
                     !signers(archive.signingInfo.getApkContentsSigners()).equals(signers(installed.signingInfo.getApkContentsSigners())))
                 throw new IOException("APK package, version or signer mismatch");
             if(target.exists()&&!target.delete())throw new IOException("Old update cache");
@@ -311,7 +318,7 @@ final class ReforgedUpdater {
         }finally{activeCall=null;if(temp.exists())temp.delete();}
     }
     private static Set<String> signers(Signature[] signatures){
-        Set<String> result=new HashSet<>();for(Signature signature:signatures)result.add(signature.toCharsString());return result;
+        Set<String> result=new HashSet<>();if(signatures!=null)for(Signature signature:signatures)if(signature!=null)result.add(signature.toCharsString());return result;
     }
     private static String hex(byte[] bytes){
         StringBuilder s=new StringBuilder();for(byte b:bytes)s.append(String.format(Locale.ROOT,"%02x",b&255));return s.toString();

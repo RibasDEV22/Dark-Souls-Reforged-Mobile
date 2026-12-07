@@ -13,3 +13,17 @@ android/.idea/
 *.mp4
 exefs/
 game/
+
+# Private signing material (never commit production keys or credentials).
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.keystore.base64
+*.jks.base64
+keystore.properties
+signing.properties
+.env
+.env.*

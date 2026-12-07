@@ -8,6 +8,11 @@ on:
     paths-ignore:
       - 'docs/**'
   workflow_dispatch:
+    inputs:
+      production:
+        description: 'Build a privately signed production APK (owner, main only)'
+        type: boolean
+        default: false
   issues:
     types: [opened]
 
@@ -15,13 +20,25 @@ permissions:
   contents: read
 
 jobs:
-  # Debug APK for arm64-v8a phones. Download it from the run's "Artifacts" section.
+  # Development CI by default. Production signing requires explicit owner dispatch on main.
   android-apk:
     if: ${{ github.event_name != 'issues' || (github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ')) }}
     runs-on: ubuntu-latest
+    env:
+      APK_VARIANT: ${{ github.event_name == 'workflow_dispatch' && inputs.production && 'release' || 'debug' }}
     outputs:
       apk-url: ${{ steps.apk.outputs.artifact-url }}
     steps:
+      - name: Require trusted production dispatch
+        if: env.APK_VARIANT == 'release'
+        env:
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$ACTOR" == "$OWNER" && "$TRIGGERING_ACTOR" == "$OWNER" ]] || { echo 'Production requires owner dispatch on main'; exit 1; }
+
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -133,9 +150,40 @@ jobs:
           unzip -tq "$dest"
           unzip -p "$dest" LICENSE-Mesa.txt > android/app/src/main/assets/drivers/PanVK-FristOneRR-V.3.7.0.LICENSE.txt
 
-      - name: Build APK
+      - name: Build development APK
+        if: env.APK_VARIANT == 'debug'
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Build privately signed production APK
+        if: env.APK_VARIANT == 'release'
+        working-directory: android
+        env:
+          DSRM_RELEASE_KEYSTORE_BASE64: ${{ secrets.DSRM_RELEASE_KEYSTORE_BASE64 }}
+          DSRM_RELEASE_STORE_PASSWORD: ${{ secrets.DSRM_RELEASE_STORE_PASSWORD }}
+          DSRM_RELEASE_KEY_ALIAS: ${{ secrets.DSRM_RELEASE_KEY_ALIAS }}
+          DSRM_RELEASE_KEY_PASSWORD: ${{ secrets.DSRM_RELEASE_KEY_PASSWORD }}
+          DSRM_RELEASE_CERT_SHA256: ${{ vars.DSRM_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${DSRM_RELEASE_KEYSTORE_BASE64:?Missing keystore secret}"
+          : "${DSRM_RELEASE_STORE_PASSWORD:?Missing store password}"
+          : "${DSRM_RELEASE_KEY_ALIAS:?Missing key alias}"
+          : "${DSRM_RELEASE_KEY_PASSWORD:?Missing key password}"
+          : "${DSRM_RELEASE_CERT_SHA256:?Missing independently verified certificate fingerprint (repository variable)}"
+          keydir=$(mktemp -d "$RUNNER_TEMP/dsrm-signing.XXXXXXXX")
+          trap 'rm -rf -- "$keydir"' EXIT
+          export DSRM_RELEASE_KEYSTORE="$keydir/release.jks"
+          printf '%s' "$DSRM_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$DSRM_RELEASE_KEYSTORE"
+          unset DSRM_RELEASE_KEYSTORE_BASE64
+          expected=$(printf '%s' "$DSRM_RELEASE_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          [[ "$expected" =~ ^[0-9a-f]{64}$ && "$expected" != 53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f ]] || { echo 'Invalid production certificate fingerprint'; exit 1; }
+          keytool -exportcert -keystore "$DSRM_RELEASE_KEYSTORE" -alias "$DSRM_RELEASE_KEY_ALIAS" -storepass:env DSRM_RELEASE_STORE_PASSWORD -file "$keydir/cert.der"
+          actual=$(sha256sum "$keydir/cert.der" | cut -d' ' -f1)
+          [[ "$actual" == "$expected" ]] || { echo 'Keystore certificate does not match the registered fingerprint'; exit 1; }
+          gradle assembleRelease --no-daemon --no-build-cache --stacktrace
+          printf 'DSRM_EXPECTED_CERT=%s\n' "$expected" >> "$GITHUB_ENV"
 
       - name: Verify website is excluded from APK
         run: |
@@ -143,6 +191,7 @@ jobs:
           from pathlib import Path
           from zipfile import ZipFile
           import hashlib
+          import os
 
           root = Path("docs")
           site = [root / n for n in ("index.html", "style.css", "app.js", ".nojekyll")]
@@ -151,9 +200,10 @@ jobs:
           site = [p for p in site if p.is_file()]
           signatures = {hashlib.sha256(p.read_bytes()).digest(): str(p) for p in site if p.stat().st_size}
           relative_paths = {p.relative_to(root).as_posix() for p in site}
-          apk_path = Path("android/app/build/outputs/apk/debug/app-debug.apk")
+          variant = os.environ["APK_VARIANT"]
+          apk_path = Path(f"android/app/build/outputs/apk/{variant}/app-{variant}.apk")
           if not apk_path.is_file() or apk_path.stat().st_size == 0:
-              raise SystemExit("Expected app-debug.apk missing or empty")
+              raise SystemExit("Expected variant APK missing or empty")
           for apk in [apk_path]:
               with ZipFile(apk) as z:
                   for item in z.infolist():
@@ -171,22 +221,43 @@ jobs:
       - name: Name the APK
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/Dark-Souls-Reforged-Mobile.apk
+          if [[ "$APK_VARIANT" == release ]]; then
+            filename=Dark-Souls-Reforged-Mobile.apk
+          else
+            filename=DSRM-development-debug.apk
+          fi
+          cp "android/app/build/outputs/apk/$APK_VARIANT/app-$APK_VARIANT.apk" "dist/$filename"
+          printf 'DSRM_APK=dist/%s\n' "$filename" >> "$GITHUB_ENV"
 
       - name: Verify installable ARM64 APK
         run: |
           set -euo pipefail
-          apk=dist/Dark-Souls-Reforged-Mobile.apk
+          apk="$DSRM_APK"
           tools="$ANDROID_HOME/build-tools/34.0.0"
           test -s "$apk"
           unzip -tq "$apk"
           "$tools/zipalign" -c 4 "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
-          grep -F "package: name='com.dsrnative.app' versionCode='1000'" "$RUNNER_TEMP/apk-badging.txt"
+          if [[ "$APK_VARIANT" == release ]]; then
+            code=$((1000 + GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))
+            if grep -q '^application-debuggable' "$RUNNER_TEMP/apk-badging.txt"; then
+              echo 'Production APK must not be debuggable'; exit 1
+            fi
+          else
+            code=1000
+          fi
+          grep -F "package: name='com.dsrnative.app' versionCode='$code'" "$RUNNER_TEMP/apk-badging.txt"
           grep -F "application-label:'DSR: Reforged Mobile'" "$RUNNER_TEMP/apk-badging.txt"
           grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/apk-badging.txt"
           "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/apk-signature.txt"
-          grep -F 'SHA-256 digest: 53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f' "$RUNNER_TEMP/apk-signature.txt"
+          if [[ "$APK_VARIANT" == release ]]; then
+            expected="$DSRM_EXPECTED_CERT"
+          else
+            expected=53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f
+          fi
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-signature.txt")
+          [[ "$actual" == "$expected" ]]
+          [[ $(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$RUNNER_TEMP/apk-signature.txt") == 1 ]]
           python3 - "$apk" <<'PY'
           import struct
           import sys
@@ -212,14 +283,20 @@ jobs:
           PY
           sha256sum "$apk"
 
-      - name: Generate development APK checksum and security notice
+      - name: Record APK provenance and security notice
         run: |
           {
-            echo '### Development build only'
-            echo 'This APK is signed with the legacy publicly available test key. Do not distribute as a production release.'
-            echo 'An APK checksum does not establish publisher authenticity. Keep Play Protect enabled and investigate any security warnings.'
+            if [[ "$APK_VARIANT" == release ]]; then
+              echo '### Privately signed production candidate'
+              echo 'Certificate verified against the registered SHA-256 fingerprint. Complete security review and investigate any Play Protect warnings before distribution.'
+              printf 'Certificate SHA-256: %s\n' "$DSRM_EXPECTED_CERT"
+            else
+              echo '### Development build only'
+              echo 'This APK is signed with the legacy publicly available test key. Do not distribute as a production release.'
+            fi
+            echo 'Keep Play Protect enabled. An APK checksum alone does not establish publisher authenticity.'
             echo '```'
-            sha256sum dist/Dark-Souls-Reforged-Mobile.apk
+            sha256sum "$DSRM_APK"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -231,7 +308,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         id: apk
         with:
-          path: dist/Dark-Souls-Reforged-Mobile.apk
+          path: ${{ env.DSRM_APK }}
           archive: false
           if-no-files-found: error
 
@@ -283,7 +360,7 @@ jobs:
         run: |
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           if [[ -n "$APK_URL" ]]; then
-            message="APK gerado. [Baixar Dark-Souls-Reforged-Mobile.apk]($APK_URL) (download direto, sem ZIP)."
+            message="Build de desenvolvimento gerada. [DSRM-development-debug.apk]($APK_URL). Chave pública de teste; não distribuir como release de produção."
           elif [[ "$BUILD_RESULT" == "cancelled" ]]; then
             message="A geração do APK foi cancelada."
           else
