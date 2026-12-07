@@ -3491,7 +3491,7 @@ void FrameCall(uintptr_t object, float step) {
     static Clock::time_point nextEntitySample{};
     if(!netEnabled.load()||clientReturnStage.load()==1||clientReturnStage.load()>=3||
        joinWarpActive.load()||resetPending.load()||resetStage.load()>0){
-        entity_sync::Clear();nextEntitySample={};
+        if(nextEntitySample!=Clock::time_point{}){entity_sync::Clear();nextEntitySample={};}
     }else if(now>=nextEntitySample){
         nextEntitySample=now+std::chrono::milliseconds(500);
         Heap heap;const auto w=ReadWorld(runtime,heap);
