@@ -84,7 +84,15 @@ final class NativeItemResolver {
         if(row!=null&&row.length>3){
             try{int v=Integer.parseInt(row[3]);if(v>=0&&v<=65535)verified=v;}catch(NumberFormatException ignored){}
         }
-        int iconId=verified>=0?verified:candidate;
+        int localId=-1;
+        if(icon==null&&verified<0&&gameArchive!=null){
+            try{localId=gameArchive.paramIcon(code);}
+            catch(RuntimeException ex){android.util.Log.w("ItemResolver","Local icon ID lookup failed",ex);}
+        }
+        int iconId=verified>=0?verified:localId>=0?localId:candidate;
+        if(unresolved.size()<512&&!unresolved.contains(code))
+            android.util.Log.i("ItemResolver",String.format(Locale.ROOT,
+                "icon lookup item=%08x native=%d local=%d verified=%d selected=%d",code,candidate,localId,verified,iconId));
         if(icon==null&&verified>=0){
             try{icon=readBitmap(new File(new File(dir,"by_icon"),verified+".png"));}catch(RuntimeException ignored){}
         }
