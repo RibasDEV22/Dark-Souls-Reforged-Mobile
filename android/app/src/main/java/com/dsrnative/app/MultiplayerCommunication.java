@@ -50,6 +50,22 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
     private boolean supported, voice;
     private int voiceVolume;
     private static native void nativeSetGameVoiceGain(int percent);
+    private int appliedGameGain=100;
+    private boolean gainLinkWarning;
+    // Voice attenuation is optional. No JNI call is needed at default startup gain.
+    private void applyGameGain(int percent) {
+        if (percent == appliedGameGain) return;
+        try {
+            nativeSetGameVoiceGain(percent);
+            appliedGameGain=percent;
+            gainLinkWarning=false;
+        } catch (LinkageError failure) {
+            if (!gainLinkWarning) {
+                gainLinkWarning=true;
+                android.util.Log.w("DSRM-Voice", "Native voice gain unavailable; continuing without ducking", failure);
+            }
+        }
+    }
     private String roomId, channel, notice;
     private int options, advertisedOptions, pendingOptions, request;
     private long nextSend;
@@ -227,7 +243,7 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
 
     private void applyVoice() {
         boolean active = voice && ready() && hasRecordPermission();
-        nativeSetGameVoiceGain(active ? duckedGameVolume(voiceVolume) : 100);
+        applyGameGain(active ? duckedGameVolume(voiceVolume) : 100);
         if (transport != null) {
             transport.setVoiceVolume(voiceVolume / 100.0);
             transport.setVoice(active);
@@ -282,7 +298,7 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
         links.clear();
         if (transport != null) transport.shutdown();
         transport = null;
-        nativeSetGameVoiceGain(100);
+        applyGameGain(100);
     }
 
     private Link matching(String id, String generation) {
