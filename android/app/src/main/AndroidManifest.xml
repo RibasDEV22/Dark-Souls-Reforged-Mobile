@@ -30,6 +30,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:hasCode="true"
         android:isGame="true"
+        android:usesCleartextTraffic="false"
         android:appCategory="game"
         android:largeHeap="true"
         android:requestLegacyExternalStorage="true"

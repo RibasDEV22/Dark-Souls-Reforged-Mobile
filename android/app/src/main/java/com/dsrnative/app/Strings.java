@@ -241,6 +241,7 @@ final class Strings {
         put("mp_allow_invasions", "Allow one invader", null, null, null, null, "Permitir um invasor");
         put("mp_share_identity", "People in the room can see your character name and level.", null, null, null, null, "Quem estiver na sala verá o nome e o nível do seu personagem.");
         put("tab_updates","Updates",null,null,null,null,"Atualizações");
+        put("up_dev_disabled","Automatic updates are disabled in development builds. Only privately signed production builds support verified updates.",null,null,null,null,"Atualizações automáticas estão desativadas nas builds de desenvolvimento. Apenas builds de produção com assinatura privada suportam atualizações verificadas.");
         put("up_title","Reforged Updater",null,null,null,null,"Reforged Updater");
         put("up_check","Check for updates",null,null,null,null,"Buscar atualizações");
         put("up_checking","Checking for updates…",null,null,null,null,"Buscando atualizações…");

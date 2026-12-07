@@ -175,6 +175,18 @@ android {
  
 androidComponents {
     onVariants(selector().all()) { variant ->
+        if (variant.buildType == 'release') {
+            def run = System.getenv('GITHUB_RUN_NUMBER')
+            def attempt = System.getenv('GITHUB_RUN_ATTEMPT') ?: '1'
+            def localCode = providers.gradleProperty('dsrmReleaseVersionCode').orNull
+            if (run != null || localCode != null) {
+                long code = run != null ? 1000L + Long.parseLong(run) * 1000L + Long.parseLong(attempt) : Long.parseLong(localCode)
+                if (code <= 1000L || code > 2100000000L || (run != null && (Long.parseLong(attempt) < 1L || Long.parseLong(attempt) >= 1000L))) {
+                    throw new GradleException('Invalid production versionCode')
+                }
+                variant.outputs.each { it.versionCode.set((int)code) }
+            }
+        }
         def task = tasks.register("optimize${variant.name.capitalize()}LauncherAssets", OptimizeLauncherAssets) {
             inputDirectory.set(layout.projectDirectory.dir("src/main/assets"))
             outputDirectory.set(layout.buildDirectory.dir("generated/optimizedLauncherAssets/${variant.name}"))
@@ -186,6 +198,9 @@ androidComponents {
 // Fail closed: never fall back to the known public development certificate for production.
 gradle.taskGraph.whenReady { graph ->
     if (graph.allTasks.any { it.project == project && it.name in ['assembleRelease', 'bundleRelease', 'packageRelease', 'validateSigningRelease'] }) {
+        if (!System.getenv('GITHUB_RUN_NUMBER') && !providers.gradleProperty('dsrmReleaseVersionCode').isPresent()) {
+            throw new GradleException('Local production builds require a monotonically increasing -PdsrmReleaseVersionCode above 1000.')
+        }
         if (!android.signingConfigs.production.storeFile?.isFile() ||
                 android.signingConfigs.production.storeFile.canonicalFile == file('../debug.keystore').canonicalFile) {
             throw new GradleException('Production signing requires a private release keystore; the legacy public debug key is not allowed.')
