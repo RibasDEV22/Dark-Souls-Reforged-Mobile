@@ -34,6 +34,7 @@ final class EnhancedDialog extends Dialog {
         super(b.context);
         cancelable = b.cancelable;
         requestWindowFeature(Window.FEATURE_NO_TITLE);
+        if (getWindow() != null) getWindow().addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
         setCancelable(cancelable);
         setCanceledOnTouchOutside(false);
         Context c = b.context;

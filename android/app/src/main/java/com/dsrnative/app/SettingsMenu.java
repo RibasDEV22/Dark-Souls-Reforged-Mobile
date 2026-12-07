@@ -539,7 +539,10 @@ public final class SettingsMenu {
         mDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         mDialog.setContentView(root);
         Window w = mDialog.getWindow();
-        if (w != null) w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        if (w != null) {
+            w.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
         mDialog.setCanceledOnTouchOutside(false);
         mBackdrop = new AmethystUi.Backdrop(mA, mDialog, root);
         mDialog.setOnDismissListener(d -> {
@@ -816,7 +819,7 @@ public final class SettingsMenu {
                 toast("Resume gameplay until the report is ready.");
                 return;
             }
-            File dest = new File(new File(sSettingsPath).getParentFile(),
+            File dest = new File(mA.getFilesDir(),
                     "render_diagnostic_" + System.currentTimeMillis() + ".txt");
             try (FileOutputStream out = new FileOutputStream(dest)) {
                 out.write(report);
@@ -1974,6 +1977,7 @@ public final class SettingsMenu {
         row.addView(state, slp);
         row.setOnClickListener(v -> {
             String value = on[0] ? offValue : onValue;
+            if ("detailed_logs".equals(key) && (!(mA instanceof GameActivity) || !syncEnhancedDeveloperAccess((GameActivity)mA))) return;
             if ("enhanced_visual_test".equals(key) || "enhanced_unlit_test".equals(key)) {
                 if (!(mA instanceof GameActivity) || !syncEnhancedDeveloperAccess((GameActivity)mA)) {
                     showTab(mTab);
