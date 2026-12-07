@@ -1,5 +1,7 @@
 # Native item resolver (pickup notices)
 
+> **Crash hotfix / status:** The native name transport and live FMG experiments documented below were reverted after a reported gameplay crash. The five runtime/Android pickup files were restored byte-for-byte to commit 12632dfece442111d677faa023d4c79b28d179d2. Earlier icon resolution and archive fallback remain. The crash cause is not confirmed without a log. Do not re-enable native name experiments without isolated on-device validation.
+
 The existing Switch 1.0.0 pickup hook emits local item code, confirmed quantity and an experimental icon ID candidate. The candidate reads desktop DS1 parameter-layout offsets (Goods 0x2c, Weapon 0xba, Protector 0xa2/0xa4, Accessory 0x22) via the existing native lookup routines; offsets and texture resolver still need Switch validation. Gender-dependent armor candidates are rejected when the two IDs differ. No guest writes are added.
 
 The Android resolver accepts local exported artwork from a user's own game, not bundled copyrighted textures. In the DSRNative data folder create item_resources/:
