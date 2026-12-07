@@ -1247,6 +1247,7 @@ std::string JString(JNIEnv* env, jstring js) {
 // next start. Returns whether it took effect now.
 void JNICALL MenuDeveloperAccess(JNIEnv*, jclass, jboolean allowed) {
     g_diagnostic_access.store(allowed == JNI_TRUE);
+    dsr::player_mimic::SetEnemyHealthAccess(allowed == JNI_TRUE);
     dsr::enhanced_rendering::SetDeveloperAccess(allowed == JNI_TRUE);
     dsr::enhanced_rendering::render_profiler::SetAccess(allowed == JNI_TRUE);
 }
@@ -1428,6 +1429,15 @@ jint JNICALL MenuWorldRegistrySubmit(JNIEnv* env,jclass,jintArray values){
     std::vector<int32_t> data(static_cast<size_t>(n));
     env->GetIntArrayRegion(values,0,n,data.data());
     return env->ExceptionCheck()?-2:dsr::player_mimic::WorldRegistrySubmit(data.data(),data.size());
+}
+jboolean JNICALL MenuEnemyHealthSubmit(JNIEnv* env,jclass,jintArray values){
+    if(!values){dsr::player_mimic::EnemyHealthSubmit(nullptr,0);return JNI_FALSE;}
+    if(!g_diagnostic_access.load())return JNI_FALSE;
+    const auto n=env->GetArrayLength(values);
+    if(n<3||n>515)return JNI_FALSE;
+    std::vector<int32_t> data(static_cast<size_t>(n));
+    env->GetIntArrayRegion(values,0,n,data.data());
+    return !env->ExceptionCheck()&&dsr::player_mimic::EnemyHealthSubmit(data.data(),data.size())?JNI_TRUE:JNI_FALSE;
 }
 jintArray JNICALL MenuEnemyHealthSample(JNIEnv* env,jclass){
     const auto data=dsr::player_mimic::EnemyHealthSample();
@@ -1665,6 +1675,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeWorldReset"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuWorldReset)},
         {const_cast<char*>("nativeWorldResetStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldResetStatus)},
         {const_cast<char*>("nativeWorldRegistrySubmit"), const_cast<char*>("([I)I"), reinterpret_cast<void*>(&MenuWorldRegistrySubmit)},
+        {const_cast<char*>("nativeEnemyHealthSubmit"), const_cast<char*>("([I)Z"), reinterpret_cast<void*>(&MenuEnemyHealthSubmit)},
         {const_cast<char*>("nativeEnemyHealthSample"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuEnemyHealthSample)},
         {const_cast<char*>("nativeWorldRegistrySample"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldRegistrySample)},
         {const_cast<char*>("nativeWorldGateStatus"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldGateStatus)},

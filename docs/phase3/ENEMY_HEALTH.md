@@ -27,3 +27,22 @@ reload and reconnect; compare actual NPC identities, not merely counts.
 Before enabling native HP application, establish stable per-actor map/MSB
 identity across both devices and resets, verify temporary-save isolation and
 native death/reward consequences, then test a bounded nonfatal setter path.
+
+## Developer nonfatal application trial
+Recovered Switch 1.0.0 main.c (92,096,495 bytes): lines 482344–482396
+show setter 2CF8CC clamps HP to maximum, preserves protection checks at
+actor+0x4B0 and global byte 22CF662; zero HP has a separate protection path.
+Lines 534891–534928 and 501255–501263 corroborate group lookup and slot stride.
+Script lookup 323988 (535718+) searches map-local tables via 31CD00
+(530927+) and is a distinct future identity domain. No claim of MSB proof.
+The developer trial requires both peers' active developer authorization, ally
+role, temporary save path, return stage 2, alive local player, exact Burg map
+0x0a010000, two matching full remote catalogs and two matching local catalogs
+with unchanged actor addresses. Only uniquely positive secondary IDs are
+eligible. Four nonfatal setter calls per 500 ms tick, both HP values positive;
+read-back required. No raw HP writes, no forced deaths or resurrection, no
+global protection overrides, no AI edits. Host never writes remote HP.
+Candidate map/identity remains unverified per actor. Use disposable saves;
+do not deploy as production or claim save isolation proven. Test private
+room with developer access on both sides, same loaded map, host hits enemy
+without killing it; compare HP and counters. Zero HP remains observation only.

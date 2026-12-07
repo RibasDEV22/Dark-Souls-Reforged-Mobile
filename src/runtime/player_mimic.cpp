@@ -3502,7 +3502,10 @@ void FrameCall(uintptr_t object, float step) {
            heap.Read<uint8_t>(ctx+0xd29))entity_sync::Clear();
         else{
             const auto map=player_reader::ReadMimicMap(runtime,heap.base,heap.size);
-            if(map)entity_sync::Capture(runtime,heap,w.manager,w.local,*map,now);
+            const bool trial=!netHosting.load()&&netLocalRole.load()==invasion::Role::Ally&&
+                clientReturnStage.load()==2&&heap.Read<int32_t>(w.local+0x388)>0&&
+                entity_sync::access.load()&&!hle::fs::TemporarySavePath().empty();
+            if(map)entity_sync::Capture(runtime,heap,w.manager,w.local,*map,now,trial);
             else entity_sync::Clear();
         }
     }
@@ -3634,6 +3637,13 @@ bool ValidateNetworkState(const int32_t* words,size_t count){
 }
 std::vector<int32_t> CombatReceipts(){return combat::HostReceipts();}
 std::vector<int32_t> EnemyHealthSample(){return netEnabled.load()?entity_sync::Snapshot():std::vector<int32_t>{};}
+void SetEnemyHealthAccess(bool enabled){entity_sync::SetAccess(enabled);}
+bool EnemyHealthSubmit(const int32_t* words,size_t count){
+    if(!words||!count){entity_sync::ClearRemote();return false;}
+    if(!installed.load()||!netEnabled.load()||netHosting.load()||netLocalRole.load()!=invasion::Role::Ally||
+       clientReturnStage.load()!=2)return false;
+    return entity_sync::Submit(words,count);
+}
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
 void SetWorldDiagnostics(bool enabled){
@@ -3730,6 +3740,7 @@ std::string NetworkStatus(){
     out+="\nRetorno client · "+std::string(clientReturnStatus.load())+" · mapa original "+std::to_string(clientReturnMap.load())+
         " · etapa "+std::to_string(clientReturnStage.load());
     out+="\nFogueira de sessão · pessoal "+std::to_string(clientPersonalCheckpoint.load())+" · host aplicado "+std::to_string(clientSessionCheckpoint.load())+" · sincronizações "+std::to_string(clientCheckpointWrites.load());
+    out+=entity_sync::Status();
     {const auto path=hle::fs::TemporarySavePath();out+="\nSave temporário · "+(path.empty()?std::string("inativo"):path);}
     if(clientReturnStage.load()==5)out+=" · aguardando recarga segura do save pessoal";
     out+="\nWarp v3 XYZ mm · ponto de chegada";
