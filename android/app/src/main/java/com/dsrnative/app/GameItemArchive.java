@@ -22,14 +22,14 @@ final class GameItemArchive {
     private String cachedAtlasPath="";
     private byte[] cachedAtlas;
     private final Set<Integer> missingIds=new HashSet<>();
-    private final Set<String> misses=new HashSet<>();
+    private final Map<Integer,Long> iconRetryAfter=new HashMap<>();
     private final Map<String,byte[]> nameBundles=new HashMap<>();
     private boolean indexed,layoutLoaded;
     private String nativeNames="";
     private final List<String> nativeAtlases=new ArrayList<>();
     void setNativeTextureNames(String names){
         if(names==null||names.isEmpty()||names.equals(nativeNames))return;
-        nativeNames=names;nativeAtlases.clear();misses.clear();
+        nativeNames=names;nativeAtlases.clear();iconRetryAfter.clear();
         for(String n:names.split("\\n"))if(n.matches("[A-Za-z0-9_-]{1,64}"))nativeAtlases.add(n.toLowerCase(Locale.ROOT));
         Log.i("ItemArchive","Native TPF resource names="+nativeAtlases);
     }
@@ -218,6 +218,17 @@ final class GameItemArchive {
         if(path.startsWith("menu/")&&path.matches("menu/[a-z0-9_.-]+\\.tpf(\\.dcx)?")){
             paths.add(path);paths.add(path.endsWith(".dcx")?path.substring(0,path.length()-4):path+".dcx");
         }
+        // The DRB may identify the texture but not the TPF container.
+        // Probe its actual basename in the known menu mounts, even without JNI hints.
+        for(String value:new String[]{region.texture,region.path}){
+            String n=textureKey(value);
+            if(n.endsWith(".tpf.dcx"))n=n.substring(0,n.length()-8);
+            else if(n.endsWith(".tpf"))n=n.substring(0,n.length()-4);
+            if(!n.matches("[a-z0-9_-]{1,64}"))continue;
+            for(String prefix:new String[]{"menutexture/","menu/","menu/texture/","menu/menutexture/","menu/tex/",""}){
+                paths.add(prefix+n+".tpf");paths.add(prefix+n+".tpf.dcx");
+            }
+        }
         // Prefer the resource basenames read from the Switch executable itself.
         for(String n:nativeAtlases)for(String prefix:new String[]{"menutexture/","menu/","menu/texture/","menu/menutexture/","menu/tex/",""}){
             paths.add(prefix+n+".tpf");paths.add(prefix+n+".tpf.dcx");
@@ -235,7 +246,10 @@ final class GameItemArchive {
             layout();Region region=regions.get(id);
             if(region==null){if(missingIds.size()<256&&missingIds.add(id))Log.w("ItemArchive","No DRB region for iconId="+id+" indexed="+regions.size());return null;}
             String key=textureKey(region.texture);
-            if(misses.contains(key))return null;
+            long now=android.os.SystemClock.elapsedRealtime();
+            Long retry=iconRetryAfter.get(id);
+            if(retry!=null&&now<retry)return null;
+            iconRetryAfter.remove(id);
             String hint=atlasFiles.get(key);
             if(hint!=null){Bitmap b=atlas(hint,region);if(b!=null)return b;}
             List<String> paths=atlasPaths(region);
@@ -243,7 +257,8 @@ final class GameItemArchive {
                 if(p.equals(hint))continue;
                 Bitmap b=atlas(p,region);if(b!=null){atlasFiles.put(key,p);Log.i("ItemArchive","Original icon "+id+" texture="+key+" file="+p);return b;}
             }
-            misses.add(key);Log.w("ItemArchive","No supported texture atlas for "+key+" icon="+id+" paths="+paths+" region="+region.x+","+region.y+","+region.w+","+region.h+" source="+region.path);
+            if(iconRetryAfter.size()>=256)iconRetryAfter.clear();
+            iconRetryAfter.put(id,now+10000L);Log.w("ItemArchive","No supported texture atlas for "+key+" icon="+id+" paths="+paths+" region="+region.x+","+region.y+","+region.w+","+region.h+" source="+region.path);
         }catch(RuntimeException e){Log.w("ItemArchive","Icon rejected "+id,e);}
         return null;
     }
