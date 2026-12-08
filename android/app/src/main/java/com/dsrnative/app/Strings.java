@@ -780,6 +780,11 @@ final class Strings {
         put("mp_world_invasion_off","Spontaneous invasions: OFF — tap to allow invasions without a room",null,null,null,null,"Invasões espontâneas: DESATIVADAS — toque para permitir invasões sem sala");
         put("mp_world_target","%s · Lv. %d · Online world",null,null,null,null,"%s · Nv. %d · Mundo online");
         put("mp_world_target_hint","Spontaneous invasion · no manually opened room",null,null,null,null,"Invasão espontânea · sem sala aberta manualmente");
+        put("mp_sync_transport","Waiting for peer transport",null,null,null,null,"Aguardando conexão de dados com o jogador");
+        put("mp_sync_local","Waiting for local character state",null,null,null,null,"Aguardando estado do personagem local");
+        put("mp_sync_peer","Waiting for remote character state",null,null,null,null,"Aguardando estado do personagem remoto");
+        put("mp_sync_same_map","Character states received — same map",null,null,null,null,"Estados recebidos — mesmo mapa");
+        put("mp_sync_other_map","Character states received — different maps",null,null,null,null,"Estados recebidos — mapas diferentes");
         put("mp_admission_server","Requesting room admission",null,null,null,null,"Solicitando entrada na sala");
         put("mp_admission_preparing","Room joined — preparing local gameplay",null,null,null,null,"Sala conectada — preparando o jogo local");
         put("mp_admission_busy","Previous session is still ending.",null,null,null,null,"A sessão anterior ainda está sendo encerrada.");

@@ -1137,10 +1137,17 @@ bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Net
     auto effects=Effects(heap,heap.Read<uintptr_t>(w.local+0x248));
     if(effects){size_t n=60;for(const auto& x:*effects){if(n>=68)break;v[n++]=x.id;}}
     if(!NetValid(v)){
-        netSampleStatus="estado principal inválido (HP/corpo/posição)";
-        return false;
-    }
-    netSampleStatus=v[57]<0?"válido · equipamento pendente":"válido";
+        // Animation, equipment and appearance are best-effort. Never lose a
+        // valid core player sample merely because an auxiliary reader failed.
+        std::fill(v.begin()+8,v.end(),-1);
+        std::fill(v.begin()+37,v.begin()+57,-2);
+        hints=kEmptyHints;
+        if(!NetValid(v)){
+            netSampleStatus="estado principal inválido (HP/corpo/posição)";
+            return false;
+        }
+        netSampleStatus="válido · snapshot básico";
+    }else netSampleStatus=v[57]<0?"válido · equipamento pendente":"válido";
     ++netSamples;
     return true;
 }
@@ -2189,7 +2196,7 @@ void TickClientReturn(const Runtime& rt){
             waiting(8,"entrada: tabela do mundo indisponível",true);return;
         }
         if(!map){waiting(9,"entrada: mapa atual indisponível",true);return;}
-        if(heap.Read<int32_t>(w.manager+0x544)!=0){
+        if(kUseTemporaryRoomSave&&heap.Read<int32_t>(w.manager+0x544)!=0){
             waiting(10,"entrada: mundo em reconstrução",true);return;
         }
         if(!heap.Contains(w.local,0x7e0)||w.Slot(heap,0)!=w.local||
@@ -2199,7 +2206,7 @@ void TickClientReturn(const Runtime& rt){
         if(heap.Read<int32_t>(w.local+0x388)<=0){
             waiting(12,"entrada: jogador sem vida",true);return;
         }
-        if(!actorReady){waiting(13,"entrada: posição do jogador indisponível",true);return;}
+        if(!ReadAdmissionPose(heap,w.local,actual)){waiting(13,"entrada: posição do jogador indisponível",true);return;}
         // With personal saves active, the original map and bonfire are
         // optional return metadata, not prerequisites for joining the lobby.
         if(kUseTemporaryRoomSave&&!world_sync::SupportedJoinWarpMap(*map)){
@@ -2219,10 +2226,13 @@ void TickClientReturn(const Runtime& rt){
             clientReturnReadyActor=w.local;clientCaptureReadyMap=*map;
             clientCaptureReadyManager=w.manager;clientCaptureReadyCheckpoint=personalCheckpoint;
             clientReturnReadySince=now;clientAdmissionSamples=1;
-            waiting(14,"entrada: confirmando jogador estável",false);return;
+            if(kUseTemporaryRoomSave){waiting(14,"entrada: confirmando jogador estável",false);return;}
         }
         ++clientAdmissionSamples;
-        if(clientAdmissionSamples<3||now-clientReturnReadySince<std::chrono::milliseconds(500))return;
+        // Personal save mode only records read-only return metadata. The
+        // actual spawn/warp still independently checks the live world.
+        if(kUseTemporaryRoomSave&&(clientAdmissionSamples<3||
+            now-clientReturnReadySince<std::chrono::milliseconds(500)))return;
         if(kUseTemporaryRoomSave && !hle::fs::BeginTemporarySave()){
             clientAdmissionFailure=3;
             finish("entrada bloqueada: falha ao preparar save temporário");return;
@@ -2458,11 +2468,20 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     if(now-waitingSince>std::chrono::seconds(90)){
         consumed=token;joinSpawnStatus="entrada expirada sem ponto seguro";return;
     }
-    if(!map||resetStage.load()!=0||resetPending.load()||!readable){
-        joinSpawnStatus="aguardando mundo e jogador estáveis";return;
-    }
+    if(!map||!localReady){joinSpawnStatus="aguardando mundo e jogador estáveis";return;}
     if(!fresh){joinSpawnStatus="aguardando posição atual do host";return;}
     destination=uint32_t(host.state[0]);joinSpawnFrom=*map;joinSpawnTo=destination;
+    // Nearby same-map players need only replicas, not a native load or
+    // collision relocation. Do not suppress spawning while looking for a
+    // landing that we do not need.
+    Pose localRead{};
+    if(*map==destination&&ReadAdmissionPose(heap,w.local,localRead)&&
+       join_landing::AlreadyNearby(live.position,localRead.position)){
+        consumed=token;joinSpawnStatus="mesmo mapa · jogadores próximos; sem warp";return;
+    }
+    if(resetStage.load()!=0||resetPending.load()||!readable){
+        joinSpawnStatus="aguardando mundo e jogador estáveis";return;
+    }
     Pose mimicReference{};
     int32_t mimicTarget=-1;
     std::optional<join_landing::Point> warpLanding=hint;

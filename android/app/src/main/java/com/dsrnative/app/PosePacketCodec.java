@@ -31,11 +31,12 @@ final class PosePacketCodec {
                 if(attack!=null&&attack.length!=ATTACK)return null;
                 JSONArray landing=row.optJSONArray("landing");
                 if(landing!=null&&landing.length()!=3)return null;
-                int flags=(row.has("loopMask")?1:0)|(landing!=null?2:0)|(attack!=null?4:0);
+                int flags=(row.has("loopMask")?1:0)|(landing!=null?2:0)|(attack!=null?4:0)|(row.has("checkpoint")?8:0);
                 b.put((byte)flags).put(state);
                 if((flags&1)!=0)b.putInt(row.getInt("loopMask"));
                 if(landing!=null)for(int j=0;j<3;j++)b.putInt(landing.getInt(j));
                 if(attack!=null)b.put(attack);
+                if((flags&8)!=0)b.putInt(row.getInt("checkpoint"));
             }
             return java.util.Arrays.copyOf(b.array(),b.position());
         }catch(Exception ex){return null;}
@@ -49,11 +50,12 @@ final class PosePacketCodec {
             for(int i=0;i<Math.max(n,1);i++){
                 JSONObject row=n==0?root:new JSONObject();
                 if(n!=0){row.put("id",uuid(b));row.put("age",b.getLong());}
-                row.put("seq",b.getInt());int flags=b.get()&255;if(flags>7)return null;
+                row.put("seq",b.getInt());int flags=b.get()&255;if(flags>15)return null;
                 byte[] state=new byte[STATE];b.get(state);row.put("s",Base64.encodeToString(state,Base64.NO_WRAP));
                 if((flags&1)!=0)row.put("loopMask",b.getInt());
                 if((flags&2)!=0){JSONArray landing=new JSONArray();for(int j=0;j<3;j++)landing.put(b.getInt());row.put("landing",landing);}
                 if((flags&4)!=0){byte[] attack=new byte[ATTACK];b.get(attack);row.put("attack",Base64.encodeToString(attack,Base64.NO_WRAP));}
+                if((flags&8)!=0)row.put("checkpoint",b.getInt());
                 if(rows!=null)rows.put(row);
             }
             if(b.hasRemaining())return null;

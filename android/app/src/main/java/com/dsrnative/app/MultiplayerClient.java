@@ -186,6 +186,26 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private boolean guestPreparing(){
         return room!=null&&clientReturnArmed&&clientReturn(-1)!=2;
     }
+    String gameplayLinkStatus(){
+        if(room==null)return "";
+        if(guestPreparing())return admissionStatus();
+        boolean connected=false,received=false,sameMap=false;
+        long now=android.os.SystemClock.elapsedRealtime();
+        PlayerState own=playerStates.get(self);
+        for(Member m:members)if(!m.id.equals(self)&&m.online){
+            connected|=linkState(m)==MultiplayerPeers.State.CONNECTED;
+            PlayerState remote=playerStates.get(m.id);
+            if(remote!=null&&now-remote.at<=STATE_TTL){
+                received=true;sameMap|=own!=null&&own.data[0]==remote.data[0];
+            }
+        }
+        if(!connected)return Strings.t("mp_sync_transport");
+        if(own==null||now-own.at>STATE_TTL)return Strings.t("mp_sync_local");
+        if(!received)return Strings.t("mp_sync_peer");
+        return Strings.t(sameMap?"mp_sync_same_map":"mp_sync_other_map");
+    }
+    private String lastGameplayLinkStatus="";
+    private long nextGameplayLinkStatus;
     String admissionStatus(){
         if(!clientReturnArmed||clientReturnAdmitted&&!guestPreparing())return "";
         if(room==null)return Strings.t("mp_admission_server");
@@ -664,10 +684,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             broadcastHostGate(now);return false;
         }
         hostInvalidSince=-1;
-        if(hostGameplaySuspended){
-            if(hostReadySince<0)hostReadySince=now;
-            if(now-hostReadySince>=HOST_READY_STABILITY_MS)setHostGameplaySuspended(false);
-        }
+        // A validated fresh snapshot is sufficient to reopen the bridge.
+        // Native spawn checks independently protect streaming transitions.
+        if(hostGameplaySuspended)setHostGameplaySuspended(false);
         broadcastHostGate(now);return !hostGameplaySuspended;
     }
     private boolean groundNear(String id,int map,int[] data,float range){
@@ -679,18 +698,89 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void pollPlayerState(){
         if(!gameplayForeground||closed)return;
         long now=android.os.SystemClock.elapsedRealtime();
+        boolean bridgeSubmitted=false;
         try{
             publishWorldOffer();
             if(!gameplayForeground||!healthActive()){if(networkNative||stateRoom!=null)resetPlayerState();return;}
             scopeHostGate();
-            if(guestPreparing())return;
             if(!host()&&hostGameplaySuspended){if(networkNative||stateRoom!=null)resetPlayerState();return;}
             if(!room.id.equals(stateRoom)){resetPlayerState();stateRoom=room.id;}
+            if(guestPreparing())return;
             if(!networkNative){SettingsMenu.nativeNetworkEnabled(true);networkNative=true;}
             int[] own=SettingsMenu.nativeNetworkLocal();
             // While the host waits, enable only the empty native sampling bridge;
             // never submit peer frames, report combat or run Java world sync.
             if(host()&&!hostGameplayReady(own,now))return;
+            if(validState(own))playerStates.put(self,new PlayerState(++stateSeq,own,now));else playerStates.remove(self);
+            playerStates.entrySet().removeIf(e->now-e.getValue().at>STATE_TTL||member(e.getKey())==null||!member(e.getKey()).online);
+            Map<String,String> targets=new HashMap<>();
+            for(Member m:members)if(m.online&&!m.id.equals(self)&&linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
+            if(peers!=null&&!targets.isEmpty()){
+                if(host()){
+                    JSONArray rows=new JSONArray();
+                    // The host is a gameplay participant, not just a relay.
+                    PlayerState hostState=playerStates.get(self);
+                    if(hostState!=null)rows.put(encodeState(json("id",self,"seq",hostState.seq,"age",now-hostState.at),hostState,true));
+                    for(Member m:members){
+                        if(m.id.equals(self))continue;
+                        PlayerState v=playerStates.get(m.id);
+                        if(m.online&&v!=null)rows.put(encodeState(json("id",m.id,"seq",v.seq,"age",now-v.at),v,false));
+                    }
+                    peers.sendState(targets,json("psv",3,"room",room.id,"states",rows).toString());stateSent++;
+                }else if(validState(own)){
+                    PlayerState v=playerStates.get(self);
+                    peers.sendState(targets,encodeState(json("psv",3,"room",room.id,"seq",v.seq),v,false).toString());stateSent++;
+                }
+            }
+            final int trailer=STATE_SLOTS*(STATE_WORDS_WITH_COMBAT+3);
+            int[] frame=new int[trailer+3+STATE_SLOTS+1];
+            frame[trailer+3+STATE_SLOTS]=Integer.MIN_VALUE;
+            for(int i=0;i<STATE_SLOTS;i++)if(nativeIds[i]!=null&&!playerStates.containsKey(nativeIds[i]))nativeIds[i]=null;
+            // Reserve logical slot zero for the host on clients, even before
+            // its first state arrives. Guests can never crowd out the host.
+            Member sessionHost=null;
+            for(Member m:members)if("host".equals(m.role)&&!m.id.equals(self)){sessionHost=m;break;}
+            if(sessionHost!=null&&!sessionHost.id.equals(nativeIds[0])){
+                for(int i=1;i<STATE_SLOTS;i++)if(sessionHost.id.equals(nativeIds[i]))nativeIds[i]=null;
+                nativeIds[0]=sessionHost.id;
+                if(nextNativeGeneration==Integer.MAX_VALUE)nextNativeGeneration=1;
+                nativeGenerations[0]=nextNativeGeneration++;
+            }
+            for(Member m:members){
+                if(m.id.equals(self)||!m.online||!playerStates.containsKey(m.id))continue;
+                int slot=-1;
+                for(int i=0;i<STATE_SLOTS;i++)if(m.id.equals(nativeIds[i])){slot=i;break;}
+                if(slot<0)for(int i=sessionHost==null?0:1;i<STATE_SLOTS;i++)if(nativeIds[i]==null){
+                    slot=i;nativeIds[i]=m.id;
+                    if(nextNativeGeneration==Integer.MAX_VALUE)nextNativeGeneration=1;
+                    nativeGenerations[i]=nextNativeGeneration++;break;
+                }
+                if(slot<0)continue;
+                PlayerState v=playerStates.get(m.id);
+                int at=slot*(STATE_WORDS_WITH_COMBAT+3);frame[at]=nativeGenerations[slot];frame[at+1]=v.seq;
+                frame[at+2]=(int)Math.max(0,now-v.at);
+                System.arraycopy(v.data,0,frame,at+3,STATE_WORDS_WITH_COMBAT);
+                frame[trailer+3+slot]=nativeRole(m);
+                if(slot==0&&sessionHost!=null&&m.id.equals(sessionHost.id)&&v.data.length>STATE_WORDS_WITH_COMBAT)
+                    frame[trailer+3+STATE_SLOTS]=v.data[STATE_WORDS_WITH_COMBAT];
+            }
+            Member localMember=member(self);
+            if(!room.id.equals(joinSpawnRoom)){
+                joinSpawnRoom=room.id;
+                joinSpawnToken=NEXT_JOIN_SPAWN.getAndIncrement();
+            }
+            // Invaders also need a validated cross-map landing. Keep the
+            // same one-shot token across transient transport interruptions.
+            if(localMember!=null&&("ally".equals(localMember.role)||"invader".equals(localMember.role))&&sessionHost!=null&&
+               sessionHost.online&&linkState(sessionHost)==MultiplayerPeers.State.CONNECTED&&
+               playerStates.containsKey(sessionHost.id))
+                frame[trailer]=joinSpawnToken;
+            // The roster defines authority; a brief ICE/transport transition must
+            // not clear native combat bindings while a valid snapshot is fresh.
+            frame[trailer+1]=host()?1:0;
+            frame[trailer+2]=nativeRole(localMember);
+            SettingsMenu.nativeNetworkSubmit(frame);bridgeFrames++;
+            bridgeSubmitted=true;
             groundItems.enter(room.id,self);
             reportInvasionHealth(own,now);
             worldSync.enter(room.id);worldReset.enter(room.id);worldEvents.enter(room.id);worldRegistry.enter(room.id);combatReceipts.enter(room.id);
@@ -709,10 +799,6 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     peers.sendText(java.util.Collections.singletonMap(m.id,m.link),req.toString(),n->{});break;
                 }
             }
-            if(validState(own))playerStates.put(self,new PlayerState(++stateSeq,own,now));else playerStates.remove(self);
-            playerStates.entrySet().removeIf(e->now-e.getValue().at>STATE_TTL||member(e.getKey())==null||!member(e.getKey()).online);
-            Map<String,String> targets=new HashMap<>();
-            for(Member m:members)if(m.online&&!m.id.equals(self)&&linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
             String groundHost=null;
             for(Member m:members)if("host".equals(m.role)){groundHost=m.id;break;}
             Map<String,String> worldAllies=new HashMap<>();
@@ -768,21 +854,6 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                         peers.sendText(java.util.Collections.singletonMap(m.id,m.link),reset.toString(),n->{});break;
                     }
                 }
-                if(host()){
-                    JSONArray rows=new JSONArray();
-                    // The host is a gameplay participant, not just a relay.
-                    PlayerState hostState=playerStates.get(self);
-                    if(hostState!=null)rows.put(encodeState(json("id",self,"seq",hostState.seq,"age",now-hostState.at),hostState,true));
-                    for(Member m:members){
-                        if(m.id.equals(self))continue;
-                        PlayerState v=playerStates.get(m.id);
-                        if(m.online&&v!=null)rows.put(encodeState(json("id",m.id,"seq",v.seq,"age",now-v.at),v,false));
-                    }
-                    peers.sendState(targets,json("psv",3,"room",room.id,"states",rows).toString());stateSent++;
-                }else if(validState(own)){
-                    PlayerState v=playerStates.get(self);
-                    peers.sendState(targets,encodeState(json("psv",3,"room",room.id,"seq",v.seq),v,false).toString());stateSent++;
-                }
                 // State is always queued first. Diagnostic receipts use only
                 // spare channel capacity and are individually acknowledged.
                 if(validState(own))sendPvp(targets,own[0],now);
@@ -799,63 +870,20 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 }
             }
             groundItems.tick(host(),groundHost,targets,peers,now,this::groundNear);
-            final int trailer=STATE_SLOTS*(STATE_WORDS_WITH_COMBAT+3);
-            int[] frame=new int[trailer+3+STATE_SLOTS+1];
-            frame[trailer+3+STATE_SLOTS]=Integer.MIN_VALUE;
-            for(int i=0;i<STATE_SLOTS;i++)if(nativeIds[i]!=null&&!playerStates.containsKey(nativeIds[i]))nativeIds[i]=null;
-            // Reserve logical slot zero for the host on clients, even before
-            // its first state arrives. Guests can never crowd out the host.
-            Member sessionHost=null;
-            for(Member m:members)if("host".equals(m.role)&&!m.id.equals(self)){sessionHost=m;break;}
-            if(sessionHost!=null&&!sessionHost.id.equals(nativeIds[0])){
-                for(int i=1;i<STATE_SLOTS;i++)if(sessionHost.id.equals(nativeIds[i]))nativeIds[i]=null;
-                nativeIds[0]=sessionHost.id;
-                if(nextNativeGeneration==Integer.MAX_VALUE)nextNativeGeneration=1;
-                nativeGenerations[0]=nextNativeGeneration++;
-            }
-            for(Member m:members){
-                if(m.id.equals(self)||!m.online||!playerStates.containsKey(m.id))continue;
-                int slot=-1;
-                for(int i=0;i<STATE_SLOTS;i++)if(m.id.equals(nativeIds[i])){slot=i;break;}
-                if(slot<0)for(int i=sessionHost==null?0:1;i<STATE_SLOTS;i++)if(nativeIds[i]==null){
-                    slot=i;nativeIds[i]=m.id;
-                    if(nextNativeGeneration==Integer.MAX_VALUE)nextNativeGeneration=1;
-                    nativeGenerations[i]=nextNativeGeneration++;break;
-                }
-                if(slot<0)continue;
-                PlayerState v=playerStates.get(m.id);
-                int at=slot*(STATE_WORDS_WITH_COMBAT+3);frame[at]=nativeGenerations[slot];frame[at+1]=v.seq;
-                frame[at+2]=(int)Math.max(0,now-v.at);
-                System.arraycopy(v.data,0,frame,at+3,STATE_WORDS_WITH_COMBAT);
-                frame[trailer+3+slot]=nativeRole(m);
-                if(slot==0&&sessionHost!=null&&m.id.equals(sessionHost.id)&&v.data.length>STATE_WORDS_WITH_COMBAT)
-                    frame[trailer+3+STATE_SLOTS]=v.data[STATE_WORDS_WITH_COMBAT];
-            }
-            Member localMember=member(self);
-            if(!room.id.equals(joinSpawnRoom)){
-                joinSpawnRoom=room.id;
-                joinSpawnToken=NEXT_JOIN_SPAWN.getAndIncrement();
-            }
-            // Invaders also need a validated cross-map landing. Keep the
-            // same one-shot token across transient transport interruptions.
-            if(localMember!=null&&("ally".equals(localMember.role)||"invader".equals(localMember.role))&&sessionHost!=null&&
-               sessionHost.online&&linkState(sessionHost)==MultiplayerPeers.State.CONNECTED&&
-               playerStates.containsKey(sessionHost.id))
-                frame[trailer]=joinSpawnToken;
-            // The roster defines authority; a brief ICE/transport transition must
-            // not clear native combat bindings while a valid snapshot is fresh.
-            frame[trailer+1]=host()?1:0;
-            frame[trailer+2]=nativeRole(localMember);
-            SettingsMenu.nativeNetworkSubmit(frame);bridgeFrames++;
             announceWorldMembers(own,now);
         }catch(JSONException|RuntimeException|UnsatisfiedLinkError failure){
             stateError=failure.getClass().getSimpleName();
-            android.util.Log.w("DSR-P2P","state bridge failure",failure);
-            resetPlayerState();
+            android.util.Log.w("DSR-P2P",bridgeSubmitted?"optional world sync failure":"state bridge failure",failure);
+            if(!bridgeSubmitted)resetPlayerState();
         }
         finally{
             if(gameplayForeground&&!closed){
                 long t=android.os.SystemClock.elapsedRealtime();
+                if(room!=null&&listener!=null&&t>=nextGameplayLinkStatus){
+                    nextGameplayLinkStatus=t+1000;
+                    String next=gameplayLinkStatus();
+                    if(!next.equals(lastGameplayLinkStatus)){lastGameplayLinkStatus=next;notifyMenu();}
+                }
                 if(nextStateAt==0||t-nextStateAt>166){nextStateAt=t;stateFraction=0;}
                 // 1000 / 18 = 55 + 10/18 ms; carry fractional milliseconds.
                 nextStateAt+=55;stateFraction+=10;
@@ -865,7 +893,20 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
     }
     private void receiveState(Member sender,JSONObject o,long now)throws JSONException{
-        if(!stateActive()||!room.id.equals(o.optString("room")))return;
+        if(!gameplayForeground||!healthActive()||!room.id.equals(o.optString("room")))return;
+        // A fresh authenticated host sample can recover from a delayed gate
+        // heartbeat. Never let a stale paused flag discard the recovery packet.
+        if(hostGameplaySuspended&&!host()&&"host".equals(sender.role)){
+            JSONArray rows=o.optJSONArray("states");
+            if(rows!=null&&rows.length()<=6)for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.optJSONObject(i);
+                if(row!=null&&sender.id.equals(row.optString("id"))&&row.optInt("seq")>0&&
+                   row.optLong("age",-1)>=0&&row.optLong("age",-1)<=STATE_TTL&&decodeState(row,true)!=null){
+                    setHostGameplaySuspended(false);break;
+                }
+            }
+        }
+        if(hostGameplaySuspended)return;
         if(!room.id.equals(stateRoom)){resetPlayerState();stateRoom=room.id;}
         if(host()){
             int seq=o.getInt("seq");int[] v=decodeState(o,false);
@@ -977,6 +1018,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     }
                     return;
                 }
+                if(o.optInt("psv")==3){receiveState(sender,o,android.os.SystemClock.elapsedRealtime());return;}
                 if(hostGameplaySuspended)return;
                 if(o.optInt("giv")==GroundItemSync.VERSION){
                     if(stateActive()&&room.id.equals(o.optString("room"))){
@@ -1061,7 +1103,6 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     }else if(!host()&&"host".equals(sender.role)&&"probe_snapshot".equals(o.optString("kind")))worldSync.accept(o,now);
                     return;
                 }
-                if(o.optInt("psv")==3){receiveState(sender,o,android.os.SystemClock.elapsedRealtime());return;}
                 if(o.optInt("hpv")!=1 || !room.id.equals(o.optString("room")))return;
                 JSONObject fallback=o.optJSONObject("playerState");
                 if(fallback!=null&&fallback.optInt("psv")==3)

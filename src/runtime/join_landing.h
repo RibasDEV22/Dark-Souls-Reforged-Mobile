@@ -13,6 +13,10 @@ inline float HorizontalDistanceSquared(const Point& a, const Point& b) {
     return x*x + z*z;
 }
 
+inline bool AlreadyNearby(const Point& host,const Point& local){
+    return HorizontalDistanceSquared(host,local)<=12.f*12.f&&std::abs(host[1]-local[1])<=3.f;
+}
+
 inline bool NearHost(const Point& host, const Point& candidate) {
     const float horizontal = HorizontalDistanceSquared(host, candidate);
     return horizontal >= 1.0f && horizontal <= 3.25f*3.25f &&

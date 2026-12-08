@@ -1,5 +1,7 @@
 #include "runtime/mimic_invasion.h"
 #include "runtime/player_mimic.h"
+#include "runtime/join_landing.h"
+#include <cassert>
 using namespace dsr::player_mimic;
 using namespace invasion;
 static_assert(EffectiveBody(Role::Offline,0)==0);
@@ -49,4 +51,11 @@ static_assert(!RecoverPlayerHit(true,false,100,100,30,0,1,0));
 static_assert(!RecoverPlayerHit(true,false,100,100,30,0,0,1));
 static_assert(!RecoverPlayerHit(false,false,100,100,30,0,0,0));
 static_assert(!RecoverPlayerHit(true,false,100,100,0,0,0,0));
-int main(){return 0;}
+int main(){
+    using dsr::join_landing::AlreadyNearby;
+    assert(AlreadyNearby({0,0,0,1},{0,0,0,1}));
+    assert(AlreadyNearby({0,0,0,1},{3,1,4,1}));
+    assert(!AlreadyNearby({0,0,0,1},{13,0,0,1}));
+    assert(!AlreadyNearby({0,0,0,1},{0,4,0,1}));
+    return 0;
+}
