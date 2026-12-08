@@ -1,9 +1,53 @@
 'use strict';
 const $=s=>document.querySelector(s);let language='en',release=null;
-try{if(localStorage.getItem('dsrne-language')==='pt')language='pt'}catch{}
+// Follow browser/device language preferences unless the visitor explicitly overrides them.
+const supportedLanguages = new Set(['en','pt']);
+const languageKey = 'dsrm-language-override';
+function detectLanguage(){
+  for(const locale of navigator.languages?.length ? navigator.languages : [navigator.language]){
+    const base = String(locale || '').toLowerCase().split(/[-_]/)[0];
+    if(supportedLanguages.has(base)) return base;
+  }
+  return 'en';
+}
+let manualLanguage = null;
+try{const saved=localStorage.getItem(languageKey);if(supportedLanguages.has(saved))manualLanguage=saved}catch{}
+language=manualLanguage || detectLanguage();
+const accessibilityText = [
+  ['.skip',null,'Skip to content','Pular para o conteúdo'],
+  ['#nav','aria-label','Main navigation','Navegação principal'],
+  ['#menu','aria-label','Toggle menu','Abrir ou fechar menu'],
+  ['#gameplay video','aria-label','Dark Souls: Reforged Mobile gameplay','Gameplay de Dark Souls: Reforged Mobile'],
+  ['#mimic-video','aria-label','Offline PlayerMimic development footage','Gravação de desenvolvimento offline do PlayerMimic'],
+  ['#lightbox .close','aria-label','Close image','Fechar imagem'],
+  ['img[src="assets/gameplay-combat.jpg"]','alt','Combat gameplay — 43 FPS','Gameplay em combate — 43 FPS'],
+  ['img[src="assets/touch.jpg"]','alt','Touch controls editor','Editor de controles touch'],
+  ['img[src="assets/rooms.jpg"]','alt','Room creation screen','Tela de criação de sala'],
+  ['img[src="assets/lobby.jpg"]','alt','Multiplayer lobby','Lobby multiplayer'],
+  ['meta[name="description"]','content','Dark Souls: Reforged Mobile brings Enhanced post-processing, customizable touch controls and global or LAN multiplayer to Android.','Dark Souls: Reforged Mobile traz pós-processamento Enhanced, controles touch personalizáveis e multiplayer global ou LAN para Android.'],
+  ['meta[property="og:description"]','content','Compare Enhanced graphics and watch multiplayer gameplay from Dark Souls: Reforged Mobile on Android.','Compare os gráficos Enhanced e veja o multiplayer de Dark Souls: Reforged Mobile no Android.']
+];
+function localizeExtra(lang){
+  for(const [selector,attribute,en,pt] of accessibilityText){
+    const el=$(selector);if(!el)continue;
+    const value=lang==='pt'?pt:en;
+    if(attribute)el.setAttribute(attribute,value);else el.textContent=value;
+  }
+  const current=$('#large-shot');
+  if(current?.getAttribute('src')){
+    const shot=Array.from(document.querySelectorAll('.shot')).find(el=>el.dataset.image===current.getAttribute('src'));
+    if(shot)current.alt=shot.querySelector('[data-en][data-pt]').textContent;
+  }
+}
 function updateRelease(){if(!release)return;const size=release.asset?.size;$('#release-info').textContent=release.tag+(size?' · '+(size/1048576).toFixed(1)+' MB':'')+' · Android ARM64';if(release.asset){$('#apk-label').textContent=language==='pt'?'Baixar APK':'Download APK'}else{$('#apk-label').textContent=language==='pt'?'Ver release':'View release'}}
-function setLanguage(lang){language=lang;document.documentElement.lang=lang==='pt'?'pt-BR':'en';document.querySelectorAll('[data-en][data-pt]').forEach(el=>{const value=el.dataset[lang];if(el.matches('h1,h2')){el.innerHTML=value}else{el.textContent=value}});document.querySelectorAll('[data-en-alt][data-pt-alt]').forEach(el=>{el.alt=el.dataset[lang+'Alt']});$('#lang').textContent=lang==='en'?'PT':'EN';$('#lang').setAttribute('aria-label',lang==='en'?'Switch to Portuguese':'Mudar para inglês');document.title=lang==='pt'?'Dark Souls: Reforged Mobile — Além do remaster.':'Dark Souls: Reforged Mobile — Beyond the Remaster.';updateRelease();try{localStorage.setItem('dsrne-language',lang)}catch{}}
-$('#lang').addEventListener('click',()=>setLanguage(language==='en'?'pt':'en'));setLanguage(language);
+function setLanguage(lang){language=lang;document.documentElement.lang=lang==='pt'?'pt-BR':'en';document.querySelectorAll('[data-en][data-pt]').forEach(el=>{const value=el.dataset[lang];if(el.matches('h1,h2')){el.innerHTML=value}else{el.textContent=value}});document.querySelectorAll('[data-en-alt][data-pt-alt]').forEach(el=>{el.alt=el.dataset[lang+'Alt']});$('#lang').textContent=lang==='en'?'PT':'EN';$('#lang').setAttribute('aria-label',lang==='en'?'Switch to Portuguese':'Mudar para inglês');document.title=lang==='pt'?'Dark Souls: Reforged Mobile — Além do remaster.':'Dark Souls: Reforged Mobile — Beyond the Remaster.';localizeExtra(lang);updateRelease()}
+$('#lang').addEventListener('click',()=>{
+  manualLanguage=language==='en'?'pt':'en';
+  try{localStorage.setItem(languageKey,manualLanguage)}catch{}
+  setLanguage(manualLanguage);
+});
+window.addEventListener('languagechange',()=>{if(!manualLanguage)setLanguage(detectLanguage())});
+setLanguage(language);
 const menu=$('#menu'),nav=$('#nav');function closeMenu(){nav.classList.remove('open');menu.setAttribute('aria-expanded','false')}menu.addEventListener('click',()=>{const open=nav.classList.toggle('open');menu.setAttribute('aria-expanded',String(open))});nav.addEventListener('click',e=>{if(e.target.closest('a'))closeMenu()});document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu()});
 const comparison = $('#comparison-range');
 const comparisonImages = $('#comparison-images');
