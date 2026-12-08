@@ -422,9 +422,10 @@ int SyncPath(const std::string& path, bool dir) {
     // File synchronization failures still block snapshot preparation.
     return dir&&(r==EINVAL||r==ENOTSUP)?0:r;
 }
-// Drain every pending write for this root before taking an independent copy.
-// A failed flush remains pending and blocks admission instead of silently
-// creating a snapshot from an incompletely committed personal save.
+// Flush all save FILES before taking an independent copy. Directory fsync is
+// about crash durability of directory entries, not the consistency of a live
+// snapshot; emulated Android storage can reject it even when files are safe
+// to read. CopySnapshot independently checks every directory and file.
 bool FlushSaveRoot(const std::string& root){
     for(auto* f:g_save_handles){
         if(!save_session::Under(root,f->path)){
@@ -435,18 +436,13 @@ bool FlushSaveRoot(const std::string& root){
         }
     }
     std::lock_guard<std::mutex> lock(g_dirty_mutex);
-    for(auto* paths:{&g_dirty_files,&g_dirty_dirs}){
-        const bool directory=paths==&g_dirty_dirs;
-        for(auto it=paths->begin();it!=paths->end();){
-            if(!save_session::Under(root,*it)){++it;continue;}
-            const int err=SyncPath(*it,directory);
-            if(err){LOGW(kTag,"save flush: %s: %s",it->c_str(),strerror(err));return false;}
-            it=paths->erase(it);
-        }
+    for(auto it=g_dirty_files.begin();it!=g_dirty_files.end();){
+        if(!save_session::Under(root,*it)){++it;continue;}
+        const int err=SyncPath(*it,false);
+        if(err){LOGW(kTag,"save flush: %s: %s",it->c_str(),strerror(err));return false;}
+        it=g_dirty_files.erase(it);
     }
-    const int err=SyncPath(root,true);
-    if(err)LOGW(kTag,"save flush root: %s: %s",root.c_str(),strerror(err));
-    return err==0;
+    return true;
 }
 // Reopen all existing save handles before changing any routing. If one fails,
  // keep every original descriptor intact and reject admission.

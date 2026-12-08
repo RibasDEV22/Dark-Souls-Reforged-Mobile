@@ -197,6 +197,10 @@ Pose joinLoadLanding{},joinMimicReference{};
 // 5 restart required (guest world memory must never reach the personal save).
 std::mutex clientReturnMutex,clientReturnLandingMutex;
 std::atomic<int32_t> clientReturnStage{0};
+// ClientReturn(-2): 1 unsupported map, 2 no checkpoint,
+// 3 save snapshot failure, 4 waiting for a stable local actor,
+// 6 unsupported game build or unavailable frame hook.
+std::atomic<int32_t> clientAdmissionFailure{0};
 std::atomic<int32_t> clientPersonalCheckpoint{kUnknownCheckpoint},clientSessionCheckpoint{kUnknownCheckpoint};
 std::atomic<unsigned> clientCheckpointWrites{0};
 std::atomic<uint32_t> clientReturnMap{0};
@@ -206,6 +210,7 @@ std::atomic<bool> clientReturnLoadPlaced{false};
 Clock::time_point clientReturnSince{},clientReturnReadySince{};
 unsigned clientReturnCorrections=0;
 uintptr_t clientReturnReadyActor=0;
+uint32_t clientCaptureReadyMap=0; // clientReturnMutex; stable world before copying personal save
 std::atomic<unsigned> joinLoadPlacements{0},joinPositionRetries{0};
 std::array<std::atomic<int32_t>,3> joinTargetMm{},joinActualMm{};
 std::atomic<unsigned> netCount{0},netRejected{0},netSamples{0},netAccepted{0},netSpawnAttempts{0},netSpawnSuccess{0};
@@ -2127,29 +2132,47 @@ void TickClientReturn(const Runtime& rt){
     const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
     const auto ctx=Root(rt,world_sync::kEventGate);
     Pose actual{};
-    const bool ready=map&&w.manager&&heap.Contains(w.manager,0x548)&&
+    const bool actorReady=map&&w.manager&&heap.Contains(w.manager,0x548)&&
         heap.Read<int32_t>(w.manager+0x544)==0&&heap.Contains(w.local,0x7e0)&&
         w.Slot(heap,0)==w.local&&heap.Read<uintptr_t>(w.local)==rt.main.Addr(kPlayerVtable)&&
-        heap.Read<int32_t>(w.local+0x388)>0&&ReadPose(heap,w.local,actual)&&
-        heap.Contains(ctx,0xd2a)&&heap.Read<uint8_t>(ctx+9)==0&&
+        heap.Read<int32_t>(w.local+0x388)>0&&ReadPose(heap,w.local,actual);
+    // The return warp needs the event engine idle. Capturing a live save
+    // does not: a bonfire or another harmless event may keep those flags set
+    // indefinitely while the local actor and checkpoint remain stable.
+    const bool ready=actorReady&&heap.Contains(ctx,0xd2a)&&heap.Read<uint8_t>(ctx+9)==0&&
         heap.Read<uint32_t>(ctx+0xc)==0xffffffffu&&!heap.Read<uint8_t>(ctx+0xd20)&&
         !heap.Read<uint8_t>(ctx+0xd29);
     if(stage==1){
-        if(!ready){
-            clientReturnStatus="entrada: aguardando jogador e mundo estáveis";
+        if(!actorReady){
+            clientAdmissionFailure=4;
+            clientReturnReadySince={};clientReturnReadyActor=0;clientCaptureReadyMap=0;
+            clientReturnStatus="entrada: aguardando jogador estável";
             return;
         }
         if(!world_sync::SupportedJoinWarpMap(*map)){
+            clientAdmissionFailure=1;
             finish("retorno indisponível: mapa original não suportado");return;
         }
         const auto personalCheckpoint=ReadCheckpoint(rt,heap);
-        if(personalCheckpoint==kUnknownCheckpoint){finish("entrada bloqueada: fogueira pessoal indisponível");return;}
+        if(personalCheckpoint==kUnknownCheckpoint){
+            clientAdmissionFailure=2;finish("entrada bloqueada: fogueira pessoal indisponível");return;
+        }
+        clientAdmissionFailure=4;
+        if(clientReturnReadyActor!=w.local||clientCaptureReadyMap!=*map||
+           clientReturnReadySince==Clock::time_point{}){
+            clientReturnReadyActor=w.local;clientCaptureReadyMap=*map;
+            clientReturnReadySince=now;clientReturnStatus="entrada: confirmando jogador estável";return;
+        }
+        if(now-clientReturnReadySince<std::chrono::milliseconds(500))return;
         if(!hle::fs::BeginTemporarySave()){
+            clientAdmissionFailure=3;
             finish("entrada bloqueada: falha ao preparar save temporário");return;
         }
+        clientAdmissionFailure=0;
         clientPersonalCheckpoint=personalCheckpoint;clientSessionCheckpoint=kUnknownCheckpoint;
         {std::lock_guard poseLock(clientReturnLandingMutex);clientReturnPose=actual;}
         clientReturnMap=*map;clientReturnStatus="origem registrada; save temporário ativo";clientReturnStage=2;
+        clientReturnReadySince={};clientReturnReadyActor=0;clientCaptureReadyMap=0;
         LOGI("PlayerMimic","client return captured map=%08x xyz=%.3f %.3f %.3f",
              *map,actual.position[0],actual.position[1],actual.position[2]);
         return;
@@ -3813,12 +3836,19 @@ int32_t VictoryBanner(int32_t action){
     return victoryBannerSequence;
 }
 int32_t ClientReturn(int32_t action){
+    if(action==-2)return clientAdmissionFailure.load();
     if(action<0)return clientReturnStage.load();
     std::lock_guard lock(clientReturnMutex);
     const int stage=clientReturnStage.load();
+    if(action==1&&!installed.load()){
+        clientAdmissionFailure=6;
+        LOGW("PlayerMimic","room join rejected: game build or frame hook unavailable");
+        return stage;
+    }
     if(action==1&&stage==0){
+        clientAdmissionFailure=0;
         clientPersonalCheckpoint=kUnknownCheckpoint;clientSessionCheckpoint=kUnknownCheckpoint;
-        clientReturnMap=0;clientReturnSince={};clientReturnReadySince={};clientReturnReadyActor=0;
+        clientReturnMap=0;clientReturnSince={};clientReturnReadySince={};clientReturnReadyActor=0;clientCaptureReadyMap=0;
         clientReturnStatus="aguardando posição local anterior à entrada";
         clientReturnStage=1;
     }else if(action==2&&stage==2){
