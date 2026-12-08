@@ -13,6 +13,7 @@ namespace dsr {
 struct RuntimeConfig {
     std::string game_dir;     // directory holding exefs/ and the romfs contents (dvdbnd*.bdt, ...)
     std::string save_dir;     // writable directory for save data
+    std::string temporary_save_dir; // private snapshot container, outside the personal save tree
     std::string cache_dir;    // writable directory for caches (shaders etc.)
     std::string cheats_dir;   // cheat files (<build id>.txt, runtime/cheats.h); empty = no cheats
     bool dry_run = false;     // map + relocate + bind only, never execute guest code

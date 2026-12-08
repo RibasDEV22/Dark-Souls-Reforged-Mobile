@@ -505,10 +505,17 @@ bool BeginTemporarySave(){
     }
     namespace disk=std::filesystem;
     std::error_code ec;
-    const std::string parent=personal+"/"+save_session::kFolder;
-    disk::create_directory(parent,ec);
+    const std::string& parent=dsr::GetRuntime().config.temporary_save_dir;
+    if(parent.empty()||save_session::Under(personal,parent)||save_session::Under(parent,personal)){
+        LOGW(kTag,"save preparation: independent private snapshot directory unavailable");return false;
+    }
+    disk::create_directories(parent,ec);
     if(ec||!disk::is_directory(disk::symlink_status(parent,ec))||ec){
         LOGW(kTag,"save preparation: temporary directory unavailable: %s",ec.message().c_str());return false;
+    }
+    if(!save_session::RemoveStaleSnapshots(parent,ec)){
+        LOGW(kTag,"save preparation: stale private snapshots could not be cleared: %s",ec.message().c_str());
+        return false;
     }
     std::string pattern=parent+"/session-XXXXXX";
     if(!mkdtemp(pattern.data())){LOGW(kTag,"save preparation: cannot create session: %s",strerror(errno));return false;}
