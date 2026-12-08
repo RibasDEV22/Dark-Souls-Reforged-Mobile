@@ -202,7 +202,18 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(!connected)return Strings.t("mp_sync_transport");
         if(own==null||now-own.at>STATE_TTL)return Strings.t("mp_sync_local");
         if(!received)return Strings.t("mp_sync_peer");
-        return Strings.t(sameMap?"mp_sync_same_map":"mp_sync_other_map");
+        String result=Strings.t(sameMap?"mp_sync_same_map":"mp_sync_other_map");
+        try{
+            String nativeReport=new String(SettingsMenu.nativeNetworkReport(),java.nio.charset.StandardCharsets.UTF_8);
+            for(String line:nativeReport.split("\\n")){
+                if(line.startsWith("P2P spawn: ")||line.startsWith("P2P vaga ")||
+                   (!sameMap&&line.startsWith("Warp inicial"))){
+                    result+="\n"+line;
+                    if(result.length()>700)break;
+                }
+            }
+        }catch(RuntimeException|UnsatisfiedLinkError ignored){}
+        return result;
     }
     private String lastGameplayLinkStatus="";
     private long nextGameplayLinkStatus;
@@ -1014,7 +1025,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 // Only the authenticated host on this room's current peer link may open the gate.
                 if(o.optInt("hgv")==1){
                     if(!host()&&"host".equals(sender.role)&&room.id.equals(o.optString("room"))&&o.opt("paused") instanceof Boolean){
-                        scopeHostGate();setHostGameplaySuspended(o.getBoolean("paused"));
+                        scopeHostGate();
+                        boolean paused=o.getBoolean("paused");
+                        PlayerState latest=playerStates.get(sender.id);
+                        long now=android.os.SystemClock.elapsedRealtime();
+                        if(!paused||latest==null||now-latest.at>STATE_TTL)setHostGameplaySuspended(paused);
                     }
                     return;
                 }
