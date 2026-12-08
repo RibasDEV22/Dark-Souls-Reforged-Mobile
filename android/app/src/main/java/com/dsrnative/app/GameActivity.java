@@ -2,6 +2,7 @@ package com.dsrnative.app;
 
 import android.Manifest;
 import android.app.Dialog;
+import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.ClipData;
 import android.content.Intent;
@@ -26,6 +27,12 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import java.io.ByteArrayOutputStream;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -165,30 +172,54 @@ public class GameActivity extends NativeActivity {
     /** Called by native code when the game files are not found, or found incomplete. */
     public void askGameFolder(final String title, final String message) {
         sFolderState = 1;
-        runOnUiThread(() -> showFolderDialog(title, message));
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || (mImportDialog != null && mImportDialog.isShowing())) return;
+            showFolderDialog(title, message);
+        });
     }
 
     private void showFolderDialog(String title, String message) {
-        EnhancedDialog d = new EnhancedDialog.Builder(this)
-                .setTitle(title)
-                .setMessage(message)
-                .setCancelable(false)
-                .setPositiveButton("Choose folder", (dlg, which) -> pickGameFolder())
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(title).setMessage(message).setCancelable(false)
                 .setNeutralButton("Select nsp/xci", (dlg, which) -> pickPackages())
-                .setNegativeButton("Exit", (dlg, which) -> finishAndRemoveTask())
-                .create();
-        showImmersive(d);
+                .setNegativeButton("Exit", (dlg, which) -> finishAndRemoveTask());
+        if (mPackages.isEmpty())
+            b.setPositiveButton("Choose folder", (dlg, which) -> pickGameFolder());
+        else
+            b.setPositiveButton("Continue selected files", (dlg, which) -> startInstall());
+        showImportDialog(b.create());
     }
 
     // ---- installing the game from .nsp / .xci files ---------------------------------------------------------
     static final int REQ_GAME_PACKAGE = 4202, REQ_KEYS = 4203;
+    private static final int MAX_PACKAGE_SELECTION = 16;
+    private static final int MAX_KEY_BYTES = 1 << 20;
+    private static final AtomicBoolean sImportBusy = new AtomicBoolean(false);
     private final List<Uri> mPackages = new ArrayList<>();
     private volatile boolean mCancel;
+    private Dialog mImportDialog;
+
+    private void showImportDialog(Dialog dialog) {
+        if (isFinishing() || isDestroyed()) return;
+        if (mImportDialog != null && mImportDialog.isShowing()) mImportDialog.dismiss();
+        mImportDialog = dialog;
+        showImmersive(dialog);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (mMenuDest == null && !mPackages.isEmpty())
+            outState.putParcelableArrayList("startup_packages", new ArrayList<>(mPackages));
+    }
     /** Set when installing from the settings menu (the game runs): the game folder in use. */
     private File mMenuDest;
 
     /** Settings menu: install the game, or an update over it, from .nsp / .xci files into the game folder. */
     void installFromMenu(String gameDir) {
+        if (sImportBusy.get()) {
+            showNotice("An installation is already running.");
+            return;
+        }
         mMenuDest = new File(gameDir);
         pickPackages();
     }
@@ -200,12 +231,12 @@ public class GameActivity extends NativeActivity {
             return;
         }
         mMenuDest = null;
-        EnhancedDialog d = new EnhancedDialog.Builder(this)
+        AlertDialog d = new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton("OK", null)
                 .create();
-        showImmersive(d);
+        showImportDialog(d);
     }
 
     /** Download/DSRNative (or the app's own folder without storage access), as native code chooses it. */
@@ -246,7 +277,7 @@ public class GameActivity extends NativeActivity {
                     .setCancelable(false)
                     .setPositiveButton("Close", (dlg, which) -> finishAndRemoveTask())
                     .create();
-            showImmersive(d);
+            showImportDialog(d);
         });
     }
 
@@ -265,17 +296,16 @@ public class GameActivity extends NativeActivity {
 
     private File keysFile() {
         File d = appDir();
-        for (File f : new File[] {new File(d, "prod.keys"), new File(d, "keys/prod.keys"), new File(d, "keys.txt")})
-            if (f.isFile()) return f;
+        for (File f : new File[] {new File(getNoBackupFilesDir(), "prod.keys"),
+                new File(d, "prod.keys"), new File(d, "keys/prod.keys"), new File(d, "keys.txt")})
+            if (f.isFile() && f.canRead() && f.length() > 0 && f.length() <= MAX_KEY_BYTES) return f;
         return null;
     }
 
     private void askKeys(String why) {
-        EnhancedDialog d = new EnhancedDialog.Builder(this)
+        AlertDialog d = new AlertDialog.Builder(this)
                 .setTitle("prod.keys needed")
-                .setMessage(why + "\n\nThe game's files are encrypted. To install them, the app needs the keys of "
-                        + "your own Switch: a prod.keys file dumped from it (e.g. with Lockpick_RCM). It is copied to "
-                        + appDir() + "/prod.keys and only used to unpack the game on this device.")
+                .setMessage(why + "\n\nSelect the key file from your own console. New imports are stored privately on this device.")
                 .setCancelable(false)
                 .setPositiveButton("Select prod.keys", (dlg, which) -> {
                     Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -288,6 +318,7 @@ public class GameActivity extends NativeActivity {
                     }
                 })
                 .setNegativeButton("Back", (dlg, which) -> {
+                    mPackages.clear();
                     if (mMenuDest != null)
                         mMenuDest = null;
                     else
@@ -295,7 +326,7 @@ public class GameActivity extends NativeActivity {
                                 "Choose the folder that holds the game files, or select the game's .nsp / .xci file.");
                 })
                 .create();
-        showImmersive(d);
+        showImportDialog(d);
     }
 
     private String displayName(Uri uri) {
@@ -309,33 +340,59 @@ public class GameActivity extends NativeActivity {
     }
 
     private void importKeys(Uri uri) {
-        File out = new File(appDir(), "prod.keys");
-        out.getParentFile().mkdirs();
-        try (InputStream in = getContentResolver().openInputStream(uri); OutputStream o = new FileOutputStream(out)) {
-            if (in == null) throw new IOException("cannot open the file");
-            byte[] buf = new byte[1 << 16];
-            int n;
-            long total = 0;
-            while ((n = in.read(buf)) > 0) {
-                o.write(buf, 0, n);
-                if ((total += n) > (1 << 20)) throw new IOException("too large for a key file");
-            }
-        } catch (IOException e) {
-            out.delete();
-            askKeys("The file could not be copied: " + e.getMessage());
+        if (urisMissing()) {
+            fail("No game package", "Select the game package again before continuing.");
             return;
         }
-        try (FileReader r = new FileReader(out)) {
-            if (!SwitchPackage.Keys.parse(r).map.containsKey("header_key")) {
-                out.delete();
-                askKeys(displayName(uri) + " is not a prod.keys file (it has no header_key).");
-                return;
-            }
-        } catch (IOException e) {
-            askKeys("The file could not be read: " + e.getMessage());
+        if (!sImportBusy.compareAndSet(false, true)) {
+            fail("Installation busy", "Another file operation is running. Try again.");
             return;
         }
-        startInstall();
+        AlertDialog progress = new AlertDialog.Builder(this)
+                .setTitle("Checking key file").setMessage("Reading the selected file…").setCancelable(false).create();
+        showImportDialog(progress);
+        new Thread(() -> {
+            String error = null;
+            File temp = null;
+            try {
+                byte[] bytes;
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                    if (in == null) throw new IOException("File is unavailable");
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (n == 0) throw new IOException("File could not be read");
+                        if (out.size() + n > MAX_KEY_BYTES) throw new IOException("File is too large");
+                        out.write(buf, 0, n);
+                    }
+                    bytes = out.toByteArray();
+                }
+                byte[] header = SwitchPackage.Keys.parse(new StringReader(
+                        new String(bytes, StandardCharsets.UTF_8))).map.get("header_key");
+                if (header == null || header.length != 32) throw new IOException("Invalid key file");
+                File dir = getNoBackupFilesDir();
+                temp = File.createTempFile("key-import-", ".tmp", dir);
+                try (FileOutputStream out = new FileOutputStream(temp)) {
+                    out.write(bytes);
+                    out.getFD().sync();
+                }
+                Files.move(temp.toPath(), new File(dir, "prod.keys").toPath(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException | RuntimeException e) {
+                error = "The selected key file could not be validated or saved. Check the file and available storage.";
+            } finally {
+                if (temp != null) temp.delete();
+                sImportBusy.set(false);
+            }
+            final String failure = error;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                progress.dismiss();
+                if (failure != null) askKeys(failure);
+                else startInstall();
+            });
+        }, "dsr-key-import").start();
     }
 
     private boolean urisMissing() { return mPackages.isEmpty(); }
@@ -349,6 +406,10 @@ public class GameActivity extends NativeActivity {
         }
         if (keyFile == null) {
             askKeys("No prod.keys was found in " + appDir() + ".");
+            return;
+        }
+        if (!sImportBusy.compareAndSet(false, true)) {
+            fail("Installation busy", "Another installation is running. Try again after it stops.");
             return;
         }
         final File dest = mMenuDest != null ? mMenuDest : new File(appDir(), "game");
@@ -370,15 +431,16 @@ public class GameActivity extends NativeActivity {
         file.setAlpha(0.7f);
         box.addView(file);
         mCancel = false;
-        final EnhancedDialog dlg = new EnhancedDialog.Builder(this)
+        final AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("Installing Dark Souls Remastered")
                 .setView(box)
                 .setCancelable(false)
                 .setNegativeButton("Cancel", null)
                 .create();
-        showImmersive(dlg);
-        dlg.getButton(EnhancedDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+        showImportDialog(dlg);
+        dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
             mCancel = true;
+            v.setEnabled(false);
             label.setText("Cancelling…");
         });
         new Thread(() -> {
@@ -389,11 +451,13 @@ public class GameActivity extends NativeActivity {
                 for (Uri u : uris) {
                     ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(u, "r");
                     if (pfd == null) throw new IOException("cannot open " + displayName(u));
-                    FileInputStream in = new FileInputStream(pfd.getFileDescriptor());
-                    sources.add(new SwitchPackage.FileSource(displayName(u), in.getChannel(), () -> {
-                        in.close();
-                        pfd.close();
-                    }));
+                    ParcelFileDescriptor.AutoCloseInputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pfd);
+                    try {
+                        sources.add(new SwitchPackage.FileSource(displayName(u), in.getChannel(), in));
+                    } catch (IOException | RuntimeException e) {
+                        try { in.close(); } catch (IOException ignored) {}
+                        throw e;
+                    }
                 }
                 SwitchPackage.Keys keys;
                 try (FileReader r = new FileReader(keyFile)) {
@@ -413,7 +477,7 @@ public class GameActivity extends NativeActivity {
                         final String text = String.format(Locale.ROOT, "Unpacking: %.2f of %.2f GB", done / 1e9,
                                 total / 1e9);
                         runOnUiThread(() -> {
-                            if (mCancel) return;
+                            if (mCancel || isFinishing() || isDestroyed()) return;
                             bar.setIndeterminate(false);
                             bar.setProgress(permille);
                             label.setText(text);
@@ -440,15 +504,17 @@ public class GameActivity extends NativeActivity {
                     } catch (IOException ignored) {
                     }
                 }
+                sImportBusy.set(false);
             }
             final String fe = error, ft = errorTitle;
             final SwitchPackage.Result fr = res;
             runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
                 dlg.dismiss();
                 if (fr == null) {
                     if ("Cancelled".equals(ft))
                         fail(mMenuDest != null ? "Cancelled" : "Game files not found", "The installation was "
-                                + "cancelled." + (mMenuDest != null ? " Nothing was changed." : " Choose the game "
+                                + "cancelled." + (mMenuDest != null ? " Check the installed files before restarting." : " Choose the game "
                                 + "folder, or select the .nsp / .xci file again."));
                     else if ("Wrong keys".equals(ft) || "Key missing".equals(ft))
                         askKeys(fe);
@@ -468,6 +534,7 @@ public class GameActivity extends NativeActivity {
         final boolean menu = mMenuDest != null;
         if (!menu) rememberGameFolder(dest.getPath());
         mMenuDest = null;
+        mPackages.clear();
         String what = "Dark Souls Remastered" + (r.version != null ? " " + r.version : "");
         StringBuilder m = new StringBuilder(r.overInstalled
                 ? "The game in " + dest + " was updated to " + what + "."
@@ -479,7 +546,7 @@ public class GameActivity extends NativeActivity {
         if (!r.supportedBuild)
             m.append("\n\nThis version of the game (build ").append(r.buildId.substring(0, 16)).append("…) is not "
                     + "the one this app is made for. It may not run correctly.");
-        EnhancedDialog d = new EnhancedDialog.Builder(this)
+        AlertDialog d = new AlertDialog.Builder(this)
                 .setTitle(r.overInstalled ? "Game updated" : "Game installed")
                 .setMessage(m.toString())
                 .setCancelable(false)
@@ -489,7 +556,7 @@ public class GameActivity extends NativeActivity {
                     sFolderState = 2;  // native code starts the game
                 })
                 .create();
-        showImmersive(d);
+        showImportDialog(d);
     }
 
     private void pickGameFolder() {
@@ -514,10 +581,16 @@ public class GameActivity extends NativeActivity {
                     for (int i = 0; i < clip.getItemCount(); i++) {
                         Uri uri = clip.getItemAt(i).getUri();
                         if (uri != null && !mPackages.contains(uri)) mPackages.add(uri);
+                        if (mPackages.size() > MAX_PACKAGE_SELECTION) break;
                     }
                 }
                 if (data.getData() != null && !mPackages.contains(data.getData()))
                     mPackages.add(data.getData());
+            }
+            if (mPackages.size() > MAX_PACKAGE_SELECTION) {
+                mPackages.clear();
+                fail("Too many files", "Select only the game and any update files.");
+                return;
             }
             if (mPackages.isEmpty()) {
                 if (mMenuDest != null)
@@ -674,6 +747,11 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        if (savedInstanceState != null) {
+            ArrayList<Uri> restored = savedInstanceState.getParcelableArrayList("startup_packages");
+            if (restored != null && restored.size() <= MAX_PACKAGE_SELECTION)
+                mPackages.addAll(restored);
+        }
         super.onCreate(savedInstanceState);
         readLastExits();
         readDisplayHz();
@@ -860,6 +938,8 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        mCancel = true;
+        if (mImportDialog != null) mImportDialog.dismiss();
         if(updater!=null)updater.close();
         if (pickupNotices != null) pickupNotices.close();
         if (runtimePanel != null) runtimePanel.close();

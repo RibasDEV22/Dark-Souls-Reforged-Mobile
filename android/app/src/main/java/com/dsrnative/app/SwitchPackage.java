@@ -105,18 +105,22 @@ final class SwitchPackage {
 
         @Override
         public void read(long pos, byte[] b, int off, int len) throws IOException {
-            if (pos < 0 || pos + len > mSize) throw new IOException(name + ": read past the end (truncated file?)");
+            if (pos < 0 || len < 0 || pos > mSize || len > mSize - pos)
+                throw new IOException(name + ": read past the end (truncated file?)");
             ByteBuffer bb = ByteBuffer.wrap(b, off, len);
             while (bb.hasRemaining()) {
                 int n = mCh.read(bb, pos + (bb.position() - off));
-                if (n < 0) throw new IOException(name + ": unexpected end of file");
+                if (n <= 0) throw new IOException(name + ": source stopped returning data");
             }
         }
 
         @Override
         public void close() throws IOException {
-            mCh.close();
-            if (mOwner != null) mOwner.close();
+            try {
+                mCh.close();
+            } finally {
+                if (mOwner != null) mOwner.close();
+            }
         }
     }
 
@@ -1215,6 +1219,8 @@ final class SwitchPackage {
                 done += e.size;
             }
             if (main == null) throw new InstallException("Not a game", "The game has no exefs/main.");
+            if (progress != null && progress.cancelled())
+                throw new InstallException("Cancelled", "The installation was cancelled.");
             // Into place: old exefs files of another version go, exefs/main last.
             new File(dest, "exefs/main").delete();
             File[] old = new File(dest, "exefs").listFiles();
