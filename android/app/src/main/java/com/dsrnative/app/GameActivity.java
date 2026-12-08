@@ -73,7 +73,8 @@ public class GameActivity extends NativeActivity {
     }
 
     // ---- game folder chosen by the player (when the game is not in Download/DSRNative/game) -----------------
-    static final int REQ_GAME_FOLDER = 4103;
+    // Startup picker requests: 4201–4203. SettingsMenu uses 4101–4104.
+    static final int REQ_GAME_FOLDER = 4201;
     // 0 = not asked, 1 = the player is choosing (dialog or picker up), 2 = chosen (takeGameFolder). Read by native.
     private static volatile int sFolderState = 0;
     private static volatile String sFolder = null;
@@ -180,7 +181,7 @@ public class GameActivity extends NativeActivity {
     }
 
     // ---- installing the game from .nsp / .xci files ---------------------------------------------------------
-    static final int REQ_GAME_PACKAGE = 4104, REQ_KEYS = 4105;
+    static final int REQ_GAME_PACKAGE = 4202, REQ_KEYS = 4203;
     private final List<Uri> mPackages = new ArrayList<>();
     private volatile boolean mCancel;
     /** Set when installing from the settings menu (the game runs): the game folder in use. */
@@ -337,9 +338,15 @@ public class GameActivity extends NativeActivity {
         startInstall();
     }
 
+    private boolean urisMissing() { return mPackages.isEmpty(); }
+
     /** Unpacks the chosen packages into the game folder on a background thread, with a progress dialog. */
     private void startInstall() {
         final File keyFile = keysFile();
+        if (urisMissing()) {
+            fail("No game package", "Select the game package again before continuing.");
+            return;
+        }
         if (keyFile == null) {
             askKeys("No prod.keys was found in " + appDir() + ".");
             return;
@@ -497,15 +504,19 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if(updater!=null&&updater.activityResult(requestCode,resultCode))return;
-        if (SettingsMenu.onActivityResult(this, requestCode, resultCode, data)) return;
+        // Own startup results before delegating unrelated requests to optional menus.
         if (requestCode == REQ_GAME_PACKAGE) {
+            android.util.Log.i("DSRNative", "Game package picker returned: " + resultCode);
             mPackages.clear();
             if (resultCode == RESULT_OK && data != null) {
                 ClipData clip = data.getClipData();
-                if (clip != null)
-                    for (int i = 0; i < clip.getItemCount(); i++) mPackages.add(clip.getItemAt(i).getUri());
-                else if (data.getData() != null)
+                if (clip != null) {
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        Uri uri = clip.getItemAt(i).getUri();
+                        if (uri != null && !mPackages.contains(uri)) mPackages.add(uri);
+                    }
+                }
+                if (data.getData() != null && !mPackages.contains(data.getData()))
                     mPackages.add(data.getData());
             }
             if (mPackages.isEmpty()) {
@@ -527,7 +538,11 @@ public class GameActivity extends NativeActivity {
                 importKeys(uri);
             return;
         }
-        if (requestCode != REQ_GAME_FOLDER) return;
+        if (requestCode != REQ_GAME_FOLDER) {
+            if (updater != null && updater.activityResult(requestCode, resultCode)) return;
+            SettingsMenu.onActivityResult(this, requestCode, resultCode, data);
+            return;
+        }
         Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
         if (uri == null) {
             showFolderDialog("Game files not found", "No folder was chosen. Choose the folder that holds the game "
@@ -748,7 +763,7 @@ public class GameActivity extends NativeActivity {
         });
     }
 
-    private static final int REQ_ROOM_MICROPHONE = 4104;
+    private static final int REQ_ROOM_MICROPHONE = 4301;
     private MultiplayerClient multiplayer;
     private CommunicationOverlay communicationOverlay;
     private boolean resumed, microphoneGranted, personalReloadRequested;
