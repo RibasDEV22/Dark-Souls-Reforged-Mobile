@@ -173,7 +173,7 @@ in the issue with the download link or a link to the failure logs.
 Do not commit game files: the repo only contains source code, and `.gitignore` blocks game data.
 
 **Android Studio** — open `android/` in Android Studio (with NDK + CMake installed) and run. Or from a shell
-with the Android SDK configured: `cd android && gradle assembleDebug`.
+with the Android SDK configured: `cd android && gradle assembleRelease`.
 Requirements: arm64-v8a device, Android 10 (API 29) or newer.
 
 **Host tool** (Linux): builds the same loader and HLE layer for a dry run against the real game files:

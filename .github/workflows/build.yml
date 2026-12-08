@@ -8,11 +8,6 @@ on:
     paths-ignore:
       - 'docs/**'
   workflow_dispatch:
-    inputs:
-      production:
-        description: 'Build optimized community APK (public signing key, owner/main)'
-        type: boolean
-        default: true
   issues:
     types: [opened]
 
@@ -20,27 +15,16 @@ permissions:
   contents: read
 
 jobs:
-  # Owner pushes to main produce optimized community Release APKs signed with the public legacy key.
-  # Pull requests and issue-triggered jobs remain development-only.
+  # Every distributable artifact is a non-debuggable Release APK with a
+  # monotonically increasing versionCode and the established community key.
   android-apk:
     if: ${{ github.event_name != 'issues' || (github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ')) }}
     runs-on: ubuntu-latest
     env:
-      APK_VARIANT: ${{ github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.production)) && 'release' || 'debug' }}
+      APK_VARIANT: release
     outputs:
       apk-url: ${{ steps.apk.outputs.artifact-url }}
     steps:
-      - name: Require trusted production trigger
-        if: env.APK_VARIANT == 'release'
-        env:
-          OWNER: ${{ github.repository_owner }}
-          ACTOR: ${{ github.actor }}
-          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_REF" == refs/heads/main && "$ACTOR" == "$OWNER" && "$TRIGGERING_ACTOR" == "$OWNER" ]] || { echo 'Production requires an owner trigger on main'; exit 1; }
-          [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || { echo 'Untrusted production event'; exit 1; }
-
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -157,13 +141,7 @@ jobs:
           unzip -tq "$dest"
           unzip -p "$dest" LICENSE-Mesa.txt > android/app/src/main/assets/drivers/PanVK-FristOneRR-V.3.7.0.LICENSE.txt
 
-      - name: Build development APK
-        if: env.APK_VARIANT == 'debug'
-        working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
-
       - name: Build community Release APK (public development key)
-        if: env.APK_VARIANT == 'release'
         working-directory: android
         run: |
           set -euo pipefail
@@ -185,7 +163,7 @@ jobs:
           site = [p for p in site if p.is_file()]
           signatures = {hashlib.sha256(p.read_bytes()).digest(): str(p) for p in site if p.stat().st_size}
           relative_paths = {p.relative_to(root).as_posix() for p in site}
-          variant = os.environ["APK_VARIANT"]
+          variant = "release"
           apk_path = Path(f"android/app/build/outputs/apk/{variant}/app-{variant}.apk")
           if not apk_path.is_file() or apk_path.stat().st_size == 0:
               raise SystemExit("Expected variant APK missing or empty")
@@ -206,12 +184,8 @@ jobs:
       - name: Name the APK
         run: |
           mkdir -p dist
-          if [[ "$APK_VARIANT" == release ]]; then
-            filename=Dark-Souls-Reforged-Mobile.apk
-          else
-            filename=DSRM-development-debug.apk
-          fi
-          cp "android/app/build/outputs/apk/$APK_VARIANT/app-$APK_VARIANT.apk" "dist/$filename"
+          filename=Dark-Souls-Reforged-Mobile.apk
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/$filename"
           printf 'DSRM_APK=dist/%s\n' "$filename" >> "$GITHUB_ENV"
 
       - name: Verify installable ARM64 APK
@@ -224,13 +198,9 @@ jobs:
           "$tools/zipalign" -c 4 "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
           "$tools/aapt" dump permissions "$apk" > "$RUNNER_TEMP/apk-permissions.txt"
-          if [[ "$APK_VARIANT" == release ]]; then
-            code=$((1000 + GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))
-            if grep -q '^application-debuggable' "$RUNNER_TEMP/apk-badging.txt"; then
-              echo 'Production APK must not be debuggable'; exit 1
-            fi
-          else
-            code=1000
+          code=$((1000 + GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/apk-badging.txt"; then
+            echo 'Release APK must not be debuggable'; exit 1
           fi
           grep -F "package: name='com.dsrnative.app' versionCode='$code'" "$RUNNER_TEMP/apk-badging.txt"
           grep -F "application-label:'DSR: Reforged Mobile'" "$RUNNER_TEMP/apk-badging.txt"
@@ -268,15 +238,10 @@ jobs:
       - name: Record APK provenance and security notice
         run: |
           {
-            if [[ "$APK_VARIANT" == release ]]; then
-              echo '### Community Release build — PUBLIC signing key'
-              echo 'Optimized non-debuggable APK signed with the legacy public development key. This signature cannot prove publisher authenticity; third parties may sign altered APKs.'
-              echo 'Check this APK against the project-published SHA-256 checksum. Keep Play Protect enabled and investigate warnings instead of bypassing them.'
-              printf 'Public certificate SHA-256: %s\n' "$DSRM_EXPECTED_CERT"
-            else
-              echo '### Development build only'
-              echo 'This APK is signed with the legacy publicly available test key. Do not distribute as a production release.'
-            fi
+            echo '### Community Release build — PUBLIC signing key'
+            echo 'Optimized non-debuggable APK signed with the legacy public development key. This signature cannot prove publisher authenticity; third parties may sign altered APKs.'
+            echo 'Check this APK against the project-published SHA-256 checksum. Keep Play Protect enabled and investigate warnings instead of bypassing them.'
+            printf 'Public certificate SHA-256: %s\n' "$DSRM_EXPECTED_CERT"
             echo 'Keep Play Protect enabled. An APK checksum alone does not establish publisher authenticity.'
             echo '```'
             sha256sum "$DSRM_APK"
