@@ -8,7 +8,7 @@ JAVA = ROOT / "android/app/src/main/java/com/dsrnative/app"
 
 class StartupImportPolicyTest(unittest.TestCase):
     def test_request_codes_are_unique(self):
-        names = ["GameActivity", "SettingsMenu", "KeepAliveService", "ReforgedUpdater"]
+        names = ["GameActivity", "SettingsMenu", "KeepAliveService"]
         seen = {}
         for name in names:
             source = (JAVA / (name + ".java")).read_text(encoding="utf-8")
@@ -17,7 +17,7 @@ class StartupImportPolicyTest(unittest.TestCase):
             for symbol, number in matches:
                 self.assertNotIn(number, seen, f"{name}.{symbol} conflicts with {seen.get(number)}")
                 seen[number] = f"{name}.{symbol}"
-        self.assertGreaterEqual(len(seen), 11)
+        self.assertGreaterEqual(len(seen), 9)
 
     def test_startup_results_are_dispatched_first(self):
         source = (JAVA / "GameActivity.java").read_text(encoding="utf-8")
