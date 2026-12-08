@@ -320,7 +320,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(request==0)finishClientReturn();
             return;
         }
-        if(stage!=1||!ready()||android.os.SystemClock.elapsedRealtime()>=deadline){
+        // The lobby can briefly lose readiness while the native frame is
+        // preparing the snapshot (for example during a reconnect). Keep the
+        // already requested admission pending until either preparation fails
+        // or the deadline expires. Stage 2 is a valid prepared snapshot even
+        // when the lobby is temporarily offline.
+        if((stage!=1&&stage!=2)||android.os.SystemClock.elapsedRealtime()>=deadline){
+            android.util.Log.w("DSRM-Multiplayer","join preparation stopped: nativeStage="+stage+
+                    " lobbyReady="+ready()+" online="+(status==Status.ONLINE)+" request="+request);
             finishClientReturn();
             android.widget.Toast.makeText(context,Strings.t("mp_save_failed"),android.widget.Toast.LENGTH_LONG).show();
             notifyMenu();return;
@@ -1194,7 +1201,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(!clientReturnArmed){
             android.widget.Toast.makeText(context,Strings.t("mp_save_failed"),android.widget.Toast.LENGTH_LONG).show();return;
         }
-        awaitClientAdmission(data,android.os.SystemClock.elapsedRealtime()+12000);
+        awaitClientAdmission(data,android.os.SystemClock.elapsedRealtime()+30000);
     }
 
     void leave() {

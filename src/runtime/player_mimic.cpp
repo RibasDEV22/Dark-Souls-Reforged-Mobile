@@ -2135,7 +2135,10 @@ void TickClientReturn(const Runtime& rt){
         heap.Read<uint32_t>(ctx+0xc)==0xffffffffu&&!heap.Read<uint8_t>(ctx+0xd20)&&
         !heap.Read<uint8_t>(ctx+0xd29);
     if(stage==1){
-        if(!ready)return;
+        if(!ready){
+            clientReturnStatus="entrada: aguardando jogador e mundo estáveis";
+            return;
+        }
         if(!world_sync::SupportedJoinWarpMap(*map)){
             finish("retorno indisponível: mapa original não suportado");return;
         }
