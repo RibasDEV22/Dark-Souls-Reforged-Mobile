@@ -122,7 +122,7 @@ final class AdaptiveTransport {
     private static byte[] control(int kind,int seq){
         return ByteBuffer.allocate(HEADER).put((byte)0).put((byte)MAGIC).put((byte)kind).put((byte)0).putInt(seq).array();
     }
-    private byte[] encode(byte[] raw,boolean reliable,int seq,boolean packedPose){
+    private byte[] encode(byte[] raw,boolean reliable,int seq){
         byte[] compressed=null;
         if(raw.length>=96){
             byte[] tmp=compressScratch;deflater.reset();deflater.setInput(raw);deflater.finish();
@@ -131,14 +131,13 @@ final class AdaptiveTransport {
         }
         byte[] data=compressed==null?raw:compressed;
         return ByteBuffer.allocate(HEADER+data.length).put((byte)(reliable?0:1)).put((byte)MAGIC)
-            .put((byte)DATA).put((byte)((compressed==null?0:1)|(packedPose?2:0))).putInt(seq).put(data).array();
+            .put((byte)DATA).put((byte)(compressed==null?0:1)).putInt(seq).put(data).array();
     }
-    boolean send(byte[] raw,boolean reliable){return send(raw,reliable,false);}
-    boolean send(byte[] raw,boolean reliable,boolean packedPose){
+    boolean send(byte[] raw,boolean reliable){
         if(closed||raw.length==0||raw.length>MAX||state!=MultiplayerPeers.State.CONNECTED)return false;
         if(reliable&&(pending.size()>=MAX_PENDING||queuedBytes+raw.length+HEADER>MAX_BYTES))return false;
         int seq=reliable?++sendSeq:++poseSeq;
-        byte[] frame=encode(raw,reliable,seq,packedPose);
+        byte[] frame=encode(raw,reliable,seq);
         if(reliable){pending.put(seq,frame);queuedBytes+=frame.length;}
         boolean sent=sendBest(frame);
         return reliable||sent;
@@ -171,7 +170,7 @@ final class AdaptiveTransport {
             }
             return;
         }
-        if(seq<=0||flags>3||(reliable&&(flags&2)!=0))return;
+        if(seq<=0||flags>1)return;
         if(reliable&&seq<=recvSeq){reply(control(ACK,seq),direct,path);return;}
         if(reliable&&seq>recvSeq+MAX_PENDING)return;
         if(!reliable&&seq<=lastPose)return;
@@ -184,7 +183,7 @@ final class AdaptiveTransport {
                 raw=Arrays.copyOf(out,n);
             }catch(Exception ex){return;}
         }
-        String text=(flags&2)!=0?PosePacketCodec.unpack(raw):new String(raw,StandardCharsets.UTF_8);
+        String text=new String(raw,StandardCharsets.UTF_8);
         if(text==null||!text.startsWith("{")||text.length()>MAX)return;
         if(!reliable){lastPose=seq;events.message(text);return;}
         incoming.putIfAbsent(seq,text);

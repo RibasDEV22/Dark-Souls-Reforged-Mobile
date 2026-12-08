@@ -243,33 +243,10 @@ static void TestNetworkPlayerState() {
     CHECK(PhaseStep(.5f,1.f,-.2f,false,false)==.5f);
     CHECK(PhaseStep(.99f,1.f,.1f,true,false)==.99f);
     CHECK(PhaseStep(.5f,1.f,.2f,false,false)<.513f);
-    using dsr::player_mimic::ValidateNetworkState;
-    std::array<int32_t,123> state{};state.fill(-1);
-    state[0]=0x0a010000;state[1]=659;state[2]=659;state[3]=0;
-    state[4]=-7000;state[5]=-10000;state[6]=-73000;state[7]=-780;
-    state[8]=20000;state[22]=20000;
-    state[57]=1;state[58]=0;state[59]=0;state[60]=2000;
-    CHECK(ValidateNetworkState(state.data(),state.size()));
-    CHECK(!ValidateNetworkState(nullptr,state.size()));
-    CHECK(!ValidateNetworkState(state.data(),state.size()-1));
-    auto bad=state;bad[1]=660;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[4]=INT32_MAX;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[7]=10000;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[3]=999;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[8]=INT32_MAX;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[57]=4;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[60]=999999;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[1]=0;CHECK(ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[37]=-3;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[68]=20000;bad[108]=804300;bad[109]=0;CHECK(ValidateNetworkState(bad.data(),bad.size()));
-    bad[109]=29;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[69]=1;std::fill(bad.begin()+70,bad.begin()+83,0x3f000000);CHECK(ValidateNetworkState(bad.data(),bad.size()));
-    bad[75]=0x7fc00000;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[110]=19|(7<<8);CHECK(ValidateNetworkState(bad.data(),bad.size()));
-    bad[110]=20;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad=state;bad[108]=804300;bad[109]=0;bad[113]=250;bad[114]=1000;bad[115]=1000;bad[116]=3;bad[117]=42;CHECK(ValidateNetworkState(bad.data(),bad.size()));
-    bad[115]=4001;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
-    bad[115]=1000;bad[113]=1500;CHECK(!ValidateNetworkState(bad.data(),bad.size()));
+    // RNM foundation refuses every legacy gameplay packet.
+    std::array<int32_t,123> legacy{};
+    CHECK(!dsr::player_mimic::ValidateNetworkState(legacy.data(),legacy.size()));
+    CHECK(!dsr::player_mimic::ValidateNetworkState(nullptr,legacy.size()));
 }
 static void TestSha256() {
     uint8_t d[32];
