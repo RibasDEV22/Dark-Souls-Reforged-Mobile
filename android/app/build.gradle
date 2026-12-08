@@ -93,10 +93,7 @@ android {
         // API 29+: ELF TLS (TLSDESC) used by the x18 transition code.
         minSdk 29
         targetSdk 34
-        // One fixed versionCode for every build, so any build installs over any other, older ones included
-        // (Android refuses a lower versionCode: "package appears to be invalid"). Builds up to CI run 389 used the
-        // run number; 1000 is above all of those (and forks' run numbers), so they also install over it as upgrades.
-        // Builds are told apart by versionName (CI run, attempt and commit).
+        // CI release builds override this with a monotonically increasing code.
         buildConfigField 'String', 'MULTIPLAYER_URL', '"' + lobbyUri.toASCIIString() + '"'
         versionCode 1000
         def ciRun = System.getenv('GITHUB_RUN_NUMBER')
@@ -110,9 +107,7 @@ android {
         }
         externalNativeBuild {
             cmake {
-                // Optimised native code even in the debug APK (the default Debug build type is -O0, which
-                // made everything several times slower). Debug info is kept.
-                arguments '-DANDROID_STL=c++_static', '-DCMAKE_BUILD_TYPE=RelWithDebInfo',
+                arguments '-DANDROID_STL=c++_static', '-DCMAKE_BUILD_TYPE=Release',
                         '-DDSR_ENABLE_IPO=' + (providers.gradleProperty('dsrIpo').getOrElse('false').toBoolean() ? 'ON' : 'OFF')
             }
         }
