@@ -1,7 +1,7 @@
 #include <android/api-level.h>
 // Android entry point (NativeActivity + native_app_glue).
 //
-// Files: everything lives in Download/Reforged on the phone's shared storage (needs "All files access", asked
+// Files: everything lives in Download/DSRNative on the phone's shared storage (needs "All files access", asked
 // for on first launch; refused -> the app's private folder Android/data/com.dsrnative.app/files instead):
 //   game/          the extracted game (the folder containing exefs/, dvdbnd0.bdt, ...); if it is not there, the
 //                  player picks a folder (system file picker), remembered as `game_dir` in settings.txt
@@ -95,7 +95,7 @@ bool JniFailed(JNIEnv* env, std::string* why, const char* step) {
     return true;
 }
 
-// Creates Download/Reforged/logs/<name> through MediaStore and returns a writable fd, or -1.
+// Creates Download/DSRNative/logs/<name> through MediaStore and returns a writable fd, or -1.
 int CreateDownloadViaMediaStore(android_app* app, const char* name, std::string* why,
                                 const char* mime_type = "text/plain") {
     JavaVM* vm = app->activity->vm;
@@ -119,7 +119,7 @@ int CreateDownloadViaMediaStore(android_app* app, const char* name, std::string*
         if (JniFailed(env, why, "ContentValues methods")) break;
         jobject values = env->NewObject(cv_cls, cv_ctor);
         if (JniFailed(env, why, "new ContentValues")) break;
-        const char* kv[][2] = {{"_display_name", name}, {"mime_type", mime_type}, {"relative_path", "Download/Reforged/logs"}};
+        const char* kv[][2] = {{"_display_name", name}, {"mime_type", mime_type}, {"relative_path", "Download/DSRNative/logs"}};
         for (auto& p : kv) {
             jstring k = env->NewStringUTF(p[0]);
             jstring v = env->NewStringUTF(p[1]);
@@ -279,7 +279,7 @@ int CreateUserFileImpl(const char* name, const char* mime_type) {
     return fd;
 }
 
-// The run log's start time (names the logcat file) and whether it went through MediaStore (Download/Reforged/logs).
+// The run log's start time (names the logcat file) and whether it went through MediaStore (Download/DSRNative/logs).
 tm g_log_time{};
 bool g_log_via_media_store = false;
 
@@ -321,7 +321,7 @@ void ApplyLogMode(android_app* app, const dsr::RuntimeConfig& cfg, const std::st
         std::string why;
         int lfd = CreateDownloadViaMediaStore(app, logcat_name, &why);
         if (lfd >= 0) {
-            LOGI(kTag, "logcat file: Download/Reforged/logs/%s", logcat_name);
+            LOGI(kTag, "logcat file: Download/DSRNative/logs/%s", logcat_name);
             StartLogcatMirror(lfd);
         } else {
             LOGW(kTag, "logcat file not created: %s", why.c_str());
@@ -380,17 +380,17 @@ void SetupLogFile(android_app* app) {
     int fd = CreateDownloadViaMediaStore(app, name, &why);
     if (fd >= 0) {
         dsr::SetLogFileFd(fd);
-        LOGI(kTag, "log file: Download/Reforged/logs/%s (via MediaStore)", name);
+        LOGI(kTag, "log file: Download/DSRNative/logs/%s (via MediaStore)", name);
         g_log_time = t;
         g_log_via_media_store = true;
         return;
     }
-    failures.push_back("MediaStore Download/Reforged/logs: " + why);
+    failures.push_back("MediaStore Download/DSRNative/logs: " + why);
 
     std::string app_dir = app->activity->externalDataPath ? app->activity->externalDataPath : "";
     const std::string package = "com.dsrnative.app";
     const std::string paths[] = {
-        "/storage/emulated/0/Download/Reforged/logs",
+        "/storage/emulated/0/Download/DSRNative/logs",
         "/storage/emulated/0/Android/media/" + package,
         app_dir,
     };
@@ -820,18 +820,18 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
 
 // The app's folder for everything the player handles: game/, save/, cache/, settings.txt (logs, frame captures
 // and shader dumps go to logs/ inside it, through MediaStore).
-constexpr const char* kSharedDir = "/storage/emulated/0/Download/Reforged";
-constexpr const char* kLegacySharedDir = "/storage/emulated/0/Download/DSRNative";
-// Same-volume rename: do not copy gigabytes or overwrite conflicting saves.
-std::string SharedDirectory(){
-    if(!FileExists(kLegacySharedDir))return kSharedDir;
-    if(FileExists(kSharedDir))rmdir(kSharedDir); // only an empty directory
-    if(!FileExists(kSharedDir)&&rename(kLegacySharedDir,kSharedDir)==0){
-        LOGI(kTag,"migrated Download/DSRNative to Download/Reforged");return kSharedDir;
+constexpr const char* kSharedDir = "/storage/emulated/0/Download/DSRNative";
+constexpr const char* kFormerReforgedDir = "/storage/emulated/0/Download/Reforged";
+// Canonical DSR Native storage. Only rename the former directory if there is no destination at all.
+// If both exist, leave both intact; the old game is a read-only location fallback.
+std::string SharedDirectory() {
+    if (!FileExists(kSharedDir) && FileExists(kFormerReforgedDir)) {
+        if (rename(kFormerReforgedDir, kSharedDir) == 0)
+            LOGI(kTag, "restored shared DSRNative directory");
+        else
+            LOGW(kTag, "former Reforged directory retained; migration failed (%s)", strerror(errno));
     }
-    if(!FileExists(kLegacySharedDir))return kSharedDir;
-    LOGW(kTag,"legacy storage retained: Reforged destination exists or rename failed; no files overwritten");
-    return kLegacySharedDir;
+    return kSharedDir;
 }
 
 // GameActivity.storageAccess(): 0 = still waiting for the player's answer, 1 = granted, 2 = refused.
@@ -1768,6 +1768,60 @@ std::string TakeGameFolder(android_app* app) {
     return r;
 }
 // Shows the "game files not found" dialog, whose button opens the system folder picker.
+void SetResolvedStorageBase(android_app* app, const std::string& base) {
+    JNIEnv* env = GlueEnv(app);
+    if (!env) return;
+    jobject activity = app->activity->clazz;
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID m = cls ? env->GetMethodID(cls, "setResolvedStorageBase", "(Ljava/lang/String;)V") : nullptr;
+    if (m && !env->ExceptionCheck()) {
+        jstring value = env->NewStringUTF(base.c_str());
+        if (value) {
+            env->CallVoidMethod(activity, m, value);
+            env->DeleteLocalRef(value);
+        }
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (cls) env->DeleteLocalRef(cls);
+}
+std::string RememberedGameFolder(android_app* app) {
+    JNIEnv* env = GlueEnv(app);
+    if (!env) return "";
+    jobject activity = app->activity->clazz;
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID m = cls ? env->GetMethodID(cls, "rememberedGameFolder", "()Ljava/lang/String;") : nullptr;
+    std::string result;
+    if (m && !env->ExceptionCheck()) {
+        jstring value = static_cast<jstring>(env->CallObjectMethod(activity, m));
+        if (!env->ExceptionCheck() && value) result = JString(env, value);
+        if (value) env->DeleteLocalRef(value);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (cls) env->DeleteLocalRef(cls);
+    return result;
+}
+// Called with a global reference owned by the startup worker; safe even if Activity has been destroyed.
+void CompleteStartup(JavaVM* vm, jobject activity, const std::string& error) {
+    if (!activity) return;
+    JNIEnv* env = nullptr;
+    bool attached = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK;
+    if (attached && vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+    if (!error.empty()) {
+        jclass cls = env->GetObjectClass(activity);
+        jmethodID m = cls ? env->GetMethodID(cls, "showStartupFailure", "(Ljava/lang/String;)V") : nullptr;
+        if (m && !env->ExceptionCheck()) {
+            jstring message = env->NewStringUTF(error.c_str());
+            if (message) {
+                env->CallVoidMethod(activity, m, message);
+                env->DeleteLocalRef(message);
+            }
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (cls) env->DeleteLocalRef(cls);
+    }
+    env->DeleteGlobalRef(activity);
+    if (attached) vm->DetachCurrentThread();
+}
 void AskGameFolder(android_app* app, const std::string& title, const std::string& message) {
     JNIEnv* env = GlueEnv(app);
     if (!env) return;
@@ -1801,8 +1855,12 @@ void HideTouchControlsForController(android_app* app) {
 constexpr const char* kGameFiles[] = {"exefs/main", "dvdbnd0.bhd5", "dvdbnd0.bdt", "dvdbnd1.bhd5", "dvdbnd1.bdt"};
 std::vector<std::string> MissingGameFiles(const std::string& dir) {
     std::vector<std::string> missing;
-    for (const char* f : kGameFiles)
-        if (dir.empty() || !FileExists(dir + "/" + f)) missing.push_back(f);
+    for (const char* f : kGameFiles) {
+        struct stat info{};
+        const std::string path = dir + "/" + f;
+        if (dir.empty() || stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) ||
+            info.st_size <= 0 || access(path.c_str(), R_OK) != 0) missing.push_back(f);
+    }
     return missing;
 }
 bool HasGame(const std::string& dir) { return !dir.empty() && MissingGameFiles(dir).empty(); }
@@ -1832,7 +1890,7 @@ void StartGame(android_app* app) {
     const int access = StorageAccess(app);
     if (access == 0) {
         static bool logged = false;
-        if (!logged) LOGI(kTag, "waiting for storage access (\"All files access\" for Download/Reforged)");
+        if (!logged) LOGI(kTag, "waiting for storage access (\"All files access\" for Download/DSRNative)");
         logged = true;
         return;
     }
@@ -1862,11 +1920,26 @@ void StartGame(android_app* app) {
         if (access != 1 || !CanWriteIn(st.base)) {
             LOGW(kTag, "no access to %s (%s): using the app's private folder %s instead", kSharedDir,
                  access == 1 ? strerror(errno) : "storage access refused", st.old_dir.c_str());
-            st.base = st.old_dir.empty() ? "/sdcard" : st.old_dir;
+            st.base = st.old_dir.empty() ?
+                (app->activity->internalDataPath ? app->activity->internalDataPath : "") : st.old_dir;
+            if (!st.base.empty()) MakeDirs(st.base);
+            if (st.base.empty() || !CanWriteIn(st.base)) {
+                st.base = app->activity->internalDataPath ? app->activity->internalDataPath : "";
+                if (!st.base.empty()) MakeDirs(st.base);
+            }
         } else {
             LOGI(kTag, "app folder: %s", st.base.c_str());
             MigrateFromAppFolder(st.old_dir, st.base);
         }
+        if (st.base.empty() || !CanWriteIn(st.base)) {
+            LOGE(kTag, "no writable storage root available");
+            if (JNIEnv* env = GlueEnv(app))
+                CompleteStartup(app->activity->vm, env->NewGlobalRef(app->activity->clazz),
+                                "No writable storage folder is available. Check free space and storage permissions.");
+            g_game_started = true;
+            return;
+        }
+        SetResolvedStorageBase(app, st.base);
         cfg.game_dir = st.base + "/game";
         cfg.save_dir = st.base + "/save";
         cfg.cache_dir = st.base + "/cache";
@@ -1881,6 +1954,10 @@ void StartGame(android_app* app) {
         mkdir(cfg.cheats_dir.c_str(), 0775);
         cfg.display_hz = CallActivityStaticInt(app, "displayMaxHz", 60);
         LoadSettings(st.base + "/settings.txt", &cfg);
+        // A former absolute custom path may refer to the directory that was safely renamed.
+        if (st.base == kSharedDir && !FileExists(kFormerReforgedDir) &&
+            g_custom_game_dir.rfind(std::string(kFormerReforgedDir) + "/", 0) == 0)
+            g_custom_game_dir = st.base + g_custom_game_dir.substr(strlen(kFormerReforgedDir));
         // Persisted preferences are not authorization; start with diagnostics disabled.
         cfg.detailed_logs = false;
         cfg.auto_capture = false;
@@ -1913,13 +1990,13 @@ void StartGame(android_app* app) {
     }
     const std::string& base = st.base;
     const std::string& old_dir = st.old_dir;
-    // Where the game is: Download/Reforged/game as always, else the old private folder, else the folder the
+    // Where the game is: Download/DSRNative/game as always, else the old private folder, else the folder the
     // player picked before (`game_dir`), else ask for one (system folder picker; asked again whenever none of
     // these has the game).
     std::string game;
     if (HasGame(base + "/game")) {
         game = base + "/game";
-    } else if (base != old_dir && HasGame(old_dir + "/game")) {
+    } else if (!old_dir.empty() && base != old_dir && HasGame(old_dir + "/game")) {
         LOGW(kTag, "game files are still in %s/game: using them from there; move them to %s/game", old_dir.c_str(),
              base.c_str());
         game = old_dir + "/game";
@@ -1927,12 +2004,22 @@ void StartGame(android_app* app) {
         game = g_custom_game_dir;
         LOGI(kTag, "game files: the folder chosen before, %s", game.c_str());
     } else {
-        const std::string picked = TakeGameFolder(app);
+        // Prefer a fresh selection, then a durable app-private record, then the former shared game directory.
+        std::string picked = TakeGameFolder(app);
+        if (picked.empty()) picked = RememberedGameFolder(app);
+        if (base == kSharedDir && !FileExists(kFormerReforgedDir) &&
+            picked.rfind(std::string(kFormerReforgedDir) + "/", 0) == 0)
+            picked = base + picked.substr(strlen(kFormerReforgedDir));
         if (HasGame(picked)) {
             game = picked;
             g_custom_game_dir = picked;
-            SaveSetting(base + "/settings.txt", "game_dir", picked);
-            LOGI(kTag, "game files: folder chosen by the player, %s (remembered as game_dir)", picked.c_str());
+            if (!SaveSetting(base + "/settings.txt", "game_dir", picked))
+                LOGW(kTag, "could not persist game_dir in shared settings; app-private record retained");
+            else
+                LOGI(kTag, "game files: folder chosen by the player, %s (remembered as game_dir)", picked.c_str());
+        } else if (base == kSharedDir && HasGame(std::string(kFormerReforgedDir) + "/game")) {
+            game = std::string(kFormerReforgedDir) + "/game";
+            LOGI(kTag, "using existing game in former directory; new data stays in DSRNative");
         } else if (!picked.empty()) {
             LOGW(kTag, "the chosen folder %s lacks %s", picked.c_str(), JoinFiles(MissingGameFiles(picked)).c_str());
         }
@@ -1989,12 +2076,17 @@ void StartGame(android_app* app) {
     StartTouchControls(app);
     StartSettingsMenu(app, base, cfg);
     const dsr::RuntimeConfig run_cfg = cfg;
-    std::thread([run_cfg] {
+    JavaVM* vm = app->activity->vm;
+    JNIEnv* env = GlueEnv(app);
+    jobject activity = env ? env->NewGlobalRef(app->activity->clazz) : nullptr;
+    std::thread([run_cfg, vm, activity] {
         std::string err;
         if (!dsr::LoadGame(run_cfg, &err)) {
             LOGE(kTag, "LoadGame failed: %s", err.c_str());
+            CompleteStartup(vm, activity, err.empty() ? "The native game loader failed." : err);
             return;
         }
+        CompleteStartup(vm, activity, "");
         dsr::LogImportReport(false);
         int rc = dsr::RunGame();
         LOGI(kTag, "game exited with %d", rc);
@@ -2227,7 +2319,7 @@ void android_main(android_app* app) {
             if (source) source->process(app, source);
             if (app->destroyRequested) break;
         }
-        if (r == ALOOPER_POLL_TIMEOUT && !g_game_started && app->window && (GameFolderState(app) == 2 || g_start_retry)) {
+        if (r == ALOOPER_POLL_TIMEOUT && !g_game_started && app->window && (!g_start.prepared || GameFolderState(app) == 2 || g_start_retry)) {
             g_start_retry = false;
             StartGame(app);
         }

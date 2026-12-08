@@ -42,7 +42,7 @@ import java.util.Locale;
  * mode: a swipe from the screen edge shows them for a moment), and the game may draw under a display cutout.
  */
 public class GameActivity extends NativeActivity {
-    // Access to Download/Reforged (game files, saves, settings): 0 = waiting for the player's answer,
+    // Access to Download/DSRNative (game files, saves, settings): 0 = waiting for the player's answer,
     // 1 = granted, 2 = refused (the game then falls back to the app's private folder). Read by native code.
     private static volatile int sStorage = 0;
     private boolean mAsked = false, mPausedSinceAsk = false;
@@ -72,7 +72,7 @@ public class GameActivity extends NativeActivity {
         }
     }
 
-    // ---- game folder chosen by the player (when the game is not in Download/Reforged/game) -----------------
+    // ---- game folder chosen by the player (when the game is not in Download/DSRNative/game) -----------------
     static final int REQ_GAME_FOLDER = 4103;
     // 0 = not asked, 1 = the player is choosing (dialog or picker up), 2 = chosen (takeGameFolder). Read by native.
     private static volatile int sFolderState = 0;
@@ -207,21 +207,46 @@ public class GameActivity extends NativeActivity {
         showImmersive(d);
     }
 
-    /** Download/Reforged (or the app's own folder without storage access), as native code chooses it. */
+    /** Download/DSRNative (or the app's own folder without storage access), as native code chooses it. */
     File itemResourceDir() { return new File(appDir(), "item_resources"); }
 
-    private static synchronized File sharedAppDir(){
-        File downloads=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File old=new File(downloads,"DSRNative"), next=new File(downloads,"Reforged");
-        if(!old.exists())return next;
-        if(next.isDirectory())next.delete(); // only empty directories
-        if(!next.exists()&&old.renameTo(next))return next;
-        return old.exists()?old:next;
+    private static File sharedAppDir() {
+        return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DSRNative");
     }
+    // Native resolves the writable root once, including the private fallback. Never choose a second root
+    // during import if shared storage was unavailable when the runtime prepared.
+    private volatile String mResolvedBase;
+    public void setResolvedStorageBase(String base) { mResolvedBase = base; }
     private File appDir() {
-        if (hasStorageAccess())return sharedAppDir();
+        String base = mResolvedBase;
+        if (base != null && !base.isEmpty()) return new File(base);
+        if (hasStorageAccess()) return sharedAppDir();
         File f = getExternalFilesDir(null);
         return f != null ? f : getFilesDir();
+    }
+
+    private void rememberGameFolder(String root) {
+        if (!getSharedPreferences("startup", MODE_PRIVATE).edit().putString("game_dir", root).commit())
+            android.util.Log.w("DSRNative", "Could not persist selected game folder");
+    }
+
+    public String rememberedGameFolder() {
+        return getSharedPreferences("startup", MODE_PRIVATE).getString("game_dir", "");
+    }
+
+    // Do not retry a partially initialized native runtime in the same process.
+    // A framework dialog is independent of the custom GPU-rendered launcher skin.
+    public void showStartupFailure(final String message) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            android.app.AlertDialog d = new android.app.AlertDialog.Builder(this)
+                    .setTitle("Game startup failed")
+                    .setMessage(message + "\n\nYour game files and saves have not been removed. Close and reopen the app to try again.")
+                    .setCancelable(false)
+                    .setPositiveButton("Close", (dlg, which) -> finishAndRemoveTask())
+                    .create();
+            showImmersive(d);
+        });
     }
 
     private void pickPackages() {
@@ -233,7 +258,7 @@ public class GameActivity extends NativeActivity {
             startActivityForResult(i, REQ_GAME_PACKAGE);
         } catch (Exception e) {
             fail("No file picker", "No app is available to choose files. Copy the extracted game to "
-                    + "Download/Reforged/game instead, then start the app again.");
+                    + "Download/DSRNative/game instead, then start the app again.");
         }
     }
 
@@ -367,7 +392,8 @@ public class GameActivity extends NativeActivity {
                 try (FileReader r = new FileReader(keyFile)) {
                     keys = SwitchPackage.Keys.parse(r);
                 }
-                if (!dest.isDirectory()) dest.mkdirs();
+                if ((!dest.isDirectory() && !dest.mkdirs()) || !dest.canWrite())
+                    throw new IOException("Game folder is not writable: " + dest);
                 long free = new StatFs(dest.getPath()).getAvailableBytes();
                 final long[] last = {0};
                 res = SwitchPackage.install(sources, keys, dest, dest, new SwitchPackage.Progress() {
@@ -433,6 +459,7 @@ public class GameActivity extends NativeActivity {
                 + r.version + ", update " + r.withUpdate + ", over the installed game " + r.overInstalled + ", "
                 + r.bytes + " bytes, " + r.blocksVerified + " blocks checked, " + r.blocksUnverified + " not)");
         final boolean menu = mMenuDest != null;
+        if (!menu) rememberGameFolder(dest.getPath());
         mMenuDest = null;
         String what = "Dark Souls Remastered" + (r.version != null ? " " + r.version : "");
         StringBuilder m = new StringBuilder(r.overInstalled
@@ -463,7 +490,7 @@ public class GameActivity extends NativeActivity {
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_GAME_FOLDER);
         } catch (Exception e) {
             showFolderDialog("Game files not found", "No file manager is available to choose a folder. Copy the "
-                    + "complete game folder to Download/Reforged/game instead, then start the app again.");
+                    + "complete game folder to Download/DSRNative/game instead, then start the app again.");
         }
     }
 
@@ -522,6 +549,7 @@ public class GameActivity extends NativeActivity {
                         + "dvdbnd0.bdt and dvdbnd1.bdt.");
             return;
         }
+        rememberGameFolder(root);
         sFolder = root;
         sFolderState = 2;  // native code picks it up when the activity resumes
     }
