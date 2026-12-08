@@ -67,12 +67,19 @@ public final class SettingsMenu {
     /** The menu opened (true) or closed: the game is held while it shows. */
     static native void nativeMenuOpen(boolean open);
     private static native void nativeMenuState(boolean open, boolean hold);
-    private static boolean normalHold, updaterHold, admissionFrames;
+    private static boolean normalHold, updaterHold, admissionFrames, multiplayerSession;
     private static void applyMenuState(){
-        // Keep input captured by the dialog even while admission needs live frames.
-        // An updater or Android activity pause must always take priority.
+        // Input ownership is independent of simulation. Never pause an online
+        // room or its admission/return, even on a different settings tab.
         boolean open=normalHold||updaterHold;
-        nativeMenuState(open,updaterHold||(normalHold&&!admissionFrames));
+        boolean multiplayerTab=sOpen!=null&&sOpen.mTab==TAB_MULTIPLAYER;
+        nativeMenuState(open,MenuPausePolicy.hold(normalHold,updaterHold,
+                multiplayerTab,multiplayerSession,admissionFrames));
+    }
+    static void multiplayerSession(boolean active){
+        if(multiplayerSession==active)return;
+        multiplayerSession=active;
+        applyMenuState();
     }
     private static void menuHeld(boolean open){
         normalHold=open;applyMenuState();
@@ -456,6 +463,7 @@ public final class SettingsMenu {
     }
 
     private void open(int tab) {
+        mTab = tab;
         sOpen = this;
         menuHeld(true);
         TouchControls.releaseForMenu();
@@ -633,6 +641,7 @@ public final class SettingsMenu {
     private void showTab(int tab) {
         stopMultiplayer();
         mTab = tab;
+        applyMenuState();
         mPageTitle.setText(Strings.t(TAB_KEYS[tab]));
         for (int i = 0; i < mTabs.length; i++) {
             boolean selected = i == tab;

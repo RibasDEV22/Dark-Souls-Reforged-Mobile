@@ -295,23 +295,34 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         try{return SettingsMenu.nativeClientReturn(action);}
         catch(UnsatisfiedLinkError unavailable){return 0;}
     }
+    private void syncMenuSimulation(){
+        int stage=room==null?clientReturn(-1):0;
+        SettingsMenu.multiplayerSession(MenuPausePolicy.sessionActive(room!=null,stage));
+    }
     private void finishClientReturn(){
         ++admissionGeneration;
-        SettingsMenu.roomAdmissionFrames(false);
-        if(!clientReturnArmed)return;
+        if(!clientReturnArmed){
+            syncMenuSimulation();
+            SettingsMenu.roomAdmissionFrames(false);
+            return;
+        }
         boolean admitted=clientReturnAdmitted;
         clientReturn(admitted?2:0);
         clientReturnArmed=false;clientReturnAdmitted=false;
+        syncMenuSimulation();
+        SettingsMenu.roomAdmissionFrames(false);
         if(admitted||clientReturn(-1)==5)awaitPersonalReloadNotice(android.os.SystemClock.elapsedRealtime()+90000);
     }
     private void awaitPersonalReloadNotice(long deadline){
         if(closed)return;
-        if(clientReturn(-1)==5){
+        int stage=clientReturn(-1);
+        syncMenuSimulation();
+        if(stage==5){
             if(context instanceof GameActivity&&((GameActivity)context).reloadPersonalSave())return;
             if(android.os.SystemClock.elapsedRealtime()<deadline)
                 main.postDelayed(()->awaitPersonalReloadNotice(deadline),500);
             else android.widget.Toast.makeText(context,Strings.t("mp_save_restart"),android.widget.Toast.LENGTH_LONG).show();
-        }else if(android.os.SystemClock.elapsedRealtime()<deadline){
+        }else if((stage==3||stage==4)&&android.os.SystemClock.elapsedRealtime()<deadline){
             main.postDelayed(()->awaitPersonalReloadNotice(deadline),500);
         }
     }
@@ -336,7 +347,6 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void awaitClientAdmission(JSONObject data,long deadline,int generation){
         if(closed||generation!=admissionGeneration||!clientReturnArmed||clientReturnAdmitted)return;
         int stage=clientReturn(-1);
-        if(stage==2)SettingsMenu.roomAdmissionFrames(false);
         if(stage==2&&android.os.SystemClock.elapsedRealtime()<deadline&&ready()&&room==null&&request==0){
             if(!lanMode)probeRelays(false);
             command("join",data);
@@ -1156,6 +1166,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         SettingsMenu.roomAdmissionFrames(false);
         if(clientReturnArmed&&!clientReturnAdmitted)clientReturn(0);
         clientReturnArmed=false;clientReturnAdmitted=false;
+        SettingsMenu.multiplayerSession(false);
         communication.shutdown();
         history.end();
         closed = true;
@@ -1623,6 +1634,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         boolean entered=room==null || !room.id.equals(nextRoom.id);
         if(entered){clearNetwork();resetWorldNotices();}
         room = nextRoom;
+        syncMenuSimulation();
         if(entered && roomEntered!=null)roomEntered.run();
         JSONArray array = value.getJSONArray("members");
         List<Member> fresh = new ArrayList<>();
@@ -1643,7 +1655,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         for (Member member : members) if (member.id.equals(self)) {
             if(clientReturnArmed){
                 if("host".equals(member.role))finishClientReturn();
-                else clientReturnAdmitted=true;
+                else {
+                    clientReturnAdmitted=true;
+                    SettingsMenu.roomAdmissionFrames(false);
+                }
             }
             history.session(room, member.role, restoreKey);
             restoreKey = null;
@@ -1822,7 +1837,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private void report(String code) { error = code; notifyMenu(); }
-    private void notifyMenu() { if (listener != null) listener.run(); }
+    private void notifyMenu() {
+        if(!closed)syncMenuSimulation();
+        if (listener != null) listener.run();
+    }
 
     static JSONObject json(Object... fields) {
         JSONObject result = new JSONObject();
