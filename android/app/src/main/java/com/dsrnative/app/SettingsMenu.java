@@ -66,22 +66,27 @@ public final class SettingsMenu {
     private static boolean sEnhancedVisualTest = false, sEnhancedUnlitTest = false;
     /** The menu opened (true) or closed: the game is held while it shows. */
     static native void nativeMenuOpen(boolean open);
-    private static boolean normalHold, updaterHold;
-    private static void menuHeld(boolean open){
-        normalHold=open;nativeMenuOpen(normalHold||updaterHold);
+    private static native void nativeMenuState(boolean open, boolean hold);
+    private static boolean normalHold, updaterHold, admissionFrames;
+    private static void applyMenuState(){
+        // Keep input captured by the dialog even while admission needs live frames.
+        // An updater or Android activity pause must always take priority.
+        boolean open=normalHold||updaterHold;
+        nativeMenuState(open,updaterHold||(normalHold&&!admissionFrames));
     }
-    // A room join needs one or more guest frames to capture the player's
-    // position and switch save handles. Only after the player confirms Join,
-    // briefly let those frames run behind the still-open dialog. The dialog
-    // continues to consume input; preparation restores its pause on completion.
+    private static void menuHeld(boolean open){
+        normalHold=open;applyMenuState();
+    }
     static void roomAdmissionFrames(boolean preparing){
-        if(sOpen!=null&&normalHold&&!updaterHold)nativeMenuOpen(!preparing);
+        if(admissionFrames==preparing)return;
+        admissionFrames=preparing;
+        applyMenuState();
     }
     static void updaterHeld(boolean open){
-        updaterHold=open;nativeMenuOpen(normalHold||updaterHold);
+        updaterHold=open;applyMenuState();
         if(open)TouchControls.releaseForMenu();
     }
-    static boolean canAutoUpdate(){return !normalHold&&!updaterHold&&!TouchControls.sEditing;}
+    static boolean canAutoUpdate(){return !normalHold&&!updaterHold&&!admissionFrames&&!TouchControls.sEditing;}
     /** Frames shown on screen so far (the FPS counter). */
     static native long nativeFrames();
     static native void nativeWorldDiagnostics(boolean enabled);

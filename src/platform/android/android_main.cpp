@@ -439,7 +439,8 @@ std::atomic<bool> g_touch_visible{false};  // the on-screen controls show (set b
 // Settings menu (com.dsrnative.app.SettingsMenu), opened by holding - and + for a second.
 std::atomic<uint64_t> g_pad_buttons{0};    // the controller's buttons (copy of g_pad.buttons, for other threads)
 std::atomic<uint64_t> g_touch_buttons{0};  // the on-screen buttons
-std::atomic<bool> g_menu_open{false};
+std::atomic<bool> g_menu_open{false}; // input ownership, independent of simulation pause
+bool g_menu_hold = false; // guarded by g_pad_mutex
 bool g_activity_paused = false;  // guarded by g_pad_mutex
 // Set by a swipe in from the left edge (no touch controls) or the Back key: MenuWatcher opens the menu.
 std::atomic<bool> g_menu_request{false};
@@ -1324,9 +1325,10 @@ jboolean JNICALL MenuApply(JNIEnv* env, jclass, jstring jkey, jstring jvalue) {
 
 // The menu opened or closed: the game is held while it shows, and buttons held when it opened are let go (their
 // releases go to the menu).
-void JNICALL MenuOpen(JNIEnv*, jclass, jboolean open) {
+void ApplyMenuState(bool open, bool hold) {
     std::lock_guard<std::mutex> lock(g_pad_mutex);
-    g_menu_open = open != JNI_FALSE;
+    g_menu_open = open;
+    g_menu_hold = hold;
     if (g_menu_open) {
         g_pad = {};
         g_pad_buttons = 0;
@@ -1334,8 +1336,15 @@ void JNICALL MenuOpen(JNIEnv*, jclass, jboolean open) {
         g_touch_buttons = 0;
         dsr::input::SetTouch(0, 0, 0, 0, 0);
     }
-    if (g_game_started) dsr::platform::SetPaused(g_menu_open || g_activity_paused);
-    LOGI(kTag, "settings menu %s", g_menu_open ? "opened (game held)" : "closed");
+    if (g_game_started) dsr::platform::SetPaused(g_menu_hold || g_activity_paused);
+    LOGI(kTag, "settings menu open=%d held=%d activityPaused=%d",
+         int(open), int(hold), int(g_activity_paused));
+}
+void JNICALL MenuOpen(JNIEnv*, jclass, jboolean open) {
+    ApplyMenuState(open != JNI_FALSE, open != JNI_FALSE);
+}
+void JNICALL MenuState(JNIEnv*, jclass, jboolean open, jboolean hold) {
+    ApplyMenuState(open != JNI_FALSE, hold != JNI_FALSE);
 }
 
 // Frames shown so far, for the FPS counter (SettingsMenu polls it twice a second).
@@ -1667,6 +1676,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeRenderTraceStatus"), const_cast<char*>("()Ljava/lang/String;"), reinterpret_cast<void*>(&MenuRenderTraceStatus)},
         {const_cast<char*>("nativeRenderTraceReport"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuRenderTraceReport)},
         {const_cast<char*>("nativeMenuOpen"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOpen)},
+        {const_cast<char*>("nativeMenuState"), const_cast<char*>("(ZZ)V"), reinterpret_cast<void*>(&MenuState)},
         {const_cast<char*>("nativeBenchmark"), const_cast<char*>("(Z)[I"), reinterpret_cast<void*>(&MenuBenchmark)},
         {const_cast<char*>("nativeOutputSize"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuOutputSize)},
         {const_cast<char*>("nativeOverlay"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOverlay)},
@@ -2307,7 +2317,7 @@ void OnCmd(android_app* app, int32_t cmd) {
             {
                 std::lock_guard<std::mutex> lock(g_pad_mutex);
                 g_activity_paused = false;
-                dsr::platform::SetPaused(g_menu_open.load());
+                dsr::platform::SetPaused(g_menu_hold);
             }
             if (app->window) StartGame(app);  // back from the storage access screen
             break;

@@ -128,6 +128,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private static final long HOST_READY_STABILITY_MS=750, HOST_GATE_HEARTBEAT_MS=500;
     // This belongs to the lobby admission, not the temporary P2P bridge.
     private boolean clientReturnArmed,clientReturnAdmitted;
+    private int admissionGeneration;
+    private static final long ADMISSION_TIMEOUT_MS=30000;
     private final UiResearchLab gameplayNotices;
     private String noticeRoom;
     private final java.util.Set<String> announcedMembers = new java.util.HashSet<>();
@@ -294,6 +296,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         catch(UnsatisfiedLinkError unavailable){return 0;}
     }
     private void finishClientReturn(){
+        ++admissionGeneration;
         SettingsMenu.roomAdmissionFrames(false);
         if(!clientReturnArmed)return;
         boolean admitted=clientReturnAdmitted;
@@ -312,11 +315,29 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             main.postDelayed(()->awaitPersonalReloadNotice(deadline),500);
         }
     }
-    private void awaitClientAdmission(JSONObject data,long deadline){
-        if(closed||!clientReturnArmed||clientReturnAdmitted)return;
+    private static String admissionErrorKey(int reason){
+        switch(reason){
+            case 1:return "mp_join_map";
+            case 2:return "mp_join_checkpoint";
+            case 4:return "mp_join_world";
+            case 5:return "mp_join_lobby";
+            case 6:return "mp_join_build";
+            case 7:return "mp_join_frames";
+            case 8:return "mp_join_table";
+            case 9:return "mp_join_map_read";
+            case 10:return "mp_join_rebuild";
+            case 11:return "mp_join_actor";
+            case 12:return "mp_join_dead";
+            case 13:return "mp_join_pose";
+            case 14:return "mp_join_world";
+            default:return "mp_save_failed";
+        }
+    }
+    private void awaitClientAdmission(JSONObject data,long deadline,int generation){
+        if(closed||generation!=admissionGeneration||!clientReturnArmed||clientReturnAdmitted)return;
         int stage=clientReturn(-1);
         if(stage==2)SettingsMenu.roomAdmissionFrames(false);
-        if(stage==2&&ready()&&room==null&&request==0){
+        if(stage==2&&android.os.SystemClock.elapsedRealtime()<deadline&&ready()&&room==null&&request==0){
             if(!lanMode)probeRelays(false);
             command("join",data);
             if(request==0)finishClientReturn();
@@ -332,13 +353,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             android.util.Log.w("DSRM-Multiplayer","join preparation stopped: nativeStage="+stage+
                     " reason="+reason+" lobbyReady="+ready()+" online="+(status==Status.ONLINE)+" request="+request);
             finishClientReturn();
-            String key=reason==1?"mp_join_map":reason==2?"mp_join_checkpoint":
-                    reason==4?"mp_join_world":reason==5?"mp_join_lobby":
-                    reason==6?"mp_join_build":"mp_save_failed";
+            String key=admissionErrorKey(reason);
             android.widget.Toast.makeText(context,Strings.t(key),android.widget.Toast.LENGTH_LONG).show();
             notifyMenu();return;
         }
-        main.postDelayed(()->awaitClientAdmission(data,deadline),50);
+        main.postDelayed(()->awaitClientAdmission(data,deadline,generation),50);
     }
     private final WorldSync worldSync=new WorldSync();
     private final CombatReceipts combatReceipts=new CombatReceipts();
@@ -1133,6 +1152,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         developer.lock();
         gameplayForeground(false);
         // The activity is being destroyed, not an in-game room exit.
+        ++admissionGeneration;
+        SettingsMenu.roomAdmissionFrames(false);
         if(clientReturnArmed&&!clientReturnAdmitted)clientReturn(0);
         clientReturnArmed=false;clientReturnAdmitted=false;
         communication.shutdown();
@@ -1208,8 +1229,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             android.widget.Toast.makeText(context,Strings.t(clientReturn(-2)==6?"mp_join_build":"mp_save_failed"),
                     android.widget.Toast.LENGTH_LONG).show();return;
         }
+        int generation=++admissionGeneration;
         SettingsMenu.roomAdmissionFrames(true);
-        awaitClientAdmission(data,android.os.SystemClock.elapsedRealtime()+30000);
+        awaitClientAdmission(data,android.os.SystemClock.elapsedRealtime()+ADMISSION_TIMEOUT_MS,generation);
     }
 
     void leave() {

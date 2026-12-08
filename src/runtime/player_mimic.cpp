@@ -201,8 +201,13 @@ std::atomic<int32_t> clientReturnStage{0};
 constexpr bool kUseTemporaryRoomSave = false;
 // ClientReturn(-2): 1 unsupported map, 2 no checkpoint,
 // 3 save snapshot failure, 4 waiting for a stable local actor,
-// 6 unsupported game build or unavailable frame hook.
+// 6 unsupported build/hook; 7 no frame yet; 8 world table; 9 map;
+// 10 reconstruction; 11 actor identity; 12 dead actor; 13 pose; 14 stability.
 std::atomic<int32_t> clientAdmissionFailure{0};
+unsigned clientAdmissionSamples=0; // protected by clientReturnMutex
+uintptr_t clientCaptureReadyManager=0;
+int32_t clientCaptureReadyCheckpoint=kUnknownCheckpoint;
+Clock::time_point clientAdmissionLastLog{};
 std::atomic<int32_t> clientPersonalCheckpoint{kUnknownCheckpoint},clientSessionCheckpoint{kUnknownCheckpoint};
 std::atomic<unsigned> clientCheckpointWrites{0};
 std::atomic<uint32_t> clientReturnMap{0};
@@ -2145,27 +2150,58 @@ void TickClientReturn(const Runtime& rt){
         heap.Read<uint32_t>(ctx+0xc)==0xffffffffu&&!heap.Read<uint8_t>(ctx+0xd20)&&
         !heap.Read<uint8_t>(ctx+0xd29);
     if(stage==1){
-        if(!actorReady){
-            clientAdmissionFailure=4;
-            clientReturnReadySince={};clientReturnReadyActor=0;clientCaptureReadyMap=0;
-            clientReturnStatus="entrada: aguardando jogador estável";
-            return;
+        const auto waiting=[&](int reason,const char* why,bool reset){
+            const auto previous=clientAdmissionFailure.exchange(reason);
+            clientReturnStatus=why;
+            if(reset){
+                clientReturnReadySince={};clientReturnReadyActor=0;clientCaptureReadyMap=0;
+                clientCaptureReadyManager=0;clientCaptureReadyCheckpoint=kUnknownCheckpoint;
+                clientAdmissionSamples=0;
+            }
+            if(clientAdmissionLastLog==Clock::time_point{}||
+               now-clientAdmissionLastLog>=std::chrono::seconds(2)){
+                clientAdmissionLastLog=now;
+                LOGI("PlayerMimic","join preparation reason=%d previous=%d: %s samples=%u",
+                     reason,previous,why,clientAdmissionSamples);
+            }
+        };
+        // Diagnose the first failed invariant. No memory write or warp is allowed
+        // until the same validated manager, actor, map and checkpoint are stable.
+        if(!w.manager||!heap.Contains(w.manager,0x548)){
+            waiting(8,"entrada: tabela do mundo indisponível",true);return;
         }
+        if(!map){waiting(9,"entrada: mapa atual indisponível",true);return;}
+        if(heap.Read<int32_t>(w.manager+0x544)!=0){
+            waiting(10,"entrada: mundo em reconstrução",true);return;
+        }
+        if(!heap.Contains(w.local,0x7e0)||w.Slot(heap,0)!=w.local||
+           heap.Read<uintptr_t>(w.local)!=rt.main.Addr(kPlayerVtable)){
+            waiting(11,"entrada: identidade do jogador inválida",true);return;
+        }
+        if(heap.Read<int32_t>(w.local+0x388)<=0){
+            waiting(12,"entrada: jogador sem vida",true);return;
+        }
+        if(!actorReady){waiting(13,"entrada: posição do jogador indisponível",true);return;}
         if(!world_sync::SupportedJoinWarpMap(*map)){
             clientAdmissionFailure=1;
             finish("retorno indisponível: mapa original não suportado");return;
         }
         const auto personalCheckpoint=ReadCheckpoint(rt,heap);
         if(personalCheckpoint==kUnknownCheckpoint){
-            clientAdmissionFailure=2;finish("entrada bloqueada: fogueira pessoal indisponível");return;
+            // Checkpoint reads can be transient during streaming. Retry instead
+            // of aborting an otherwise valid admission on a single frame.
+            waiting(2,"entrada: aguardando fogueira pessoal",true);return;
         }
-        clientAdmissionFailure=4;
         if(clientReturnReadyActor!=w.local||clientCaptureReadyMap!=*map||
+           clientCaptureReadyManager!=w.manager||clientCaptureReadyCheckpoint!=personalCheckpoint||
            clientReturnReadySince==Clock::time_point{}){
             clientReturnReadyActor=w.local;clientCaptureReadyMap=*map;
-            clientReturnReadySince=now;clientReturnStatus="entrada: confirmando jogador estável";return;
+            clientCaptureReadyManager=w.manager;clientCaptureReadyCheckpoint=personalCheckpoint;
+            clientReturnReadySince=now;clientAdmissionSamples=1;
+            waiting(14,"entrada: confirmando jogador estável",false);return;
         }
-        if(now-clientReturnReadySince<std::chrono::milliseconds(500))return;
+        ++clientAdmissionSamples;
+        if(clientAdmissionSamples<3||now-clientReturnReadySince<std::chrono::milliseconds(500))return;
         if(kUseTemporaryRoomSave && !hle::fs::BeginTemporarySave()){
             clientAdmissionFailure=3;
             finish("entrada bloqueada: falha ao preparar save temporário");return;
@@ -3850,7 +3886,9 @@ int32_t ClientReturn(int32_t action){
         return stage;
     }
     if(action==1&&stage==0){
-        clientAdmissionFailure=0;
+        clientAdmissionFailure=7;
+        clientAdmissionSamples=0;clientCaptureReadyManager=0;
+        clientCaptureReadyCheckpoint=kUnknownCheckpoint;clientAdmissionLastLog={};
         clientPersonalCheckpoint=kUnknownCheckpoint;clientSessionCheckpoint=kUnknownCheckpoint;
         clientReturnMap=0;clientReturnSince={};clientReturnReadySince={};clientReturnReadyActor=0;clientCaptureReadyMap=0;
         clientReturnStatus="aguardando posição local anterior à entrada";
