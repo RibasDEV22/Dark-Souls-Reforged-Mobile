@@ -371,14 +371,18 @@ public final class SettingsMenu {
     static String missingGameFiles(String dir) {
         StringBuilder b = new StringBuilder();
         for (String f : GAME_FILES)
-            if (!new File(dir, f).isFile()) b.append(b.length() == 0 ? "" : ", ").append(f);
+            if (!validGameFile(new File(dir, f))) b.append(b.length() == 0 ? "" : ", ").append(f);
         return b.toString();
+    }
+
+    private static boolean validGameFile(File f) {
+        return f.isFile() && f.canRead() && f.length() > 0;
     }
 
     private static int presentGameFiles(File dir) {
         int n = 0;
         for (String f : GAME_FILES)
-            if (new File(dir, f).isFile()) n++;
+            if (validGameFile(new File(dir, f))) n++;
         return n;
     }
 

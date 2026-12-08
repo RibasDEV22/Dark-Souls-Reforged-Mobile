@@ -241,7 +241,7 @@ public class GameActivity extends NativeActivity {
             if (isFinishing() || isDestroyed()) return;
             android.app.AlertDialog d = new android.app.AlertDialog.Builder(this)
                     .setTitle("Game startup failed")
-                    .setMessage(message + "\n\nYour game files and saves have not been removed. Close and reopen the app to try again.")
+                    .setMessage(message + "\n\nClose and reopen the app to try again. There is no need to delete your game files or saves.")
                     .setCancelable(false)
                     .setPositiveButton("Close", (dlg, which) -> finishAndRemoveTask())
                     .create();

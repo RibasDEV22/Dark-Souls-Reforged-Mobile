@@ -478,7 +478,12 @@ bool SaveSetting(const std::string& path, const std::string& key, const std::str
     if (FILE* f = fopen(path.c_str(), "r")) {
         char line[1024];
         while (fgets(line, sizeof(line), f)) lines.emplace_back(line);
+        const bool read_ok = !ferror(f);
         fclose(f);
+        if (!read_ok) return false;
+    } else if (errno != ENOENT) {
+        LOGW(kTag, "settings: cannot read %s (%s)", path.c_str(), strerror(errno));
+        return false;
     }
     bool done = false;
     for (std::string& l : lines) {
@@ -492,16 +497,33 @@ bool SaveSetting(const std::string& path, const std::string& key, const std::str
         if (!lines.empty() && !lines.back().empty() && lines.back().back() != '\n') lines.back() += "\n";
         lines.push_back("\n" + key + " = " + value + "\n");
     }
-    FILE* w = fopen(path.c_str(), "w");
+    // Write beside the original and replace only after the complete write succeeds.
+    std::string pattern = path + ".tmp.XXXXXX";
+    std::vector<char> tmp(pattern.begin(), pattern.end());
+    tmp.push_back('\0');
+    int fd = mkstemp(tmp.data());
+    if (fd < 0) {
+        LOGW(kTag, "settings: cannot create temporary file for %s (%s)", path.c_str(), strerror(errno));
+        return false;
+    }
+    FILE* w = fdopen(fd, "w");
     if (!w) {
-        LOGW(kTag, "settings: cannot write %s (%s)", path.c_str(), strerror(errno));
+        close(fd);
+        unlink(tmp.data());
         return false;
     }
     bool ok = true;
     for (const std::string& l : lines) ok = fputs(l.c_str(), w) >= 0 && ok;
-    ok = fclose(w) == 0 && ok;
+    if (fflush(w) != 0 || fsync(fd) != 0) ok = false;
+    if (fclose(w) != 0) ok = false;
+    if (ok) ok = rename(tmp.data(), path.c_str()) == 0;
+    if (!ok) {
+        unlink(tmp.data());
+        LOGW(kTag, "settings: write failed for %s; original kept", path.c_str());
+        return false;
+    }
     LOGI(kTag, "settings: %s = %s saved to %s", key.c_str(), value.c_str(), path.c_str());
-    return ok;
+    return true;
 }
 
 // settings.txt beside the game folder: "key = value" lines, '#' comments. Written with defaults if missing.
@@ -855,6 +877,7 @@ int CallActivityStaticInt(android_app* app, const char* name, int fallback) {
         env->ExceptionClear();
         r = fallback;
     }
+    if (cls) env->DeleteLocalRef(cls);
     if (attached_here) vm->DetachCurrentThread();
     return r;
 }
@@ -1750,21 +1773,26 @@ int GameFolderState(android_app* app) {
     JNIEnv* env = GlueEnv(app);
     if (!env) return 0;
     jclass cls = env->GetObjectClass(app->activity->clazz);
-    jmethodID m = env->GetStaticMethodID(cls, "gameFolderState", "()I");
+    jmethodID m = cls ? env->GetStaticMethodID(cls, "gameFolderState", "()I") : nullptr;
     int r = 0;
     if (m && !env->ExceptionCheck()) r = env->CallStaticIntMethod(cls, m);
     if (env->ExceptionCheck()) env->ExceptionClear();
-    env->DeleteLocalRef(cls);  // polled while waiting: no local references may pile up on this thread
+    if (cls) env->DeleteLocalRef(cls);  // polled while waiting: no local references may pile up on this thread
     return r;
 }
 std::string TakeGameFolder(android_app* app) {
     JNIEnv* env = GlueEnv(app);
     if (!env) return "";
     jclass cls = env->GetObjectClass(app->activity->clazz);
-    jmethodID m = env->GetStaticMethodID(cls, "takeGameFolder", "()Ljava/lang/String;");
+    jmethodID m = cls ? env->GetStaticMethodID(cls, "takeGameFolder", "()Ljava/lang/String;") : nullptr;
     std::string r;
-    if (m && !env->ExceptionCheck()) r = JString(env, static_cast<jstring>(env->CallStaticObjectMethod(cls, m)));
+    if (m && !env->ExceptionCheck()) {
+        jstring value = static_cast<jstring>(env->CallStaticObjectMethod(cls, m));
+        if (!env->ExceptionCheck() && value) r = JString(env, value);
+        if (value) env->DeleteLocalRef(value);
+    }
     if (env->ExceptionCheck()) env->ExceptionClear();
+    if (cls) env->DeleteLocalRef(cls);
     return r;
 }
 // Shows the "game files not found" dialog, whose button opens the system folder picker.
