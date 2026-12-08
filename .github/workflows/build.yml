@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       production:
-        description: 'Build a privately signed production APK (owner, main only)'
+        description: 'Build optimized community APK (public signing key, owner/main)'
         type: boolean
         default: true
   issues:
@@ -20,8 +20,8 @@ permissions:
   contents: read
 
 jobs:
-  # Owner pushes to main and production dispatches use private release signing.
-  # Untrusted refs, pull requests and issue requests remain development-only.
+  # Owner pushes to main produce optimized community Release APKs signed with the public legacy key.
+  # Pull requests and issue-triggered jobs remain development-only.
   android-apk:
     if: ${{ github.event_name != 'issues' || (github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ')) }}
     runs-on: ubuntu-latest
@@ -162,35 +162,13 @@ jobs:
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Build privately signed production APK
+      - name: Build community Release APK (public development key)
         if: env.APK_VARIANT == 'release'
         working-directory: android
-        env:
-          DSRM_RELEASE_KEYSTORE_BASE64: ${{ secrets.DSRM_RELEASE_KEYSTORE_BASE64 }}
-          DSRM_RELEASE_STORE_PASSWORD: ${{ secrets.DSRM_RELEASE_STORE_PASSWORD }}
-          DSRM_RELEASE_KEY_ALIAS: ${{ secrets.DSRM_RELEASE_KEY_ALIAS }}
-          DSRM_RELEASE_KEY_PASSWORD: ${{ secrets.DSRM_RELEASE_KEY_PASSWORD }}
-          DSRM_RELEASE_CERT_SHA256: ${{ vars.DSRM_RELEASE_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          umask 077
-          : "${DSRM_RELEASE_KEYSTORE_BASE64:?Missing keystore secret}"
-          : "${DSRM_RELEASE_STORE_PASSWORD:?Missing store password}"
-          : "${DSRM_RELEASE_KEY_ALIAS:?Missing key alias}"
-          : "${DSRM_RELEASE_KEY_PASSWORD:?Missing key password}"
-          : "${DSRM_RELEASE_CERT_SHA256:?Missing independently verified certificate fingerprint (repository variable)}"
-          keydir=$(mktemp -d "$RUNNER_TEMP/dsrm-signing.XXXXXXXX")
-          trap 'rm -rf -- "$keydir"' EXIT
-          export DSRM_RELEASE_KEYSTORE="$keydir/release.jks"
-          printf '%s' "$DSRM_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$DSRM_RELEASE_KEYSTORE"
-          unset DSRM_RELEASE_KEYSTORE_BASE64
-          expected=$(printf '%s' "$DSRM_RELEASE_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
-          [[ "$expected" =~ ^[0-9a-f]{64}$ && "$expected" != 53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f ]] || { echo 'Invalid production certificate fingerprint'; exit 1; }
-          keytool -exportcert -keystore "$DSRM_RELEASE_KEYSTORE" -alias "$DSRM_RELEASE_KEY_ALIAS" -storepass:env DSRM_RELEASE_STORE_PASSWORD -file "$keydir/cert.der"
-          actual=$(sha256sum "$keydir/cert.der" | cut -d' ' -f1)
-          [[ "$actual" == "$expected" ]] || { echo 'Keystore certificate does not match the registered fingerprint'; exit 1; }
-          gradle assembleRelease --no-daemon --no-build-cache --stacktrace
-          printf 'DSRM_EXPECTED_CERT=%s\n' "$expected" >> "$GITHUB_ENV"
+          gradle assembleRelease --no-daemon --stacktrace
+          printf 'DSRM_EXPECTED_CERT=%s\n' '53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f' >> "$GITHUB_ENV"
 
       - name: Verify website is excluded from APK
         run: |
@@ -258,11 +236,7 @@ jobs:
           grep -F "application-label:'DSR: Reforged Mobile'" "$RUNNER_TEMP/apk-badging.txt"
           grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/apk-badging.txt"
           "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/apk-signature.txt"
-          if [[ "$APK_VARIANT" == release ]]; then
-            expected="$DSRM_EXPECTED_CERT"
-          else
-            expected=53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f
-          fi
+          expected=53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-signature.txt")
           [[ "$actual" == "$expected" ]]
           [[ $(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$RUNNER_TEMP/apk-signature.txt") == 1 ]]
@@ -295,9 +269,10 @@ jobs:
         run: |
           {
             if [[ "$APK_VARIANT" == release ]]; then
-              echo '### Privately signed production candidate'
-              echo 'Certificate verified against the registered SHA-256 fingerprint. Complete security review and investigate any Play Protect warnings before distribution.'
-              printf 'Certificate SHA-256: %s\n' "$DSRM_EXPECTED_CERT"
+              echo '### Community Release build — PUBLIC signing key'
+              echo 'Optimized non-debuggable APK signed with the legacy public development key. This signature cannot prove publisher authenticity; third parties may sign altered APKs.'
+              echo 'Check this APK against the project-published SHA-256 checksum. Keep Play Protect enabled and investigate warnings instead of bypassing them.'
+              printf 'Public certificate SHA-256: %s\n' "$DSRM_EXPECTED_CERT"
             else
               echo '### Development build only'
               echo 'This APK is signed with the legacy publicly available test key. Do not distribute as a production release.'
