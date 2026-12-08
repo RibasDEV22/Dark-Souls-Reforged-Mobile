@@ -95,6 +95,7 @@ android {
         targetSdk 34
         // CI release builds override this with a monotonically increasing code.
         buildConfigField 'String', 'MULTIPLAYER_URL', '"' + lobbyUri.toASCIIString() + '"'
+        buildConfigField 'long', 'UPDATER_BUILT_AT', "${System.currentTimeMillis()}L"
         versionCode 1000
         def ciRun = System.getenv('GITHUB_RUN_NUMBER')
         def ciAttempt = System.getenv('GITHUB_RUN_ATTEMPT') ?: '1'

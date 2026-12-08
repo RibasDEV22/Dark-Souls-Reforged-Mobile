@@ -255,7 +255,10 @@ final class Strings {
         put("up_compat_title","Game compatibility",null,null,null,null,"Compatibilidade do jogo");
         put("up_game_compat","Enhanced features are primarily validated with the Dark Souls Remastered Nintendo Switch 1.0.0 game executable. Other game builds may affect multiplayer, ReShade, graphics and other runtime features.",null,null,null,null,"Os recursos Enhanced são validados principalmente com o executável Dark Souls Remastered Nintendo Switch 1.0.0. Outras builds do jogo podem afetar multiplayer, ReShade, gráficos e outras funções do runtime.");
         put("up_install_note","Download the APK from the official GitHub release. Android handles installation.",null,null,null,null,"Baixe o APK na release oficial do GitHub. A instalação é feita pelo Android.");
-        put("up_none","No newer release with valid updater metadata was found.",null,null,null,null,"Nenhuma release mais recente com metadados válidos foi encontrada.");
+        put("up_none","No newer release found.",null,null,null,null,"Nenhuma release mais recente encontrada.");
+        put("up_release_notice","New update available",null,null,null,null,"Nova atualização disponível");
+        put("up_beta_notice","New beta available",null,null,null,null,"Nova beta disponível");
+        put("up_close_notice","Close update notice",null,null,null,null,"Fechar aviso de atualização");
         put("up_failed","Could not check for updates. Try again from Updates.",null,null,null,null,"Não foi possível buscar atualizações. Tente novamente em Atualizações.");
         put("up_busy","Leave the multiplayer room and finish returning to your personal save before updating.",null,null,null,null,"Saia da sala multiplayer e conclua o retorno ao save pessoal antes de atualizar.");
         put("up_open_failed","Could not open the GitHub release on this device.",null,null,null,null,"Não foi possível abrir a release do GitHub neste dispositivo.");

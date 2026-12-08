@@ -746,6 +746,7 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onPause() {
         resumed = false;
+        if(updater!=null)updater.onPause();
         if (pickupNotices != null) pickupNotices.stop();
         thermalHandler.removeCallbacks(thermalPoll);
         if (runtimePanel != null) runtimePanel.foreground(false);
@@ -1002,6 +1003,7 @@ public class GameActivity extends NativeActivity {
         super.onConfigurationChanged(configuration);
         if (communicationOverlay != null) communicationOverlay.reposition();
         if (playerHealthOverlay != null) playerHealthOverlay.reposition();
+        if(updater!=null)updater.reposition();
     }
 
     private void hideSystemBars() {
