@@ -25,6 +25,7 @@
 #include "hle/fs.h"
 #include "runtime/player_reader.h"
 #include "runtime/join_landing.h"
+#include "runtime/join_transition_policy.h"
 #include "runtime/world_sync.h"
 #include "runtime/world_registry.h"
 #include "runtime/world_session_isolation.h"
@@ -189,7 +190,7 @@ std::atomic<int32_t> joinWarpTargetEntity{-1},joinLastMimicEntity{-1};
 std::atomic<unsigned> joinMimicRequests{0},joinMimicNativeMatches{0},joinMimicFallbacks{0};
 std::atomic<unsigned> joinHostStreamAnchors{0};
 std::atomic<int32_t> joinHostAgeMs{-1};
-std::atomic<int32_t> joinLoadToken{0},joinLoadPlacedToken{0},joinErrorMm{-1};
+std::atomic<int32_t> joinLoadToken{0},joinLoadPlacedToken{0},joinResolvedToken{0},joinErrorMm{-1};
 std::mutex joinLandingMutex;
 Pose joinLoadLanding{},joinMimicReference{};
 // Client-only return anchor: independent of network snapshots and transport resets.
@@ -1962,9 +1963,11 @@ bool ResolveOwnedWarpLanding(uint32_t map,Pose& landing,bool& returning,int32_t&
         landing=clientReturnPose;returning=true;return true;
     }
     const int32_t admission=joinLoadToken.load();
-    if(!joinWarpActive.load()||!netEnabled.load()||admission<=0||map!=joinSpawnTo.load())return false;
+    // The immutable local loading anchor belongs to the admitted guest,
+    // not to a transient network bridge. Keep it during reconnect.
+    if(!joinWarpActive.load()||clientReturnStage.load()!=2||admission<=0||map!=joinSpawnTo.load())return false;
     std::lock_guard lock(joinLandingMutex);
-    if(!joinWarpActive.load()||!netEnabled.load()||joinLoadToken.load()!=admission||map!=joinSpawnTo.load())return false;
+    if(!joinWarpActive.load()||clientReturnStage.load()!=2||joinLoadToken.load()!=admission||map!=joinSpawnTo.load())return false;
     landing=joinLoadLanding;token=admission;return true;
 }
 // main+34f1ec resolves the destination into two 16-byte vectors; only
@@ -1998,7 +2001,8 @@ bool JoinResolveDestination(uintptr_t manager,void* position,void* rotation,
             }
             memcpy(position,landing.position.data(),sizeof(landing.position));
             memcpy(rotation,landing.rotation.data(),sizeof(landing.rotation));
-            if(returning)++returnResolvePlacements;else ++joinResolvePlacements;
+            if(returning)++returnResolvePlacements;
+            else {joinResolvedToken=token;++joinResolvePlacements;}
             return true;
         }
     }
@@ -2273,7 +2277,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     static int32_t consumed=0,checking=0,waitingToken=0,warping=0;
     static Clock::time_point waitingSince{},warpSince{},readySince{},positionSince{},stableSince{},nextProbe{},nextWarpAttempt{};
     static std::array<float,4> target{};
-    static unsigned retries=0,dispatchRejected=0;
+    static unsigned retries=0,dispatchRejected=0,warpRetries=0,verifyRetries=0;
     static uint32_t destination=0;
     static uintptr_t readyActor=0,verifiedActor=0;
     static bool pendingObserved=false,loaderObserved=false;
@@ -2314,19 +2318,47 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     };
 
     if(warping){
+        const bool gateIdle=heap.Contains(warpCtx,0xd2a)&&joinWarpFlag.load()==0&&
+            joinPendingMap.load()==0xffffffffu&&!heap.Read<uint8_t>(warpCtx+0xd20)&&
+            !heap.Read<uint8_t>(warpCtx+0xd29);
         if(joinPendingMap.load()==destination)pendingObserved=true;
-        if(!loaderObserved&&pendingObserved&&joinPendingMap.load()==0xffffffffu&&joinWarpFlag.load()>=0){
+        const bool hookObserved=joinLoadPlacedToken.load()==warping||joinResolvedToken.load()==warping;
+        if(!loaderObserved&&(hookObserved||(pendingObserved&&gateIdle))){
             loaderObserved=true;++joinWarpConsumed;
         }
-        if((token>0&&token!=warping)||!netEnabled.load()||now-warpSince>std::chrono::seconds(60)){
-            joinSpawnStatus=loaderObserved?"warp: chegada segura não confirmada":"warp: transição não confirmada";
-            stopWarp();return;
+        const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(now-warpSince).count();
+        if(clientReturnStage.load()!=2||(token>0&&token!=warping)){
+            joinSpawnStatus="warp: sessão encerrada";stopWarp();return;
         }
-        if(fresh&&uint32_t(host.state[0])!=destination){
-            stopWarp();joinSpawnStatus="warp: host mudou de mapa; entre novamente";return;
+        // Dispatcher acceptance can become visible on a later guest frame.
+        // Do not clear the landing or re-dispatch while the engine is busy.
+        const auto dispatch=join_transition::Observe(pendingObserved,hookObserved,gateIdle,elapsed);
+        if(dispatch==join_transition::Dispatch::Retry){
+            const auto failed=warping;
+            ++joinWarpRejected;++dispatchRejected;stopWarp();
+            if(dispatchRejected>=3){consumed=failed;joinSpawnStatus="warp nativo recusado após três tentativas";}
+            else {nextWarpAttempt=now+std::chrono::milliseconds(750);joinSpawnStatus="warp não iniciou; repetindo";}
+            return;
         }
-        if(!map||*map!=destination||!readable||
-           (!loaderObserved&&joinLoadPlacedToken.load()!=warping)){
+        if(elapsed>60000&&gateIdle){
+            const auto failed=warping;
+            stopWarp();
+            if(++warpRetries>=3){consumed=failed;joinSpawnStatus="warp: chegada segura não confirmada";}
+            else {waitingSince=now;nextWarpAttempt=now+std::chrono::milliseconds(750);joinSpawnStatus="warp: recuperando chegada";}
+            return;
+        }
+        if(!netEnabled.load()||!fresh){
+            readySince={};readyActor=0;joinSpawnStatus="warp: aguardando reconexão com o host";return;
+        }
+        if(uint32_t(host.state[0])!=destination){
+            // Finish the existing native load before accepting a new map.
+            if(!loaderObserved||!gateIdle){joinSpawnStatus="warp: aguardando transição atual";return;}
+            const auto failed=warping;stopWarp();
+            if(++warpRetries>=3){consumed=failed;joinSpawnStatus="warp: host mudou de mapa repetidamente";}
+            else {waitingSince=now;nextWarpAttempt=now+std::chrono::milliseconds(750);joinSpawnStatus="warp: atualizando mapa do host";}
+            return;
+        }
+        if(!map||*map!=destination||!readable||!loaderObserved){
             readySince={};readyActor=0;joinSpawnStatus="warp: aguardando carregamento do mapa";return;
         }
         if(!fresh||!heap.Contains(warpCtx,0xd2a)||joinWarpFlag.load()!=0||joinPendingMap.load()!=0xffffffffu||
@@ -2353,10 +2385,13 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         joinSpawnStatus="verificando ponto de chegada";return;
     }
 
-    if(checking&&token!=checking)checking=0;
+    if(checking&&(clientReturnStage.load()!=2||(token>0&&token!=checking)))checking=0;
     if(checking){
-        if(now-positionSince>std::chrono::seconds(12)){
-            checking=0;joinSpawnStatus="posição final não confirmada";return;
+        if(now-positionSince>std::chrono::seconds(20)){
+            const auto failed=checking;checking=0;
+            if(++verifyRetries>=3){consumed=failed;joinSpawnStatus="posição final não confirmada";}
+            else {waitingSince=now;nextWarpAttempt=now+std::chrono::milliseconds(750);joinSpawnStatus="reavaliando ponto de chegada";}
+            return;
         }
         if(!map||*map!=destination||!readable||!fresh||uint32_t(host.state[0])!=destination||
            resetStage.load()!=0||resetPending.load()||!heap.Contains(warpCtx,0xd2a)||
@@ -2372,7 +2407,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
             if(stableSince==Clock::time_point{})stableSince=now;
             // Native streaming can still replace the initial pose after its first update.
             if(now-stableSince>=std::chrono::milliseconds(1800)){
-                checking=0;++joinSpawnVerified;joinSpawnStatus="chegada confirmada perto do host";
+                consumed=checking;checking=0;++joinSpawnVerified;joinSpawnStatus="chegada confirmada perto do host";
             }
             return;
         }
@@ -2393,7 +2428,10 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
 
     if(token<=0){joinSpawnStatus="aguardando token de entrada (somente aliados)";return;}
     if(token==consumed)return;
-    if(waitingToken!=token){waitingToken=token;waitingSince=now;nextProbe={};nextWarpAttempt={};dispatchRejected=0;}
+    if(waitingToken!=token){
+        waitingToken=token;waitingSince=now;nextProbe={};nextWarpAttempt={};
+        dispatchRejected=0;warpRetries=0;verifyRetries=0;
+    }
     if(now<nextWarpAttempt)return;
     if(now-waitingSince>std::chrono::seconds(90)){
         consumed=token;joinSpawnStatus="entrada expirada sem ponto seguro";return;
@@ -2428,7 +2466,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
                 !join_landing::NearHost(live.position,actual.position))&&!place(*landing)){
                 joinSpawnStatus="posição final: rotina nativa indisponível";return;
             }
-            consumed=checking=token;verifiedActor=w.local;retries=0;positionSince=now;stableSince={};
+            checking=token;verifiedActor=w.local;retries=0;positionSince=now;stableSince={};
             joinSpawnStatus="verificando ponto de chegada";return;
         }
         // A distant part of the same map may not have collision streamed.
@@ -2462,6 +2500,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     joinLastMimicEntity=mimicTarget;
     if(mimicTarget>=0)++joinMimicRequests;
     if(hostStreamAnchor)++joinHostStreamAnchors;
+    joinLoadPlacedToken=0;joinResolvedToken=0;
     joinLoadToken=token;joinWarpActive=true;++joinWarpRequests;pendingObserved=false;loaderObserved=false;
     joinSpawnStatus=mimicTarget>=0?"warp nativo solicitado ao mimic host":
         hostStreamAnchor?"warp solicitado perto do host; aguardando chão seguro":
@@ -2475,17 +2514,9 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     // load. Check the actual event gate before consuming this admission.
     pendingObserved=heap.Contains(warpCtx,0x18)&&
         heap.Read<uint32_t>(warpCtx+0xc)==destination&&heap.Read<uint8_t>(warpCtx+9)==1;
-    if(!pendingObserved){
-        ++joinWarpRejected;
-        const bool exhausted=++dispatchRejected>=3;
-        stopWarp();
-        if(exhausted)consumed=token;
-        else nextWarpAttempt=now+std::chrono::milliseconds(500);
-        joinSpawnStatus=exhausted?"warp nativo recusado após três tentativas":
-            "warp nativo não iniciou; tentando novamente";
-        return;
-    }
-    consumed=token;
+    // Keep this request alive until a later frame confirms acceptance.
+    // The token is consumed only after verified placement or bounded failure.
+    if(!pendingObserved)joinSpawnStatus="warp: aguardando confirmação do motor";
 }
 void TickNetwork(const Runtime& rt){
     const auto now=Clock::now();

@@ -124,11 +124,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     // This is a gameplay gate, not a lobby departure. Keep room, roster and ICE links.
     private String hostGateRoom;
     private boolean hostGameplaySuspended;
-    private long hostReadySince=-1, nextHostGateNotice;
+    private long hostReadySince=-1, hostInvalidSince=-1, nextHostGateNotice;
     private static final long HOST_READY_STABILITY_MS=750, HOST_GATE_HEARTBEAT_MS=500;
     // This belongs to the lobby admission, not the temporary P2P bridge.
     private boolean clientReturnArmed,clientReturnAdmitted;
     private int admissionGeneration;
+    private boolean admissionRequestSent;
     private static final long ADMISSION_TIMEOUT_MS=30000;
     private final UiResearchLab gameplayNotices;
     private String noticeRoom;
@@ -301,6 +302,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private void finishClientReturn(){
         ++admissionGeneration;
+        admissionRequestSent=false;
         if(!clientReturnArmed){
             syncMenuSimulation();
             SettingsMenu.roomAdmissionFrames(false);
@@ -349,6 +351,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         int stage=clientReturn(-1);
         if(stage==2&&android.os.SystemClock.elapsedRealtime()<deadline&&ready()&&room==null&&request==0){
             if(!lanMode)probeRelays(false);
+            admissionRequestSent=true;
             command("join",data);
             if(request==0)finishClientReturn();
             return;
@@ -574,7 +577,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         String id=room==null?null:room.id;
         if(java.util.Objects.equals(hostGateRoom,id))return;
         hostGateRoom=id;hostGameplaySuspended=id!=null&&host();
-        hostReadySince=-1;nextHostGateNotice=0;
+        hostReadySince=-1;hostInvalidSince=-1;nextHostGateNotice=0;
     }
     private void setHostGameplaySuspended(boolean suspended){
         if(hostGameplaySuspended==suspended)return;
@@ -595,8 +598,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private boolean hostGameplayReady(int[] own,long now){
         // HP zero is a valid loaded character (death is not the title menu).
         if(!validState(own)){
-            hostReadySince=-1;setHostGameplaySuspended(true);broadcastHostGate(now);return false;
+            hostReadySince=-1;
+            if(hostInvalidSince<0)hostInvalidSince=now;
+            // One missing native sample is normal during streaming. Keep
+            // room membership and transport intact; never publish stale state.
+            if(hostGameplaySuspended||now-hostInvalidSince>=1500)setHostGameplaySuspended(true);
+            broadcastHostGate(now);return false;
         }
+        hostInvalidSince=-1;
         if(hostGameplaySuspended){
             if(hostReadySince<0)hostReadySince=now;
             if(now-hostReadySince>=HOST_READY_STABILITY_MS)setHostGameplaySuspended(false);
@@ -860,7 +869,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private Member member(String id){for(Member m:members)if(m.id.equals(id))return m;return null;}
     private boolean host(){Member m=member(self);return m!=null && "host".equals(m.role);}
-    private boolean healthActive(){return !closed && foreground && ready() && room!=null;}
+    // A UI/signaling request must not stop an already admitted gameplay bridge.
+    private boolean healthActive(){return !closed&&foreground&&!wantLeave&&status==Status.ONLINE&&roomSnapshot&&room!=null;}
     Health healthFor(String id){
         PlayerState v=playerStates.get(id);
         if(v!=null&&android.os.SystemClock.elapsedRealtime()-v.at<=STATE_TTL)
@@ -1241,6 +1251,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     android.widget.Toast.LENGTH_LONG).show();return;
         }
         int generation=++admissionGeneration;
+        admissionRequestSent=false;
         SettingsMenu.roomAdmissionFrames(true);
         awaitClientAdmission(data,android.os.SystemClock.elapsedRealtime()+ADMISSION_TIMEOUT_MS,generation);
     }
@@ -1602,6 +1613,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void updateSession(JSONObject value) throws JSONException {
         roomSnapshot = true;
         if (value.isNull("room")) {
+            // A reconnect's initial empty snapshot is expected while local
+            // preparation has not sent the join command. Do not cancel it.
+            if(!lanMode&&room==null&&clientReturnArmed&&!clientReturnAdmitted&&!admissionRequestSent){
+                notifyMenu();return;
+            }
             if(lanMode){
                 if(lanPending!=null){Runnable pending=lanPending;lanPending=null;lanConnecting=false;pending.run();return;}
                 stopLanSession("room_closed".equals(value.optString("reason"))?"room_closed":null);return;

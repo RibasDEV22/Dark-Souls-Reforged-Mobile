@@ -86,6 +86,11 @@ jobs:
           javac -d "$RUNNER_TEMP/menu-pause-test" android/app/src/main/java/com/dsrnative/app/MenuPausePolicy.java tests/MenuPausePolicyTest.java
           java -cp "$RUNNER_TEMP/menu-pause-test" com.dsrnative.app.MenuPausePolicyTest
 
+      - name: Verify join transition lifecycle
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/join_transition_policy_tests.cpp -o "$RUNNER_TEMP/join-transition-tests"
+          "$RUNNER_TEMP/join-transition-tests"
+
       - name: Verify world transport timing and receipt rules
         run: |
           mkdir -p "$RUNNER_TEMP/world-transport-test"
