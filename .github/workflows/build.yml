@@ -201,6 +201,10 @@ jobs:
           "$tools/zipalign" -c 4 "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
           "$tools/aapt" dump permissions "$apk" > "$RUNNER_TEMP/apk-permissions.txt"
+          if grep -Eq "'android\.permission\.(REQUEST_INSTALL_PACKAGES|INSTALL_PACKAGES)'" "$RUNNER_TEMP/apk-permissions.txt"; then
+            echo 'Release APK must not request package installation permissions'
+            exit 1
+          fi
           code=$((1000 + GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))
           if grep -q '^application-debuggable' "$RUNNER_TEMP/apk-badging.txt"; then
             echo 'Release APK must not be debuggable'; exit 1

@@ -624,7 +624,6 @@ public class GameActivity extends NativeActivity {
             return;
         }
         if (requestCode != REQ_GAME_FOLDER) {
-            if (updater != null && updater.activityResult(requestCode, resultCode)) return;
             SettingsMenu.onActivityResult(this, requestCode, resultCode, data);
             return;
         }

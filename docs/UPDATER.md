@@ -1,6 +1,6 @@
 # Reforged Updater — release publishing
 
-The launcher checks the newest 20 published GitHub releases (including pre-releases) once per startup and on demand under **Updates**. It does not offer CI artifacts or drafts. Releases without valid metadata are ignored. It compares the numeric GitHub Actions run and attempt in the actual Android versionName, never the release tag or publication timestamp. Equal/older builds are not offered.
+Once per startup and on demand under **Updates**, the launcher checks the newest 20 published GitHub releases for a stable update. It does not offer CI artifacts or drafts. Releases without valid metadata are ignored. It compares the numeric GitHub Actions run and attempt in the actual Android versionName, never the release tag or publication timestamp. Equal/older builds are not offered.
 
 ## Publish an update
 
@@ -19,6 +19,6 @@ $[{
 }]$
 ```
 
-The APK asset must have a matching GitHub SHA-256 digest. Download is restricted to official HTTPS release assets, checked against size and digest, then package name, installed signer and exact versionName. No saves or settings are copied or deleted. The update screen pauses the game using its existing native hold. Active multiplayer or pending personal-save restoration blocks installation. Deferring is session-scoped; manual checking is always available. Android must approve the install and may require the player to reopen the app. This beta currently shares the repository's debug signing key; migrate to a privately controlled release key before treating APK signatures as a strong publisher authentication boundary. Do not publish private signing keys.
+The APK asset must have a matching GitHub SHA-256 digest. The launcher checks the release metadata, pauses the game while showing the notes, and opens the official GitHub release page when requested. Players download the APK from that page and Android handles installation. Active multiplayer or pending personal-save restoration postpones the prompt. Deferring lasts for the current app session. Manual checking remains available under **Updates**.
 
 The game executable version is distinct from the launcher build. The general Settings tab explains the Switch 1.0.0 validation baseline; both Multiplayer and Updates explain the identical-launcher-build rule.
