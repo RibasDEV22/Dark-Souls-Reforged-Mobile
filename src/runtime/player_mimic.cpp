@@ -3612,9 +3612,15 @@ void FrameCall(uintptr_t object, float step) {
     const Runtime& runtime = GetRuntime();
     Call(runtime, kOriginalFrameCall, object, step);
     Tick(runtime);
-    if(netEnabled.load()||invasion::HasLocalVisual()){
+    // Run the legacy residual check even on the first offline frame sequence.
+    // No phantom type is ever applied to the local player by the launcher.
+    {
         Heap heap;const auto w=ReadWorld(runtime,heap);
-        invasion::TickLocalVisual(runtime,heap,w.manager,w.local,netEnabled.load()&&netLocalRole.load()==invasion::Role::Invader);
+        const bool safe=w.manager&&heap.Contains(w.dataManager,0x18)&&
+            heap.Read<int32_t>(w.manager+0x544)==0&&!joinWarpActive.load()&&
+            clientReturnStage.load()!=4;
+        invasion::TickLocalVisual(runtime,heap,
+            safe?heap.Read<uintptr_t>(w.dataManager+0x10):0,safe);
     }
     TickVictoryBanner(runtime);
     rewards::Tick(runtime,joinWarpActive.load()||clientReturnStage.load()==4);
@@ -3941,6 +3947,7 @@ void SetNetwork(bool enabled){
     if(!enabled){
         netHosting=false;
         netLocalRole=invasion::Role::Offline;
+        for(auto& role:netPeerRole)role=invasion::Role::Offline;
         std::lock_guard lock(gateMutex);
         gateCommand={};gateHostAt={};++gateScope;
     }

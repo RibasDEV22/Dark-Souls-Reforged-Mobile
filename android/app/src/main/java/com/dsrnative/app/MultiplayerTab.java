@@ -33,7 +33,7 @@ final class MultiplayerTab {
     private String countryCode="";
     private boolean countryManual;
     private final TextView invasions;
-    private boolean allowInvasion, creating;
+    private boolean creating;
     private String restoreKey;
     private final LinearLayout historyPanel, historyRows;
     private final TextView sessionDetails, openChat;
@@ -80,7 +80,7 @@ final class MultiplayerTab {
             menu.requestMultiplayerProfiles(this, true);
         });
         create = primary(top, Strings.t("mp_create"), this::openCreate);
-        spontaneousInvasions=button(body,"",()->client.setWorldInvasion(!client.worldInvasionEnabled()));
+        spontaneousInvasions=label(body,Strings.t("mp_world_invasion_required"),13,SettingsMenu.DIM,false);
         error = label(body, "", 14, 0xFFFFB49C, false);
 
         lobby = horizontal(body);
@@ -143,7 +143,7 @@ final class MultiplayerTab {
         MenuIcons.apply(country,"globe");
         countryCode=client.suggestedCountry();paintCountry();
         label(createPanel,Strings.t("net_country_hint"),12,SettingsMenu.DIM,false);
-        invasions=button(createPanel,"",()->{allowInvasion=!allowInvasion;paintInvasion();});
+        invasions=label(createPanel,"",13,SettingsMenu.DIM,false);
         paintInvasion();
         label(createPanel,Strings.t("mp_share_identity"),12,SettingsMenu.DIM,false);
         formError=label(createPanel,"",13,0xFFFFB49C,false);
@@ -193,7 +193,6 @@ final class MultiplayerTab {
         if (result.status == SaveReader.Status.OK)
             for (SaveReader.Profile profile : result.profiles)
                 if (profile.slot == observedSlot && client.canUse(profile)) selected = profile;
-        client.worldProfile(selected);
         switch (result.status) {
             case OK: profileMessage = "mp_active_unknown"; break;
             case CHANGING: profileMessage = "mp_save_changing"; break;
@@ -248,8 +247,7 @@ final class MultiplayerTab {
         }
         boolean inRoom = client.room != null;
         spontaneousInvasions.setVisibility(client.worldInvasionSupported()&&!inRoom?View.VISIBLE:View.GONE);
-        spontaneousInvasions.setText(Strings.t(client.worldInvasionEnabled()?"mp_world_invasion_on":"mp_world_invasion_off"));
-        enabled(spontaneousInvasions,client.worldInvasionEnabled()||(!reading&&selected!=null&&client.ready()));
+        spontaneousInvasions.setText(Strings.t("mp_world_invasion_required"));
         historyPanel.setVisibility(inRoom ? View.GONE : View.VISIBLE);
         serverMural.setVisibility(inRoom ? View.GONE : View.VISIBLE);
         if (!inRoom) renderHistory();
@@ -334,7 +332,7 @@ final class MultiplayerTab {
                     if(!client.lanMode())client.lookupCountry();
                     roomName.setText(e.name); limit.set(e.limit-2);
                     for(int i=0;i<DIFFICULTIES.length;i++)if(DIFFICULTIES[i].equals(e.difficulty))difficulty.set(i);
-                    allowInvasion=e.invasions; paintInvasion(); render(); roomPassword.requestFocus();
+                    paintInvasion(); render(); roomPassword.requestFocus();
                 });
                 enabled(action,ready);
             } else {
@@ -460,9 +458,8 @@ final class MultiplayerTab {
     }
 
     private void paintInvasion() {
-        invasions.setText((allowInvasion ? "✓  " : "□  ") + Strings.t("mp_allow_invasions"));
-        invasions.setSelected(allowInvasion);
-        enabled(invasions,!client.lanMode());
+        invasions.setText(Strings.t("mp_world_invasion_required"));
+        invasions.setVisibility(client.lanMode()?View.GONE:View.VISIBLE);
     }
 
     private void clearForm() {
@@ -473,7 +470,6 @@ final class MultiplayerTab {
         limit.set(2);
         difficulty.set(0);
         countryManual=false;countryCode=client.suggestedCountry();paintCountry();
-        allowInvasion=false;
         paintInvasion();
         formError.setText("");
         formError.setVisibility(View.GONE);
@@ -489,7 +485,7 @@ final class MultiplayerTab {
             return;
         }
         formError.setText("");
-        client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],!client.lanMode()&&allowInvasion,restoreKey,countryCode,client.lanMode()?"lan":"auto");
+        client.create(selected,name,pass,2+limit.index,DIFFICULTIES[difficulty.index],!client.lanMode(),restoreKey,countryCode,client.lanMode()?"lan":"auto");
         roomPassword.setText("");
     }
 

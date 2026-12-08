@@ -733,6 +733,28 @@ public final class SettingsMenu {
         }
     }
 
+    // The global world directory must not depend on opening the multiplayer tab.
+    // Read the same validated active profile on the existing background worker.
+    static void readActiveMultiplayerProfile(java.util.function.Consumer<SaveReader.Profile> callback){
+        final String directory=sSaveDir;
+        PROFILE_IO.execute(()->{
+            SaveReader.Profile found=null;
+            try{
+                int before=nativeObservedCharacterSlot();
+                String pathBefore=new String(nativeProfilePath(),java.nio.charset.StandardCharsets.UTF_8);
+                ProfileSnapshot snapshot=readProfileSnapshot(directory,false);
+                int after=nativeObservedCharacterSlot();
+                String pathAfter=new String(nativeProfilePath(),java.nio.charset.StandardCharsets.UTF_8);
+                if(before>=0&&before==after&&!pathBefore.isEmpty()&&pathBefore.equals(pathAfter)&&
+                   new File(pathBefore).getAbsolutePath().equals(snapshot.path)&&snapshot.result.status==SaveReader.Status.OK)
+                    for(SaveReader.Profile profile:snapshot.result.profiles)
+                        if(profile.slot==after){found=profile;break;}
+            }catch(RuntimeException|UnsatisfiedLinkError ignored){}
+            final SaveReader.Profile result=found;
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(()->callback.accept(result));
+        });
+    }
+
     private static ProfileSnapshot readProfileSnapshot(String directory, boolean force) {
         String path = directory;
         try {

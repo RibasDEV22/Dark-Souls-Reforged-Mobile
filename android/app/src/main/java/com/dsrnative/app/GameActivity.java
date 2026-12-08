@@ -854,6 +854,9 @@ public class GameActivity extends NativeActivity {
     }
 
     private static final int REQ_ROOM_MICROPHONE = 4301;
+    // The native runtime owns detached guest threads for the lifetime of
+    // the process. A recreated Activity is not a fresh game launch.
+    private static boolean destroyedWithRuntime;
     private MultiplayerClient multiplayer;
     private CommunicationOverlay communicationOverlay;
     private boolean resumed, microphoneGranted, personalReloadRequested;
@@ -938,8 +941,8 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onStart() {
         super.onStart();
-        // Start asynchronous lobby signaling on launch, before opening Multiplayer.
-        multiplayer().foreground(true);
+        // Do not advertise a stale native world while restarting a reused process.
+        if(!destroyedWithRuntime)multiplayer().foreground(true);
     }
 
     @Override
@@ -950,6 +953,7 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        try{destroyedWithRuntime|=SettingsMenu.nativeFrames()>0;}catch(UnsatisfiedLinkError ignored){}
         mCancel = true;
         if (mImportDialog != null) mImportDialog.dismiss();
         if(updater!=null)updater.close();
@@ -968,6 +972,13 @@ public class GameActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if(destroyedWithRuntime){
+            if(!reloadPersonalSave()){
+                android.widget.Toast.makeText(this,"Reopen Reforged to start a clean game session.",android.widget.Toast.LENGTH_LONG).show();
+                finishAndRemoveTask();
+            }
+            return;
+        }
         // A return completed in background must also perform the clean reload.
         try{if(SettingsMenu.nativeClientReturn(-1)==5&&reloadPersonalSave())return;}catch(UnsatisfiedLinkError ignored){}
         if (pickupNotices == null) pickupNotices = new PickupNotices(this);

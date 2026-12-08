@@ -50,4 +50,8 @@ constexpr bool RecoverPlayerHit(bool authorized,bool setterCalled,int32_t before
 // Experimental visual candidate, not a native TeamType.
 constexpr int32_t EffectiveBody(Role role,int32_t source){return role==Role::Invader?2:source;}
 constexpr bool SourceBodyValid(int32_t v){return v==0||v==8;}
+// Only known phantom types can be restored from a verified normal profile.
+constexpr bool RecoverLocalBody(int32_t body,int32_t source){
+    return (body==1||body==2)&&SourceBodyValid(source);
+}
 }
