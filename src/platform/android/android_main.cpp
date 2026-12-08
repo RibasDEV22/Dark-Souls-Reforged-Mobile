@@ -1869,6 +1869,11 @@ void StartGame(android_app* app) {
         }
         cfg.game_dir = st.base + "/game";
         cfg.save_dir = st.base + "/save";
+        // Snapshot files belong to the app, independently of the player's
+        // chosen/legacy shared game folder. Never fall back to shared storage.
+        const char* private_root=app->activity->internalDataPath;
+        cfg.temporary_save_dir=private_root&&*private_root
+            ? std::string(private_root)+"/dsrm-temporary-saves" : "";
         cfg.cache_dir = st.base + "/cache";
         cfg.cheats_dir = st.base + "/cheats";
         // On a first launch the app's own folder may not exist yet (Android creates it lazily), and then nothing
@@ -1876,7 +1881,6 @@ void StartGame(android_app* app) {
         MakeDirs(st.base);
         mkdir(cfg.game_dir.c_str(), 0775);
         mkdir(cfg.save_dir.c_str(), 0775);
-        mkdir((cfg.save_dir+"/temporary").c_str(),0775);
         mkdir(cfg.cache_dir.c_str(), 0775);
         mkdir(cfg.cheats_dir.c_str(), 0775);
         cfg.display_hz = CallActivityStaticInt(app, "displayMaxHz", 60);

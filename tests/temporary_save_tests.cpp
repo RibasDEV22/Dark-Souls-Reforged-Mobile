@@ -13,16 +13,18 @@ int main(){
     assert(!Relative("./temporary",rel));
     assert(Under("/save","/save/character")&&!Under("/save","/save2/character"));
     char pattern[]="/tmp/dsrm-save-XXXXXX";assert(mkdtemp(pattern));
-    disk::path root(pattern),personal=root/"save",temp=personal/"temporary",copy=temp/"session-test";
+    disk::path root(pattern),personal=root/"save",temp=root/"private"/"temporary",copy=temp/"session-test";
     disk::create_directories(copy);
     disk::create_directories(personal/"nested");
     std::ofstream(personal/"DRAKS0005.sl2")<<"original";
     std::ofstream(personal/"nested"/"data")<<"nested";
-    std::ofstream(temp/"old-session")<<"never copied";
+    disk::create_directories(personal/"temporary");
+    std::ofstream(personal/"temporary"/"old-session")<<"never copied";
     std::error_code ec;
     assert(CopySnapshot(personal,copy,ec)&&!ec);
     assert(disk::is_regular_file(copy/"nested"/"data"));
     assert(!disk::exists(copy/"temporary"));
+    assert(!Under(personal.string(),temp.string()));
     assert(SafeRelativePath(personal,"nested/data"));
     assert(SafeRelativePath(copy,"new-file"));
     assert(!SafeRelativePath(personal,"temporary/session-test"));
@@ -34,5 +36,10 @@ int main(){
     std::string value((std::istreambuf_iterator<char>(original)),{});
     assert(value=="original");
     assert(!CopySnapshot(personal,copy,ec));
+    disk::create_directory(temp/"session-ABC123");
+    std::ofstream(temp/"keep.txt")<<"unrelated";
+    assert(RemoveStaleSnapshots(temp,ec)&&!ec);
+    assert(!disk::exists(temp/"session-ABC123"));
+    assert(disk::exists(temp/"keep.txt"));
     disk::remove_all(root);
 }

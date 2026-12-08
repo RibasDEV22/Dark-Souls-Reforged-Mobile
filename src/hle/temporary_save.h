@@ -46,6 +46,23 @@ inline bool SafeRelativePath(const disk::path& root,const std::string& relative)
     }
     return true;
 }
+// Called only before a new session starts. Previous processes cannot still
+// own these private snapshots; leave unrelated files and symlinks untouched.
+inline bool RemoveStaleSnapshots(const disk::path& parent,std::error_code& ec){
+    disk::directory_iterator it(parent,ec),end;
+    if(ec)return false;
+    for(;it!=end;it.increment(ec)){
+        if(ec)return false;
+        const std::string name=it->path().filename().string();
+        if(name.size()!=14||name.compare(0,8,"session-")!=0)continue;
+        const auto st=it->symlink_status(ec);
+        if(ec)return false;
+        if(!disk::is_directory(st))continue;
+        disk::remove_all(it->path(),ec);
+        if(ec)return false;
+    }
+    return !ec;
+}
 // Source is quiesced by the HLE barrier. Destination is new and empty.
 // No symlinks or overwrites; the temporary container is excluded.
 inline bool CopySnapshot(const disk::path& source,const disk::path& dest,std::error_code& ec,bool top=true){
