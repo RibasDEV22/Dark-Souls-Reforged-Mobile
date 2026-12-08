@@ -1,5 +1,5 @@
 'use strict';
-const $=s=>document.querySelector(s);let language='en',release=null;
+const $=s=>document.querySelector(s);let language='en',release=null,betaRelease=null;
 // Follow browser/device language preferences unless the visitor explicitly overrides them.
 const supportedLanguages = new Set(['en','pt']);
 const languageKey = 'dsrm-language-override';
@@ -39,7 +39,21 @@ function localizeExtra(lang){
     if(shot)current.alt=shot.querySelector('[data-en][data-pt]').textContent;
   }
 }
-function updateRelease(){if(!release)return;const size=release.asset?.size;$('#release-info').textContent=release.tag+(size?' · '+(size/1048576).toFixed(1)+' MB':'')+' · Android ARM64';if(release.asset){$('#apk-label').textContent=language==='pt'?'Baixar APK':'Download APK'}else{$('#apk-label').textContent=language==='pt'?'Ver release':'View release'}}
+function updateRelease(){
+  if(release){
+    const size=release.asset?.size;
+    $('#release-info').textContent=release.tag+(size?' · '+(size/1048576).toFixed(1)+' MB':'')+' · Android ARM64';
+    $('#apk-label').textContent=release.asset?(language==='pt'?'Baixar APK estável':'Download stable APK'):(language==='pt'?'Ver release estável':'View stable release');
+  }
+  const panel=$('#beta-download');
+  if(!panel)return;
+  panel.hidden=!betaRelease;
+  if(!betaRelease)return;
+  const {tag,asset,url}=betaRelease;
+  $('#beta-apk').href=asset?.browser_download_url||url;
+  $('#beta-label').textContent=asset?(language==='pt'?'Baixar versão beta':'Download beta version'):(language==='pt'?'Ver pré-release beta':'View beta pre-release');
+  $('#beta-info').textContent=tag+(asset?.size?' · '+(asset.size/1048576).toFixed(1)+' MB':'');
+}
 function setLanguage(lang){language=lang;document.documentElement.lang=lang==='pt'?'pt-BR':'en';document.querySelectorAll('[data-en][data-pt]').forEach(el=>{const value=el.dataset[lang];if(el.matches('h1,h2')){el.innerHTML=value}else{el.textContent=value}});document.querySelectorAll('[data-en-alt][data-pt-alt]').forEach(el=>{el.alt=el.dataset[lang+'Alt']});$('#lang').textContent=lang==='en'?'PT':'EN';$('#lang').setAttribute('aria-label',lang==='en'?'Switch to Portuguese':'Mudar para inglês');document.title=lang==='pt'?'Dark Souls: Reforged Mobile — Além do remaster.':'Dark Souls: Reforged Mobile — Beyond the Remaster.';localizeExtra(lang);updateRelease()}
 $('#lang').addEventListener('click',()=>{
   manualLanguage=language==='en'?'pt':'en';
@@ -62,7 +76,61 @@ updateComparison();
 
 const dialog=$('#lightbox'),large=$('#large-shot');document.querySelectorAll('.shot').forEach(shot=>shot.addEventListener('click',()=>{large.src=shot.dataset.image;large.alt=shot.querySelector('[data-en][data-pt]').textContent;dialog.showModal()}));dialog.querySelector('button').addEventListener('click',()=>dialog.close());dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close()});
 // The static fallback links stay usable if GitHub API is unavailable or rate limited.
-(async()=>{try{const response=await fetch('https://api.github.com/repos/RibasDEV22/Dark-Souls-Reforged-Mobile/releases/latest',{headers:{Accept:'application/vnd.github+json'},signal:AbortSignal.timeout(8000)});if(!response.ok)return;const data=await response.json();if(!data.tag_name||!data.html_url)return;const assets=Array.isArray(data.assets)?data.assets:[];const apks=assets.filter(a=>/\.apk$/i.test(a.name));const asset=apks.find(a=>/arm64|aarch64/i.test(a.name))||apks.find(a=>/reforged|enhanced/i.test(a.name))||apks[0];release={tag:data.tag_name,asset};$('#apk').href=asset?.browser_download_url||data.html_url;$('#release-link').href=data.html_url;updateRelease()}catch{}})();
+function selectApk(data){
+  const apks=(Array.isArray(data.assets)?data.assets:[]).filter(a=>typeof a.name==='string'&&/\.apk$/i.test(a.name)&&typeof a.browser_download_url==='string'&&a.browser_download_url.startsWith('https://github.com/')&&(!a.state||a.state==='uploaded'));
+  return apks.find(a=>/arm64|aarch64/i.test(a.name))||apks.find(a=>/reforged|enhanced/i.test(a.name))||apks[0];
+}
+function newestBeta(releases){
+  let beta=null, stableTime=-Infinity, betaTime=-Infinity;
+  for(const item of releases){
+    if(item.draft)continue;
+    const time=Date.parse(item.published_at);
+    if(!Number.isFinite(time))return null;
+    if(item.prerelease===true){
+      if(time>betaTime || (time===betaTime && Number(item.id)>Number(beta?.id))){
+        beta=item;betaTime=time;
+      }
+    }else if(item.prerelease===false){
+      stableTime=Math.max(stableTime,time);
+    }else{return null;}
+  }
+  return betaTime>stableTime?beta:null;
+}
+const releasesApi='https://api.github.com/repos/RibasDEV22/Dark-Souls-Reforged-Mobile/releases';
+async function fetchReleaseData(suffix){
+  const response=await fetch(releasesApi+suffix,{headers:{Accept:'application/vnd.github+json'},cache:'no-store',signal:AbortSignal.timeout(8000)});
+  if(!response.ok)throw new Error('GitHub releases unavailable');
+  return response.json();
+}
+// Keep the stable download independent of the beta discovery request.
+(async()=>{
+  try{
+    const data=await fetchReleaseData('/latest');
+    if(data.draft||data.prerelease||!data.tag_name||!data.html_url)return;
+    const asset=selectApk(data);
+    release={tag:data.tag_name,asset};
+    $('#apk').href=asset?.browser_download_url||data.html_url;
+    $('#release-link').href=data.html_url;
+    updateRelease();
+  }catch{}
+})();
+// Compare publication dates, not tag names or GitHub's stable-only latest endpoint.
+// Check every page; a partial or failed response must not expose an obsolete beta.
+(async()=>{
+  try{
+    const all=[];
+    for(let page=1;;page++){
+      const items=await fetchReleaseData('?per_page=100&page='+page);
+      if(!Array.isArray(items))throw new Error('Invalid releases response');
+      all.push(...items);
+      if(items.length<100)break;
+    }
+    const data=newestBeta(all);
+    if(!data?.tag_name||!data.html_url)return;
+    betaRelease={tag:data.tag_name,asset:selectApk(data),url:data.html_url};
+    updateRelease();
+  }catch{}
+})();
 
 /* The video is stored as binary parts to keep GitHub uploads manageable. Fetch only on request. */
 const video=$('#gameplay .video-frame video'),loadVideo=$('#load-video'),videoStatus=$('#video-status');
