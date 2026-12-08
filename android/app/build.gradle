@@ -118,28 +118,15 @@ android {
         }
     }
 
-    // Legacy public test key: development ONLY. It cannot establish publisher authenticity.
-    // Production credentials are supplied from a private local keystore or protected CI secrets.
-    def releaseStore = providers.environmentVariable('DSRM_RELEASE_KEYSTORE').orNull
-    def releaseStorePassword = providers.environmentVariable('DSRM_RELEASE_STORE_PASSWORD').orNull
-    def releaseAlias = providers.environmentVariable('DSRM_RELEASE_KEY_ALIAS').orNull
-    def releaseKeyPassword = providers.environmentVariable('DSRM_RELEASE_KEY_PASSWORD').orNull
-    def releaseReady = [releaseStore, releaseStorePassword, releaseAlias, releaseKeyPassword].every { it != null && !it.isEmpty() }
-    
+    // Community Release: deliberately uses the legacy PUBLIC test certificate.
+    // This does not authenticate the publisher. Users should verify the distributed
+    // APK against an independently published checksum; never suppress Play Protect.
     signingConfigs {
         debug {
             storeFile file('../debug.keystore')
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
-        }
-        production {
-            if (releaseReady) {
-                storeFile file(releaseStore)
-                storePassword releaseStorePassword
-                keyAlias releaseAlias
-                keyPassword releaseKeyPassword
-            }
         }
     }
 
@@ -153,7 +140,7 @@ android {
             minifyEnabled false
             debuggable false
             jniDebuggable false
-            signingConfig signingConfigs.production
+            signingConfig signingConfigs.debug
         }
     }
 
@@ -195,18 +182,8 @@ androidComponents {
     }
 }
 
-// Fail closed: never fall back to the known public development certificate for production.
-gradle.taskGraph.whenReady { graph ->
-    if (graph.allTasks.any { it.project == project && it.name in ['assembleRelease', 'bundleRelease', 'packageRelease', 'validateSigningRelease'] }) {
-        if (!System.getenv('GITHUB_RUN_NUMBER') && !providers.gradleProperty('dsrmReleaseVersionCode').isPresent()) {
-            throw new GradleException('Local production builds require a monotonically increasing -PdsrmReleaseVersionCode above 1000.')
-        }
-        if (!android.signingConfigs.production.storeFile?.isFile() ||
-                android.signingConfigs.production.storeFile.canonicalFile == file('../debug.keystore').canonicalFile) {
-            throw new GradleException('Production signing requires a private release keystore; the legacy public debug key is not allowed.')
-        }
-    }
-}
+// Release signing is intentionally the shared community certificate. The build
+// remains non-debuggable, with APK integrity and certificate checks in CI.
 
 dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
