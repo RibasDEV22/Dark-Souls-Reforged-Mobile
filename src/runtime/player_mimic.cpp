@@ -2426,7 +2426,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         return;
     }
 
-    if(token<=0){joinSpawnStatus="aguardando token de entrada (somente aliados)";return;}
+    if(token<=0){joinSpawnStatus="aguardando token de entrada (aliados ou invasores)";return;}
     if(token==consumed)return;
     if(waitingToken!=token){
         waitingToken=token;waitingSince=now;nextProbe={};nextWarpAttempt={};

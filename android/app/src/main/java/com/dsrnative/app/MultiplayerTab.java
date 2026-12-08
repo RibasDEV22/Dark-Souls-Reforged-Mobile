@@ -44,6 +44,7 @@ final class MultiplayerTab {
     private boolean reading = true;
     private String profileMessage = "profile_loading";
     private SaveReader.Profile selected;
+    private final TextView spontaneousInvasions;
     private EnhancedDialog dialog;
 
     MultiplayerTab(SettingsMenu menu, GameActivity activity, LinearLayout body) {
@@ -79,6 +80,7 @@ final class MultiplayerTab {
             menu.requestMultiplayerProfiles(this, true);
         });
         create = primary(top, Strings.t("mp_create"), this::openCreate);
+        spontaneousInvasions=button(body,"",()->client.setWorldInvasion(!client.worldInvasionEnabled()));
         error = label(body, "", 14, 0xFFFFB49C, false);
 
         lobby = horizontal(body);
@@ -191,6 +193,7 @@ final class MultiplayerTab {
         if (result.status == SaveReader.Status.OK)
             for (SaveReader.Profile profile : result.profiles)
                 if (profile.slot == observedSlot && client.canUse(profile)) selected = profile;
+        client.worldProfile(selected);
         switch (result.status) {
             case OK: profileMessage = "mp_active_unknown"; break;
             case CHANGING: profileMessage = "mp_save_changing"; break;
@@ -244,6 +247,9 @@ final class MultiplayerTab {
                 notice.endsWith("_win")?0xFFB3CC87:SettingsMenu.GOLD);
         }
         boolean inRoom = client.room != null;
+        spontaneousInvasions.setVisibility(client.worldInvasionSupported()&&!inRoom?View.VISIBLE:View.GONE);
+        spontaneousInvasions.setText(Strings.t(client.worldInvasionEnabled()?"mp_world_invasion_on":"mp_world_invasion_off"));
+        enabled(spontaneousInvasions,client.worldInvasionEnabled()||(!reading&&selected!=null&&client.ready()));
         historyPanel.setVisibility(inRoom ? View.GONE : View.VISIBLE);
         serverMural.setVisibility(inRoom ? View.GONE : View.VISIBLE);
         if (!inRoom) renderHistory();
@@ -393,9 +399,10 @@ final class MultiplayerTab {
 
         void update(MultiplayerClient.Room room, boolean ready) {
             this.room = room;
-            title.setText(room.name);
-            detail.setText(summary(room));
-            enabled(ally, ready && room.count < room.limit);
+            title.setText(room.worldInvasion?Strings.t("mp_world_target",room.name,room.worldLevel):room.name);
+            detail.setText(room.worldInvasion?Strings.t("mp_world_target_hint"):summary(room));
+            ally.setVisibility(room.worldInvasion?View.GONE:View.VISIBLE);
+            enabled(ally, !room.worldInvasion && ready && room.count < room.limit);
             invader.setVisibility(room.allowInvasion ? View.VISIBLE : View.GONE);
             enabled(invader, ready && room.invasionOpen);
         }

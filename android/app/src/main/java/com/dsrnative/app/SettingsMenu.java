@@ -94,6 +94,9 @@ public final class SettingsMenu {
         if(open)TouchControls.releaseForMenu();
     }
     static boolean canAutoUpdate(){return !normalHold&&!updaterHold&&!admissionFrames&&!TouchControls.sEditing;}
+    static boolean worldInvasionMayAdvertise(){
+        return !updaterHold&&!TouchControls.sEditing&&(!normalHold||(sOpen!=null&&sOpen.mTab==TAB_MULTIPLAYER));
+    }
     /** Frames shown on screen so far (the FPS counter). */
     static native long nativeFrames();
     static native void nativeWorldDiagnostics(boolean enabled);
