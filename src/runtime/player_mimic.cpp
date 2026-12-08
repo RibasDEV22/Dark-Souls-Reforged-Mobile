@@ -178,6 +178,7 @@ std::atomic<uint32_t> joinSpawnFrom{0},joinSpawnTo{0};
 std::atomic<unsigned> joinSpawnAttempts{0},joinSpawnVerified{0};
 std::atomic<bool> joinWarpActive{false};
 std::atomic<unsigned> joinWarpRequests{0},joinWarpArrived{0};
+std::atomic<unsigned> joinWarpRejected{0};
 std::atomic<int32_t> joinTokenSeen{0},joinPendingRegion{-1},joinWarpFlag{-1};
 std::atomic<uint32_t> joinPendingMap{0xffffffffu};
 std::atomic<unsigned> joinWarpConsumed{0},joinFrames{0};
@@ -186,6 +187,8 @@ std::atomic<bool> joinLoadHook{false},joinResolveHook{false};
 std::atomic<unsigned> joinResolvePlacements{0},returnResolvePlacements{0};
 std::atomic<int32_t> joinWarpTargetEntity{-1},joinLastMimicEntity{-1};
 std::atomic<unsigned> joinMimicRequests{0},joinMimicNativeMatches{0},joinMimicFallbacks{0};
+std::atomic<unsigned> joinHostStreamAnchors{0};
+std::atomic<int32_t> joinHostAgeMs{-1};
 std::atomic<int32_t> joinLoadToken{0},joinLoadPlacedToken{0},joinErrorMm{-1};
 std::mutex joinLandingMutex;
 Pose joinLoadLanding{},joinMimicReference{};
@@ -2198,10 +2201,13 @@ void TickClientReturn(const Runtime& rt){
 }
 void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
                    std::optional<uint32_t> map,const NetInput& host,int32_t token,Clock::time_point now){
+    // Java admits snapshots for up to 1200 ms. A shorter native window made
+    // inter-region joins stall even while the host link was still healthy.
+    constexpr auto kHostSnapshotAge=std::chrono::milliseconds(1200);
     static int32_t consumed=0,checking=0,waitingToken=0,warping=0;
-    static Clock::time_point waitingSince{},warpSince{},readySince{},positionSince{},stableSince{},nextProbe{};
+    static Clock::time_point waitingSince{},warpSince{},readySince{},positionSince{},stableSince{},nextProbe{},nextWarpAttempt{};
     static std::array<float,4> target{};
-    static unsigned retries=0;
+    static unsigned retries=0,dispatchRejected=0;
     static uint32_t destination=0;
     static uintptr_t readyActor=0,verifiedActor=0;
     static bool pendingObserved=false,loaderObserved=false;
@@ -2212,7 +2218,11 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         joinPendingRegion=heap.Read<int32_t>(warpCtx+0x10);
         joinWarpFlag=heap.Read<uint8_t>(warpCtx+9);
     }else{joinPendingMap=0xffffffffu;joinPendingRegion=-1;joinWarpFlag=-1;}
-    const bool fresh=host.generation>0&&now-host.at<=std::chrono::milliseconds(350)&&host.state[1]>0;
+    joinHostAgeMs=host.generation>0&&now>=host.at?
+        static_cast<int32_t>(std::min<std::chrono::milliseconds::rep>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(now-host.at).count(),INT32_MAX)):-1;
+    const bool fresh=host.generation>0&&host.role==invasion::Role::Host&&
+        now>=host.at&&now-host.at<=kHostSnapshotAge&&host.state[1]>0;
     const bool localReady=w.manager&&heap.Contains(w.local,0x7e0)&&w.Slot(heap,0)==w.local&&
        heap.Read<uintptr_t>(w.local)==rt.main.Addr(kPlayerVtable)&&heap.Read<int32_t>(w.local+0x388)>0;
     const auto live=NetPose(host.state,now);
@@ -2317,8 +2327,9 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
 
     if(token<=0){joinSpawnStatus="aguardando token de entrada (somente aliados)";return;}
     if(token==consumed)return;
-    if(waitingToken!=token){waitingToken=token;waitingSince=now;nextProbe={};}
-    if(now-waitingSince>std::chrono::seconds(30)){
+    if(waitingToken!=token){waitingToken=token;waitingSince=now;nextProbe={};nextWarpAttempt={};dispatchRejected=0;}
+    if(now<nextWarpAttempt)return;
+    if(now-waitingSince>std::chrono::seconds(90)){
         consumed=token;joinSpawnStatus="entrada expirada sem ponto seguro";return;
     }
     if(!map||resetStage.load()!=0||resetPending.load()||!readable){
@@ -2361,7 +2372,18 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     if(!world_sync::SupportedJoinWarpMap(destination)){
         consumed=token;joinSpawnStatus="warp: mapa não suportado";return;
     }
-    if(!warpLanding){joinSpawnStatus="warp: aguardando ponto seguro validado pelo host";return;}
+    // The host's current living position is already inside its loaded world.
+    // When the host cannot publish a nearby floor sample, use that position
+    // only as a streaming anchor. After the map loads, the local physics
+    // checks must still find a separate clear landing before admission ends.
+    const bool hostStreamAnchor=!warpLanding;
+    if(hostStreamAnchor){
+        warpLanding=live.position;
+        if(!std::isfinite((*warpLanding)[0])||!std::isfinite((*warpLanding)[1])||
+           !std::isfinite((*warpLanding)[2])){
+            joinSpawnStatus="warp: posição do host inválida";return;
+        }
+    }
     if(!joinLoadHook.load()){joinSpawnStatus="warp: colocação nativa indisponível";return;}
     if(!JoinWarpContext(rt,heap,w)){joinSpawnStatus=joinWarpGate.load();return;}
 
@@ -2369,18 +2391,35 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         std::lock_guard lock(joinLandingMutex);
         joinLoadLanding=live;joinLoadLanding.position=*warpLanding;joinMimicReference=mimicReference;
     }
-    consumed=warping=token;warpSince=now;readySince={};readyActor=0;
+    warping=token;warpSince=now;readySince={};readyActor=0;
     joinWarpTargetEntity=mimicTarget;
     joinLastMimicEntity=mimicTarget;
     if(mimicTarget>=0)++joinMimicRequests;
+    if(hostStreamAnchor)++joinHostStreamAnchors;
     joinLoadToken=token;joinWarpActive=true;++joinWarpRequests;pendingObserved=false;loaderObserved=false;
-    joinSpawnStatus=mimicTarget>=0?"warp nativo solicitado ao mimic host":"warp solicitado ao ponto seguro; aguardando carregamento";
+    joinSpawnStatus=mimicTarget>=0?"warp nativo solicitado ao mimic host":
+        hostStreamAnchor?"warp solicitado perto do host; aguardando chão seguro":
+                         "warp solicitado ao ponto seguro; aguardando carregamento";
     const auto event=Root(rt,world_sync::kWarpEventContext);
     LOGI("PlayerMimic","join warp token=%d from=%08x to=%08x entity=%d landing=%.2f %.2f %.2f",
          token,*map,destination,mimicTarget,(*warpLanding)[0],(*warpLanding)[1],(*warpLanding)[2]);
     Call<uint64_t>(rt,world_sync::kWarpCandidate,heap.Read<uintptr_t>(event+8),
         int32_t(destination>>24),uint32_t((destination>>16)&255),uint32_t(0),uint32_t(0),mimicTarget);
-    if(heap.Contains(warpCtx,0x18))pendingObserved=heap.Read<uint32_t>(warpCtx+0xc)==destination;
+    // 142458 always returns 1, including when its commit could not queue a
+    // load. Check the actual event gate before consuming this admission.
+    pendingObserved=heap.Contains(warpCtx,0x18)&&
+        heap.Read<uint32_t>(warpCtx+0xc)==destination&&heap.Read<uint8_t>(warpCtx+9)==1;
+    if(!pendingObserved){
+        ++joinWarpRejected;
+        const bool exhausted=++dispatchRejected>=3;
+        stopWarp();
+        if(exhausted)consumed=token;
+        else nextWarpAttempt=now+std::chrono::milliseconds(500);
+        joinSpawnStatus=exhausted?"warp nativo recusado após três tentativas":
+            "warp nativo não iniciou; tentando novamente";
+        return;
+    }
+    consumed=token;
 }
 void TickNetwork(const Runtime& rt){
     const auto now=Clock::now();
@@ -3728,11 +3767,14 @@ std::string NetworkStatus(){
         " · gate "+joinWarpGate.load()+" · pendente "+std::to_string(joinPendingMap.load())+
         " · região "+std::to_string(joinPendingRegion.load())+" · flag "+std::to_string(joinWarpFlag.load())+
         " · consumidos "+std::to_string(joinWarpConsumed.load())+
+        " · recusados "+std::to_string(joinWarpRejected.load())+
         "\nWarp v3 · hook nativo "+std::string(joinLoadHook.load()?"ON":"OFF")+" · posições no loader "+std::to_string(joinLoadPlacements.load())+
         " · correções "+std::to_string(joinPositionRetries.load())+" · erro da posição mm "+std::to_string(joinErrorMm.load());
     out+="\nWarp v4 · destino virtual "+std::string(joinResolveHook.load()?"ON":"fallback")+
         " · resoluções de entrada "+std::to_string(joinResolvePlacements.load())+
-        " · resoluções de retorno "+std::to_string(returnResolvePlacements.load());
+        " · resoluções de retorno "+std::to_string(returnResolvePlacements.load())+
+        " · âncoras host "+std::to_string(joinHostStreamAnchors.load())+
+        " · idade host ms "+std::to_string(joinHostAgeMs.load());
     out+="\nWarp V5 · mimic ID "+std::to_string(joinLastMimicEntity.load())+
         " · pedidos "+std::to_string(joinMimicRequests.load())+
         " · correspondências nativas "+std::to_string(joinMimicNativeMatches.load())+
