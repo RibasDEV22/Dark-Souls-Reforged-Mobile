@@ -34,7 +34,12 @@ final class EnhancedDialog extends Dialog {
         super(b.context);
         cancelable = b.cancelable;
         requestWindowFeature(Window.FEATURE_NO_TITLE);
-        if (getWindow() != null) getWindow().addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
+        if (getWindow() != null) {
+            if (b.hardwareAccelerated)
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
+            else
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
+        }
         setCancelable(cancelable);
         setCanceledOnTouchOutside(false);
         Context c = b.context;
@@ -187,6 +192,7 @@ final class EnhancedDialog extends Dialog {
         CharSequence title,message;View view;CharSequence[] items;
         DialogInterface.OnClickListener itemListener;
         boolean cancelable=true;
+        boolean hardwareAccelerated=true;
         final Map<Integer,ButtonSpec> actions=new LinkedHashMap<>();
         Builder(Context c){context=c;}
         Builder setTitle(CharSequence v){title=v;return this;}
@@ -194,6 +200,7 @@ final class EnhancedDialog extends Dialog {
         Builder setView(View v){view=v;return this;}
         Builder setItems(CharSequence[] v,DialogInterface.OnClickListener l){items=v;itemListener=l;return this;}
         Builder setCancelable(boolean v){cancelable=v;return this;}
+        Builder setHardwareAccelerated(boolean v){hardwareAccelerated=v;return this;}
         Builder setPositiveButton(CharSequence v,DialogInterface.OnClickListener l){actions.put(BUTTON_POSITIVE,new ButtonSpec(v,l));return this;}
         Builder setNegativeButton(CharSequence v,DialogInterface.OnClickListener l){actions.put(BUTTON_NEGATIVE,new ButtonSpec(v,l));return this;}
         Builder setNeutralButton(CharSequence v,DialogInterface.OnClickListener l){actions.put(BUTTON_NEUTRAL,new ButtonSpec(v,l));return this;}

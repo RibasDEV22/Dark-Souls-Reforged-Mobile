@@ -2,7 +2,6 @@ package com.dsrnative.app;
 
 import android.Manifest;
 import android.app.Dialog;
-import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.ClipData;
 import android.content.Intent;
@@ -178,7 +177,7 @@ public class GameActivity extends NativeActivity {
     }
 
     private void showFolderDialog(String title, String message) {
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
+        EnhancedDialog.Builder b = installerDialog()
                 .setTitle(title).setMessage(message).setCancelable(false)
                 .setNeutralButton("Select nsp/xci", (dlg, which) -> pickPackages())
                 .setNegativeButton("Exit", (dlg, which) -> finishAndRemoveTask());
@@ -197,6 +196,12 @@ public class GameActivity extends NativeActivity {
     private final List<Uri> mPackages = new ArrayList<>();
     private volatile boolean mCancel;
     private Dialog mImportDialog;
+
+    // Reuse the Ametista appearance without opting into hardware acceleration during startup.
+    // Picker routing and import state remain independent of the dialog implementation.
+    private EnhancedDialog.Builder installerDialog() {
+        return new EnhancedDialog.Builder(this).setHardwareAccelerated(false);
+    }
 
     private void showImportDialog(Dialog dialog) {
         if (isFinishing() || isDestroyed()) return;
@@ -231,7 +236,7 @@ public class GameActivity extends NativeActivity {
         }
         mMenuDest = null;
         mPackages.clear();
-        AlertDialog d = new AlertDialog.Builder(this)
+        EnhancedDialog d = installerDialog()
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton("OK", null)
@@ -303,7 +308,7 @@ public class GameActivity extends NativeActivity {
     }
 
     private void askKeys(String why) {
-        AlertDialog d = new AlertDialog.Builder(this)
+        EnhancedDialog d = installerDialog()
                 .setTitle("prod.keys needed")
                 .setMessage(why + "\n\nSelect the key file from your own console. New imports are stored privately on this device.")
                 .setCancelable(false)
@@ -349,7 +354,7 @@ public class GameActivity extends NativeActivity {
             fail("Installation busy", "Another file operation is running. Try again.");
             return;
         }
-        AlertDialog progress = new AlertDialog.Builder(this)
+        EnhancedDialog progress = installerDialog()
                 .setTitle("Checking key file").setMessage("Reading the selected file…").setCancelable(false).create();
         showImportDialog(progress);
         new Thread(() -> {
@@ -423,24 +428,29 @@ public class GameActivity extends NativeActivity {
         box.setPadding(p, p / 2, p, 0);
         final TextView label = new TextView(this);
         label.setText("Reading the game files…");
+        label.setTextColor(AmethystUi.ACCENT);
         final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
         bar.setIndeterminate(true);
+        android.content.res.ColorStateList tint = android.content.res.ColorStateList.valueOf(AmethystUi.ACCENT);
+        bar.setProgressTintList(tint);
+        bar.setIndeterminateTintList(tint);
         box.addView(label);
         box.addView(bar);
         final TextView file = new TextView(this);
         file.setGravity(Gravity.START);
         file.setAlpha(0.7f);
+        file.setTextColor(SettingsMenu.TEXT);
         box.addView(file);
         mCancel = false;
-        final AlertDialog dlg = new AlertDialog.Builder(this)
+        final EnhancedDialog dlg = installerDialog()
                 .setTitle("Installing Dark Souls Remastered")
                 .setView(box)
                 .setCancelable(false)
                 .setNegativeButton("Cancel", null)
                 .create();
         showImportDialog(dlg);
-        dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+        dlg.getButton(EnhancedDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
             mCancel = true;
             v.setEnabled(false);
             label.setText("Cancelling…");
@@ -548,7 +558,7 @@ public class GameActivity extends NativeActivity {
         if (!r.supportedBuild)
             m.append("\n\nThis version of the game (build ").append(r.buildId.substring(0, 16)).append("…) is not "
                     + "the one this app is made for. It may not run correctly.");
-        AlertDialog d = new AlertDialog.Builder(this)
+        EnhancedDialog d = installerDialog()
                 .setTitle(r.overInstalled ? "Game updated" : "Game installed")
                 .setMessage(m.toString())
                 .setCancelable(false)
@@ -676,12 +686,12 @@ public class GameActivity extends NativeActivity {
         showStorageDialog();
     }
 
-    private AlertDialog mStorageDialog;
+    private EnhancedDialog mStorageDialog;
 
     private void showStorageDialog() {
         if (mStorageDialog != null && mStorageDialog.isShowing()) return;
         final int lang = Strings.deviceLanguage();
-        mStorageDialog = new AlertDialog.Builder(this)
+        mStorageDialog = installerDialog()
                 .setTitle(Strings.tl(lang, "perm_t"))
                 .setMessage(Strings.tl(lang, "perm_n"))
                 .setCancelable(false)
