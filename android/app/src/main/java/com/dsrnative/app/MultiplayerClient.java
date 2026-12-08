@@ -89,6 +89,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     private static final int VERSION = 1;
     private final Context context;
+    private final GameActivity activity;
     final MultiplayerHistory history;
     final MultiplayerCommunication communication;
     private String restoreKey;
@@ -181,7 +182,15 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private boolean clientReturnArmed,clientReturnAdmitted;
     private int admissionGeneration;
     private boolean admissionRequestSent;
-    private static final long ADMISSION_TIMEOUT_MS=30000;
+    private int admissionProgress=-1;
+    private boolean guestPreparing(){
+        return room!=null&&clientReturnArmed&&clientReturn(-1)!=2;
+    }
+    String admissionStatus(){
+        if(!clientReturnArmed||clientReturnAdmitted&&!guestPreparing())return "";
+        if(room==null)return Strings.t("mp_admission_server");
+        return Strings.t("mp_admission_preparing")+" · "+Strings.t(admissionErrorKey(clientReturn(-2)));
+    }
     private final UiResearchLab gameplayNotices;
     private String noticeRoom;
     private final java.util.Set<String> announcedMembers = new java.util.HashSet<>();
@@ -353,7 +362,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private void finishClientReturn(){
         ++admissionGeneration;
-        admissionRequestSent=false;
+        admissionRequestSent=false;admissionProgress=-1;
         if(!clientReturnArmed){
             syncMenuSimulation();
             SettingsMenu.roomAdmissionFrames(false);
@@ -371,7 +380,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         int stage=clientReturn(-1);
         syncMenuSimulation();
         if(stage==5){
-            if(context instanceof GameActivity&&((GameActivity)context).reloadPersonalSave())return;
+            if(activity!=null&&activity.reloadPersonalSave())return;
             if(android.os.SystemClock.elapsedRealtime()<deadline)
                 main.postDelayed(()->awaitPersonalReloadNotice(deadline),500);
             else android.widget.Toast.makeText(context,Strings.t("mp_save_restart"),android.widget.Toast.LENGTH_LONG).show();
@@ -397,31 +406,28 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             default:return "mp_save_failed";
         }
     }
-    private void awaitClientAdmission(JSONObject data,long deadline,int generation){
-        if(closed||generation!=admissionGeneration||!clientReturnArmed||clientReturnAdmitted)return;
+    // Lobby admission is independent of local world capture. Keep native
+    // preparation asynchronous; membership must never wait on a bonfire,
+    // transform, or streaming state. Gameplay packets remain gated.
+    private void monitorClientPreparation(int generation){
+        if(closed||generation!=admissionGeneration||!clientReturnArmed)return;
         int stage=clientReturn(-1);
-        if(stage==2&&android.os.SystemClock.elapsedRealtime()<deadline&&ready()&&room==null&&request==0){
-            if(!lanMode)probeRelays(false);
-            admissionRequestSent=true;
-            command("join",data);
-            if(request==0)finishClientReturn();
+        int reason=clientReturn(-2);
+        int progress=stage==2?0:reason;
+        if(progress!=admissionProgress){
+            admissionProgress=progress;
+            android.util.Log.i("DSRM-Multiplayer","join preparation stage="+stage+" reason="+reason+
+                    " admitted="+clientReturnAdmitted);
+            notifyMenu();
+        }
+        if(stage==2)return;
+        if(stage!=1){
+            SettingsMenu.roomAdmissionFrames(false);
+            if(room==null){finishClientReturn();report("join_prepare_failed");}
+            else report("join_prepare_failed");
             return;
         }
-        // The lobby can briefly lose readiness while the native frame is
-        // preparing the snapshot (for example during a reconnect). Keep the
-        // already requested admission pending until either preparation fails
-        // or the deadline expires. Stage 2 is a valid prepared snapshot even
-        // when the lobby is temporarily offline.
-        if((stage!=1&&stage!=2)||android.os.SystemClock.elapsedRealtime()>=deadline){
-            int reason=stage==2?5:clientReturn(-2);
-            android.util.Log.w("DSRM-Multiplayer","join preparation stopped: nativeStage="+stage+
-                    " reason="+reason+" lobbyReady="+ready()+" online="+(status==Status.ONLINE)+" request="+request);
-            finishClientReturn();
-            String key=admissionErrorKey(reason);
-            android.widget.Toast.makeText(context,Strings.t(key),android.widget.Toast.LENGTH_LONG).show();
-            notifyMenu();return;
-        }
-        main.postDelayed(()->awaitClientAdmission(data,deadline,generation),50);
+        main.postDelayed(()->monitorClientPreparation(generation),250);
     }
     private final WorldSync worldSync=new WorldSync();
     private final CombatReceipts combatReceipts=new CombatReceipts();
@@ -624,7 +630,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(blocked)worldReset.cancelPending();
         try{SettingsMenu.nativeInvasionRoster(blocked);}catch(UnsatisfiedLinkError ignored){}
     }
-    private boolean stateActive(){return gameplayForeground&&healthActive()&&!hostGameplaySuspended;}
+    private boolean stateActive(){return gameplayForeground&&healthActive()&&!hostGameplaySuspended&&!guestPreparing();}
     private void scopeHostGate(){
         String id=room==null?null:room.id;
         if(java.util.Objects.equals(hostGateRoom,id))return;
@@ -677,6 +683,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             publishWorldOffer();
             if(!gameplayForeground||!healthActive()){if(networkNative||stateRoom!=null)resetPlayerState();return;}
             scopeHostGate();
+            if(guestPreparing())return;
             if(!host()&&hostGameplaySuspended){if(networkNative||stateRoom!=null)resetPlayerState();return;}
             if(!room.id.equals(stateRoom)){resetPlayerState();stateRoom=room.id;}
             if(!networkNative){SettingsMenu.nativeNetworkEnabled(true);networkNative=true;}
@@ -932,7 +939,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         return hp!=null && android.os.SystemClock.elapsedRealtime()-hp.at<=HP_TTL?hp:null;
     }
     void publishHealth(long raw){
-        if(!healthActive()||hostGameplaySuspended){health.clear();healthRoom=null;return;}
+        if(!healthActive()||hostGameplaySuspended||guestPreparing()){health.clear();healthRoom=null;return;}
         if(!room.id.equals(healthRoom)){health.clear();healthRoom=room.id;nextHealthSend=0;}
         Health own=Health.from(raw);
         if(own!=null)health.put(self,own);else health.remove(self);
@@ -1199,6 +1206,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     MultiplayerClient(Context context) {
         this.context = context.getApplicationContext();
+        this.activity=context instanceof GameActivity?(GameActivity)context:null;
         gameplayNotices = context instanceof GameActivity ? new UiResearchLab((GameActivity)context,true) : null;
         developer = new DeveloperModeManager(this.context);
         history = new MultiplayerHistory(this.context);
@@ -1312,9 +1320,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     android.widget.Toast.LENGTH_LONG).show();return;
         }
         int generation=++admissionGeneration;
-        admissionRequestSent=false;
+        admissionRequestSent=true;admissionProgress=-1;
         SettingsMenu.roomAdmissionFrames(true);
-        awaitClientAdmission(data,android.os.SystemClock.elapsedRealtime()+ADMISSION_TIMEOUT_MS,generation);
+        // Do not wait for stage 2. The server can admit a prepared or preparing
+        // guest; native synchronization starts only after the origin capture.
+        android.util.Log.i("DSRM-Multiplayer","sending join to lobby; local capture asynchronous");
+        command("join",data);
+        if(request==0){finishClientReturn();report("join_send_failed");return;}
+        monitorClientPreparation(generation);
     }
 
     void leave() {
@@ -1349,8 +1362,13 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private boolean canJoin(SaveReader.Profile profile) {
         if(!ready()||room!=null||!canUse(profile))return false;
         int saveStage=clientReturn(-1);
+        if(!clientReturnArmed&&(saveStage==1||saveStage==2)){
+            // Recover an abandoned local preparation, never a live session or
+            // a protected temporary-save return.
+            saveStage=clientReturn(0);
+        }
         if(saveStage!=0){
-            android.widget.Toast.makeText(context,saveStage==5?Strings.t("mp_save_restart"):"Temporary save or return in progress",android.widget.Toast.LENGTH_SHORT).show();
+            android.widget.Toast.makeText(context,saveStage==5?Strings.t("mp_save_restart"):Strings.t("mp_admission_busy"),android.widget.Toast.LENGTH_SHORT).show();
             return false;
         }
         return true;
@@ -1727,7 +1745,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         scopeHostGate();
         // Reject resumed or unexpected guest admission without a prepared snapshot.
         Member localAdmission=member(self);
-        if(localAdmission!=null&&!"host".equals(localAdmission.role)&&(!clientReturnArmed||clientReturn(-1)!=2)){
+        if(localAdmission!=null&&!"host".equals(localAdmission.role)&&
+                (!clientReturnArmed||!RoomAdmissionPolicy.acceptGuestStage(clientReturn(-1)))){
             leave();
             android.widget.Toast.makeText(context,Strings.t("mp_save_failed"),android.widget.Toast.LENGTH_LONG).show();return;
         }

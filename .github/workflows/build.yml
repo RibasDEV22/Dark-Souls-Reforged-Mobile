@@ -80,6 +80,12 @@ jobs:
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/enemy_health_trial_tests.cpp -o "$RUNNER_TEMP/enemy-health-trial-tests"
           "$RUNNER_TEMP/enemy-health-trial-tests"
 
+      - name: Verify room admission independence
+        run: |
+          mkdir -p "$RUNNER_TEMP/room-admission-test"
+          javac -d "$RUNNER_TEMP/room-admission-test" android/app/src/main/java/com/dsrnative/app/RoomAdmissionPolicy.java tests/RoomAdmissionPolicyTest.java
+          java -cp "$RUNNER_TEMP/room-admission-test" com.dsrnative.app.RoomAdmissionPolicyTest
+
       - name: Verify menu pause policy
         run: |
           mkdir -p "$RUNNER_TEMP/menu-pause-test"

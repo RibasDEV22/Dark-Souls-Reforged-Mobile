@@ -780,6 +780,11 @@ final class Strings {
         put("mp_world_invasion_off","Spontaneous invasions: OFF — tap to allow invasions without a room",null,null,null,null,"Invasões espontâneas: DESATIVADAS — toque para permitir invasões sem sala");
         put("mp_world_target","%s · Lv. %d · Online world",null,null,null,null,"%s · Nv. %d · Mundo online");
         put("mp_world_target_hint","Spontaneous invasion · no manually opened room",null,null,null,null,"Invasão espontânea · sem sala aberta manualmente");
+        put("mp_admission_server","Requesting room admission",null,null,null,null,"Solicitando entrada na sala");
+        put("mp_admission_preparing","Room joined — preparing local gameplay",null,null,null,null,"Sala conectada — preparando o jogo local");
+        put("mp_admission_busy","Previous session is still ending.",null,null,null,null,"A sessão anterior ainda está sendo encerrada.");
+        put("mp_error_join_prepare_failed","Local gameplay preparation failed. Check the game version and reload your character.",null,null,null,null,"A preparação do jogo local falhou. Confira a versão do jogo e recarregue o personagem.");
+        put("mp_error_join_send_failed","Could not send the room request. Reconnect to the lobby and try again.",null,null,null,null,"Não foi possível enviar a entrada na sala. Reconecte ao lobby e tente novamente.");
         put("mp_join_map", "This map cannot safely join a room yet.", null, null, null, null, "Este mapa ainda não permite entrar em sala com segurança.");
         put("mp_join_checkpoint", "Could not read your current bonfire. Joining blocked to protect your save.", null, null, null, null, "Não foi possível ler a fogueira atual. Entrada bloqueada para proteger seu save.");
         put("mp_join_world", "The game world did not stabilize in time. Try again after loading finishes.", null, null, null, null, "O mundo do jogo não estabilizou a tempo. Tente de novo após o carregamento.");

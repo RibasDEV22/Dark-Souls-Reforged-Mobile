@@ -831,6 +831,19 @@ void MirrorAppearance(const Runtime& runtime, const Heap& heap, const World& wor
     LOGI("PlayerMimic","mirror appearance end");
 }
 
+// Read-only capture does not require the writable physics attachment.
+bool ReadAdmissionPose(const Heap& heap,uintptr_t actor,Pose& pose){
+    const auto component=Component(heap,actor);
+    if(!component)return false;
+    const auto transform=heap.Read<uintptr_t>(component+0x20);
+    if(!heap.Contains(transform,0x20))return false;
+    pose.rotation=heap.Read<std::array<float,4>>(transform);
+    pose.position=heap.Read<std::array<float,4>>(transform+0x10);
+    for(float value:pose.rotation)if(!std::isfinite(value))return false;
+    for(float value:pose.position)if(!std::isfinite(value))return false;
+    for(size_t i=0;i<3;++i)if(std::abs(pose.position[i])>20000.f)return false;
+    return Component(heap,actor)==component&&heap.Read<uintptr_t>(component+0x20)==transform;
+}
 bool ReadPose(const Heap& heap, uintptr_t actor, Pose& pose) {
     const auto component=Component(heap,actor);
     if (!component) return false;
@@ -2146,7 +2159,8 @@ void TickClientReturn(const Runtime& rt){
     const bool actorReady=map&&w.manager&&heap.Contains(w.manager,0x548)&&
         heap.Read<int32_t>(w.manager+0x544)==0&&heap.Contains(w.local,0x7e0)&&
         w.Slot(heap,0)==w.local&&heap.Read<uintptr_t>(w.local)==rt.main.Addr(kPlayerVtable)&&
-        heap.Read<int32_t>(w.local+0x388)>0&&ReadPose(heap,w.local,actual);
+        heap.Read<int32_t>(w.local+0x388)>0&&
+        (stage==1?ReadAdmissionPose(heap,w.local,actual):ReadPose(heap,w.local,actual));
     // The return warp needs the event engine idle. Capturing a live save
     // does not: a bonfire or another harmless event may keep those flags set
     // indefinitely while the local actor and checkpoint remain stable.
@@ -2186,18 +2200,21 @@ void TickClientReturn(const Runtime& rt){
             waiting(12,"entrada: jogador sem vida",true);return;
         }
         if(!actorReady){waiting(13,"entrada: posição do jogador indisponível",true);return;}
-        if(!world_sync::SupportedJoinWarpMap(*map)){
+        // With personal saves active, the original map and bonfire are
+        // optional return metadata, not prerequisites for joining the lobby.
+        if(kUseTemporaryRoomSave&&!world_sync::SupportedJoinWarpMap(*map)){
             clientAdmissionFailure=1;
             finish("retorno indisponível: mapa original não suportado");return;
         }
         const auto personalCheckpoint=ReadCheckpoint(rt,heap);
-        if(personalCheckpoint==kUnknownCheckpoint){
+        if(kUseTemporaryRoomSave&&personalCheckpoint==kUnknownCheckpoint){
             // Checkpoint reads can be transient during streaming. Retry instead
             // of aborting an otherwise valid admission on a single frame.
             waiting(2,"entrada: aguardando fogueira pessoal",true);return;
         }
         if(clientReturnReadyActor!=w.local||clientCaptureReadyMap!=*map||
-           clientCaptureReadyManager!=w.manager||clientCaptureReadyCheckpoint!=personalCheckpoint||
+           clientCaptureReadyManager!=w.manager||
+           (kUseTemporaryRoomSave&&clientCaptureReadyCheckpoint!=personalCheckpoint)||
            clientReturnReadySince==Clock::time_point{}){
             clientReturnReadyActor=w.local;clientCaptureReadyMap=*map;
             clientCaptureReadyManager=w.manager;clientCaptureReadyCheckpoint=personalCheckpoint;
@@ -2236,7 +2253,11 @@ void TickClientReturn(const Runtime& rt){
     {std::lock_guard poseLock(clientReturnLandingMutex);anchor=clientReturnPose;}
     const auto destination=clientReturnMap.load();
     if(stage==3){
-        if(!SetCheckpoint(rt,heap,clientPersonalCheckpoint.load())){clientReturnStatus="retorno: aguardando fogueira pessoal";return;}
+        if(!world_sync::SupportedJoinWarpMap(destination)&&*map!=destination){
+            finish("retorno automático indisponível para este mapa");return;
+        }
+        if(clientPersonalCheckpoint.load()!=kUnknownCheckpoint&&
+           !SetCheckpoint(rt,heap,clientPersonalCheckpoint.load())){clientReturnStatus="retorno: aguardando fogueira pessoal";return;}
         // No load is necessary if the player never left the original spot.
         if(*map==destination&&JoinDistanceSquared(actual.position,anchor.position)<=.10f*.10f){
             if(JoinSetLocalPose(rt,heap,w,anchor.position,anchor.rotation))finish("retorno confirmado na origem");
@@ -2261,7 +2282,8 @@ void TickClientReturn(const Runtime& rt){
     }
     if(now-clientReturnReadySince<std::chrono::milliseconds(650))return;
     if(JoinDistanceSquared(actual.position,anchor.position)<=.35f*.35f){
-        if(!SetCheckpoint(rt,heap,clientPersonalCheckpoint.load()))return;
+        if(clientPersonalCheckpoint.load()!=kUnknownCheckpoint&&
+           !SetCheckpoint(rt,heap,clientPersonalCheckpoint.load()))return;
         finish("retorno confirmado na origem");return;
     }
     if(clientReturnCorrections<2&&JoinSetLocalPose(rt,heap,w,anchor.position,anchor.rotation)){

@@ -273,6 +273,8 @@ final class MultiplayerTab {
             if(showRoomPing()) details += "\n"+Strings.t("net_room_ping")+": "+(client.roomPing()<0?"—":client.roomPing()+" ms");
             if (current != null)
                 details += "\n" + Strings.t("mp_history_time", duration(client.history.elapsed(current)));
+            String admission=client.admissionStatus();
+            if(!admission.isEmpty())details+="\n"+admission;
             sessionDetails.setText(details);
             renderMembers();
             return;
@@ -282,6 +284,8 @@ final class MultiplayerTab {
             roster.removeAllViews();
             memberRows.clear();
         }
+        String admission=client.admissionStatus();
+        if(!admission.isEmpty())status.append(" · "+admission);
         boolean ready = client.ready() && !reading && selected != null;
         enabled(create, ready);
         enabled(createConfirm, ready);
