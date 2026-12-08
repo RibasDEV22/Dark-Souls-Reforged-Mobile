@@ -34,7 +34,6 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
@@ -231,6 +230,7 @@ public class GameActivity extends NativeActivity {
             return;
         }
         mMenuDest = null;
+        mPackages.clear();
         AlertDialog d = new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setMessage(message)
@@ -340,6 +340,7 @@ public class GameActivity extends NativeActivity {
     }
 
     private void importKeys(Uri uri) {
+        if (isFinishing() || isDestroyed()) return;
         if (urisMissing()) {
             fail("No game package", "Select the game package again before continuing.");
             return;
@@ -399,6 +400,7 @@ public class GameActivity extends NativeActivity {
 
     /** Unpacks the chosen packages into the game folder on a background thread, with a progress dialog. */
     private void startInstall() {
+        if (isFinishing() || isDestroyed()) return;
         final File keyFile = keysFile();
         if (urisMissing()) {
             fail("No game package", "Select the game package again before continuing.");
@@ -674,12 +676,12 @@ public class GameActivity extends NativeActivity {
         showStorageDialog();
     }
 
-    private EnhancedDialog mStorageDialog;
+    private AlertDialog mStorageDialog;
 
     private void showStorageDialog() {
         if (mStorageDialog != null && mStorageDialog.isShowing()) return;
         final int lang = Strings.deviceLanguage();
-        mStorageDialog = new EnhancedDialog.Builder(this)
+        mStorageDialog = new AlertDialog.Builder(this)
                 .setTitle(Strings.tl(lang, "perm_t"))
                 .setMessage(Strings.tl(lang, "perm_n"))
                 .setCancelable(false)

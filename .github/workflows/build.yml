@@ -62,6 +62,9 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Verify Android startup request routing
+        run: python3 tests/startup_import_policy_test.py
+
       - name: Verify ground item protocol policy
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/ground_item_tests.cpp -o "$RUNNER_TEMP/ground-item-tests"
