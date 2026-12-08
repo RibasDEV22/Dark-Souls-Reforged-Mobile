@@ -70,6 +70,13 @@ public final class SettingsMenu {
     private static void menuHeld(boolean open){
         normalHold=open;nativeMenuOpen(normalHold||updaterHold);
     }
+    // A room join needs one or more guest frames to capture the player's
+    // position and switch save handles. Only after the player confirms Join,
+    // briefly let those frames run behind the still-open dialog. The dialog
+    // continues to consume input; preparation restores its pause on completion.
+    static void roomAdmissionFrames(boolean preparing){
+        if(sOpen!=null&&normalHold&&!updaterHold)nativeMenuOpen(!preparing);
+    }
     static void updaterHeld(boolean open){
         updaterHold=open;nativeMenuOpen(normalHold||updaterHold);
         if(open)TouchControls.releaseForMenu();

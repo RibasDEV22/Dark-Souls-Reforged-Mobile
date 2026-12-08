@@ -422,41 +422,50 @@ int SyncPath(const std::string& path, bool dir) {
     // File synchronization failures still block snapshot preparation.
     return dir&&(r==EINVAL||r==ENOTSUP)?0:r;
 }
-// Drain every pending write for this root before taking an independent copy.
-// A failed flush remains pending and blocks admission instead of silently
-// creating a snapshot from an incompletely committed personal save.
+// Flush all save FILES before taking an independent copy. Directory fsync is
+// about crash durability of directory entries, not the consistency of a live
+// snapshot; emulated Android storage can reject it even when files are safe
+// to read. CopySnapshot independently checks every directory and file.
 bool FlushSaveRoot(const std::string& root){
     for(auto* f:g_save_handles){
-        if(!save_session::Under(root,f->path))return false;
-        if(f->dirty&&fsync(f->fd)!=0)return false;
-    }
-    std::lock_guard<std::mutex> lock(g_dirty_mutex);
-    for(auto* paths:{&g_dirty_files,&g_dirty_dirs}){
-        const bool directory=paths==&g_dirty_dirs;
-        for(auto it=paths->begin();it!=paths->end();){
-            if(!save_session::Under(root,*it)){++it;continue;}
-            if(SyncPath(*it,directory)!=0)return false;
-            it=paths->erase(it);
+        if(!save_session::Under(root,f->path)){
+            LOGW(kTag,"save flush: open handle outside personal save: %s",f->path.c_str());return false;
+        }
+        if(f->dirty&&fsync(f->fd)!=0){
+            LOGW(kTag,"save flush: %s: %s",f->path.c_str(),strerror(errno));return false;
         }
     }
-    return SyncPath(root,true)==0;
+    std::lock_guard<std::mutex> lock(g_dirty_mutex);
+    for(auto it=g_dirty_files.begin();it!=g_dirty_files.end();){
+        if(!save_session::Under(root,*it)){++it;continue;}
+        const int err=SyncPath(*it,false);
+        if(err){LOGW(kTag,"save flush: %s: %s",it->c_str(),strerror(err));return false;}
+        it=g_dirty_files.erase(it);
+    }
+    return true;
 }
 // Reopen all existing save handles before changing any routing. If one fails,
  // keep every original descriptor intact and reject admission.
 bool RebindSaveHandles(const std::string& from,const std::string& to){
     struct Replacement {HostFile* file;int fd;std::string path;};
     std::vector<Replacement> replacements;
-    const auto fail=[&]{for(auto& r:replacements)close(r.fd);return false;};
+    const auto fail=[&](const char* path,const char* reason){
+        LOGW(kTag,"save rebind failed: %s: %s",path,reason);
+        for(auto& r:replacements)close(r.fd);return false;
+    };
     for(auto* f:g_save_handles){
-        if(!save_session::Under(from,f->path)||f->path==from)return fail();
+        if(!save_session::Under(from,f->path)||f->path==from)
+            return fail(f->path.c_str(),"unexpected save path");
         struct stat opened{},named{};
-        if(fstat(f->fd,&opened)!=0||stat(f->path.c_str(),&named)!=0||
-           opened.st_dev!=named.st_dev||opened.st_ino!=named.st_ino)return fail();
-        if(f->dirty&&fsync(f->fd)!=0)return fail();
+        if(fstat(f->fd,&opened)!=0||stat(f->path.c_str(),&named)!=0)
+            return fail(f->path.c_str(),strerror(errno));
+        if(opened.st_dev!=named.st_dev||opened.st_ino!=named.st_ino)
+            return fail(f->path.c_str(),"open handle no longer matches its path");
+        if(f->dirty&&fsync(f->fd)!=0)return fail(f->path.c_str(),strerror(errno));
         const std::string path=to+f->path.substr(from.size());
         const int flags=(f->mode&kWrite)?((f->mode&kRead)?O_RDWR:O_WRONLY):O_RDONLY;
         const int fd=open(path.c_str(),flags|O_CLOEXEC|O_NOFOLLOW);
-        if(fd<0)return fail();
+        if(fd<0)return fail(path.c_str(),strerror(errno));
         replacements.push_back({f,fd,path});
     }
     for(auto& r:replacements){
@@ -475,25 +484,44 @@ bool RebindSaveHandles(const std::string& from,const std::string& to){
 namespace dsr::hle::fs {
 bool BeginTemporarySave(){
     std::lock_guard<std::recursive_mutex> lock(g_save_io_mutex);
-    if(!g_temporary_root.empty()||PersonalRoot().empty())return false;
+    if(!g_temporary_root.empty()||PersonalRoot().empty()){
+        LOGW(kTag,"save preparation: snapshot already active or personal save unavailable");return false;
+    }
     const auto& personal=PersonalRoot();
     if(!FlushSaveRoot(personal)){LOGW(kTag,"personal save flush failed; admission blocked");return false;}
     {
         std::lock_guard<std::mutex> profile(g_character_save_mutex);
-        if(!save_session::Under(personal,g_character_save_path))return false;
+        if(!save_session::Under(personal,g_character_save_path)){
+            LOGW(kTag,"save preparation: game character save not observed in personal root");return false;
+        }
         struct stat st{};
-        if(lstat(g_character_save_path.c_str(),&st)!=0||!S_ISREG(st.st_mode)||st.st_size<=0)return false;
+        if(lstat(g_character_save_path.c_str(),&st)!=0||!S_ISREG(st.st_mode)||st.st_size<=0){
+            LOGW(kTag,"save preparation: character save missing or invalid: %s",g_character_save_path.c_str());return false;
+        }
     }
     namespace disk=std::filesystem;
     std::error_code ec;
-    const std::string parent=personal+"/"+save_session::kFolder;
-    disk::create_directory(parent,ec);
-    if(ec||!disk::is_directory(disk::symlink_status(parent,ec))||ec)return false;
+    const std::string& parent=dsr::GetRuntime().config.temporary_save_dir;
+    if(parent.empty()||save_session::Under(personal,parent)||save_session::Under(parent,personal)){
+        LOGW(kTag,"save preparation: independent private snapshot directory unavailable");return false;
+    }
+    disk::create_directories(parent,ec);
+    if(ec||!disk::is_directory(disk::symlink_status(parent,ec))||ec){
+        LOGW(kTag,"save preparation: temporary directory unavailable: %s",ec.message().c_str());return false;
+    }
+    if(!save_session::RemoveStaleSnapshots(parent,ec)){
+        LOGW(kTag,"save preparation: stale private snapshots could not be cleared: %s",ec.message().c_str());
+        return false;
+    }
     std::string pattern=parent+"/session-XXXXXX";
-    if(!mkdtemp(pattern.data()))return false;
+    if(!mkdtemp(pattern.data())){LOGW(kTag,"save preparation: cannot create session: %s",strerror(errno));return false;}
     const std::string staged=pattern;
-    if(!save_session::CopySnapshot(personal,staged,ec)||!RebindSaveHandles(personal,staged)){
-        LOGW(kTag,"temporary save preparation failed: %s",ec.message().c_str());
+    if(!save_session::CopySnapshot(personal,staged,ec)){
+        LOGW(kTag,"save preparation: snapshot copy failed: %s",ec.message().c_str());
+        disk::remove_all(staged,ec);return false;
+    }
+    if(!RebindSaveHandles(personal,staged)){
+        LOGW(kTag,"save preparation: could not rebind open save handles");
         disk::remove_all(staged,ec);return false;
     }
     g_temporary_root=staged;
