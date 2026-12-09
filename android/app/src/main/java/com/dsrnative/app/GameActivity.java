@@ -751,6 +751,7 @@ public class GameActivity extends NativeActivity {
         thermalHandler.removeCallbacks(thermalPoll);
         if (runtimePanel != null) runtimePanel.foreground(false);
         if(multiplayer!=null)multiplayer.gameplayForeground(false);
+        if (playerHealthOverlay != null) playerHealthOverlay.foreground(false);
         if (communicationOverlay != null) communicationOverlay.foreground(false);
         super.onPause();
         if (mAsked) mPausedSinceAsk = true;
@@ -890,6 +891,7 @@ public class GameActivity extends NativeActivity {
     private String voiceRequestRoom;
 
     private RuntimePanel runtimePanel;
+    private PlayerHealthOverlay playerHealthOverlay;
     boolean developerActive(){return multiplayer!=null&&multiplayer.developer.active();}
 
     RuntimePanel runtimePanel() {
@@ -957,6 +959,7 @@ public class GameActivity extends NativeActivity {
         if(updater!=null)updater.close();
         if (pickupNotices != null) pickupNotices.close();
         if (runtimePanel != null) runtimePanel.close();
+        if (playerHealthOverlay != null) playerHealthOverlay.close();
         if (communicationOverlay != null) communicationOverlay.close();
         if (multiplayer != null) multiplayer.shutdown();
         if (thermalListener != null) setThermalControl(false);
@@ -977,6 +980,7 @@ public class GameActivity extends NativeActivity {
             return;
         }
         // A return completed in background must also perform the clean reload.
+        try{if(SettingsMenu.nativeClientReturn(-1)==5&&reloadPersonalSave())return;}catch(UnsatisfiedLinkError ignored){}
         if (pickupNotices == null) pickupNotices = new PickupNotices(this);
         pickupNotices.start();
         if (thermalListener != null && Build.VERSION.SDK_INT >= 30) {
@@ -985,6 +989,8 @@ public class GameActivity extends NativeActivity {
         }
         if (runtimePanel != null) runtimePanel.foreground(true);
         if(multiplayer!=null)multiplayer.gameplayForeground(true);
+        if (playerHealthOverlay == null) playerHealthOverlay = new PlayerHealthOverlay(this, () -> multiplayer);
+        playerHealthOverlay.foreground(true);
         if (communicationOverlay != null) communicationOverlay.foreground(true);
         finishVoiceRequest();
         // Back from the "All files access" settings screen: on, the game starts; still off, asked again.
@@ -1007,6 +1013,7 @@ public class GameActivity extends NativeActivity {
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         if (communicationOverlay != null) communicationOverlay.reposition();
+        if (playerHealthOverlay != null) playerHealthOverlay.reposition();
         if(updater!=null)updater.reposition();
     }
 

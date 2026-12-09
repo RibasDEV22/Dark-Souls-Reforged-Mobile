@@ -145,6 +145,60 @@ final class MultiplayerPeers {
     void reject(String id,String link,String reason){
         if(worker!=null)worker.post(()->{Peer p=peers.get(id);if(p!=null&&link.equals(p.link))p.fail(reason);});
     }
+    private static final class StateSend {
+        final Map<String,String> recipients;final byte[] data;
+        StateSend(Map<String,String> recipients,byte[] data){this.recipients=recipients;this.data=data;}
+    }
+    private final java.util.concurrent.atomic.AtomicReference<StateSend> latestState=new java.util.concurrent.atomic.AtomicReference<>();
+    private final java.util.concurrent.atomic.AtomicBoolean stateQueued=new java.util.concurrent.atomic.AtomicBoolean();
+    void sendState(Map<String,String> recipients,String value){
+        Handler target=worker;
+        if(communication||target==null||recipients.isEmpty())return;
+        byte[] bytes=value.getBytes(StandardCharsets.UTF_8);if(bytes.length>8192)return;
+        latestState.set(new StateSend(new HashMap<>(recipients),bytes));
+        if(stateQueued.compareAndSet(false,true)){
+            if(!target.post(this::drainState)){stateQueued.set(false);latestState.set(null);}
+        }
+    }
+    private void drainState(){
+        StateSend state=latestState.getAndSet(null);
+        byte[] packed=null;boolean attempted=false;
+        if(state!=null)for(Map.Entry<String,String> entry:state.recipients.entrySet()){
+            Peer peer=peers.get(entry.getKey());
+            if(peer!=null&&entry.getValue().equals(peer.link)){
+                if(peer.adaptive!=null&&!attempted){attempted=true;packed=PosePacketCodec.pack(state.data);}
+                peer.sendState(state.data,packed);
+            }
+        }
+        stateQueued.set(false);
+        Handler target=worker;
+        if(latestState.get()!=null&&target!=null&&stateQueued.compareAndSet(false,true)){
+            if(!target.post(this::drainState)){stateQueued.set(false);latestState.set(null);}
+        }
+    }
+    // Diagnostic traffic never queues ahead of a pending state or a busy
+    // channel. The receipt protocol retries with a bounded window.
+    void sendCombat(String id,String link,String value){
+        Handler target=worker;
+        if(communication||target==null||id==null||link==null)return;
+        byte[] bytes=value.getBytes(StandardCharsets.UTF_8);
+        if(bytes.length>2048)return;
+        target.post(()->{
+            if(stateQueued.get()||latestState.get()!=null)return;
+            Peer peer=peers.get(id);
+            if(peer!=null&&link.equals(peer.link))peer.sendCombat(bytes);
+        });
+    }
+    // Tagged world frames share SCTP but have independent receive tokens.
+    // Keep a small buffer budget so gameplay poses are not starved.
+    void sendWorld(String id,String link,String value,java.util.function.IntConsumer result){
+        Handler target=worker;
+        byte[] json=value.getBytes(StandardCharsets.UTF_8);
+        if(communication||target==null||json.length>8192){result.accept(0);return;}
+        byte[] bytes=new byte[json.length+4];bytes[0]='W';bytes[1]='R';bytes[2]='S';bytes[3]=(byte)WorldRegistrySync.VERSION;
+        System.arraycopy(json,0,bytes,4,json.length);
+        if(!target.post(()->{Peer peer=peers.get(id);result.accept(peer!=null&&link.equals(peer.link)&&peer.sendWorld(bytes)?1:0);}))result.accept(0);
+    }
     void sendText(Map<String, String> recipients, String text, java.util.function.IntConsumer result) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (worker == null) { result.accept(0); return; }
@@ -258,7 +312,13 @@ final class MultiplayerPeers {
         private final AtomicBoolean helloQueued = new AtomicBoolean();
         private final AtomicBoolean voiceQueued = new AtomicBoolean();
         private volatile boolean requestedVoice;
-        private double textTokens = 6;
+        private double textTokens = 6,worldTokens=12;
+        private long lastWorld=android.os.SystemClock.elapsedRealtime();
+        private synchronized boolean allowWorld(){
+            long now=android.os.SystemClock.elapsedRealtime();
+            worldTokens=Math.min(12,worldTokens+(now-lastWorld)/80.0);lastWorld=now;
+            if(worldTokens<1)return false;worldTokens--;return true;
+        }
         private long lastText = android.os.SystemClock.elapsedRealtime();
         State state = State.CONNECTING;
         boolean localDescriptionSet, localSent, remoteSet, sentHello, receivedHello, closed;
@@ -467,6 +527,21 @@ final class MultiplayerPeers {
             }
         }
 
+        boolean sendState(byte[] bytes,byte[] packed) {
+            if(adaptive!=null)return packed!=null?adaptive.send(packed,false,true):adaptive.send(bytes,false);
+            return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<4096
+                &&channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes),false));
+        }
+        boolean sendCombat(byte[] bytes) {
+            if(adaptive!=null)return adaptive.send(bytes,true);
+            return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<256
+                &&channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes),false));
+        }
+        boolean sendWorld(byte[] bytes){
+            if(adaptive!=null)return adaptive.send(Arrays.copyOfRange(bytes,4,bytes.length),true);
+            return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<4096&&
+                channel.send(new DataChannel.Buffer(ByteBuffer.wrap(bytes),true));
+        }
         boolean sendText(byte[] bytes) {
             if(adaptive!=null)return adaptive.send(bytes,true);
             return !closed && state == State.CONNECTED && channel.bufferedAmount() < MAX_PENDING_TEXT_BYTES
@@ -598,6 +673,21 @@ final class MultiplayerPeers {
                 if(!communication&&length>=8&&length<=8200&&buffer.data.get(buffer.data.position()+1)==(byte)0xD7){
                     byte[] frame=new byte[length];buffer.data.get(frame);
                     handler.post(()->{if(!closed&&adaptive!=null)adaptive.receiveDirect(frame);});
+                    return;
+                }
+                if(!communication&&length>4&&length<=8196&&buffer.data.get(buffer.data.position())=='W'&&
+                   buffer.data.get(buffer.data.position()+1)=='R'&&buffer.data.get(buffer.data.position()+2)=='S'){
+                    if(!allowWorld())return;
+                    int version=buffer.data.get(buffer.data.position()+3)&255;
+                    if(version!=WorldRegistrySync.VERSION){
+                        handler.post(()->{if(!closed&&receivedHello&&state==State.CONNECTED)
+                            diagnostic("World Sync incompatível: remoto "+version+" / local "+WorldRegistrySync.VERSION);});
+                        return;
+                    }
+                    try{ByteBuffer body=buffer.data.duplicate();body.position(body.position()+4);
+                        String message=StandardCharsets.UTF_8.newDecoder().decode(body).toString();
+                        if(message.startsWith("{"))handler.post(()->{if(!closed&&receivedHello&&state==State.CONNECTED)events.message(id,link,message);});
+                    }catch(CharacterCodingException ignored){}
                     return;
                 }
                 if (communication && length == 1) {
