@@ -69,6 +69,7 @@ final class AchievementBanner {
         }
         s.color=s.fx.tint;s.fxLabel=s.fx.name();s.hold=s.fx.hold;s.tail=s.fx.tail;return s;
     }
+    private static final float BANNER_SIZE_FACTOR=.85f; // relative to the original layout, including custom scale
     private final GameActivity activity;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ArrayDeque<Spec> queue=new ArrayDeque<>();
@@ -84,6 +85,11 @@ final class AchievementBanner {
     private static float clamp(float v,float lo,float hi){return Float.isNaN(v)?lo:Math.max(lo,Math.min(hi,v));}
     private static float ease(float v){v=clamp(v,0,1);return v*v*(3-2*v);}
     private static int alpha(int c,float a){return (c&0xffffff)|((int)(255*clamp(a,0,1))<<24);}
+    private static int mix(int a,int b,float t){
+        return Color.rgb(Math.round(Color.red(a)+(Color.red(b)-Color.red(a))*t),
+            Math.round(Color.green(a)+(Color.green(b)-Color.green(a))*t),
+            Math.round(Color.blue(a)+(Color.blue(b)-Color.blue(a))*t));
+    }
     // Main-thread preview API. Queue is bounded, snapshots prevent editor mutation during playback.
     void enqueue(Spec spec){
         if(!allowed()||spec==null)return;
@@ -119,6 +125,8 @@ final class AchievementBanner {
         int width=Math.max(1,Math.min(aw-dp(12),Math.min(dp(480*s.scale),Math.round(aw*.57f*s.scale))));
         if(aw<dp(500))width=Math.max(1,Math.min(aw-dp(12),dp(400*s.scale)));
         int height=Math.max(1,Math.min(ah-dp(8),Math.round(width*220f/540f)));
+        width=Math.max(1,Math.round(width*BANNER_SIZE_FACTOR));
+        height=Math.max(1,Math.round(height*BANNER_SIZE_FACTOR));
         WindowManager.LayoutParams lp=new WindowManager.LayoutParams(width,height,WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT);
@@ -215,31 +223,45 @@ final class AchievementBanner {
     private static final Typeface SERIF=Typeface.create("serif",Typeface.BOLD), SANS=Typeface.create("sans-serif-medium",Typeface.NORMAL);
     private final class Scene extends View {
         final Spec s;final Runnable done;final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
-        final Path path=new Path(), trace=new Path();
+        final Path path=new Path(), trace=new Path(), engravings=new Path(), grain=new Path();
         final PathMeasure frameLeft=new PathMeasure(), frameRight=new PathMeasure();
         final RectF box=new RectF(21,32,519,162), imageRect=new RectF();
-        final LinearGradient plate,rail,shine;final RadialGradient glow;
+        final LinearGradient plate,rail,shine,bevel;final RadialGradient glow;
+        final int highlight, shadowTint;
         final float[] seedX,seedY,phase,size,drift;
         final String title,description,heading,caption;
         final float in,out,visible,end;long start=-1;boolean stopped;
         Scene(Spec s,Runnable done){
             super(activity);this.s=s;this.done=done;
-            in=s.motion==Motion.REDUCED?.18f:s.motion==Motion.SOFT?.28f:.95f;
+            in=s.motion==Motion.REDUCED?.18f:s.motion==Motion.SOFT?.28f:.86f;
             // Two mirrored paths meet at the bottom center; measured once, reused every frame.
             frameLeft.setPath(frameHalf(false),false);
             frameRight.setPath(frameHalf(true),false);
-            out=s.motion==Motion.REDUCED?.18f:s.motion==Motion.SOFT?.3f:.55f;
+            out=s.motion==Motion.REDUCED?.18f:s.motion==Motion.SOFT?.3f:.70f;
             visible=in+s.hold+out;end=visible+s.tail;
-            plate=new LinearGradient(21,32,519,162,new int[]{0xff171218,0xff100f17,0xff211a25},null,Shader.TileMode.CLAMP);
+            highlight=mix(s.color,0xfffff1d4,.42f);
+            shadowTint=mix(s.color,0xff15101a,.86f);
+            plate=new LinearGradient(21,32,519,162,new int[]{mix(0xff171218,s.color,.10f),0xff100f17,shadowTint},null,Shader.TileMode.CLAMP);
+            bevel=new LinearGradient(0,32,0,162,new int[]{highlight,s.color,shadowTint,s.color},new float[]{0,.24f,.72f,1},Shader.TileMode.CLAMP);
+            Random texture=new Random(0x524547L);
+            for(int i=0;i<180;i++){
+                float x=23+texture.nextFloat()*494,y=34+texture.nextFloat()*126;
+                grain.moveTo(x,y);grain.rLineTo(.5f+texture.nextFloat()*2,.2f);
+            }
+            // Delicate etched corners retain the original silhouette rather than a new frame.
+            engravings.moveTo(0,12);engravings.quadTo(0,0,13,0);
+            engravings.moveTo(4,9);engravings.quadTo(7,4,12,4);
+            engravings.moveTo(13,0);engravings.lineTo(22,0);
+            engravings.moveTo(0,12);engravings.lineTo(0,19);
             rail=new LinearGradient(125,0,480,0,new int[]{alpha(s.color,0),alpha(s.color,.75f),alpha(s.color,0)},null,Shader.TileMode.CLAMP);
             shine=new LinearGradient(0,0,110,0,new int[]{alpha(s.color,0),alpha(s.color,.48f),alpha(s.color,0)},null,Shader.TileMode.CLAMP);
             glow=new RadialGradient(0,0,1,new int[]{alpha(s.color,.40f),alpha(s.color,.12f),alpha(s.color,0)},null,Shader.TileMode.CLAMP);
             int n=s.particles;seedX=new float[n];seedY=new float[n];phase=new float[n];size=new float[n];drift=new float[n];
             Random rng=new Random(0x52464f52L+s.fx.ordinal()*917L);
             for(int i=0;i<n;i++){seedX[i]=rng.nextFloat();seedY[i]=rng.nextFloat();phase[i]=rng.nextFloat();size[i]=rng.nextFloat();drift[i]=rng.nextFloat()*2-1;}
-            float room=519-(s.showSeal?96:18)-(s.showIcon?130:38);
-            title=fit(s.title,25,SERIF,room);description=fit(s.description,14,SANS,room);
-            heading=fit(s.heading,11,SANS,room);caption=fit(s.fxLabel,10,SANS,72);
+            float room=(s.showSeal?436:501)-(s.showIcon?130:39)-8;
+            title=fit(s.title,27,SERIF,room);description=fit(s.description,15,SANS,room);
+            heading=fit(s.heading,12,SANS,room);caption=fit(s.fxLabel,11,SANS,72);
         }
         Path frameHalf(boolean right){
             Path f=new Path();
@@ -290,16 +312,20 @@ final class AchievementBanner {
         }
         void panel(Canvas c,float t,float a){
             final boolean cinematic=s.motion==Motion.CINEMATIC;
-            float pulse=s.motion==Motion.REDUCED?1f:.75f+.25f*(float)Math.sin(t*2.5f*s.speed);
+            float pulse=s.motion==Motion.REDUCED?1f:.84f+.16f*(float)Math.sin(t*2.1f*s.speed);
             float form=stage(t,.04f,.62f), height=stage(t,.12f,.64f);
             float edge=stage(t,.17f,.82f);
             float iconA=a*stage(t,.35f,.75f), textA=a*stage(t,.46f,.84f);
             float sealA=a*stage(t,.58f,.92f), railA=a*stage(t,.65f,.98f);
             float brandA=a*stage(t,.68f,.98f);
+            float exit=cinematic?ease((t-in-s.hold)/out):0;
+            textA*=1-.42f*exit;sealA*=1-.25f*exit;
+            if(cinematic)c.translate(0,4*(1-form)-3*exit);
             // A luminous central seed becomes a horizontal line, then the plate unfolds.
             if(cinematic&&t<in&&s.intensity>0){
                 float seed=stage(t,0,.17f)*(1-stage(t,.28f,.68f));
                 halo(c,270,97,30+form*28,seed*s.intensity*.8f);
+                halo(c,76,86,25+form*36,seed*s.intensity*.35f);
                 stroke(s.color,seed*s.intensity,1.1f);
                 c.drawLine(270-249*form,97,270+249*form,97,p);
                 diamond(c,270,97,3+2*seed,s.color,seed*s.intensity);
@@ -310,50 +336,58 @@ final class AchievementBanner {
             p.setShader(plate);p.setStyle(Paint.Style.FILL);p.setAlpha((int)(255*a*s.opacity));
             c.drawRoundRect(box,8,8,p);p.setShader(null);
             c.save();c.clipRect(box);
-            halo(c,84,88,112,a*s.intensity*.45f);halo(c,485,89,94,a*s.intensity*.36f);
+            stroke(highlight,a*.075f*s.opacity,.65f);c.drawPath(grain,p);
+            halo(c,84,88,112,a*s.intensity*.45f);halo(c,485,89,94,a*s.intensity*.30f);
+            halo(c,270,151,115,a*s.intensity*.12f*pulse);
             if(cinematic&&t<in+1.0f&&s.intensity>0){
                 float sweep=ease((t-in*.32f)/(in*.68f+1.0f));
                 c.save();c.translate(-110+650*sweep,0);p.setShader(shine);
-                p.setStyle(Paint.Style.FILL);p.setAlpha((int)(150*a*s.intensity));
+                p.setStyle(Paint.Style.FILL);p.setAlpha((int)(100*a*s.intensity));
                 c.drawRect(0,32,110,162,p);p.setShader(null);c.restore();
             }
             c.restore();
             c.restore();
             if(s.border){
-                stroke(s.color,a*.64f,1.2f);
+                stroke(s.color,a*.72f,1.4f);p.setShader(bevel);p.setAlpha((int)(220*a));
                 if(edge<1f){traceFrame(c,frameLeft,edge);traceFrame(c,frameRight,edge);}
                 else c.drawRoundRect(box,8,8,p);
+                p.setShader(null);
                 float detail=a*stage(t,.52f,.93f);
                 stroke(s.color,detail*.16f,1);c.drawRoundRect(25,36,515,158,6,6,p);
                 stroke(s.color,detail*.88f,1.5f);
                 for(int i=0;i<4;i++){float x=i%2==0?29:511,y=i<2?40:154,dx=i%2==0?1:-1,dy=i<2?1:-1;c.drawLine(x,y,x+dx*18*edge,y,p);c.drawLine(x,y,x,y+dy*10*edge,p);}
+                if(s.ornament){stroke(highlight,detail*.36f,.85f);for(int i=0;i<4;i++){c.save();c.translate(i%2==0?34:506,i<2?45:149);c.scale(i%2==0?1:-1,i<2?1:-1);c.drawPath(engravings,p);c.restore();}}
                 if(s.motion!=Motion.REDUCED&&s.intensity>0&&edge>=1f){
-                    float z=(t*s.speed*.6f)%1,xx=30+480*z;
-                    halo(c,xx,32,16,a*s.intensity*pulse);halo(c,510-(xx-30),162,12,a*s.intensity*.7f);
+                    float z=(t*s.speed*.38f)%1,xx=30+480*z;
+                    halo(c,xx,32,16,a*s.intensity*pulse);halo(c,510-(xx-30),162,12,a*s.intensity*.55f);
                 }
             }
             if(s.showIcon&&iconA>0){
                 c.save();float lift=1-stage(t,.35f,.75f);c.translate(0,6*lift);
                 fill(s.color,iconA*.09f);c.drawRoundRect(38,48,114,124,8,8,p);
                 stroke(s.color,iconA*.5f,1);c.drawRoundRect(38,48,114,124,8,8,p);
-                halo(c,76,86,45,iconA*s.intensity*.3f);
-                drawEmblem(c,s.icon,s.artwork,76,86,46*s.iconScale,iconA);
+                halo(c,76,86,45,iconA*s.intensity*.46f);
+                stroke(highlight,iconA*.28f,.8f);c.drawRoundRect(41,51,111,121,6,6,p);
+                float settle=cinematic?1+.10f*(1-stage(t,.35f,.75f)):1;
+                drawEmblem(c,s.icon,s.artwork,76,86,46*s.iconScale*settle,iconA);
                 c.restore();
             }
             float tx=s.showIcon?130:39;
             c.save();c.translate(8*(1-stage(t,.46f,.84f)),0);
-            text(c,heading,tx,61,11,SANS,s.color,textA,false);
-            text(c,title,tx,87,25,SERIF,0xfff5eff8,textA,false);
-            text(c,description,tx,109,14,SANS,0xffc6becd,textA,false);
+            text(c,heading,tx,60,12,SANS,highlight,textA,false);
+            text(c,title,tx+1,89,27,SERIF,0xff08060c,textA*.8f,false);
+            text(c,title,tx,87,27,SERIF,0xfff5eff8,textA,false);
+            text(c,description,tx,110,15,SANS,0xffd3cad6,textA,false);
             c.restore();
             if(s.showSeal&&sealA>0){
                 float x=477,y=78;
                 halo(c,x,y,37,sealA*s.intensity*pulse);
                 if(cinematic&&s.intensity>0){
-                    c.save();c.rotate(t*28*s.speed,x,y);stroke(s.color,sealA*.34f*s.intensity,1);c.drawArc(x-25,y-25,x+25,y+25,12,95,false,p);c.drawArc(x-25,y-25,x+25,y+25,192,95,false,p);c.restore();
+                    c.save();c.rotate(t*15*s.speed,x,y);stroke(s.color,sealA*.30f*s.intensity,1);c.drawArc(x-25,y-25,x+25,y+25,12,95,false,p);c.drawArc(x-25,y-25,x+25,y+25,192,95,false,p);c.restore();
                 }
+                stroke(highlight,sealA*.22f,.8f);c.drawCircle(x,y,21,p);
                 drawEmblem(c,s.seal,s.sealArtwork,x,y,33*s.iconScale,sealA);
-                if(s.showFxLabel)text(c,caption,x,119,10,SANS,s.color,sealA,true);
+                if(s.showFxLabel)text(c,caption,x,119,11,SANS,highlight,sealA,true);
             }
             // Signature occupies its own upper-right baseline above the FX seal.
             text(c,"REFORGED ACHIEVEMENT",443,45,10,SANS,s.color,brandA*.87f,true);
@@ -362,6 +396,7 @@ final class AchievementBanner {
                 p.setShader(rail);p.setStyle(Paint.Style.STROKE);p.setAlpha((int)(255*railA));p.setStrokeWidth(1);
                 c.drawLine(302-177*spread,140,302+178*spread,140,p);p.setShader(null);
                 halo(c,302,140,20,railA*s.intensity*pulse);diamond(c,302,140,5,s.color,railA);
+                diamond(c,302,140,2.2f,highlight,railA);
                 for(int i=0;i<4;i++){diamond(c,302-42-i*34,140,1.5f,s.color,railA*.38f);diamond(c,302+42+i*34,140,1.5f,s.color,railA*.38f);}
                 if(s.tier.ordinal()>0){
                     for(int i=0;i<s.tier.ordinal();i++){diamond(c,290-i*7,140,2.4f,s.color,railA*.8f);diamond(c,314+i*7,140,2.4f,s.color,railA*.8f);}
@@ -420,11 +455,12 @@ final class AchievementBanner {
                 }
                 if(x<3||x>537||y<3||y>217)continue;
                 float r=.65f+size[i]*2.2f;
-                if(i%5==0)halo(c,x,y,r*4,a*.7f);
+                if(i%6==0)halo(c,x,y,r*4,a*.62f);
                 if(s.fx==Fx.SORCERY||s.fx==Fx.PLATINUM||s.fx==Fx.FROST){
                     c.save();c.rotate(q*50,x,y);diamond(c,x,y,r,s.color,a);c.restore();
-                }else{fill(s.color,a);c.drawCircle(x,y,r,p);}
-                if(i%4==0&&s.fx!=Fx.ABYSS){stroke(s.color,a*.35f,1);c.drawLine(x,y,x-drift[i]*7,y+6,p);}
+                }else if(s.fx==Fx.EMBER||s.fx==Fx.STEEL){stroke(s.color,a,Math.max(.7f,r));c.drawLine(x,y,x-drift[i]*2.5f,y+r*2,p);fill(highlight,a*.8f);c.drawCircle(x,y,r*.55f,p);}
+                else{fill(s.color,a);c.drawCircle(x,y,r,p);}
+                if(i%5==0&&(s.fx==Fx.EMBER||s.fx==Fx.STEEL||s.fx==Fx.DIVINE)){stroke(s.color,a*.30f,.8f);c.drawLine(x,y,x-drift[i]*5,y+5,p);}
             }
         }
     }
