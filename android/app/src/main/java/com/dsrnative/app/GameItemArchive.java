@@ -159,10 +159,12 @@ final class GameItemArchive {
             if(index.containsKey(hash(stem)))paths.add(stem);
             if(index.containsKey(hash(stem+".dcx")))paths.add(stem+".dcx");
         }
+        Set<Slice> scanned=new HashSet<>();
         int visited=0;
         for(String path:paths){
             if(Thread.currentThread().isInterrupted()||visited++>=2048)break;
             byte[] raw=resource(path);if(raw==null){result.rejectedFiles++;continue;}
+            Slice slice=index.get(hash(path));if(slice!=null&&!new File(dir,path).isFile())scanned.add(slice);
             result.events(raw,path);
         }
         // The earlier scanner only examined EMEVD. Dialogue state machines use a separate trophy command.
@@ -182,9 +184,11 @@ final class GameItemArchive {
         for(String path:talkPaths){
             if(Thread.currentThread().isInterrupted()||talkVisited++>=2048)break;
             byte[] raw=resource(path);
+            Slice slice=index.get(hash(path));if(slice!=null&&!new File(dir,path).isFile())scanned.add(slice);
             if(path.toLowerCase(Locale.ROOT).endsWith(".esd")||path.toLowerCase(Locale.ROOT).endsWith(".esd.dcx"))result.talk(raw,path);
             else achievementTalk(result,raw,path);
         }
+        scanAchievementArchive(result,scanned);
         for(String language:new LinkedHashSet<>(Arrays.asList(language(lang),"ENGLISH"))){
             if(Thread.currentThread().isInterrupted())break;
             for(String bundle:new String[]{"menu","item","achievement","trophy"}){
@@ -200,6 +204,73 @@ final class GameItemArchive {
         }
         return result;
     }
+    // BHD5 paths are hashed. Inspect decompressed prefixes of unknown entries,
+    // then load only validated script containers. No reliance on map/file names.
+    private void scanAchievementArchive(AchievementCatalog result,Set<Slice> scanned){
+        ArrayList<Map.Entry<Integer,Slice>> ordered=new ArrayList<>(index.entrySet());
+        ordered.sort((x,y)->{int f=x.getValue().file.compareTo(y.getValue().file);
+            return f!=0?f:Long.compare(x.getValue().offset,y.getValue().offset);});
+        RandomAccessFile in=null;File current=null;
+        final int prefixLimit=64*1024, maxEntries=25000;
+        final long readBudget=384L*1024*1024;
+        byte[] input=new byte[prefixLimit],decoded=new byte[prefixLimit];
+        long read=0;
+        try{
+            for(Map.Entry<Integer,Slice> e:ordered){
+                if(Thread.currentThread().isInterrupted())return;
+                Slice sl=e.getValue();if(scanned.contains(sl))continue;
+                int n=Math.min(sl.size,prefixLimit);
+                if(result.archiveProbed>=maxEntries||read+n>readBudget){result.archiveLimited=true;break;}
+                if(!sl.file.equals(current)){
+                    if(in!=null)in.close();in=new RandomAccessFile(sl.file,"r");current=sl.file;
+                }
+                in.seek(sl.offset);in.readFully(input,0,n);read+=n;result.archiveProbed++;
+                int size=n;byte[] prefix=input;
+                if(n>=76&&tag(input,0,3).equals("DCX")){
+                    if(!tag(input,40,4).equals("DFLT")||!tag(input,24,3).equals("DCS"))continue;
+                    ByteBuffer header=ByteBuffer.wrap(input).order(ByteOrder.BIG_ENDIAN);
+                    int expected=header.getInt(28),packed=header.getInt(32);
+                    if(expected<=0||expected>LIMIT||packed<=0||!fits(76,packed,sl.size))continue;
+                    Inflater inflater=new Inflater();
+                    try{
+                        inflater.setInput(input,76,Math.min(packed,n-76));size=0;
+                        int bound=Math.min(expected,decoded.length);
+                        while(size<bound&&!inflater.finished()){
+                            int got=inflater.inflate(decoded,size,bound-size);if(got<=0)break;size+=got;
+                        }
+                        prefix=decoded;
+                    }catch(java.util.zip.DataFormatException bad){continue;}finally{inflater.end();}
+                }
+                if(size<4)continue;
+                String magic=tag(prefix,0,4);
+                int kind=magic.equals("fSSL")||magic.equals("fsSL")?1:
+                    magic.equals("EVD"+(char)0)?2:scriptBinderKind(prefix,size);
+                if(kind==0)continue;
+                result.archiveCandidates++;
+                if(sl.size>LIMIT||read+sl.size>readBudget){result.archiveLimited=true;continue;}
+                byte[] raw=new byte[sl.size];in.seek(sl.offset);in.readFully(raw);read+=sl.size;
+                raw=unpack(raw);String source=String.format(Locale.ROOT,"archive/%08x",e.getKey());
+                if(raw==null){result.archiveRejected++;continue;}
+                if(kind==1)result.talk(raw,source);
+                else if(kind==2)result.events(raw,source);
+                else achievementTalk(result,raw,source);
+            }
+        }catch(IOException|RuntimeException ex){result.archiveRejected++;Log.w("ItemArchive","Achievement archive discovery interrupted",ex);}
+        finally{if(in!=null)try{in.close();}catch(IOException ignored){}}
+    }
+    private static int scriptBinderKind(byte[] raw,int length){
+        if(length<32||!tag(raw,0,4).equals("BND3")||raw[13]!=0)return 0;
+        int fmt=raw[12]&255;if(fmt!=0x5c&&fmt!=0x7c)return 0;
+        ByteBuffer b=le(raw);int count=b.getInt(16);
+        if(count<1||count>4096||!fits(32,28L*count,length))return 0;
+        for(int i=0;i<count;i++){
+            int p=32+28*i,name=b.getInt(p+20);
+            String member=zstr(raw,name,length,false,Charset.forName("Shift_JIS")).toLowerCase(Locale.ROOT);
+            if(member.endsWith(".esd")||member.endsWith(".esd.dcx")||
+                member.endsWith(".emevd")||member.endsWith(".emevd.dcx"))return 3;
+        }
+        return 0;
+    }
     private void achievementTalk(AchievementCatalog result,byte[] raw,String root){
         if(raw==null||raw.length<32||!tag(raw,0,4).equals("BND3")||raw[13]!=0){result.rejectedEsd++;return;}
         int fmt=raw[12]&255;if(fmt!=0x5c&&fmt!=0x7c){result.rejectedEsd++;return;}
@@ -210,13 +281,15 @@ final class GameItemArchive {
             int p=32+i*28,size=b.getInt(p+4),name=b.getInt(p+20),full=b.getInt(p+24);long off=b.getLong(p+8);
             String member=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace((char)92,'/');
             String lower=member.toLowerCase(Locale.ROOT);
-            if(!lower.endsWith(".esd")&&!lower.endsWith(".esd.dcx"))continue;
+            boolean event=lower.endsWith(".emevd")||lower.endsWith(".emevd.dcx");
+            if(!event&&!lower.endsWith(".esd")&&!lower.endsWith(".esd.dcx"))continue;
             if(size<=0||size>8*1024*1024||!fits(off,size,raw.length)){result.rejectedEsd++;continue;}
             byte[] esd=Arrays.copyOfRange(raw,(int)off,(int)off+size);
             if(tag(esd,0,3).equals("DCX"))esd=unpack(esd);
-            else if(!tag(esd,0,4).equals("fSSL")&&!tag(esd,0,4).equals("fsSL")&&full>0&&full<=8*1024*1024)
+            else if(!tag(esd,0,3).equals("EVD")&&!tag(esd,0,4).equals("fSSL")&&!tag(esd,0,4).equals("fsSL")&&full>0&&full<=8*1024*1024)
                 esd=inflate(esd,0,esd.length,full);
-            result.talk(esd,root+"/"+member);
+            if(event){if(esd==null)result.rejectedFiles++;else result.events(esd,root+"/"+member);}
+            else result.talk(esd,root+"/"+member);
         }
     }
     private void achievementText(AchievementCatalog result,byte[] raw,String root){

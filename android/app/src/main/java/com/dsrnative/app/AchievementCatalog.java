@@ -19,6 +19,8 @@ final class AchievementCatalog {
     }
     final TreeMap<Integer,Entry> entries=new TreeMap<>();
     int eventFiles, rejectedFiles, unresolvedParameters, textTables, esdFiles, rejectedEsd, unresolvedEsd, messageBundles, messageMembers;
+    int archiveProbed, archiveCandidates, archiveRejected;
+    boolean archiveLimited;
     private Entry entry(int id){
         if(id<0||id>0x7ffffffe)return null;
         Entry e=entries.get(id);

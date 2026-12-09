@@ -254,7 +254,7 @@ final class AchievementBanner {
         int complete=0;for(AchievementCatalog.Entry e:data.entries.values())if(!e.name.isEmpty()&&!e.description.isEmpty())complete++;
         status.setText(data.entries.size()+" discovered IDs · "+complete+" with name and description · "+
             data.eventFiles+" EMEVD · "+data.esdFiles+" ESD · "+data.rejectedFiles+" rejected EMEVD · "+data.rejectedEsd+" rejected ESD · "+
-            data.unresolvedParameters+" unresolved event awards · "+data.unresolvedEsd+" unresolved ESD awards · "+data.textTables+" dedicated text tables / "+data.messageMembers+" FMGs in "+data.messageBundles+" bundles"+
+            data.unresolvedParameters+" unresolved event awards · "+data.unresolvedEsd+" unresolved ESD awards · "+data.textTables+" dedicated text tables / "+data.messageMembers+" FMGs in "+data.messageBundles+" bundles · "+data.archiveProbed+" archive entries probed · "+data.archiveCandidates+" additional script containers · "+data.archiveRejected+" archive errors"+(data.archiveLimited?" · scan limit reached":"")+
             (data.entries.isEmpty()?"\nNo verified achievement entries in the readable files.":""));
         for(AchievementCatalog.Entry e:data.entries.values()){
             String label=e.name.isEmpty()?"Name unavailable in game files":e.name;
