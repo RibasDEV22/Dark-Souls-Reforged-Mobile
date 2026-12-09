@@ -291,7 +291,8 @@ bool VictoryBannerBlocksReturn(){
     return (victoryBannerState==0&&now<victoryBannerDeadline)||now<victoryBannerHold;
 }
 void TickVictoryBanner(const Runtime& rt){
-    std::lock_guard lock(victoryBannerMutex);
+    std::unique_lock lock(victoryBannerMutex,std::try_to_lock);
+    if(!lock)return;
     if(victoryBannerState!=0)return;
     const auto now=Clock::now();
     if(now>=victoryBannerDeadline){
@@ -2624,25 +2625,36 @@ thread_local std::array<RnmFeed,kNetPeers> rnmFeeds{};
 thread_local bool rnmFrameActive=false;
 void PrepareRnmFrame(const Runtime& rt) {
     rnmFrameActive=false;
-    rnmFeeds={};
     if(!rnmSpatialHook.load()||!netEnabled.load()||!netCount.load()||
        joinWarpActive.load()||resetPending.load()||resetStage.load()>0||
-       clientReturnStage.load()==1||clientReturnStage.load()==4)return;
+       clientReturnStage.load()==1||clientReturnStage.load()>=3)return;
     Heap heap;const auto w=ReadWorld(rt,heap);
-    if(!w.manager||!w.local||heap.Read<int32_t>(w.manager+0x544)!=0)return;
+    if(!w.manager||!w.local||!heap.Contains(w.manager,0x548)||
+       !heap.Contains(w.local,0x510)||heap.Read<int32_t>(w.manager+0x544)!=0)return;
+    const auto ctx=Root(rt,world_sync::kEventGate);
+    if(!heap.Contains(ctx,0xd2a)||heap.Read<uint8_t>(ctx+9)||
+       heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu||
+       heap.Read<uint8_t>(ctx+0xd20)||heap.Read<uint8_t>(ctx+0xd29))return;
     const auto map=ReadFrameMap(rt,heap);
     if(!map)return;
-    std::unique_lock lock(netMutex,std::try_to_lock);
-    if(!lock)return;
+    std::array<NetInput,kNetPeers> inputs{};
+    {
+        std::unique_lock lock(netMutex,std::try_to_lock);
+        if(!lock||!netEnabled.load())return;
+        inputs=netInputs;
+    }
+    rnmFeeds={};
     const auto now=Clock::now();
+    const auto localController=heap.Read<uintptr_t>(w.local+0x50);
     for(size_t i=0;i<kNetPeers;++i){
-        auto& n=remote[i];const auto& a=n.actor;const auto& in=netInputs[i];
-        if(n.rnmRejected||!Owned(heap,w,a)||a.spawned==Clock::time_point{}||
+        const auto& n=remote[i];const auto& a=n.actor;const auto& in=inputs[i];
+        if(n.rnmRejected||a.spawned==Clock::time_point{}||
            now-a.spawned<std::chrono::milliseconds(500)||n.generation!=in.generation||
-           in.generation<=0||a.role!=in.role||a.map!=*map||uint32_t(in.state[0])!=*map||
-           in.state[1]<=0||now-in.at>=std::chrono::milliseconds(1500))continue;
+           in.generation<=0||in.sequence<=0||a.role!=in.role||a.map!=*map||uint32_t(in.state[0])!=*map||
+           in.state[1]<=0||now<in.at||now-in.at>=std::chrono::milliseconds(1500)||
+           !Owned(heap,w,a))continue;
         const auto controller=heap.Read<uintptr_t>(a.entity+0x50);
-        if(!heap.Contains(controller,0x340)||controller==heap.Read<uintptr_t>(w.local+0x50)||
+        if(!heap.Contains(controller,0x340)||controller==localController||
            heap.Read<uintptr_t>(controller)!=rt.main.Addr(rnm::kRemoteVtable))continue;
         const auto spatial=heap.Read<uintptr_t>(controller+0x258);
         if(!heap.Contains(spatial,0x68))continue;
@@ -2658,8 +2670,13 @@ uint32_t RnmSpatialReceive(uintptr_t spatial) {
         for(size_t i=0;i<kNetPeers;++i){
             const auto& f=rnmFeeds[i];
             if(!f.spatial||f.spatial!=spatial)continue;
-            Heap heap;const auto live=ReadLivePlayerTable(rt,heap);
             auto& n=remote[i];
+            // Already-consumed snapshots must not run native identity validation
+            // again or reach the original receiver with synthetic data.
+            if(n.generation!=f.generation||n.rnmRejected||n.rnmSequence>=f.sequence)return 0;
+            if(joinWarpActive.load()||resetPending.load()||resetStage.load()>0||
+               clientReturnStage.load()==1||clientReturnStage.load()>=3)return 0;
+            Heap heap;const auto live=ReadLivePlayerTable(rt,heap);
             if(!live||live.manager!=f.manager||f.slot==0||f.slot>=kSlotCount||
                f.actor==live.local||f.profile==live.profile||
                heap.Read<uintptr_t>(live.entries+f.slot*kSlotStride)!=f.actor||
@@ -2673,7 +2690,13 @@ uint32_t RnmSpatialReceive(uintptr_t spatial) {
             // Consume each accepted DSRM snapshot once. 05bc76c copies the
             // basic record and clears the extended-format byte, leaving the
             // native identity and auxiliary fields untouched.
-            if(n.rnmSequence>=f.sequence)return 0;
+            // A JNI update can invalidate the prepared generation between
+            // PrepareRnmFrame and the receiver. Never block the guest frame
+            // waiting for that update, and never call guest code under this lock.
+            std::unique_lock lock(netMutex,std::try_to_lock);
+            if(!lock||!netEnabled.load()||netInputs[i].generation!=f.generation||
+               netInputs[i].sequence<f.sequence||netInputs[i].role!=n.actor.role||
+               netInputs[i].state[1]<=0||uint32_t(netInputs[i].state[0])!=n.actor.map)return 0;
             std::memcpy(reinterpret_cast<void*>(spatial),f.packet.data(),f.packet.size());
             Write(spatial+0x28,uint8_t(0));
             n.rnmSequence=f.sequence;n.rnmConsumed=Clock::now();++rnmReceived;
@@ -2699,7 +2722,11 @@ bool RnmOwnsMotion(const Runtime& rt,const Heap& heap,NetActor& n,const NetInput
     if(n.rnmRejected||n.rnmConsumed==Clock::time_point{}||
        now-n.rnmConsumed>std::chrono::milliseconds(300))return false;
     Pose actual{};
-    if(ReadPose(heap,n.actor.entity,actual)){
+    if(!ReadPose(heap,n.actor.entity,actual)){
+        n.rnmDiverged={};
+        return false;
+    }
+    {
         const auto target=NetPose(in.state,in.at);
         float error=0;
         for(size_t k=0;k<3;++k){const float d=actual.position[k]-target.position[k];error+=d*d;}
@@ -2745,7 +2772,9 @@ void TickNetwork(const Runtime& rt){
     if(!enabled||!map)combat::Reset();
     if(enabled&&now>=nextSample){
         if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
-        nextSample+=kPoseInterval;NetState v{};NetHints hints=kEmptyHints;
+        nextSample+=kPoseInterval;
+        if(nextSample<=now)nextSample=now+kPoseInterval;
+        NetState v{};NetHints hints=kEmptyHints;
         if(!map)netSampleStatus="mapa local indisponível";
         const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints);
         const auto attack=ok&&heap.Read<int32_t>(w.manager+0x544)==0?combat::ReadLocal(rt,heap,w.local,heap.Read<uintptr_t>(w.local+0x508)):combat::Packet{};
@@ -3737,7 +3766,9 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     const auto map=w.manager?ReadFrameMap(rt,heap):std::optional<uint32_t>{};
     const auto ctx=Root(rt,world_sync::kEventGate);
     static Clock::time_point nextAudit{};
-    if(now>=nextAudit){nextAudit=now+std::chrono::seconds(1);AuditWorldBanks(rt,heap);
+    // The bank walk is a read-only research diagnostic, not an authority
+    // or isolation gate. Keep its potentially large scan out of normal play.
+    if(worldDiagEnabled.load()&&now>=nextAudit){nextAudit=now+std::chrono::seconds(1);AuditWorldBanks(rt,heap);
         liveWorldEmevdCandidate=heap.Contains(Root(rt,world_sync::kEventManager),0x10)&&
             TextTarget(rt,rt.main.Addr(world_isolation::kEmevdReceive))&&TextTarget(rt,rt.main.Addr(world_isolation::kEmevdDispatch));}
     const auto cycle=resetCompleted.load();
@@ -3757,12 +3788,15 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     }
     const auto objects=ReadLiveObjects(rt,heap,*block,*map);
     std::vector<world_registry::Row> rows,target;
+    rows.reserve(objects.size());
     for(const auto& o:objects)rows.push_back(o.row);
+    // Sorting/deduplication and encoding do not need the JNI-facing mutex.
+    auto encoded=!online||rows.empty()?std::vector<int32_t>{}:world_registry::Encode(*map,world_registry::Unique(rows));
     bool fresh=false;
     {
         std::unique_lock lock(liveWorldMutex,std::try_to_lock);
-        if(!lock)return;
-        liveWorldSample=!online||rows.empty()?std::vector<int32_t>{}:world_registry::Encode(*map,world_registry::Unique(rows));liveWorldSampleAt=now;
+        if(!lock||(online&&!netEnabled.load()))return;
+        liveWorldSample=std::move(encoded);liveWorldSampleAt=now;
         fresh=ally&&liveWorldOverlay.Fresh(*map,now);
         if(fresh)target=liveWorldOverlay.rows;
     }
@@ -3829,8 +3863,23 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
 
 }
 void FrameCall(uintptr_t object, float step) {
-    ++netFrameTicks;
     const Runtime& runtime = GetRuntime();
+    // A nested guest frame must not overwrite the outer frame's TLS feed
+    // or run replica maintenance twice. Preserve the original guest call.
+    static thread_local bool insideFrame=false;
+    if(insideFrame){
+        const bool previous=rnmFrameActive;
+        rnmFrameActive=false;
+        Call(runtime,kOriginalFrameCall,object,step);
+        rnmFrameActive=previous;
+        return;
+    }
+    struct FrameScope {
+        bool& inside;
+        explicit FrameScope(bool& flag):inside(flag){inside=true;}
+        ~FrameScope(){rnmFrameActive=false;inside=false;}
+    } scope(insideFrame);
+    ++netFrameTicks;
     PrepareRnmFrame(runtime);
     Call(runtime, kOriginalFrameCall, object, step);
     rnmFrameActive=false;
