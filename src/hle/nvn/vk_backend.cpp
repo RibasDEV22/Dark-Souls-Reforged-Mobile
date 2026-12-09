@@ -1511,6 +1511,12 @@ public:
             return type < mem_props_.memoryTypeCount &&
                    (mem_props_.memoryTypes[type].propertyFlags & required) == required;
         };
+        auto allocate = [&](const VkMemoryAllocateInfo& info, VkDeviceMemory& output) {
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            if (vkAllocateMemory(device_, &info, nullptr, &memory) != VK_SUCCESS) return false;
+            output = memory;
+            return true;
+        };
         // No commands have been recorded for the item when this is called.
         auto skip = [&] {
             if (it.buffer) vkDestroyBuffer(device_, it.buffer, nullptr);
@@ -1556,7 +1562,7 @@ public:
             ai.allocationSize = req.size;
             ai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             if (!fits(req.size) || !hostMemory(ai.memoryTypeIndex) ||
-                vkAllocateMemory(device_, &ai, nullptr, &it.memory) != VK_SUCCESS ||
+                !allocate(ai, it.memory) ||
                 vkBindBufferMemory(device_, it.buffer, it.memory, 0) != VK_SUCCESS) {
                 skip(); return;
             }
@@ -1603,7 +1609,7 @@ public:
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         if (!fits(req.size) ||
-            vkAllocateMemory(device_, &ai, nullptr, &it.image_memory) != VK_SUCCESS ||
+            !allocate(ai, it.image_memory) ||
             vkBindImageMemory(device_, it.image, it.image_memory, 0) != VK_SUCCESS) {
             skip(); return;
         }
@@ -1618,7 +1624,7 @@ public:
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         if (!fits(req.size) || !hostMemory(ai.memoryTypeIndex) ||
-            vkAllocateMemory(device_, &ai, nullptr, &it.memory) != VK_SUCCESS ||
+            !allocate(ai, it.memory) ||
             vkBindBufferMemory(device_, it.buffer, it.memory, 0) != VK_SUCCESS) {
             skip(); return;
         }
