@@ -2077,7 +2077,7 @@ bool JoinWarpContext(const Runtime& rt,const Heap& heap,const World& w){
     const auto event=Root(rt,world_sync::kWarpEventContext);
     const char* why="pronto";
     if(!heap.Contains(ctx,0xd2a))why="contexto de transição ausente";
-    else if(!heap.Contains(event,0x10))why="contexto EMEVD ausente";
+    else if(!heap.Contains(event,0x10)||!heap.Read<uintptr_t>(event+8))why="contexto EMEVD ausente";
     else if(heap.Read<uint8_t>(ctx+9))why="transição nativa já ativa";
     else if(heap.Read<uint8_t>(ctx+0xb70))why="WarpPlayer bloqueado pelo jogo";
     else if(heap.Read<uint8_t>(ctx+0xd20)||heap.Read<uint8_t>(ctx+0xd29))why="eventos em reconstrução";
@@ -2467,7 +2467,11 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         return;
     }
 
-    if(token<=0){joinSpawnStatus="aguardando token de entrada (aliados ou invasores)";return;}
+    if(netHosting.load())return;
+    if(token<=0){
+        joinSpawnStatus=!fresh?"warp: aguardando snapshot válido do host":"warp: aguardando token Java";
+        return;
+    }
     if(token==consumed)return;
     if(waitingToken!=token){
         waitingToken=token;waitingSince=now;nextProbe={};nextWarpAttempt={};
@@ -2475,7 +2479,9 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     }
     const auto entry=join_transition::Decide(map.value_or(0),uint32_t(host.state[0]),fresh,localReady);
     if(entry==join_transition::Entry::Wait){
-        joinSpawnStatus=fresh?"aguardando mundo e jogador":"aguardando posição atual do host";return;
+        joinSpawnStatus=!fresh?"warp: snapshot do host ausente ou vencido":
+            !map?"warp: mapa local indisponível":!localReady?"warp: jogador local indisponível":
+            "warp: mapa do host indisponível";return;
     }
     destination=uint32_t(host.state[0]);joinSpawnFrom=*map;joinSpawnTo=destination;
     if(entry==join_transition::Entry::SameMap){
@@ -2486,8 +2492,12 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     // A cross-map join needs readable actor identity, not a writable
     // transform in the origin map. The native transition owns placement.
     Pose localRead{};
-    if(resetStage.load()>0||resetPending.load()||!ReadAdmissionPose(heap,w.local,localRead)){
-        joinSpawnStatus="aguardando mundo e jogador estáveis";return;
+    if(clientReturnStage.load()!=2){joinSpawnStatus="warp: aguardando preparação da entrada";return;}
+    if(resetStage.load()>0||resetPending.load()){
+        joinSpawnStatus="warp: aguardando reset do mundo";return;
+    }
+    if(!ReadAdmissionPose(heap,w.local,localRead)){
+        joinSpawnStatus="warp: posição local indisponível";return;
     }
     constexpr int32_t mimicTarget=-1;
     Pose mimicReference{};

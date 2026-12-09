@@ -200,14 +200,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }
         }
         if(!connected)return Strings.t("mp_sync_transport");
-        if(own==null||now-own.at>STATE_TTL)return Strings.t("mp_sync_local");
-        if(!received)return Strings.t("mp_sync_peer");
-        String result=Strings.t(sameMap?"mp_sync_same_map":"mp_sync_other_map");
+        String result=own==null||now-own.at>STATE_TTL?Strings.t("mp_sync_local"):
+            !received?Strings.t("mp_sync_peer"):Strings.t(sameMap?"mp_sync_same_map":"mp_sync_other_map");
         try{
             String nativeReport=new String(SettingsMenu.nativeNetworkReport(),java.nio.charset.StandardCharsets.UTF_8);
             for(String line:nativeReport.split("\\n")){
                 if(line.startsWith("P2P spawn: ")||line.startsWith("P2P vaga ")||
-                   (!sameMap&&line.startsWith("Warp inicial"))){
+                   (!host()&&(line.startsWith("Spawn inicial")||
+                       line.startsWith("Warp inicial")||line.startsWith("Warp v2")))){
                     result+="\n"+line;
                     if(result.length()>700)break;
                 }
@@ -782,9 +782,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }
             // Invaders also need a validated cross-map landing. Keep the
             // same one-shot token across transient transport interruptions.
+            PlayerState admissionHost=sessionHost==null?null:playerStates.get(sessionHost.id);
+            // Membership and a fresh, validated host sample authorize the one-shot
+            // admission; a transient transport state is not an admission reset.
             if(localMember!=null&&("ally".equals(localMember.role)||"invader".equals(localMember.role))&&sessionHost!=null&&
-               sessionHost.online&&linkState(sessionHost)==MultiplayerPeers.State.CONNECTED&&
-               playerStates.containsKey(sessionHost.id))
+               sessionHost.online&&admissionHost!=null&&validState(admissionHost.data)&&
+               admissionHost.data[1]>0&&now>=admissionHost.at&&now-admissionHost.at<=STATE_TTL)
                 frame[trailer]=joinSpawnToken;
             // The roster defines authority; a brief ICE/transport transition must
             // not clear native combat bindings while a valid snapshot is fresh.
