@@ -50,6 +50,7 @@ final class UiResearchLab {
     private final GameActivity activity;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private EnhancedDialog dialog;
+    private AchievementBanner achievementBanner;
     private View overlay;
     private int type, duration = 1, palette, icon, motion, generation;
     private String draft = EXAMPLES[0];
@@ -88,9 +89,19 @@ final class UiResearchLab {
     void open() {
         if (gameplay || !allowed() || dialog != null) return;
         clearOverlay();
+        if (achievementBanner != null) achievementBanner.clear();
         LinearLayout body = column();
         body.addView(EnhancedDialog.text(activity,
             "REFORGED UI / LAB 03 · visual local, sem chamadas nativas do jogo.", 12, 0xFFB7AA92));
+        TextView achievementStudio = EnhancedDialog.action(activity, "Achievement Studio · cinematic FX", true);
+        achievementStudio.setOnClickListener(v -> {
+            if (!allowed()) return;
+            if (dialog != null) dialog.dismiss();
+            clearOverlay();
+            if (achievementBanner == null) achievementBanner = new AchievementBanner(activity);
+            achievementBanner.open();
+        });
+        body.addView(achievementStudio);
         section(body, "TIPO DE NOTIFICAÇÃO");
         FrameLayout[] cards = new FrameLayout[TYPES.length];
         TextView[] titles = new TextView[TYPES.length];
@@ -447,5 +458,5 @@ final class UiResearchLab {
         View old=overlay;overlay=null;
         if(old!=null){try{activity.getWindowManager().removeViewImmediate(old);}catch(IllegalArgumentException ignored){}}
     }
-    void clear(){clearOverlay();if(dialog!=null)dialog.dismiss();}
+    void clear(){clearOverlay();if(achievementBanner!=null)achievementBanner.clear();if(dialog!=null)dialog.dismiss();}
 }
