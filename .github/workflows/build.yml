@@ -208,7 +208,7 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk "dist/$filename"
           printf 'DSRM_APK=dist/%s\n' "$filename" >> "$GITHUB_ENV"
 
-      - name: Verify installable ARM64 APK
+      - name: Verify APK structure, signing and ARM64 compatibility
         run: |
           set -euo pipefail
           apk="$DSRM_APK"
@@ -229,7 +229,11 @@ jobs:
           grep -F "package: name='com.dsrnative.app' versionCode='$code'" "$RUNNER_TEMP/apk-badging.txt"
           grep -F "application-label:'DSR: Reforged Mobile'" "$RUNNER_TEMP/apk-badging.txt"
           grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/apk-badging.txt"
-          "$tools/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/apk-signature.txt"
+          grep -Fx "sdkVersion:'29'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fx "targetSdkVersion:'34'" "$RUNNER_TEMP/apk-badging.txt"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/apk-signature.txt"
+          grep -F "Verified using v2 scheme (APK Signature Scheme v2): true" "$RUNNER_TEMP/apk-signature.txt"
+          "$tools/apksigner" verify --min-sdk-version 29 --max-sdk-version 29 "$apk"
           expected=53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-signature.txt")
           [[ "$actual" == "$expected" ]]
@@ -238,9 +242,17 @@ jobs:
           import struct
           import sys
           import zipfile
+          from collections import Counter
 
           with zipfile.ZipFile(sys.argv[1]) as apk:
-              libraries = sorted(n for n in apk.namelist() if n.startswith("lib/") and n.endswith(".so"))
+              names = apk.namelist()
+              duplicates = [name for name, count in Counter(names).items() if count > 1]
+              if duplicates:
+                  raise SystemExit(f"Duplicate APK entries: {duplicates}")
+              for name in ("AndroidManifest.xml", "classes.dex", "resources.arsc"):
+                  if name not in names or apk.getinfo(name).file_size == 0:
+                      raise SystemExit(f"Missing or empty APK entry: {name}")
+              libraries = sorted(n for n in names if n.startswith("lib/") and n.endswith(".so"))
               if "lib/arm64-v8a/libdsr.so" not in libraries:
                   raise SystemExit("Missing ARM64 runtime")
               for name in libraries:
@@ -258,6 +270,7 @@ jobs:
                   print(f"ARM64 / 16 KiB: {name}")
           PY
           sha256sum "$apk"
+          (cd dist && sha256sum Dark-Souls-Reforged-Mobile.apk > Dark-Souls-Reforged-Mobile.apk.sha256)
 
       - name: Record APK provenance and security notice
         run: |
@@ -270,6 +283,11 @@ jobs:
             echo '```'
             sha256sum "$DSRM_APK"
             echo '```'
+            echo '### Package identity and Android compatibility'
+            echo '```'
+            grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)' "$RUNNER_TEMP/apk-badging.txt"
+            echo '```'
+            echo 'APK verification is not an on-device installation test. If Android reports App not installed, preserve saves and obtain the package installer error (for example, signature mismatch, downgrade, storage or policy). Do not bypass device protections.'
             echo '### APK permissions (audit before distribution)'
             echo '```'
             cat "$RUNNER_TEMP/apk-permissions.txt"
@@ -285,6 +303,12 @@ jobs:
         id: apk
         with:
           path: ${{ env.DSRM_APK }}
+          archive: false
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/Dark-Souls-Reforged-Mobile.apk.sha256
           archive: false
           if-no-files-found: error
 
@@ -336,7 +360,7 @@ jobs:
         run: |
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           if [[ -n "$APK_URL" ]]; then
-            message="Build de desenvolvimento gerada. [DSRM-development-debug.apk]($APK_URL). Chave pública de teste; não distribuir como release de produção."
+            message="APK community release gerado. [Dark-Souls-Reforged-Mobile.apk]($APK_URL). Chave pública de teste; confira o SHA-256 e mantenha as proteções do Android ativas."
           elif [[ "$BUILD_RESULT" == "cancelled" ]]; then
             message="A geração do APK foi cancelada."
           else
