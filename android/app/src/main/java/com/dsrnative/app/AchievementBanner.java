@@ -84,6 +84,8 @@ final class AchievementBanner {
     private static String trim(String s,int n){if(s==null)return "";s=s.replace('\n',' ').trim();return s.length()>n?s.substring(0,n):s;}
     private static float clamp(float v,float lo,float hi){return Float.isNaN(v)?lo:Math.max(lo,Math.min(hi,v));}
     private static float ease(float v){v=clamp(v,0,1);return v*v*(3-2*v);}
+    private static float cinematicEase(float v){v=clamp(v,0,1);return v*v*v*(v*(6*v-15)+10);}
+    private static float settle(float v){v=1-clamp(v,0,1);return 1-v*v*v;}
     private static int alpha(int c,float a){return (c&0xffffff)|((int)(255*clamp(a,0,1))<<24);}
     private static int mix(int a,int b,float t){
         return Color.rgb(Math.round(Color.red(a)+(Color.red(b)-Color.red(a))*t),
@@ -227,17 +229,18 @@ final class AchievementBanner {
         final PathMeasure frameLeft=new PathMeasure(), frameRight=new PathMeasure();
         final RectF box=new RectF(21,32,519,162), imageRect=new RectF();
         final LinearGradient plate,rail,shine,bevel;final RadialGradient glow;
+        final float[] orbitCos,orbitSin;
         final int highlight, shadowTint;
         final float[] seedX,seedY,phase,size,drift;
         final String title,description,heading,caption;
         final float in,out,visible,end;long start=-1;boolean stopped;
         Scene(Spec s,Runnable done){
             super(activity);this.s=s;this.done=done;
-            in=s.motion==Motion.REDUCED?.18f:s.motion==Motion.SOFT?.28f:.86f;
+            in=s.motion==Motion.REDUCED?.18f:s.motion==Motion.SOFT?.38f:1.20f;
             // Two mirrored paths meet at the bottom center; measured once, reused every frame.
             frameLeft.setPath(frameHalf(false),false);
             frameRight.setPath(frameHalf(true),false);
-            out=s.motion==Motion.REDUCED?.18f:s.motion==Motion.SOFT?.3f:.70f;
+            out=s.motion==Motion.REDUCED?.18f:s.motion==Motion.SOFT?.40f:.86f;
             visible=in+s.hold+out;end=visible+s.tail;
             highlight=mix(s.color,0xfffff1d4,.42f);
             shadowTint=mix(s.color,0xff15101a,.86f);
@@ -257,6 +260,8 @@ final class AchievementBanner {
             shine=new LinearGradient(0,0,110,0,new int[]{alpha(s.color,0),alpha(s.color,.48f),alpha(s.color,0)},null,Shader.TileMode.CLAMP);
             glow=new RadialGradient(0,0,1,new int[]{alpha(s.color,.40f),alpha(s.color,.12f),alpha(s.color,0)},null,Shader.TileMode.CLAMP);
             int n=s.particles;seedX=new float[n];seedY=new float[n];phase=new float[n];size=new float[n];drift=new float[n];
+            orbitCos=new float[12];orbitSin=new float[12];
+            for(int i=0;i<12;i++){double q=i*Math.PI/6;orbitCos[i]=(float)Math.cos(q);orbitSin[i]=(float)Math.sin(q);}
             Random rng=new Random(0x52464f52L+s.fx.ordinal()*917L);
             for(int i=0;i<n;i++){seedX[i]=rng.nextFloat();seedY[i]=rng.nextFloat();phase[i]=rng.nextFloat();size[i]=rng.nextFloat();drift[i]=rng.nextFloat()*2-1;}
             float room=(s.showSeal?436:501)-(s.showIcon?130:39)-8;
@@ -272,7 +277,7 @@ final class AchievementBanner {
             return f;
         }
         float stage(float t,float begin,float finish){
-            return s.motion==Motion.CINEMATIC?ease((t/in-begin)/(finish-begin)):1f;
+            return s.motion==Motion.CINEMATIC?cinematicEase((t/in-begin)/(finish-begin)):1f;
         }
         void traceFrame(Canvas c,PathMeasure measure,float progress){
             trace.reset();
@@ -291,7 +296,7 @@ final class AchievementBanner {
             float t=(now-start)/1000f;if(t>=end){stopped=true;post(done);return;}
             float k=Math.min(getWidth()/540f,getHeight()/220f);
             c.save();c.translate((getWidth()-540*k)/2,(getHeight()-220*k)/2);c.scale(k,k);
-            float a=t<in?ease(t/in):t<in+s.hold?1:1-ease((t-in-s.hold)/out);
+            float a=t<in?(s.motion==Motion.CINEMATIC?settle(t/in):ease(t/in)):t<in+s.hold?1:1-cinematicEase((t-in-s.hold)/out);
             if(a>0){
                 c.save();
                 panel(c,t,a);c.restore();
@@ -313,25 +318,30 @@ final class AchievementBanner {
         void panel(Canvas c,float t,float a){
             final boolean cinematic=s.motion==Motion.CINEMATIC;
             float pulse=s.motion==Motion.REDUCED?1f:.84f+.16f*(float)Math.sin(t*2.1f*s.speed);
-            float form=stage(t,.04f,.62f), height=stage(t,.12f,.64f);
-            float edge=stage(t,.17f,.82f);
-            float iconA=a*stage(t,.35f,.75f), textA=a*stage(t,.46f,.84f);
-            float sealA=a*stage(t,.58f,.92f), railA=a*stage(t,.65f,.98f);
+            float form=stage(t,.02f,.57f), height=stage(t,.09f,.62f);
+            float edge=stage(t,.12f,.85f);
+            float iconA=a*stage(t,.25f,.68f), textA=a*stage(t,.34f,.78f);
+            float sealA=a*stage(t,.45f,.89f), railA=a*stage(t,.52f,.96f);
             float brandA=a*stage(t,.68f,.98f);
-            float exit=cinematic?ease((t-in-s.hold)/out):0;
-            textA*=1-.42f*exit;sealA*=1-.25f*exit;
-            if(cinematic)c.translate(0,4*(1-form)-3*exit);
+            float exit=cinematic?cinematicEase((t-in-s.hold)/out):0;
+            float textExit=cinematic?cinematicEase((t-in-s.hold)/(out*.72f)):0;
+            textA*=1-.75f*textExit;sealA*=1-.55f*textExit;
+            if(cinematic)c.translate(0,5*(1-form)-5*exit);
             // A luminous central seed becomes a horizontal line, then the plate unfolds.
             if(cinematic&&t<in&&s.intensity>0){
-                float seed=stage(t,0,.17f)*(1-stage(t,.28f,.68f));
+                float seed=stage(t,0,.15f)*(1-stage(t,.24f,.66f));
                 halo(c,270,97,30+form*28,seed*s.intensity*.8f);
                 halo(c,76,86,25+form*36,seed*s.intensity*.35f);
                 stroke(s.color,seed*s.intensity,1.1f);
                 c.drawLine(270-249*form,97,270+249*form,97,p);
                 diamond(c,270,97,3+2*seed,s.color,seed*s.intensity);
+                float wave=stage(t,.10f,.70f), waveA=seed*(1-wave)*s.intensity;
+                stroke(highlight,waveA*.72f,1);
+                c.drawOval(270-190*wave,97-28*wave,270+190*wave,97+28*wave,p);
             }
             c.save();
-            c.clipRect(270-253*form,97-72*height,270+253*form,97+72*height);
+            float widthReveal=form*(1-.045f*exit), heightReveal=height*(1-.12f*exit);
+            c.clipRect(270-253*widthReveal,97-72*heightReveal,270+253*widthReveal,97+72*heightReveal);
             fill(Color.BLACK,.28f*a);c.drawRoundRect(17,38,523,169,10,10,p);
             p.setShader(plate);p.setStyle(Paint.Style.FILL);p.setAlpha((int)(255*a*s.opacity));
             c.drawRoundRect(box,8,8,p);p.setShader(null);
@@ -340,7 +350,7 @@ final class AchievementBanner {
             halo(c,84,88,112,a*s.intensity*.45f);halo(c,485,89,94,a*s.intensity*.30f);
             halo(c,270,151,115,a*s.intensity*.12f*pulse);
             if(cinematic&&t<in+1.0f&&s.intensity>0){
-                float sweep=ease((t-in*.32f)/(in*.68f+1.0f));
+                float sweep=cinematicEase((t-in*.20f)/(in*.80f+1.0f));
                 c.save();c.translate(-110+650*sweep,0);p.setShader(shine);
                 p.setStyle(Paint.Style.FILL);p.setAlpha((int)(100*a*s.intensity));
                 c.drawRect(0,32,110,162,p);p.setShader(null);c.restore();
@@ -363,25 +373,39 @@ final class AchievementBanner {
                 }
             }
             if(s.showIcon&&iconA>0){
-                c.save();float lift=1-stage(t,.35f,.75f);c.translate(0,6*lift);
+                c.save();float lift=1-stage(t,.25f,.68f);c.translate(0,5*lift);
                 fill(s.color,iconA*.09f);c.drawRoundRect(38,48,114,124,8,8,p);
                 stroke(s.color,iconA*.5f,1);c.drawRoundRect(38,48,114,124,8,8,p);
                 halo(c,76,86,45,iconA*s.intensity*.46f);
                 stroke(highlight,iconA*.28f,.8f);c.drawRoundRect(41,51,111,121,6,6,p);
-                float settle=cinematic?1+.10f*(1-stage(t,.35f,.75f)):1;
-                drawEmblem(c,s.icon,s.artwork,76,86,46*s.iconScale*settle,iconA);
+                float bloom=cinematic?stage(t,.25f,.45f)*(1-stage(t,.45f,.83f)):0;
+                float emblemScale=cinematic?.88f+.12f*settle((t/in-.25f)/.43f)+.045f*bloom:1;
+                halo(c,76,86,51,iconA*bloom*s.intensity*.75f);
+                drawEmblem(c,s.icon,s.artwork,76,86,46*s.iconScale*emblemScale,iconA);
                 c.restore();
             }
             float tx=s.showIcon?130:39;
-            c.save();c.translate(8*(1-stage(t,.46f,.84f)),0);
-            text(c,heading,tx,60,12,SANS,highlight,textA,false);
-            text(c,title,tx+1,89,27,SERIF,0xff08060c,textA*.8f,false);
-            text(c,title,tx,87,27,SERIF,0xfff5eff8,textA,false);
-            text(c,description,tx,110,15,SANS,0xffd3cad6,textA,false);
-            c.restore();
+            float headingA=textA*stage(t,.30f,.63f), titleA=textA*stage(t,.37f,.79f), descA=textA*stage(t,.46f,.91f);
+            c.save();c.translate(0,3*(1-stage(t,.30f,.63f))-2*exit);
+            text(c,heading,tx,60,12,SANS,highlight,headingA,false);c.restore();
+            c.save();c.translate(5*(1-stage(t,.37f,.79f)),4*(1-stage(t,.37f,.79f))-2*exit);
+            text(c,title,tx+1,89,27,SERIF,0xff08060c,titleA*.8f,false);
+            text(c,title,tx,87,27,SERIF,0xfff5eff8,titleA,false);c.restore();
+            c.save();c.translate(0,4*(1-stage(t,.46f,.91f))-2*exit);
+            text(c,description,tx,110,15,SANS,0xffd3cad6,descA,false);c.restore();
             if(s.showSeal&&sealA>0){
                 float x=477,y=78;
                 halo(c,x,y,37,sealA*s.intensity*pulse);
+                if(cinematic&&s.intensity>0&&t<in+1f){
+                    float u=cinematicEase((t-in*.47f)/(in*.53f+.65f));
+                    float flash=stage(t,.45f,.60f)*(1-u)*sealA*s.intensity;
+                    float radius=19+19*u;
+                    stroke(highlight,flash*.55f,.9f);c.drawCircle(x,y,radius,p);
+                    for(int i=0;i<orbitCos.length;i++){
+                        float xx=x+orbitCos[i]*radius, yy=y+orbitSin[i]*radius;
+                        fill(highlight,flash*.70f);c.drawCircle(xx,yy,1.05f,p);
+                    }
+                }
                 if(cinematic&&s.intensity>0){
                     c.save();c.rotate(t*15*s.speed,x,y);stroke(s.color,sealA*.30f*s.intensity,1);c.drawArc(x-25,y-25,x+25,y+25,12,95,false,p);c.drawArc(x-25,y-25,x+25,y+25,192,95,false,p);c.restore();
                 }
@@ -392,7 +416,7 @@ final class AchievementBanner {
             // Signature occupies its own upper-right baseline above the FX seal.
             text(c,"REFORGED ACHIEVEMENT",443,45,10,SANS,s.color,brandA*.87f,true);
             if(s.ornament){
-                float spread=stage(t,.65f,.98f);
+                float spread=stage(t,.52f,.96f);
                 p.setShader(rail);p.setStyle(Paint.Style.STROKE);p.setAlpha((int)(255*railA));p.setStrokeWidth(1);
                 c.drawLine(302-177*spread,140,302+178*spread,140,p);p.setShader(null);
                 halo(c,302,140,20,railA*s.intensity*pulse);diamond(c,302,140,5,s.color,railA);
@@ -439,9 +463,10 @@ final class AchievementBanner {
                 float birth=first+(float)Math.floor((last-first)/cycle)*cycle;
                 float age=t-birth,u=age/lifetime;
                 if(u>=1)continue;
-                float a=(.35f+size[i]*.65f)*ease(age/.15f)*(1-ease(u))*s.intensity*residual;
+                float a=(.35f+size[i]*.65f)*cinematicEase(age/.24f)*(1-cinematicEase(u))*s.intensity*residual;
                 float bx=i%3==0?302:125+seedX[i]*355,by=i%3==0?140:70+seedY[i]*70;
                 float q=phase[i]*6.283185f+t*s.speed;
+                float wave=(float)Math.sin(q*.65f+phase[i]*4);
                 float x=bx+drift[i]*age*25*s.speed,y=by-age*(11+seedY[i]*22)*s.speed;
                 switch(s.fx){
                     case ABYSS:x=477+(float)Math.cos(q)*(23+age*17);y=78+(float)Math.sin(q)*(18+age*9);break;
@@ -451,7 +476,7 @@ final class AchievementBanner {
                     case STEEL:x=bx+drift[i]*age*48;y=by-age*38+age*age*13;break;
                     case NATURE:x+=Math.sin(q)*12;y=by-age*17;break;
                     case PLATINUM:x=302+(float)Math.cos(q+i)*(30+age*37);y=140+(float)Math.sin(q+i)*(15+age*19);break;
-                    default:x+=Math.sin(q*2)*6;break;
+                    default:x+=wave*(3+age*3);break;
                 }
                 if(x<3||x>537||y<3||y>217)continue;
                 float r=.65f+size[i]*2.2f;
