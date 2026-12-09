@@ -139,6 +139,63 @@ final class GameItemArchive {
         }catch(RuntimeException ex){Log.w("ItemArchive","Name bundle rejected",ex);}
         return null;
     }
+    // Achievement discovery uses the same bounded local RomFS reader as item metadata.
+    AchievementCatalog achievements(String lang){
+        AchievementCatalog result=new AchievementCatalog();
+        index();
+        LinkedHashSet<String> paths=new LinkedHashSet<>();
+        File eventDir=new File(dir,"event");File[] local=eventDir.listFiles();
+        if(local!=null)for(File f:local){
+            String n=f.getName();
+            if(f.isFile()&&n.matches("(?i)[a-z0-9_]{1,64}\\.emevd(\\.dcx)?"))paths.add("event/"+n);
+        }
+        for(String n:new String[]{"common","common_func"})for(String ext:new String[]{".emevd",".emevd.dcx"}){
+            String path="event/"+n+ext;if(index.containsKey(hash(path))||new File(dir,path).isFile())paths.add(path);
+        }
+        // BHD5 stores path hashes rather than filenames. Probe the DS1 map naming convention,
+        // not a list of maps, events or achievement IDs. Local loose scripts are enumerated above.
+        for(int a=0;a<100;a++)for(int m=0;m<100;m++){
+            String stem="event/m"+(a<10?"0":"")+a+"_"+(m<10?"0":"")+m+"_00_00.emevd";
+            if(index.containsKey(hash(stem)))paths.add(stem);
+            if(index.containsKey(hash(stem+".dcx")))paths.add(stem+".dcx");
+        }
+        int visited=0;
+        for(String path:paths){
+            if(Thread.currentThread().isInterrupted()||visited++>=2048)break;
+            byte[] raw=resource(path);if(raw==null){result.rejectedFiles++;continue;}
+            result.events(raw,path);
+        }
+        for(String language:new LinkedHashSet<>(Arrays.asList(language(lang),"ENGLISH"))){
+            if(Thread.currentThread().isInterrupted())break;
+            for(String bundle:new String[]{"menu","item","achievement","trophy"}){
+                String root="msg/"+language+"/"+bundle+".msgbnd";
+                byte[] raw=resource(root+".dcx");if(raw==null)raw=resource(root);
+                achievementText(result,raw,root);
+            }
+            File folder=new File(dir,"msg/"+language);File[] loose=folder.listFiles();
+            if(loose!=null)for(File f:loose){
+                int kind=AchievementCatalog.textKind(f.getName());
+                if(kind!=0&&f.isFile())result.metadata(resource("msg/"+language+"/"+f.getName()),kind,"msg/"+language+"/"+f.getName());
+            }
+        }
+        return result;
+    }
+    private void achievementText(AchievementCatalog result,byte[] raw,String root){
+        if(raw==null||raw.length<32||!tag(raw,0,4).equals("BND3")||raw[13]!=0)return;
+        int fmt=raw[12]&255;if(fmt!=0x5c&&fmt!=0x7c)return;
+        ByteBuffer b=le(raw);int count=b.getInt(16);
+        if(count<0||count>4096||!fits(32,28L*count,raw.length))return;
+        for(int i=0;i<count;i++){
+            int p=32+i*28,size=b.getInt(p+4),name=b.getInt(p+20),full=b.getInt(p+24);long off=b.getLong(p+8);
+            String member=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace('\\\\','/');
+            int kind=AchievementCatalog.textKind(member.substring(member.lastIndexOf('/')+1));
+            if(kind==0||size<=0||size>8*1024*1024||!fits(off,size,raw.length))continue;
+            byte[] text=Arrays.copyOfRange(raw,(int)off,(int)off+size);
+            if(tag(text,0,4).equals("DCX\\0"))text=unpack(text);
+            else if(!ItemNameTable.headerValid(text)&&full>0&&full<=8*1024*1024)text=inflate(text,0,text.length,full);
+            result.metadata(text,kind,root+"/"+member);
+        }
+    }
     private static final class Block{final int start,size,count;Block(int s,int z,int n){start=s;size=z;count=n;}}
     private void layout(){
         if(layoutLoaded)return;layoutLoaded=true;
