@@ -36,6 +36,7 @@ static int g_failures = 0;
 #include "runtime/player_reader.h"
 #include "runtime/ground_items/ground_item_reader.h"
 #include "runtime/player_mimic.h"
+#include "runtime/rnm_native_player.h"
 #include "runtime/mimic_combat.h"
 #include "runtime/world_sync.h"
 #include "runtime/join_landing.h"
@@ -1540,8 +1541,29 @@ static void TestGroundItems() {
     root=heap+0x500; CHECK(!capture());
 }
 
+static void TestRnmSpatial() {
+    using namespace dsr::rnm;
+    const auto p=Spatial(1000,-2500,3500,0);
+    CHECK(p.has_value());
+    if(p){
+        std::array<float,3> pos{};uint32_t a=0,absent=0;uint16_t kind=0;
+        std::memcpy(pos.data(),p->data(),12);
+        std::memcpy(&kind,p->data()+0x14,2);
+        std::memcpy(&absent,p->data()+0x18,4);
+        std::memcpy(&a,p->data()+0x1c,4);
+        CHECK(pos[0]==1.f&&pos[1]==-2.5f&&pos[2]==3.5f);
+        CHECK(kind==1&&absent==0xffffffffu&&a==0x80008000u);
+    }
+    CHECK(!Spatial(20000001,0,0,0));
+    CHECK(!Spatial(0,0,0,3143));
+    CHECK(Spatial(0,0,0,-3142).has_value());
+    CHECK(ExpectedBl(0x100,0x104)==0x94000001u);
+    CHECK(ExpectedBl(0x104,0x100)==0x97ffffffu);
+}
+
 int main() {
     struct T { const char* name; void (*fn)(); } tests[] = {
+        {"rnm_spatial", TestRnmSpatial},
         {"performance_v2", TestPerformanceV2},
         {"runtime_reader", TestPlayerReader},
         {"ground_items", TestGroundItems},

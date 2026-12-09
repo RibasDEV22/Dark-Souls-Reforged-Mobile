@@ -17,3 +17,10 @@ This branch restores the complete Legacy code from 445fb4f4e36f25eb4d3d263931633
 Use runtime-only changes; no permanent executable edits. Keep bounded queues, strict validation, generation checks, nonblocking network workers and controlled cleanup. Do not treat room admission or transport connection as native entity readiness. Keep the legacy backend available as a test baseline, not a concurrent authority. No production release or merge into main before device validation.
 
 The native gameplay backend is not implemented or device-validated by this restoration.
+
+## Native spatial trial (first implementation)
+- Existing Legacy factory already selects controller type 2. Reuse it, existing profile/graphics registration, ownership, session and input paths.
+- Adapt validated snapshots to the original basic spatial record at the verified receiver call site only. Runtime scans the known controller update range for exactly one matching BL and checks the loaded build; no assumed instruction address. Scope injection to the original frame call and registered remote actor/controller/spatial object.
+- A snapshot is consumed once per peer generation. Legacy motion remains the fallback until native reception is observed; lack of recent consumption or sustained divergence returns to Legacy. Native and Legacy motion do not write in the same post-frame update when native ownership is active.
+- Appearance, animations, effects, combat, death, world, and identity remain Legacy for this stage. The unknown caller body and identity gating mean the hook may be unavailable or never invoked; device logs and two-player validation are required before extending the trial.
+- No changes to the communication protocol or official network services.

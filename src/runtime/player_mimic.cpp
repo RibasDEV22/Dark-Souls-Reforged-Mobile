@@ -1,4 +1,5 @@
 #include "runtime/player_mimic.h"
+#include "runtime/rnm_native_player.h"
 #include "runtime/entity_sync/health_registry.h"
 #include "runtime/ground_items/ground_item_sync.h"
 #include "runtime/mimic_invasion.h"
@@ -149,6 +150,9 @@ struct NetActor {
     std::array<int32_t,39> appearanceWords{};
     int32_t hair=-1;
     animation::RemoteState animation;
+    int32_t rnmSequence=0;
+    Clock::time_point rnmConsumed{},rnmDiverged{};
+    bool rnmRejected=false;
 };
 std::array<NetActor,kNetPeers> remote;
 std::mutex netMutex;
@@ -2519,6 +2523,110 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     // The token is consumed only after verified placement or bounded failure.
     if(!pendingObserved)joinSpawnStatus="warp: aguardando confirmação do motor";
 }
+// RNM experimental backend. Keep Legacy as fallback, and never create a
+// second actor. Only an exact-build, unique BL to the original spatial receiver
+// in the native controller may be replaced. No fabricated middleware identity.
+std::atomic<bool> rnmSpatialHook{false};
+std::atomic<uint64_t> rnmReceived{0},rnmFallback{0};
+struct RnmFeed {
+    uintptr_t manager=0,actor=0,profile=0,controller=0,spatial=0;
+    size_t slot=0;
+    int32_t key=0,generation=0,sequence=0;
+    rnm::SpatialRecord packet{};
+};
+thread_local std::array<RnmFeed,kNetPeers> rnmFeeds{};
+thread_local bool rnmFrameActive=false;
+void PrepareRnmFrame(const Runtime& rt) {
+    rnmFrameActive=false;
+    rnmFeeds={};
+    if(!rnmSpatialHook.load()||!netEnabled.load()||!netCount.load()||
+       joinWarpActive.load()||resetPending.load()||resetStage.load()>0||
+       clientReturnStage.load()==1||clientReturnStage.load()==4)return;
+    Heap heap;const auto w=ReadWorld(rt,heap);
+    if(!w.manager||!w.local||heap.Read<int32_t>(w.manager+0x544)!=0)return;
+    const auto map=player_reader::ReadMimicMap(rt,heap.base,heap.size);
+    if(!map)return;
+    std::unique_lock lock(netMutex,std::try_to_lock);
+    if(!lock)return;
+    const auto now=Clock::now();
+    for(size_t i=0;i<kNetPeers;++i){
+        auto& n=remote[i];const auto& a=n.actor;const auto& in=netInputs[i];
+        if(n.rnmRejected||!Owned(heap,w,a)||a.spawned==Clock::time_point{}||
+           now-a.spawned<std::chrono::milliseconds(500)||n.generation!=in.generation||
+           in.generation<=0||a.role!=in.role||a.map!=*map||uint32_t(in.state[0])!=*map||
+           in.state[1]<=0||now-in.at>=std::chrono::milliseconds(1500))continue;
+        const auto controller=heap.Read<uintptr_t>(a.entity+0x50);
+        if(!heap.Contains(controller,0x340)||controller==heap.Read<uintptr_t>(w.local+0x50)||
+           heap.Read<uintptr_t>(controller)!=rt.main.Addr(rnm::kRemoteVtable))continue;
+        const auto spatial=heap.Read<uintptr_t>(controller+0x258);
+        if(!heap.Contains(spatial,0x68))continue;
+        const auto packet=rnm::Spatial(in.state[4],in.state[5],in.state[6],in.state[7]);
+        if(!packet)continue;
+        rnmFeeds[i]={w.manager,a.entity,a.profile,controller,spatial,a.slot,a.key,in.generation,in.sequence,*packet};
+        rnmFrameActive=true;
+    }
+}
+uint32_t RnmSpatialReceive(uintptr_t spatial) {
+    const auto& rt=GetRuntime();
+    if(rnmFrameActive&&netEnabled.load()){
+        for(size_t i=0;i<kNetPeers;++i){
+            const auto& f=rnmFeeds[i];
+            if(!f.spatial||f.spatial!=spatial)continue;
+            Heap heap;const auto live=ReadLivePlayerTable(rt,heap);
+            auto& n=remote[i];
+            if(!live||live.manager!=f.manager||f.slot==0||f.slot>=kSlotCount||
+               f.actor==live.local||f.profile==live.profile||
+               heap.Read<uintptr_t>(live.entries+f.slot*kSlotStride)!=f.actor||
+               !heap.Contains(f.actor,0xa00)||heap.Read<int32_t>(f.actor+0x500)!=f.key||
+               heap.Read<uintptr_t>(f.actor+0x508)!=f.profile||
+               heap.Read<uintptr_t>(f.actor+0x50)!=f.controller||
+               !heap.Contains(f.controller,0x340)||
+               heap.Read<uintptr_t>(f.controller)!=rt.main.Addr(rnm::kRemoteVtable)||
+               heap.Read<uintptr_t>(f.controller+0x258)!=spatial||!heap.Contains(spatial,0x68)||
+               n.generation!=f.generation||n.rnmRejected)return 0;
+            // Consume each accepted DSRM snapshot once. 05bc76c copies the
+            // basic record and clears the extended-format byte, leaving the
+            // native identity and auxiliary fields untouched.
+            if(n.rnmSequence>=f.sequence)return 0;
+            std::memcpy(reinterpret_cast<void*>(spatial),f.packet.data(),f.packet.size());
+            Write(spatial+0x28,uint8_t(0));
+            n.rnmSequence=f.sequence;n.rnmConsumed=Clock::now();++rnmReceived;
+            return 1;
+        }
+    }
+    return Call<uint32_t>(rt,rnm::kSpatialReceive,spatial);
+}
+void InstallRnmSpatial(Runtime& rt) {
+    uint64_t site=0;unsigned matches=0;
+    for(uint64_t pc=rnm::kControllerUpdateBegin;pc<rnm::kControllerUpdateEnd;pc+=4){
+        if(!TextTarget(rt,rt.main.Addr(pc)))return;
+        uint32_t op=0;std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+        if(op==rnm::ExpectedBl(pc,rnm::kSpatialReceive)){site=pc;++matches;}
+    }
+    if(matches!=1){LOGI("RNM","native spatial call not uniquely verified: %u; Legacy retained",matches);return;}
+    std::string why;
+    rnmSpatialHook=rt.main.HookCall(site,rnm::ExpectedBl(site,rnm::kSpatialReceive),
+        reinterpret_cast<const void*>(&RnmSpatialReceive),&why);
+    LOGI("RNM","native spatial hook=%d %s",int(rnmSpatialHook.load()),why.c_str());
+}
+bool RnmOwnsMotion(const Runtime& rt,const Heap& heap,NetActor& n,const NetInput& in,Clock::time_point now){
+    if(n.rnmRejected||n.rnmConsumed==Clock::time_point{}||
+       now-n.rnmConsumed>std::chrono::milliseconds(300))return false;
+    Pose actual{};
+    if(ReadPose(heap,n.actor.entity,actual)){
+        const auto target=NetPose(in.state,in.at);
+        float error=0;
+        for(size_t k=0;k<3;++k){const float d=actual.position[k]-target.position[k];error+=d*d;}
+        if(!std::isfinite(error)||error>64.f){
+            if(n.rnmDiverged==Clock::time_point{})n.rnmDiverged=now;
+            if(now-n.rnmDiverged>std::chrono::milliseconds(750)){
+                n.rnmRejected=true;++rnmFallback;return false;
+            }
+        }else n.rnmDiverged={};
+    }
+    return true;
+}
+
 void TickNetwork(const Runtime& rt){
     const auto now=Clock::now();
     static Clock::time_point nextSample{},nextMap{},nextSpawn{};
@@ -2696,6 +2804,8 @@ void TickNetwork(const Runtime& rt){
         }
         ++count;
         if(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||now-a.spawned<std::chrono::milliseconds(500)){combat::Suspend(index);continue;}
+        if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.lastPose={};}
+        else {
         if(n.history.empty()||n.history.back().time!=in.at){n.history.push_back(NetPose(v,in.at));while(n.history.size()>16)n.history.pop_front();}
         auto when=now-std::chrono::milliseconds(110);
         while(n.history.size()>1&&n.history[1].time<=when)n.history.pop_front();
@@ -2714,6 +2824,7 @@ void TickNetwork(const Runtime& rt){
             target.rotation[1]=actual.rotation[1]+std::remainder(target.rotation[1]-actual.rotation[1],6.28318530718f)*alpha;
             alignas(16) auto pos=target.position;alignas(16) auto rot=target.rotation;
             Call(rt,kSetPosition,a.entity,pos.data());Call(rt,kSetRotation,a.entity,rot.data());
+        }
         }
         const bool sampleDue=now>=a.nextSample;
         if(sampleDue){
@@ -3618,7 +3729,9 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
 }
 void FrameCall(uintptr_t object, float step) {
     const Runtime& runtime = GetRuntime();
+    PrepareRnmFrame(runtime);
     Call(runtime, kOriginalFrameCall, object, step);
+    rnmFrameActive=false;
     Tick(runtime);
     // Run the legacy residual check even on the first offline frame sequence.
     // No phantom type is ever applied to the local player by the launcher.
@@ -3711,6 +3824,7 @@ void Install(Runtime& runtime) {
     if (installed) {
         status = "desativado";
         LOGI("PlayerMimic", "frame hook installed for supported Switch 1.0.0");
+        InstallRnmSpatial(runtime);
         rewards::Install(runtime);
         uint64_t placementSite=0;unsigned matches=0;
         for(uint64_t pc=0x6bf5f8;pc<0x6bf7b8;pc+=4){
@@ -3840,6 +3954,7 @@ std::string NetworkStatus(){
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
         "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
         animation::NetworkStatus();
+    out+="\nRNM spatial trial · hook "+std::string(rnmSpatialHook.load()?"ON":"OFF")+" · native consumed "+std::to_string(rnmReceived.load())+" · divergence fallback "+std::to_string(rnmFallback.load());
     out+="\n"+combat::StatusLine()+"\n"+death::DeathStatus();
     out+="\nWorld Live · status "+std::to_string(liveWorldStatus.load())+
         " · aplicações verificadas "+std::to_string(liveWorldApplied.load())+
