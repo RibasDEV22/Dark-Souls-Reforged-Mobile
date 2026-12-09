@@ -205,6 +205,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         try{
             String nativeReport=new String(SettingsMenu.nativeNetworkReport(),java.nio.charset.StandardCharsets.UTF_8);
             String[] lines=nativeReport.split("\\n");
+            if(own==null||now-own.at>STATE_TTL){
+                result+="\n"+localCaptureStatus;
+                for(String line:lines)if(line.startsWith("P2P aquisição: ")){
+                    result+="\n"+line;break;
+                }
+            }
             // Put the admission status ahead of potentially lengthy actor reports.
             if(!host())for(String line:lines)if(line.startsWith("Spawn inicial")||
                     line.startsWith("Warp inicial")||line.startsWith("Warp v2"))
@@ -215,6 +221,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }catch(RuntimeException|UnsatisfiedLinkError ignored){}
         return result;
     }
+    private String localCaptureStatus="aguardando JNI";
     private String lastGameplayLinkStatus="";
     private long nextGameplayLinkStatus;
     String admissionStatus(){
@@ -719,6 +726,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(guestPreparing())return;
             if(!networkNative){SettingsMenu.nativeNetworkEnabled(true);networkNative=true;}
             int[] own=SettingsMenu.nativeNetworkLocal();
+            localCaptureStatus=own==null||own.length==0?"JNI: sem amostra local":
+                validState(own)?"JNI: amostra válida":"JNI: amostra rejeitada ("+own.length+" campos)";
             // While the host waits, enable only the empty native sampling bridge;
             // never submit peer frames, report combat or run Java world sync.
             if(host()&&!hostGameplayReady(own,now))return;

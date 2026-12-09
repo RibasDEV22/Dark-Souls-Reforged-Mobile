@@ -246,6 +246,8 @@ std::atomic<bool> propsQueued{false};
 std::atomic<unsigned> characterRecovered{0},characterRecoveryFailed{0};
 std::atomic<int> characterRecoveryResult{0},characterRefill{0},characterHpBefore{-1},characterHpAfter{-1},characterHpMax{-1};
 std::atomic<const char*> netSampleStatus{"desativado"};
+std::atomic<unsigned> netFrameTicks{0};
+std::atomic<const char*> netPullStatus{"não consultado"};
 std::array<std::atomic<const char*>,kNetPeers> netPeerStatus{};
 std::array<std::atomic<uint32_t>,kNetPeers> netPeerMap{};
 auto& netLocalRole=invasion::localRole;
@@ -1099,6 +1101,9 @@ bool NetValid(const NetState& v){
 }
 bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,NetState& v,NetHints& hints){
     if(!w.local||!map){netSampleStatus="aguardando mapa/jogador";return false;}
+    if(!heap.Contains(w.local,0x7e0)||heap.Read<uintptr_t>(w.local)!=rt.main.Addr(kPlayerVtable)){
+        netSampleStatus="identidade local inválida";return false;
+    }
     // Reading a source pose does not require the target's physics-write flag.
     // Match the independent Runtime reader's validated spatial chain.
     Pose pose{};
@@ -1116,7 +1121,9 @@ bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Net
     }
     auto hp=heap.Read<std::array<int32_t,2>>(w.local+0x388);
     v.fill(-1);v[0]=int32_t(map);v[1]=hp[0];v[2]=hp[1];v[3]=invasion::SourceBody(heap,w.manager,w.local);
-    for(int k=0;k<3;++k){if(std::abs(pose.position[k])>20000.f)return false;v[4+k]=int32_t(std::round(pose.position[k]*1000.f));}
+    for(int k=0;k<3;++k){if(std::abs(pose.position[k])>20000.f){netSampleStatus="posição fora da faixa";return false;}v[4+k]=int32_t(std::round(pose.position[k]*1000.f));}
+    if(hp[0]<0||hp[1]<=0||hp[0]>hp[1]||hp[1]>1000000){netSampleStatus="HP local inválido";return false;}
+    if(v[3]!=0&&v[3]!=8){netSampleStatus="tipo do personagem local inválido";return false;}
     v[7]=int32_t(std::round(std::remainder(pose.rotation[1],6.28318530718f)*1000.f));
     animation::CaptureSnapshot(rt,heap,w.local,v,hints);
     const auto profile=heap.Read<uintptr_t>(w.dataManager+0x10),equip=heap.Read<uintptr_t>(w.local+0x7d8);
@@ -2684,6 +2691,15 @@ void TickNetwork(const Runtime& rt){
     if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=player_reader::ReadMimicMap(rt,heap.base,heap.size);netMap=map.value_or(0);}
     bool enabled=netEnabled.load();
     if(!enabled||!map)combat::Reset();
+    if(enabled&&now>=nextSample){
+        if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
+        nextSample+=kPoseInterval;NetState v{};NetHints hints=kEmptyHints;
+        if(!map)netSampleStatus="mapa local indisponível";
+        const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints);
+        const auto attack=ok&&heap.Read<int32_t>(w.manager+0x544)==0?combat::ReadLocal(rt,heap,w.local,heap.Read<uintptr_t>(w.local+0x508)):combat::Packet{};
+        if(ok)PublishHostLanding(rt,heap,w,v,hints,now);
+        std::unique_lock lock(netMutex,std::try_to_lock);if(lock){if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalCheckpoint=netHosting.load()?ReadCheckpoint(rt,heap):kUnknownCheckpoint;netLocalAt=now;}else netLocalAt={};}
+    }
     // Admit a guest before optional world work. Native stage and event gates
     // remain checked inside TickJoinSpawn; this does not bypass engine locks.
     if(enabled&&!netHosting.load()){
@@ -2727,15 +2743,7 @@ void TickNetwork(const Runtime& rt){
             else ++combat::pvpDiscarded;
         }
     }
-    if(enabled&&now>=nextSample){
-        if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
-        nextSample+=kPoseInterval;NetState v{};NetHints hints=kEmptyHints;
-        if(!map)netSampleStatus="mapa local indisponível";
-        const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints);
-        const auto attack=ok&&!resetting?combat::ReadLocal(rt,heap,w.local,heap.Read<uintptr_t>(w.local+0x508)):combat::Packet{};
-        if(ok)PublishHostLanding(rt,heap,w,v,hints,now);
-        std::unique_lock lock(netMutex,std::try_to_lock);if(lock){if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalCheckpoint=netHosting.load()?ReadCheckpoint(rt,heap):kUnknownCheckpoint;netLocalAt=now;}else netLocalAt={};}
-    }
+    // Local sampling runs before optional world synchronization.
     // Do not create or reposition mimics while native world reconstruction is active.
     if(nativeBusy){combat::Reset();return;}
     // Object/prop reconciliation is optional; only the actual native
@@ -3769,6 +3777,7 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
 
 }
 void FrameCall(uintptr_t object, float step) {
+    ++netFrameTicks;
     const Runtime& runtime = GetRuntime();
     PrepareRnmFrame(runtime);
     Call(runtime, kOriginalFrameCall, object, step);
@@ -3991,7 +4000,8 @@ std::string WorldDiagnostics(){
 std::string NetworkStatus(){
     std::string out=std::string("Runtime Mimic revision: DEATH-CRITICAL-10\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+
-        "\nP2P aquisição: "+netSampleStatus.load()+" · mapa "+std::to_string(netMap.load())+
+        "\nP2P aquisição: "+netSampleStatus.load()+" · JNI "+netPullStatus.load()+
+        " · hook "+(installed.load()?"ON":"OFF")+" · frames "+std::to_string(netFrameTicks.load())+" · mapa "+std::to_string(netMap.load())+
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
         "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
         animation::NetworkStatus();
@@ -4167,9 +4177,12 @@ std::vector<int32_t> WorldProbe(){
     return {worldProbe.begin(),worldProbe.end()};
 }
 std::vector<int32_t> NetworkLocal(){
-    if(!installed||!netEnabled.load())return {};
+    if(!installed){netPullStatus="hook de frame indisponível";return {};}
+    if(!netEnabled.load()){netPullStatus="bridge desativada";return {};}
     std::lock_guard lock(netMutex);
-    if(netLocalAt==Clock::time_point{}||Clock::now()-netLocalAt>std::chrono::milliseconds(500))return {};
+    if(netLocalAt==Clock::time_point{}){netPullStatus="sem amostra";return {};}
+    if(Clock::now()-netLocalAt>std::chrono::milliseconds(500)){netPullStatus="amostra vencida";return {};}
+    netPullStatus="amostra entregue";
     std::vector<int32_t> snapshot;
     snapshot.reserve(kNetWords+kNetworkHintWords+kNetworkCombatWords);
     snapshot.insert(snapshot.end(),netLocal.begin(),netLocal.end());
