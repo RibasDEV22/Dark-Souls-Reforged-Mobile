@@ -21,6 +21,7 @@ final class AchievementCatalog {
     int eventFiles, rejectedFiles, unresolvedParameters, textTables, esdFiles, rejectedEsd, unresolvedEsd, messageBundles, messageMembers;
     int archiveProbed, archiveCandidates, archiveRejected;
     boolean archiveLimited;
+    int paramTables,paramRows,paramRefs,paramRejected;
     private Entry entry(int id){
         if(id<0||id>0x7ffffffe)return null;
         Entry e=entries.get(id);
@@ -94,6 +95,53 @@ final class AchievementCatalog {
             }
             if(!found)unresolvedParameters++;
         }
+    }
+    // Switch 1.0.0 native consumers verified in decompiled main:
+    // weapon +0xda, accessory +0x28, goods +0x34 (direct award);
+    // goods +0x32 is collection group; weapon +0xd8 is collection membership.
+    // These are references to conditional native awards, not evidence of runtime unlock.
+    void equipment(byte[] raw,String type,String source){
+        final int direct,group;
+        switch(type){
+            case "EQUIP_PARAM_WEAPON_ST":direct=0xda;group=0xd8;break;
+            case "EQUIP_PARAM_GOODS_ST":direct=0x34;group=0x32;break;
+            case "EQUIP_PARAM_ACCESSORY_ST":direct=0x28;group=-1;break;
+            default:return;
+        }
+        if(raw==null||raw.length<48){paramRejected++;return;}
+        ByteBuffer p=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        int n=p.getShort(10)&65535, strings=p.getInt(0);
+        int end=48+12*n;
+        if(n==0||n>16000||end>raw.length||strings<end||strings>raw.length){paramRejected++;return;}
+        TreeSet<Integer> offsets=new TreeSet<>();
+        for(int i=0;i<n;i++){int off=p.getInt(52+i*12);if(off>=end&&off<strings)offsets.add(off);}
+        if(offsets.isEmpty()){paramRejected++;return;}
+        paramTables++;
+        Set<Integer> weaponGroups=new HashSet<>();
+        for(int i=0;i<n;i++){
+            int at=48+i*12,row=p.getInt(at),off=p.getInt(at+4);
+            if(row<0||!offsets.contains(off))continue;
+            Integer next=offsets.higher(off);int stop=next==null?strings:next;
+            if(!range(off,Math.max(direct,group)+2,stop))continue;
+            paramRows++;
+            int id=p.getShort(off+direct);
+            // Trophy manager's 41-slot domain; not an enumeration of unlocks.
+            if(id>=0&&id<0x29)paramAward(id,source+" · row "+row+" · native direct");
+            if(group>=0){
+                int value=p.getShort(off+group);
+                if(value<0)continue;
+                if(type.equals("EQUIP_PARAM_GOODS_ST")){
+                    if(value<0x29)paramAward(value,source+" · row "+row+" · collection group");
+                }else weaponGroups.add(value);
+            }
+        }
+        // FUN_71005fecec returns 3 only after all marked weapon groups are present.
+        // This one fixed output is in the original executable, not a fabricated ID.
+        if(!weaponGroups.isEmpty())paramAward(3,source+" · native collection check (+0xd8; "+weaponGroups.size()+" groups)");
+    }
+    private void paramAward(int id,String origin){
+        Entry e=entry(id);
+        if(e!=null){paramRefs++;if(e.origins.size()<12)e.origins.add(origin);}
     }
     // DS1 ESD command bank 1, index 51. Parse the declared table rather
     // than searching arbitrary byte patterns. Only literal integer arguments are accepted.

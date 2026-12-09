@@ -243,7 +243,7 @@ final class AchievementBanner {
                 if(token!=catalogGeneration||editor==null||!allowed())return;
                 catalogWorker=null;
                 if(result==null){status.setText("Scan failed. Verify the game files and retry.");return;}
-                if(result.eventFiles>0||result.esdFiles>0||result.textTables>0){cachedCatalog=result;cachedKey=key;}
+                if(result.eventFiles>0||result.esdFiles>0||result.textTables>0||result.paramTables>0){cachedCatalog=result;cachedKey=key;}
                 showCatalog(result,status,rows,title,description);
             });
         },"AchievementCatalog");
@@ -253,7 +253,7 @@ final class AchievementBanner {
         rows.removeAllViews();
         int complete=0;for(AchievementCatalog.Entry e:data.entries.values())if(!e.name.isEmpty()&&!e.description.isEmpty())complete++;
         status.setText(data.entries.size()+" discovered IDs · "+complete+" with name and description · "+
-            data.eventFiles+" EMEVD · "+data.esdFiles+" ESD · "+data.rejectedFiles+" rejected EMEVD · "+data.rejectedEsd+" rejected ESD · "+
+            data.eventFiles+" EMEVD · "+data.esdFiles+" ESD · "+data.paramTables+" PARAM tables / "+data.paramRows+" rows / "+data.paramRefs+" native award references · "+data.paramRejected+" rejected PARAM · "+data.rejectedFiles+" rejected EMEVD · "+data.rejectedEsd+" rejected ESD · "+
             data.unresolvedParameters+" unresolved event awards · "+data.unresolvedEsd+" unresolved ESD awards · "+data.textTables+" dedicated text tables / "+data.messageMembers+" FMGs in "+data.messageBundles+" bundles · "+data.archiveProbed+" archive entries probed · "+data.archiveCandidates+" additional script containers · "+data.archiveRejected+" archive errors"+(data.archiveLimited?" · scan limit reached":"")+
             (data.entries.isEmpty()?"\nNo verified achievement entries in the readable files.":""));
         for(AchievementCatalog.Entry e:data.entries.values()){

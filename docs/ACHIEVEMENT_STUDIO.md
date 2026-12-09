@@ -12,3 +12,13 @@ The developer-only Studio now discovers entries from the selected local game rat
 Format references: https://soulsmods.github.io/emedf/ds1-emedf.html and https://github.com/JKAnderson/SoulsFormats/tree/master/SoulsFormats/Formats/EMEVD.
 
 Validate on the actual Switch 1.0.0 game data: scan, inspect file counts and unresolved awards, check language fallback and repeat with missing data. The synthetic parser tests do not establish retail completeness.
+
+## Native award research (Switch 1.0.0 Ghidra export)
+
+- `main+0x6a799c`: initializes 0x29 trophy manager rows using `main+0x1696678` mapping. This establishes 41 slots, not 41 active gameplay conditions.
+- `main+0x6a7510` forwards the game ID (second argument) to `main+0x6a7f68`, which queues a request, rejects duplicates in the pending queue, and checks platform/user state. C export lines 1159427–1159436, 1159925–1159982.
+- C export lines 346119 and 272232 show event and dialogue-dispatch call paths. Inventory-related callers also appear at 404097, 405139, 405808 and 424209.
+- `main+0x251f74`, `main+0x253828`, `main+0x2544a0`, `main+0x270864`: direct award fields read from weapon (+0xda), accessory (+0x28), goods (+0x34); signed 16-bit values, negative means no award. Native conditions still apply.
+- `main+0x5f9130`: goods collection group at +0x32, returns group ID only once requirements are fulfilled. `main+0x5fecec`: weapon collection groups at +0xd8, returns ID 3 after group completion. C export lines 1037850–1037904 and 1043261–1043322.
+- Scanner now reads these fields from local typed PARAM tables with bounds checks. A PARAM reference is not a live award or an unlocked achievement. The schema is supported by the analyzed 1.0.0 executable; other builds require independent validation.
+- Next: validate real PARAM data, correlate central award requests in a private device session, trace outstanding IDs and separate request from completion. No live hook or save mutation added.

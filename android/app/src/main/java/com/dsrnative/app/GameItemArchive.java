@@ -188,6 +188,7 @@ final class GameItemArchive {
             if(path.toLowerCase(Locale.ROOT).endsWith(".esd")||path.toLowerCase(Locale.ROOT).endsWith(".esd.dcx"))result.talk(raw,path);
             else achievementTalk(result,raw,path);
         }
+        achievementParams(result);
         scanAchievementArchive(result,scanned);
         for(String language:new LinkedHashSet<>(Arrays.asList(language(lang),"ENGLISH"))){
             if(Thread.currentThread().isInterrupted())break;
@@ -290,6 +291,32 @@ final class GameItemArchive {
                 esd=inflate(esd,0,esd.length,full);
             if(event){if(esd==null)result.rejectedFiles++;else result.events(esd,root+"/"+member);}
             else result.talk(esd,root+"/"+member);
+        }
+    }
+    private void achievementParams(AchievementCatalog result){
+        byte[] raw=resource("param/gameparam/gameparam.parambnd.dcx");
+        if(raw==null)raw=resource("param/gameparam/gameparam.parambnd");
+        if(raw==null||raw.length<32||raw.length>16*1024*1024||!tag(raw,0,4).equals("BND3")||raw[13]!=0){result.paramRejected++;return;}
+        int fmt=raw[12]&255;if(fmt!=0x5c&&fmt!=0x7c){result.paramRejected++;return;}
+        ByteBuffer p=le(raw);int n=p.getInt(16);
+        if(n<1||n>4096||!fits(32,28L*n,raw.length)){result.paramRejected++;return;}
+        for(int i=0;i<n;i++){
+            if(Thread.currentThread().isInterrupted())return;
+            int at=32+28*i,size=p.getInt(at+4),name=p.getInt(at+20),full=p.getInt(at+24);long off=p.getLong(at+8);
+            String member=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace((char)92,'/');
+            String file=member.substring(member.lastIndexOf('/')+1).toLowerCase(Locale.ROOT),type;
+            switch(file){
+                case "equipparamweapon.param":type="EQUIP_PARAM_WEAPON_ST";break;
+                case "equipparamgoods.param":type="EQUIP_PARAM_GOODS_ST";break;
+                case "equipparamaccessory.param":type="EQUIP_PARAM_ACCESSORY_ST";break;
+                default:continue;
+            }
+            if(size<=0||size>8*1024*1024||!fits(off,size,raw.length)){result.paramRejected++;continue;}
+            byte[] data=Arrays.copyOfRange(raw,(int)off,(int)off+size);
+            if(tag(data,0,3).equals("DCX"))data=unpack(data);
+            else if(!paramType(data,type)&&full>0&&full<=8*1024*1024)data=inflate(data,0,data.length,full);
+            if(!paramType(data,type)){result.paramRejected++;continue;}
+            result.equipment(data,type,file);
         }
     }
     private void achievementText(AchievementCatalog result,byte[] raw,String root){
