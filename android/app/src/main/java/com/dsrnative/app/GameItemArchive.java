@@ -165,6 +165,26 @@ final class GameItemArchive {
             byte[] raw=resource(path);if(raw==null){result.rejectedFiles++;continue;}
             result.events(raw,path);
         }
+        // The earlier scanner only examined EMEVD. Dialogue state machines use a separate trophy command.
+        LinkedHashSet<String> talkPaths=new LinkedHashSet<>();
+        File[] localTalk=new File(dir,"script/talk").listFiles();
+        if(localTalk!=null)for(File f:localTalk){
+            String n=f.getName().toLowerCase(Locale.ROOT);
+            if(f.isFile()&&(n.endsWith(".talkesdbnd")||n.endsWith(".talkesdbnd.dcx")||n.endsWith(".esd")||n.endsWith(".esd.dcx")))
+                talkPaths.add("script/talk/"+f.getName());
+        }
+        for(int area=0;area<100;area++)for(int map=0;map<100;map++){
+            String stem="script/talk/m"+(area<10?"0":"")+area+"_"+(map<10?"0":"")+map+"_00_00.talkesdbnd";
+            if(index.containsKey(hash(stem)))talkPaths.add(stem);
+            if(index.containsKey(hash(stem+".dcx")))talkPaths.add(stem+".dcx");
+        }
+        int talkVisited=0;
+        for(String path:talkPaths){
+            if(Thread.currentThread().isInterrupted()||talkVisited++>=2048)break;
+            byte[] raw=resource(path);
+            if(path.toLowerCase(Locale.ROOT).endsWith(".esd")||path.toLowerCase(Locale.ROOT).endsWith(".esd.dcx"))result.talk(raw,path);
+            else achievementTalk(result,raw,path);
+        }
         for(String language:new LinkedHashSet<>(Arrays.asList(language(lang),"ENGLISH"))){
             if(Thread.currentThread().isInterrupted())break;
             for(String bundle:new String[]{"menu","item","achievement","trophy"}){
@@ -180,14 +200,35 @@ final class GameItemArchive {
         }
         return result;
     }
+    private void achievementTalk(AchievementCatalog result,byte[] raw,String root){
+        if(raw==null||raw.length<32||!tag(raw,0,4).equals("BND3")||raw[13]!=0){result.rejectedEsd++;return;}
+        int fmt=raw[12]&255;if(fmt!=0x5c&&fmt!=0x7c){result.rejectedEsd++;return;}
+        ByteBuffer b=le(raw);int count=b.getInt(16);
+        if(count<0||count>4096||!fits(32,28L*count,raw.length)){result.rejectedEsd++;return;}
+        for(int i=0;i<count;i++){
+            if(Thread.currentThread().isInterrupted())return;
+            int p=32+i*28,size=b.getInt(p+4),name=b.getInt(p+20),full=b.getInt(p+24);long off=b.getLong(p+8);
+            String member=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace((char)92,'/');
+            String lower=member.toLowerCase(Locale.ROOT);
+            if(!lower.endsWith(".esd")&&!lower.endsWith(".esd.dcx"))continue;
+            if(size<=0||size>8*1024*1024||!fits(off,size,raw.length)){result.rejectedEsd++;continue;}
+            byte[] esd=Arrays.copyOfRange(raw,(int)off,(int)off+size);
+            if(tag(esd,0,3).equals("DCX"))esd=unpack(esd);
+            else if(!tag(esd,0,4).equals("fSSL")&&!tag(esd,0,4).equals("fsSL")&&full>0&&full<=8*1024*1024)
+                esd=inflate(esd,0,esd.length,full);
+            result.talk(esd,root+"/"+member);
+        }
+    }
     private void achievementText(AchievementCatalog result,byte[] raw,String root){
         if(raw==null||raw.length<32||!tag(raw,0,4).equals("BND3")||raw[13]!=0)return;
         int fmt=raw[12]&255;if(fmt!=0x5c&&fmt!=0x7c)return;
         ByteBuffer b=le(raw);int count=b.getInt(16);
         if(count<0||count>4096||!fits(32,28L*count,raw.length))return;
+        result.messageBundles++;
         for(int i=0;i<count;i++){
             int p=32+i*28,size=b.getInt(p+4),name=b.getInt(p+20),full=b.getInt(p+24);long off=b.getLong(p+8);
             String member=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace((char)92,'/');
+            if(member.toLowerCase(Locale.ROOT).endsWith(".fmg"))result.messageMembers++;
             int kind=AchievementCatalog.textKind(member.substring(member.lastIndexOf('/')+1));
             if(kind==0||size<=0||size>8*1024*1024||!fits(off,size,raw.length))continue;
             byte[] text=Arrays.copyOfRange(raw,(int)off,(int)off+size);

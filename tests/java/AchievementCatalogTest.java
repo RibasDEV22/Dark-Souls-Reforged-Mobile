@@ -13,6 +13,16 @@ public final class AchievementCatalogTest {
         for(int p:new int[]{112,136}){b.putInt(p,2003);b.putInt(p+4,28);b.putInt(p+8,4);b.putInt(p+12,p==112?0:4);b.putInt(p+16,-1);}
         b.putInt(160,79);b.putInt(164,79);return raw;
     }
+    static byte[] talkFixture(int id){
+        byte[] raw=new byte[250];ByteBuffer b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        b.put(0,(byte)'f');b.put(1,(byte)'S');b.put(2,(byte)'S');b.put(3,(byte)'L');
+        b.putInt(4,1);b.putInt(8,1);b.putInt(12,1);b.putInt(16,84);b.putInt(20,142);
+        b.putInt(28,44);b.putInt(36,16);b.putInt(40,1);b.putInt(44,36);b.putInt(48,1);
+        b.putInt(52,28);b.putInt(56,0);b.putInt(60,16);b.putInt(64,1);b.putInt(68,8);b.putInt(72,1);
+        int p=108+44+16+36;b.putInt(p,1);b.putInt(p+4,51);b.putInt(p+8,112);b.putInt(p+12,1);
+        b.putInt(220,120);b.putInt(224,2);b.put(228,(byte)(64+id));b.put(229,(byte)0xa1);
+        return raw;
+    }
     public static void main(String[] args){
         AchievementCatalog c=new AchievementCatalog();c.events(fixture(),"event/test.emevd");
         check(c.eventFiles==1&&c.entries.size()==1&&c.entries.containsKey(79));
@@ -22,6 +32,10 @@ public final class AchievementCatalogTest {
         check(AchievementCatalog.textKind("AchievementName.fmg")==1);
         check(AchievementCatalog.textKind("TrophyDescription.fmg")==2);
         check(AchievementCatalog.textKind("GoodsName.fmg")==0);
+        c.talk(talkFixture(15),"script/talk/test.esd");
+        check(c.esdFiles==1&&c.entries.containsKey(15)&&c.entries.get(15).origins.size()==1);
+        byte[] broken=talkFixture(16);broken[229]=0;
+        c.talk(broken,"bad expression");check(c.unresolvedEsd==1&&!c.entries.containsKey(16));
         System.out.println("AchievementCatalog checks passed");
     }
 }

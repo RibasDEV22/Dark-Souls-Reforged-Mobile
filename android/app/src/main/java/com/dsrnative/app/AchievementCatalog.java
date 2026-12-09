@@ -18,7 +18,7 @@ final class AchievementCatalog {
         Entry(int id){this.id=id;}
     }
     final TreeMap<Integer,Entry> entries=new TreeMap<>();
-    int eventFiles, rejectedFiles, unresolvedParameters, textTables;
+    int eventFiles, rejectedFiles, unresolvedParameters, textTables, esdFiles, rejectedEsd, unresolvedEsd, messageBundles, messageMembers;
     private Entry entry(int id){
         if(id<0||id>0x7ffffffe)return null;
         Entry e=entries.get(id);
@@ -91,6 +91,52 @@ final class AchievementCatalog {
                 award(b.getInt(call.pos+d.source),source,d.event);found=true;
             }
             if(!found)unresolvedParameters++;
+        }
+    }
+    // DS1 ESD command bank 1, index 51. Parse the declared table rather
+    // than searching arbitrary byte patterns. Only literal integer arguments are accepted.
+    void talk(byte[] raw,String source){
+        if(raw==null||raw.length<152||raw.length>8*1024*1024){rejectedEsd++;return;}
+        String magic=new String(raw,0,4,java.nio.charset.StandardCharsets.US_ASCII);
+        boolean wide=magic.equals("fsSL");
+        if(!wide&&!magic.equals("fSSL")){rejectedEsd++;return;}
+        ByteBuffer b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        int start=108, inner=wide?72:44, gs=wide?32:16, ss=wide?72:36, cs=wide?56:28,
+            ds=wide?24:16, as=wide?16:8;
+        int length=b.getInt(20),groups=b.getInt(40),states=b.getInt(48),conditions=b.getInt(56),
+            commands=b.getInt(64),args=b.getInt(72);
+        if(b.getInt(4)!=1||b.getInt(8)!=1||b.getInt(12)!=1||b.getInt(16)!=84||
+            b.getInt(28)!=inner||b.getInt(36)!=gs||b.getInt(44)!=ss||b.getInt(52)!=cs||
+            b.getInt(60)!=ds||b.getInt(68)!=as||length<inner||!range(start,length,raw.length)||
+            groups<0||states<0||conditions<0||commands<0||args<0||
+            groups>10000||states>100000||conditions>200000||commands>200000||args>400000){rejectedEsd++;return;}
+        long commandStart=inner+(long)groups*gs+(long)states*ss+(long)conditions*cs;
+        long argStart=commandStart+(long)commands*ds, argEnd=argStart+(long)args*as;
+        if(!range(commandStart,(long)commands*ds,length)||!range(argStart,(long)args*as,length)){rejectedEsd++;return;}
+        // Check the command table and argument references before exposing any IDs.
+        for(int i=0;i<commands;i++){
+            int p=start+(int)commandStart+i*ds,bank=b.getInt(p);
+            long offset=wide?b.getLong(p+8):b.getInt(p+8),count=wide?b.getLong(p+16):b.getInt(p+12);
+            if((bank!=1&&bank!=5&&bank!=6&&bank!=7)||count<0||count>args||
+                (count>0&&(offset<argStart||(offset-argStart)%as!=0||!range(offset,count*as,argEnd)))){
+                rejectedEsd++;return;
+            }
+        }
+        esdFiles++;
+        for(int i=0;i<commands;i++){
+            int p=start+(int)commandStart+i*ds;
+            if(b.getInt(p)!=1||b.getInt(p+4)!=51)continue;
+            long offset=wide?b.getLong(p+8):b.getInt(p+8),count=wide?b.getLong(p+16):b.getInt(p+12);
+            if(count!=1){unresolvedEsd++;continue;}
+            int ap=start+(int)offset;
+            long exp=wide?b.getLong(ap):b.getInt(ap),n=wide?b.getLong(ap+8):b.getInt(ap+4);
+            if(exp<argEnd||!range(exp,n,length)||(n!=2&&n!=6)){unresolvedEsd++;continue;}
+            int pos=start+(int)exp, op=raw[pos]&255;
+            if((raw[pos+(int)n-1]&255)!=0xa1){unresolvedEsd++;continue;}
+            int id=n==2&&op>=0x40&&op<=0x7f?op-0x40:n==6&&op==0x82?b.getInt(pos+1):-1;
+            if(id<0){unresolvedEsd++;continue;}
+            Entry e=entry(id);
+            if(e!=null&&e.origins.size()<12)e.origins.add(source+" · ESD command "+i);
         }
     }
     // Only dedicated achievement/trophy tables are eligible; never use item or menu
