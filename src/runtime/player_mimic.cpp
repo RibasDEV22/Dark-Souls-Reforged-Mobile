@@ -248,6 +248,7 @@ std::atomic<int> characterRecoveryResult{0},characterRefill{0},characterHpBefore
 std::atomic<const char*> netSampleStatus{"desativado"};
 std::atomic<unsigned> netFrameTicks{0};
 std::atomic<const char*> netPullStatus{"não consultado"};
+std::atomic<const char*> netMapSource{"não consultado"};
 std::array<std::atomic<const char*>,kNetPeers> netPeerStatus{};
 std::array<std::atomic<uint32_t>,kNetPeers> netPeerMap{};
 auto& netLocalRole=invasion::localRole;
@@ -348,6 +349,57 @@ World ReadWorld(const Runtime& runtime, const Heap& heap) {
         }
     }
     return world;
+}
+
+// Guest-frame-only map acquisition. The diagnostic worker uses /proc/self/mem,
+// but the frame already owns a validated guest heap. Native 122444 reads the
+// selected block; the native loader also reads the local actor's region through
+// 394704 (actor+328 -> region+10 -> descriptor+288).
+std::optional<uint32_t> ReadFrameMap(const Runtime& rt,const Heap& heap){
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId){
+        netMapSource="build incompatível";return {};
+    }
+    auto valid=[](uint32_t id){
+        const auto area=id>>24;
+        return area>0&&area<=99&&((id>>16)&255)<=99&&((id>>8)&255)<=99&&(id&255)<=99;
+    };
+    auto selected=[&]() -> std::optional<uint32_t> {
+        const auto manager=Root(rt,kWorldMapManager);
+        if(!heap.Contains(manager,0x2c)){netMapSource="gerenciador de mapa ausente";return {};}
+        const int index=heap.Read<int32_t>(manager+0x28);
+        const auto table=heap.Read<uintptr_t>(manager+0x10);
+        if(!heap.Contains(table,0x28)){netMapSource="tabela de mapas ausente";return {};}
+        const int count=heap.Read<int32_t>(table+0x18);
+        const auto entries=heap.Read<uintptr_t>(table+0x20);
+        if(index<0||count<=index||count>1024){netMapSource="índice de mapa indisponível";return {};}
+        if(!heap.Contains(entries,size_t(count)*0x68)){netMapSource="registros de mapas indisponíveis";return {};}
+        const auto address=entries+size_t(index)*0x68+8;
+        const uint32_t id=heap.Read<uint32_t>(address);
+        if(!valid(id)){netMapSource="ID selecionado inválido";return {};}
+        if(Root(rt,kWorldMapManager)!=manager||heap.Read<uintptr_t>(manager+0x10)!=table||
+           heap.Read<int32_t>(manager+0x28)!=index||heap.Read<int32_t>(table+0x18)!=count||
+           heap.Read<uintptr_t>(table+0x20)!=entries||heap.Read<uint32_t>(address)!=id){
+            netMapSource="seleção de mapa em transição";return {};
+        }
+        return id;
+    };
+    if(auto id=selected()){netMapSource="bloco nativo direto";return id;}
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||!heap.Contains(live.local,0x330)){netMapSource="jogador local sem região";return {};}
+    const auto region=heap.Read<uintptr_t>(live.local+0x328);
+    if(!heap.Contains(region,0x18)){netMapSource="região do jogador ausente";return {};}
+    const auto descriptor=heap.Read<uintptr_t>(region+0x10);
+    if(!heap.Contains(descriptor,0x28c)){netMapSource="descritor regional ausente";return {};}
+    const auto id=heap.Read<uint32_t>(descriptor+0x288);
+    if(!world_sync::SupportedJoinWarpMap(id)){netMapSource="ID regional não suportado";return {};}
+    const auto again=ReadLivePlayerTable(rt,heap);
+    if(!again||again.local!=live.local||again.manager!=live.manager||
+       heap.Read<uintptr_t>(live.local+0x328)!=region||
+       heap.Read<uintptr_t>(region+0x10)!=descriptor||heap.Read<uint32_t>(descriptor+0x288)!=id){
+        netMapSource="região do jogador em transição";return {};
+    }
+    netMapSource="região nativa do jogador";
+    return id;
 }
 
 struct GraphicsContext { uintptr_t writer; uint32_t handle; };
@@ -1014,7 +1066,7 @@ void Tick(const Runtime& runtime) {
             const auto now=Clock::now();
             if (now>=active.nextWorld) {
                 active.nextWorld=now+std::chrono::milliseconds(100);
-                const auto map=player_reader::ReadMimicMap(runtime,heap.base,heap.size);
+                const auto map=ReadFrameMap(runtime,heap);
                 active.worldValid=map && *map==active.map;
                 if (!active.worldValid) {
                     combat::SuspendOffline();
@@ -1038,7 +1090,7 @@ void Tick(const Runtime& runtime) {
     const Request captured = *request;
     request.reset();
     if (Clock::now() - captured.sampled > std::chrono::seconds(1) ||
-        player_reader::ReadMimicMap(runtime, heap.base, heap.size) != captured.source.mapId) {
+        ReadFrameMap(runtime,heap) != captured.source.mapId) {
         status = "aguardando amostra recente no mapa atual";
         return;
     }
@@ -2161,7 +2213,7 @@ void TickClientReturn(const Runtime& rt){
         clientReturnStatus="retorno: aguardando encerramento da sessão";return;
     }
     Heap heap;const auto w=ReadWorld(rt,heap);
-    const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
+    const auto map=w.manager?ReadFrameMap(rt,heap):std::optional<uint32_t>{};
     const auto ctx=Root(rt,world_sync::kEventGate);
     Pose actual{};
     const bool actorReady=map&&w.manager&&heap.Contains(w.manager,0x548)&&
@@ -2578,7 +2630,7 @@ void PrepareRnmFrame(const Runtime& rt) {
        clientReturnStage.load()==1||clientReturnStage.load()==4)return;
     Heap heap;const auto w=ReadWorld(rt,heap);
     if(!w.manager||!w.local||heap.Read<int32_t>(w.manager+0x544)!=0)return;
-    const auto map=player_reader::ReadMimicMap(rt,heap.base,heap.size);
+    const auto map=ReadFrameMap(rt,heap);
     if(!map)return;
     std::unique_lock lock(netMutex,std::try_to_lock);
     if(!lock)return;
@@ -2676,7 +2728,7 @@ void TickNetwork(const Runtime& rt){
         NetInput host{};int32_t admission=0,checkpoint=kUnknownCheckpoint;
         {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;
          host=netInputs[0];checkpoint=netHostCheckpoint;admission=netEnabled.load()?joinSpawnToken:0;netLocalAt={};}
-        map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
+        map=w.manager?ReadFrameMap(rt,heap):std::optional<uint32_t>{};
         netMap=map.value_or(0);
         TickJoinSpawn(rt,heap,w,map,host,admission,now);
         if(!joinWarpActive.load()){
@@ -2688,7 +2740,7 @@ void TickNetwork(const Runtime& rt){
     }
     if(!w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";if(netEnabled.load()&&!netHosting.load())joinSpawnStatus="warp: gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
     if(lastWorld!=w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();lastWorld=w.manager;map.reset();nextMap={};}
-    if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=player_reader::ReadMimicMap(rt,heap.base,heap.size);netMap=map.value_or(0);}
+    if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=ReadFrameMap(rt,heap);netMap=map.value_or(0);}
     bool enabled=netEnabled.load();
     if(!enabled||!map)combat::Reset();
     if(enabled&&now>=nextSample){
@@ -2949,7 +3001,7 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
         recent.push_back("["+std::to_string(ms)+" ms] "+std::move(s));
     };
     Heap heap;const auto w=ReadWorld(rt,heap);
-    const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
+    const auto map=w.manager?ReadFrameMap(rt,heap):std::optional<uint32_t>{};
     const bool stable=map&&w.manager&&!joinWarpActive.load()&&heap.Read<int32_t>(w.manager+0x544)==0;
     static hybrid_animation::Observer hac;
     std::array<hybrid_animation::Actor,2+kNetPeers> actors{};
@@ -3682,7 +3734,7 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     if(now<next)return;
     next=now+std::chrono::milliseconds(100);
     Heap heap;const auto w=ReadWorld(rt,heap);
-    const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
+    const auto map=w.manager?ReadFrameMap(rt,heap):std::optional<uint32_t>{};
     const auto ctx=Root(rt,world_sync::kEventGate);
     static Clock::time_point nextAudit{};
     if(now>=nextAudit){nextAudit=now+std::chrono::seconds(1);AuditWorldBanks(rt,heap);
@@ -3814,7 +3866,7 @@ void FrameCall(uintptr_t object, float step) {
            heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu||heap.Read<uint8_t>(ctx+0xd20)||
            heap.Read<uint8_t>(ctx+0xd29))entity_sync::Clear();
         else{
-            const auto map=player_reader::ReadMimicMap(runtime,heap.base,heap.size);
+            const auto map=ReadFrameMap(runtime,heap);
             const bool trial=!netHosting.load()&&netLocalRole.load()==invasion::Role::Ally&&
                 clientReturnStage.load()==2&&heap.Read<int32_t>(w.local+0x388)>0&&
                 entity_sync::access.load()&&!hle::fs::TemporarySavePath().empty();
@@ -4002,6 +4054,7 @@ std::string NetworkStatus(){
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+
         "\nP2P aquisição: "+netSampleStatus.load()+" · JNI "+netPullStatus.load()+
         " · hook "+(installed.load()?"ON":"OFF")+" · frames "+std::to_string(netFrameTicks.load())+" · mapa "+std::to_string(netMap.load())+
+        " · fonte "+netMapSource.load()+
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
         "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
         animation::NetworkStatus();
