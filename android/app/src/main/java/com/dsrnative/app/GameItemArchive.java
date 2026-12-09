@@ -191,7 +191,7 @@ final class GameItemArchive {
             int kind=AchievementCatalog.textKind(member.substring(member.lastIndexOf('/')+1));
             if(kind==0||size<=0||size>8*1024*1024||!fits(off,size,raw.length))continue;
             byte[] text=Arrays.copyOfRange(raw,(int)off,(int)off+size);
-            if(tag(text,0,4).equals("DCX\\0"))text=unpack(text);
+            if(tag(text,0,4).equals("DCX\0"))text=unpack(text);
             else if(!ItemNameTable.headerValid(text)&&full>0&&full<=8*1024*1024)text=inflate(text,0,text.length,full);
             result.metadata(text,kind,root+"/"+member);
         }

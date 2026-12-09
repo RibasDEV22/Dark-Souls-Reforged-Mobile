@@ -255,14 +255,14 @@ final class AchievementBanner {
         status.setText(data.entries.size()+" discovered IDs · "+complete+" with name and description · "+
             data.eventFiles+" event files · "+data.rejectedFiles+" unsupported/missing · "+
             data.unresolvedParameters+" unresolved parameterized awards · "+data.textTables+" text tables"+
-            (data.entries.isEmpty()?"\\nNo verified achievement entries in the readable files.":""));
+            (data.entries.isEmpty()?"\nNo verified achievement entries in the readable files.":""));
         for(AchievementCatalog.Entry e:data.entries.values()){
             String label=e.name.isEmpty()?"Name unavailable in game files":e.name;
             TextView button=EnhancedDialog.action(activity,"#"+e.id+" · "+label,false);
             rows.addView(button);
             TextView details=EnhancedDialog.text(activity,(e.description.isEmpty()?"Description unavailable in game files":e.description)+
-                "\\n"+(e.origins.isEmpty()?"Text ID only; award trigger not verified":android.text.TextUtils.join(" | ",e.origins))+
-                (e.textSource.isEmpty()?"":"\\nText: "+e.textSource),12,0xffc6becd);
+                "\n"+(e.origins.isEmpty()?"Text ID only; award trigger not verified":android.text.TextUtils.join(" | ",e.origins))+
+                (e.textSource.isEmpty()?"":"\nText: "+e.textSource),12,0xffc6becd);
             details.setPadding(dp(6),0,dp(6),dp(8));rows.addView(details);
             button.setOnClickListener(v->{
                 title.setText(e.name.isEmpty()?"Achievement #"+e.id:e.name);
