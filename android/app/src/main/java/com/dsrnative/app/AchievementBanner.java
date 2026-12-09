@@ -35,7 +35,7 @@ final class AchievementBanner {
         Fx fx=Fx.EMBER; Glyph icon=Glyph.FLAME, seal=Glyph.STAR;
         Tier tier=Tier.BRONZE; Anchor anchor=Anchor.TOP_RIGHT; Motion motion=Motion.CINEMATIC;
         int color=Fx.EMBER.tint, particles=64;
-        float hold=3, tail=1.5f, intensity=.85f, scale=1, opacity=.94f, speed=1, iconScale=1;
+        float hold=3, tail=1.5f, intensity=.85f, scale=.90f, opacity=.94f, speed=1, iconScale=1;
         boolean border=true, ornament=true, showIcon=true, showSeal=true, showFxLabel=true;
         Bitmap artwork, sealArtwork; // optional caller-owned bitmaps; never recycled by renderer
         Spec copy(){
@@ -215,14 +215,19 @@ final class AchievementBanner {
     private static final Typeface SERIF=Typeface.create("serif",Typeface.BOLD), SANS=Typeface.create("sans-serif-medium",Typeface.NORMAL);
     private final class Scene extends View {
         final Spec s;final Runnable done;final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
-        final Path path=new Path();final RectF box=new RectF(21,32,519,162), imageRect=new RectF();
+        final Path path=new Path(), trace=new Path();
+        final PathMeasure frameLeft=new PathMeasure(), frameRight=new PathMeasure();
+        final RectF box=new RectF(21,32,519,162), imageRect=new RectF();
         final LinearGradient plate,rail,shine;final RadialGradient glow;
         final float[] seedX,seedY,phase,size,drift;
         final String title,description,heading,caption;
         final float in,out,visible,end;long start=-1;boolean stopped;
         Scene(Spec s,Runnable done){
             super(activity);this.s=s;this.done=done;
-            in=s.motion==Motion.REDUCED?.18f:s.motion==Motion.SOFT?.28f:.62f;
+            in=s.motion==Motion.REDUCED?.18f:s.motion==Motion.SOFT?.28f:.95f;
+            // Two mirrored paths meet at the bottom center; measured once, reused every frame.
+            frameLeft.setPath(frameHalf(false),false);
+            frameRight.setPath(frameHalf(true),false);
             out=s.motion==Motion.REDUCED?.18f:s.motion==Motion.SOFT?.3f:.55f;
             visible=in+s.hold+out;end=visible+s.tail;
             plate=new LinearGradient(21,32,519,162,new int[]{0xff171218,0xff100f17,0xff211a25},null,Shader.TileMode.CLAMP);
@@ -235,6 +240,21 @@ final class AchievementBanner {
             float room=519-(s.showSeal?96:18)-(s.showIcon?130:38);
             title=fit(s.title,25,SERIF,room);description=fit(s.description,14,SANS,room);
             heading=fit(s.heading,11,SANS,room);caption=fit(s.fxLabel,10,SANS,72);
+        }
+        Path frameHalf(boolean right){
+            Path f=new Path();
+            float edge=right?519:21, inner=right?511:29;
+            f.moveTo(270,32);f.lineTo(inner,32);
+            f.quadTo(edge,32,edge,40);f.lineTo(edge,154);
+            f.quadTo(edge,162,inner,162);f.lineTo(270,162);
+            return f;
+        }
+        float stage(float t,float begin,float finish){
+            return s.motion==Motion.CINEMATIC?ease((t/in-begin)/(finish-begin)):1f;
+        }
+        void traceFrame(Canvas c,PathMeasure measure,float progress){
+            trace.reset();
+            if(measure.getSegment(0,measure.getLength()*progress,trace,true))c.drawPath(trace,p);
         }
         String fit(String value,float px,Typeface face,float width){
             android.text.TextPaint tp=new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -252,7 +272,6 @@ final class AchievementBanner {
             float a=t<in?ease(t/in):t<in+s.hold?1:1-ease((t-in-s.hold)/out);
             if(a>0){
                 c.save();
-                if(s.motion==Motion.CINEMATIC){float d=1-ease(t/in);c.translate(16*d,0);c.scale(1-.035f*d,1-.035f*d,270,97);}
                 panel(c,t,a);c.restore();
             }
             if(s.motion!=Motion.REDUCED&&s.intensity>0)particles(c,t);
@@ -270,52 +289,84 @@ final class AchievementBanner {
             fill(color,a);p.setTypeface(f);p.setTextSize(px);p.setTextAlign(centered?Paint.Align.CENTER:Paint.Align.LEFT);c.drawText(v,x,y,p);
         }
         void panel(Canvas c,float t,float a){
-            float pulse=.75f+.25f*(float)Math.sin(t*2.5f*s.speed);
+            final boolean cinematic=s.motion==Motion.CINEMATIC;
+            float pulse=s.motion==Motion.REDUCED?1f:.75f+.25f*(float)Math.sin(t*2.5f*s.speed);
+            float form=stage(t,.04f,.62f), height=stage(t,.12f,.64f);
+            float edge=stage(t,.17f,.82f);
+            float iconA=a*stage(t,.35f,.75f), textA=a*stage(t,.46f,.84f);
+            float sealA=a*stage(t,.58f,.92f), railA=a*stage(t,.65f,.98f);
+            float brandA=a*stage(t,.68f,.98f);
+            // A luminous central seed becomes a horizontal line, then the plate unfolds.
+            if(cinematic&&t<in&&s.intensity>0){
+                float seed=stage(t,0,.17f)*(1-stage(t,.28f,.68f));
+                halo(c,270,97,30+form*28,seed*s.intensity*.8f);
+                stroke(s.color,seed*s.intensity,1.1f);
+                c.drawLine(270-249*form,97,270+249*form,97,p);
+                diamond(c,270,97,3+2*seed,s.color,seed*s.intensity);
+            }
+            c.save();
+            c.clipRect(270-253*form,97-72*height,270+253*form,97+72*height);
             fill(Color.BLACK,.28f*a);c.drawRoundRect(17,38,523,169,10,10,p);
-            p.setShader(plate);p.setAlpha((int)(255*a*s.opacity));c.drawRoundRect(box,8,8,p);p.setShader(null);
+            p.setShader(plate);p.setStyle(Paint.Style.FILL);p.setAlpha((int)(255*a*s.opacity));
+            c.drawRoundRect(box,8,8,p);p.setShader(null);
             c.save();c.clipRect(box);
             halo(c,84,88,112,a*s.intensity*.45f);halo(c,485,89,94,a*s.intensity*.36f);
-            if(s.motion==Motion.CINEMATIC&&t<in+1.15f&&s.intensity>0){
-                c.save();c.translate(-110+650*ease(t/(in+1.15f)),0);p.setShader(shine);p.setAlpha((int)(180*a*s.intensity));c.drawRect(0,32,110,162,p);p.setShader(null);c.restore();
+            if(cinematic&&t<in+1.0f&&s.intensity>0){
+                float sweep=ease((t-in*.32f)/(in*.68f+1.0f));
+                c.save();c.translate(-110+650*sweep,0);p.setShader(shine);
+                p.setStyle(Paint.Style.FILL);p.setAlpha((int)(150*a*s.intensity));
+                c.drawRect(0,32,110,162,p);p.setShader(null);c.restore();
             }
             c.restore();
+            c.restore();
             if(s.border){
-                stroke(s.color,a*.52f,1.2f);c.drawRoundRect(box,8,8,p);
-                stroke(s.color,a*.16f,1);c.drawRoundRect(25,36,515,158,6,6,p);
-                stroke(s.color,a*.88f,1.5f);
-                for(int i=0;i<4;i++){float x=i%2==0?29:511,y=i<2?40:154,dx=i%2==0?1:-1,dy=i<2?1:-1;c.drawLine(x,y,x+dx*18,y,p);c.drawLine(x,y,x,y+dy*10,p);}
-                if(s.motion!=Motion.REDUCED&&s.intensity>0){
+                stroke(s.color,a*.64f,1.2f);
+                if(edge<1f){traceFrame(c,frameLeft,edge);traceFrame(c,frameRight,edge);}
+                else c.drawRoundRect(box,8,8,p);
+                float detail=a*stage(t,.52f,.93f);
+                stroke(s.color,detail*.16f,1);c.drawRoundRect(25,36,515,158,6,6,p);
+                stroke(s.color,detail*.88f,1.5f);
+                for(int i=0;i<4;i++){float x=i%2==0?29:511,y=i<2?40:154,dx=i%2==0?1:-1,dy=i<2?1:-1;c.drawLine(x,y,x+dx*18*edge,y,p);c.drawLine(x,y,x,y+dy*10*edge,p);}
+                if(s.motion!=Motion.REDUCED&&s.intensity>0&&edge>=1f){
                     float z=(t*s.speed*.6f)%1,xx=30+480*z;
                     halo(c,xx,32,16,a*s.intensity*pulse);halo(c,510-(xx-30),162,12,a*s.intensity*.7f);
                 }
             }
-            if(s.showIcon){
-                fill(s.color,a*.09f);c.drawRoundRect(38,48,114,124,8,8,p);
-                stroke(s.color,a*.5f,1);c.drawRoundRect(38,48,114,124,8,8,p);
-                halo(c,76,86,45,a*s.intensity*.3f);
-                drawEmblem(c,s.icon,s.artwork,76,86,46*s.iconScale,a);
+            if(s.showIcon&&iconA>0){
+                c.save();float lift=1-stage(t,.35f,.75f);c.translate(0,6*lift);
+                fill(s.color,iconA*.09f);c.drawRoundRect(38,48,114,124,8,8,p);
+                stroke(s.color,iconA*.5f,1);c.drawRoundRect(38,48,114,124,8,8,p);
+                halo(c,76,86,45,iconA*s.intensity*.3f);
+                drawEmblem(c,s.icon,s.artwork,76,86,46*s.iconScale,iconA);
+                c.restore();
             }
             float tx=s.showIcon?130:39;
-            text(c,heading,tx,61,11,SANS,s.color,a,false);
-            text(c,title,tx,87,25,SERIF,0xfff5eff8,a,false);
-            text(c,description,tx,109,14,SANS,0xffc6becd,a,false);
-            if(s.showSeal){
+            c.save();c.translate(8*(1-stage(t,.46f,.84f)),0);
+            text(c,heading,tx,61,11,SANS,s.color,textA,false);
+            text(c,title,tx,87,25,SERIF,0xfff5eff8,textA,false);
+            text(c,description,tx,109,14,SANS,0xffc6becd,textA,false);
+            c.restore();
+            if(s.showSeal&&sealA>0){
                 float x=477,y=78;
-                halo(c,x,y,37,a*s.intensity*pulse);
-                if(s.motion==Motion.CINEMATIC&&s.intensity>0){
-                    c.save();c.rotate(t*28*s.speed,x,y);stroke(s.color,a*.34f*s.intensity,1);c.drawArc(x-25,y-25,x+25,y+25,12,95,false,p);c.drawArc(x-25,y-25,x+25,y+25,192,95,false,p);c.restore();
+                halo(c,x,y,37,sealA*s.intensity*pulse);
+                if(cinematic&&s.intensity>0){
+                    c.save();c.rotate(t*28*s.speed,x,y);stroke(s.color,sealA*.34f*s.intensity,1);c.drawArc(x-25,y-25,x+25,y+25,12,95,false,p);c.drawArc(x-25,y-25,x+25,y+25,192,95,false,p);c.restore();
                 }
-                drawEmblem(c,s.seal,s.sealArtwork,x,y,33*s.iconScale,a);
-                if(s.showFxLabel)text(c,caption,x,119,10,SANS,s.color,a,true);
+                drawEmblem(c,s.seal,s.sealArtwork,x,y,33*s.iconScale,sealA);
+                if(s.showFxLabel)text(c,caption,x,119,10,SANS,s.color,sealA,true);
             }
+            // Signature occupies its own upper-right baseline above the FX seal.
+            text(c,"REFORGED ACHIEVEMENT",443,45,10,SANS,s.color,brandA*.87f,true);
             if(s.ornament){
-                p.setShader(rail);p.setAlpha((int)(255*a));p.setStrokeWidth(1);c.drawLine(125,140,480,140,p);p.setShader(null);
-                halo(c,302,140,20,a*s.intensity*pulse);diamond(c,302,140,5,s.color,a);
-                for(int i=0;i<4;i++){diamond(c,302-42-i*34,140,1.5f,s.color,a*.38f);diamond(c,302+42+i*34,140,1.5f,s.color,a*.38f);}
+                float spread=stage(t,.65f,.98f);
+                p.setShader(rail);p.setStyle(Paint.Style.STROKE);p.setAlpha((int)(255*railA));p.setStrokeWidth(1);
+                c.drawLine(302-177*spread,140,302+178*spread,140,p);p.setShader(null);
+                halo(c,302,140,20,railA*s.intensity*pulse);diamond(c,302,140,5,s.color,railA);
+                for(int i=0;i<4;i++){diamond(c,302-42-i*34,140,1.5f,s.color,railA*.38f);diamond(c,302+42+i*34,140,1.5f,s.color,railA*.38f);}
                 if(s.tier.ordinal()>0){
-                    for(int i=0;i<s.tier.ordinal();i++){diamond(c,290-i*7,140,2.4f,s.color,a*.8f);diamond(c,314+i*7,140,2.4f,s.color,a*.8f);}
+                    for(int i=0;i<s.tier.ordinal();i++){diamond(c,290-i*7,140,2.4f,s.color,railA*.8f);diamond(c,314+i*7,140,2.4f,s.color,railA*.8f);}
                 }
-                if(s.tier==Tier.PLATINUM){stroke(s.color,a*.72f,1);c.drawCircle(302,140,9,p);}
+                if(s.tier==Tier.PLATINUM){stroke(s.color,railA*.72f,1);c.drawCircle(302,140,9,p);}
             }
         }
         void drawEmblem(Canvas c,Glyph glyph,Bitmap b,float x,float y,float sz,float a){
