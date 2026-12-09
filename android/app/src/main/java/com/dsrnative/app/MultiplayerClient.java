@@ -558,6 +558,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private long nextWorldProbe;
     private final Map<String,Long> worldRequests=new HashMap<>();
     private long nextStateAt;
+    private long nextStateErrorLogAt;
     private int stateFraction;
     private final Runnable statePoll=this::pollPlayerState;
     private static final class PlayerState {
@@ -726,13 +727,18 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(guestPreparing())return;
             if(!networkNative){SettingsMenu.nativeNetworkEnabled(true);networkNative=true;}
             int[] own=SettingsMenu.nativeNetworkLocal();
+            final boolean ownValid=validState(own);
             localCaptureStatus=own==null||own.length==0?"JNI: sem amostra local":
-                validState(own)?"JNI: amostra válida":"JNI: amostra rejeitada ("+own.length+" campos)";
+                ownValid?"JNI: amostra válida":"JNI: amostra rejeitada ("+own.length+" campos)";
             // While the host waits, enable only the empty native sampling bridge;
             // never submit peer frames, report combat or run Java world sync.
             if(host()&&!hostGameplayReady(own,now))return;
-            if(validState(own))playerStates.put(self,new PlayerState(++stateSeq,own,now));else playerStates.remove(self);
-            playerStates.entrySet().removeIf(e->now-e.getValue().at>STATE_TTL||member(e.getKey())==null||!member(e.getKey()).online);
+            if(ownValid)playerStates.put(self,new PlayerState(++stateSeq,own,now));else playerStates.remove(self);
+            playerStates.entrySet().removeIf(e->{
+                if(now-e.getValue().at>STATE_TTL)return true;
+                Member m=member(e.getKey());
+                return m==null||!m.online;
+            });
             Map<String,String> targets=new HashMap<>();
             for(Member m:members)if(m.online&&!m.id.equals(self)&&linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
             if(peers!=null&&!targets.isEmpty()){
@@ -747,7 +753,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                         if(m.online&&v!=null)rows.put(encodeState(json("id",m.id,"seq",v.seq,"age",now-v.at),v,false));
                     }
                     peers.sendState(targets,json("psv",3,"room",room.id,"states",rows).toString());stateSent++;
-                }else if(validState(own)){
+                }else if(ownValid){
                     PlayerState v=playerStates.get(self);
                     peers.sendState(targets,encodeState(json("psv",3,"room",room.id,"seq",v.seq),v,false).toString());stateSent++;
                 }
@@ -811,7 +817,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 nextWorldProbe=now+500;
                 int[] probe=SettingsMenu.nativeWorldProbe();
                 worldSync.sample(probe);
-                int map=validState(own)?own[0]:WorldSync.valid(probe)?probe[0]:0;
+                int map=ownValid?own[0]:WorldSync.valid(probe)?probe[0]:0;
                 int[] resetStatus=SettingsMenu.nativeWorldResetStatus();
                 if(restBlocked())worldReset.observeBlocked(resetStatus);
                 else worldReset.observe(self,host(),now,map,resetStatus);
@@ -835,7 +841,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }
             // Acquire/report the local world even when hosting an empty
             // room. Transmit only to authenticated connected allies.
-            if(targets.isEmpty()&&enemyHealth.due(now))enemyHealth.sample(host(),room.id,validState(own)?own[0]:0,SettingsMenu.nativeEnemyHealthSample(),developer.active());
+            if(targets.isEmpty()&&enemyHealth.due(now))enemyHealth.sample(host(),room.id,ownValid?own[0]:0,SettingsMenu.nativeEnemyHealthSample(),developer.active());
             if(targets.isEmpty()&&worldRegistry.due(now)){
                 worldRegistry.tick(host(),SettingsMenu.nativeWorldRegistrySample(),now);
             }
@@ -879,13 +885,13 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 }
                 // State is always queued first. Diagnostic receipts use only
                 // spare channel capacity and are individually acknowledged.
-                if(validState(own))sendPvp(targets,own[0],now);
+                if(ownValid)sendPvp(targets,own[0],now);
                 if(enemyHealth.due(now)){
-                    JSONObject enemy=enemyHealth.sample(host(),room.id,validState(own)?own[0]:0,
+                    JSONObject enemy=enemyHealth.sample(host(),room.id,ownValid?own[0]:0,
                         SettingsMenu.nativeEnemyHealthSample(),developer.active());
                     if(enemy!=null&&!worldAllies.isEmpty())peers.sendText(worldAllies,enemy.toString(),n->{});
                 }
-                if(host()&&validState(own)&&combatReceipts.due(now)){
+                if(host()&&ownValid&&combatReceipts.due(now)){
                     Map<String,JSONObject> receipts=combatReceipts.outgoing(room.id,own[0],now,
                         SettingsMenu.nativeCombatReceipts(),nativeIds,nativeGenerations,targets);
                     for(Map.Entry<String,JSONObject> e:receipts.entrySet())
@@ -896,7 +902,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             announceWorldMembers(own,now);
         }catch(JSONException|RuntimeException|UnsatisfiedLinkError failure){
             stateError=failure.getClass().getSimpleName();
-            android.util.Log.w("DSR-P2P",bridgeSubmitted?"optional world sync failure":"state bridge failure",failure);
+            long errorNow=android.os.SystemClock.elapsedRealtime();
+            if(errorNow>=nextStateErrorLogAt){
+                nextStateErrorLogAt=errorNow+2000;
+                android.util.Log.w("DSR-P2P",bridgeSubmitted?"optional world sync failure":"state bridge failure",failure);
+            }
             if(!bridgeSubmitted)resetPlayerState();
         }
         finally{
@@ -907,11 +917,13 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     String next=gameplayLinkStatus();
                     if(!next.equals(lastGameplayLinkStatus)){lastGameplayLinkStatus=next;notifyMenu();}
                 }
-                if(nextStateAt==0||t-nextStateAt>166){nextStateAt=t;stateFraction=0;}
-                // 1000 / 18 = 55 + 10/18 ms; carry fractional milliseconds.
+                if(nextStateAt==0){nextStateAt=t;stateFraction=0;}
+                // 1000 / 18 = 55 + 10/18 ms. Skip missed slots instead
+                // of scheduling 1 ms catch-up bursts on a saturated UI thread.
                 nextStateAt+=55;stateFraction+=10;
                 if(stateFraction>=18){++nextStateAt;stateFraction-=18;}
-                main.postDelayed(statePoll,Math.max(1,nextStateAt-t));
+                if(nextStateAt<=t){nextStateAt=t+55;stateFraction=10;}
+                main.postDelayed(statePoll,nextStateAt-t);
             }
         }
     }
