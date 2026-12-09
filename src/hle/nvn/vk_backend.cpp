@@ -1496,6 +1496,32 @@ public:
         it.draws = pass_draws_;
         it.pass = capture_pass_;
         it.fs_hash = pass_fs_hash_;
+        // Diagnostic captures must not exhaust the game's GPU/host memory.
+        constexpr VkDeviceSize budget = 64ull << 20;
+        VkDeviceSize reserved = 0;
+        auto fits = [&](VkDeviceSize bytes) {
+            if (capture_bytes_ > budget || reserved > budget - capture_bytes_ ||
+                bytes > budget - capture_bytes_ - reserved) return false;
+            reserved += bytes;
+            return true;
+        };
+        auto hostMemory = [&](uint32_t type) {
+            constexpr VkMemoryPropertyFlags required =
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            return type < mem_props_.memoryTypeCount &&
+                   (mem_props_.memoryTypes[type].propertyFlags & required) == required;
+        };
+        // No commands have been recorded for the item when this is called.
+        auto skip = [&] {
+            if (it.buffer) vkDestroyBuffer(device_, it.buffer, nullptr);
+            if (it.memory) vkFreeMemory(device_, it.memory, nullptr);
+            if (it.image) vkDestroyImage(device_, it.image, nullptr);
+            if (it.image_memory) vkFreeMemory(device_, it.image_memory, nullptr);
+            it.buffer = VK_NULL_HANDLE; it.memory = VK_NULL_HANDLE;
+            it.image = VK_NULL_HANDLE; it.image_memory = VK_NULL_HANDLE;
+            it.flags = 1; it.w = it.h = 0;
+            capture_items_.push_back(it);
+        };
         const bool depth = IsDepthFormat(img.nvn_format);
         // Raw copies (full size, layer 0, mip 0): depth (as the driver stores it, float on Adreno) and float
         // colour formats, whose values an 8-bit blit would clamp (negatives, HDR).
@@ -1529,8 +1555,12 @@ public:
             VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             ai.allocationSize = req.size;
             ai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-            vkAllocateMemory(device_, &ai, nullptr, &it.memory);
-            vkBindBufferMemory(device_, it.buffer, it.memory, 0);
+            if (!fits(req.size) || !hostMemory(ai.memoryTypeIndex) ||
+                vkAllocateMemory(device_, &ai, nullptr, &it.memory) != VK_SUCCESS ||
+                vkBindBufferMemory(device_, it.buffer, it.memory, 0) != VK_SUCCESS) {
+                skip(); return;
+            }
+            capture_bytes_ += reserved;
             Begin();
             EndRendering();
             const VkImageLayout restore = img.layout;
@@ -1572,20 +1602,27 @@ public:
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(device_, &ai, nullptr, &it.image_memory) != VK_SUCCESS) {
-            vkDestroyImage(device_, it.image, nullptr);
-            return;
+        if (!fits(req.size) ||
+            vkAllocateMemory(device_, &ai, nullptr, &it.image_memory) != VK_SUCCESS ||
+            vkBindImageMemory(device_, it.image, it.image_memory, 0) != VK_SUCCESS) {
+            skip(); return;
         }
-        vkBindImageMemory(device_, it.image, it.image_memory, 0);
         VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bci.size = VkDeviceSize(w) * h * 4;
         bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        vkCreateBuffer(device_, &bci, nullptr, &it.buffer);
+        if (vkCreateBuffer(device_, &bci, nullptr, &it.buffer) != VK_SUCCESS) {
+            it.buffer = VK_NULL_HANDLE;
+            skip(); return;
+        }
         vkGetBufferMemoryRequirements(device_, it.buffer, &req);
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        vkAllocateMemory(device_, &ai, nullptr, &it.memory);
-        vkBindBufferMemory(device_, it.buffer, it.memory, 0);
+        if (!fits(req.size) || !hostMemory(ai.memoryTypeIndex) ||
+            vkAllocateMemory(device_, &ai, nullptr, &it.memory) != VK_SUCCESS ||
+            vkBindBufferMemory(device_, it.buffer, it.memory, 0) != VK_SUCCESS) {
+            skip(); return;
+        }
+        capture_bytes_ += reserved;
 
         Begin();
         EndRendering();
@@ -1696,6 +1733,7 @@ public:
         LOGI(kTag, "frame capture %d: %zu images, %zu bytes -> Download/DSRNative/logs/%s", captures_done_,
              capture_items_.size(), bytes, fd >= 0 ? name : "(could not create file)");
         capture_items_.clear();
+        capture_bytes_ = 0;
     }
 
     void Present(const TexRef& tex) override {
@@ -2148,6 +2186,7 @@ private:
         sharp_imgs_ = {};
         retired_ = {};
         capture_items_ = {};
+        capture_bytes_ = 0;
         fallbacks_ = {};
         small_rts_ = {};
         pipelines_ = {};
@@ -11366,6 +11405,7 @@ private:
     uint64_t draw_images_draw_ = ~0ull;
     uint64_t tex_desc_draw_ = ~0ull;
     std::vector<CaptureItem> capture_items_;
+    VkDeviceSize capture_bytes_ = 0;
     VkExtent2D no_attachment_extent_{0, 0};  // render area for a draw with no attachments (storage-only)
     uint64_t fast_draws_ = 0, big_checks_ = 0, big_changes_ = 0;
     FlatMap<std::pair<uint32_t, uint32_t>> index_ranges_;
