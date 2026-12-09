@@ -182,6 +182,8 @@ std::atomic<const char*> joinSpawnStatus{"inativo"};
 std::atomic<uint32_t> joinSpawnFrom{0},joinSpawnTo{0};
 std::atomic<unsigned> joinSpawnAttempts{0},joinSpawnVerified{0};
 std::atomic<bool> joinWarpActive{false};
+std::atomic<unsigned> joinArrivalUnverified{0};
+std::atomic<uintptr_t> joinOwnedLoader{0};
 std::atomic<unsigned> joinWarpRequests{0},joinWarpArrived{0};
 std::atomic<unsigned> joinWarpRejected{0};
 std::atomic<int32_t> joinTokenSeen{0},joinPendingRegion{-1},joinWarpFlag{-1};
@@ -2026,6 +2028,10 @@ void JoinLoadPlacement(uintptr_t load){
         Pose landing{};bool returning=false;int32_t token=0;
         if(ResolveOwnedWarpLanding(heap.Read<uint32_t>(load+0x54),landing,returning,token)&&
            heap.Read<int32_t>(load+0x50)==(returning?-1:joinWarpTargetEntity.load())){
+            uintptr_t expected=0;
+            if(!returning&&!joinOwnedLoader.compare_exchange_strong(expected,load)&&expected!=load){
+                Call(rt,0x6bd850,load);return;
+            }
             alignas(16) auto pos=landing.position;
             alignas(16) auto rot=landing.rotation;
             Call(rt,0x35db6c,pos.data());
@@ -2323,7 +2329,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     Pose actual{};
     const bool readable=localReady&&ReadPose(heap,w.local,actual);
     const auto stopWarp=[&]{
-        warping=0;joinLoadToken=0;joinWarpActive=false;joinWarpTargetEntity=-1;readySince={};readyActor=0;
+        warping=0;joinLoadToken=0;joinWarpActive=false;joinOwnedLoader=0;joinWarpTargetEntity=-1;readySince={};readyActor=0;
     };
     const auto retryWarp=[&](const char* why,unsigned attempts){
         stopWarp();checking=0;waitingSince=now;
@@ -2357,6 +2363,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         }
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(now-warpSince).count();
         if(clientReturnStage.load()!=2||(token>0&&token!=warping)){
+            if(!gateIdle){joinSpawnStatus="warp: aguardando encerramento do carregador";return;}
             joinSpawnStatus="warp: sessão encerrada";stopWarp();return;
         }
         // Dispatcher acceptance can become visible on a later guest frame.
@@ -2382,6 +2389,10 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         if(!join_transition::Arrived(map.value_or(0),destination,gateIdle,loaderObserved,changedMap)||!localReady){
             readySince={};readyActor=0;joinSpawnStatus="warp: aguardando carregamento do mapa";return;
         }
+        const auto session=Root(rt,0x230d428);
+        if(!heap.Contains(session,0x40d)||heap.Read<uint8_t>(session+0x40c)){
+            readySince={};readyActor=0;joinSpawnStatus="warp: aguardando liberação do carregador";return;
+        }
         if(!fresh||!heap.Contains(warpCtx,0xd2a)||joinWarpFlag.load()!=0||joinPendingMap.load()!=0xffffffffu||
            heap.Read<uint8_t>(warpCtx+0xd20)||heap.Read<uint8_t>(warpCtx+0xd29)||
            heap.Read<int32_t>(w.manager+0x544)!=0){
@@ -2399,8 +2410,10 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
             if(now-readySince<std::chrono::milliseconds(2500)){
                 joinSpawnStatus="warp: verificando ponto de chegada";return;
             }
+            const bool near=readable&&join_landing::NearHost(live.position,actual.position);
+            if(!near)++joinArrivalUnverified;else ++joinSpawnVerified;
             consumed=warping;stopWarp();++joinWarpArrived;
-            joinSpawnStatus="mapa confirmado · posição nativa preservada";return;
+            joinSpawnStatus=near?"chegada confirmada perto do host":"mapa confirmado · chegada não verificada";return;
         }
         // A valid native landing can be adopted. A default, overlapping, or
         // displaced spawn must go through the same guarded local placement.
@@ -2408,8 +2421,10 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         JoinPositionReport(target,actual.position);
         if((JoinDistanceSquared(actual.position,target)>.40f*.40f||
             !join_landing::NearHost(live.position,actual.position))&&!place(*landing)){
+            const bool near=readable&&join_landing::NearHost(live.position,actual.position);
+            if(!near)++joinArrivalUnverified;else ++joinSpawnVerified;
             consumed=warping;stopWarp();++joinWarpArrived;
-            joinSpawnStatus="mapa confirmado · posição nativa preservada";return;
+            joinSpawnStatus=near?"chegada confirmada perto do host":"mapa confirmado · chegada não verificada";return;
         }
         checking=warping;stopWarp();++joinWarpArrived;
         verifiedActor=w.local;positionSince=now;stableSince={};
@@ -2420,7 +2435,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     if(checking){
         if(now-positionSince>std::chrono::seconds(20)){
             if(map&&*map==destination){
-                consumed=checking;checking=0;joinSpawnStatus="mapa confirmado · fim da verificação";return;
+                consumed=checking;checking=0;++joinArrivalUnverified;joinSpawnStatus="mapa confirmado · chegada não verificada";return;
             }
             checking=0;++verifyRetries;nextWarpAttempt=now+std::chrono::milliseconds(750);
             joinSpawnStatus="mapa mudou durante a verificação";return;
@@ -2447,7 +2462,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         // Once native load/placement finishes, never pull the player back
         // across the same map. User movement is not a failed warp.
         if(now-positionSince>=std::chrono::milliseconds(1800)){
-            consumed=checking;checking=0;joinSpawnStatus="mapa confirmado · movimento livre";
+            consumed=checking;checking=0;++joinArrivalUnverified;joinSpawnStatus="mapa confirmado · movimento livre; chegada não verificada";
         }
         return;
     }
@@ -2505,7 +2520,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     joinLastMimicEntity=mimicTarget;
     if(mimicTarget>=0)++joinMimicRequests;
     if(hostStreamAnchor)++joinHostStreamAnchors;
-    joinLoadPlacedToken=0;joinResolvedToken=0;
+    joinOwnedLoader=0;joinLoadPlacedToken=0;joinResolvedToken=0;
     joinLoadToken=token;joinWarpActive=true;++joinWarpRequests;pendingObserved=false;loaderObserved=false;
     joinSpawnStatus=mimicTarget>=0?"warp nativo solicitado ao mimic host":
         hostStreamAnchor?"warp solicitado perto do host; aguardando chão seguro":
@@ -3988,7 +4003,7 @@ std::string NetworkStatus(){
     out+="\nFogueira · "+std::string(InvasionRestBlocked()?"bloqueada por invasão":"liberada")+" · hook "+(bonfireRestHook.load()?"ON":"OFF")+" · tentativas negadas "+std::to_string(bonfireRestDenied.load())+" · resets remotos negados "+std::to_string(bonfireRemoteDenied.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
-        "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+
+        "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · chegadas não verificadas "+std::to_string(joinArrivalUnverified.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+
         "\nWarp v2 · token "+std::to_string(joinTokenSeen.load())+" · ticks "+std::to_string(joinFrames.load())+
         " · gate "+joinWarpGate.load()+" · pendente "+std::to_string(joinPendingMap.load())+
         " · região "+std::to_string(joinPendingRegion.load())+" · flag "+std::to_string(joinWarpFlag.load())+
