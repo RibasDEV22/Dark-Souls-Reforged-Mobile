@@ -2493,8 +2493,10 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     // transform in the origin map. The native transition owns placement.
     Pose localRead{};
     if(clientReturnStage.load()!=2){joinSpawnStatus="warp: aguardando preparação da entrada";return;}
-    if(resetStage.load()>0||resetPending.load()){
-        joinSpawnStatus="warp: aguardando reset do mundo";return;
+    // An optional queued remote reset must not precede cross-map admission.
+    // The actual native reconstruction stage is still an absolute gate.
+    if(!heap.Contains(w.manager,0x548)||heap.Read<int32_t>(w.manager+0x544)!=0){
+        joinSpawnStatus="warp: aguardando reconstrução nativa";return;
     }
     if(!ReadAdmissionPose(heap,w.local,localRead)){
         joinSpawnStatus="warp: posição local indisponível";return;
@@ -2677,11 +2679,29 @@ void TickNetwork(const Runtime& rt){
         }
         return;
     }
-    if(!w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
+    if(!w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";if(netEnabled.load()&&!netHosting.load())joinSpawnStatus="warp: gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
     if(lastWorld!=w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();lastWorld=w.manager;map.reset();nextMap={};}
     if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=player_reader::ReadMimicMap(rt,heap.base,heap.size);netMap=map.value_or(0);}
     bool enabled=netEnabled.load();
     if(!enabled||!map)combat::Reset();
+    // Admit a guest before optional world work. Native stage and event gates
+    // remain checked inside TickJoinSpawn; this does not bypass engine locks.
+    if(enabled&&!netHosting.load()){
+        NetInput host{};int32_t admission=0;
+        {std::unique_lock lock(netMutex,std::try_to_lock);
+         if(lock){host=netInputs[0];admission=joinSpawnToken;}
+         else {joinSpawnStatus="warp: aguardando bridge JNI";return;}}
+        const auto before=joinSpawnAttempts.load();
+        TickJoinSpawn(rt,heap,w,map,host,admission,now);
+        static Clock::time_point nextWarpTrace{};
+        if(now>=nextWarpTrace){
+            nextWarpTrace=now+std::chrono::seconds(2);
+            LOGI("PlayerMimic","RNM warp admission token=%d hostGen=%d hostMap=%08x localMap=%08x stage=%d status=%s gate=%s requests=%u",
+                admission,host.generation,uint32_t(host.state[0]),map.value_or(0),clientReturnStage.load(),
+                joinSpawnStatus.load(),joinWarpGate.load(),joinWarpRequests.load());
+        }
+        if(joinWarpActive.load()||joinSpawnAttempts.load()!=before){combat::Reset();return;}
+    }
     if(enabled&&map)ObserveWorld(rt,heap,w,*map,now);
     const bool resetting=enabled&&TickWorldReset(rt,heap,w,map,now);
     const int nativeStage=heap.Read<int32_t>(w.manager+0x544);
@@ -2725,11 +2745,7 @@ void TickNetwork(const Runtime& rt){
     int32_t admission=0,checkpoint=kUnknownCheckpoint;
     {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;input=netInputs;admission=joinSpawnToken;checkpoint=netHostCheckpoint;}
     if(enabled&&map)SyncAdmissionCheckpoint(rt,heap,w,input[0],checkpoint,now);
-    const auto attemptsBefore=joinSpawnAttempts.load();
-    if(enabled)TickJoinSpawn(rt,heap,w,map,input[0],admission,now);
-    // A position request may change native world ownership. Re-read the
-    // world on the next frame instead of using the pre-relocation pointers.
-    if(joinWarpActive.load()||joinSpawnAttempts.load()!=attemptsBefore){combat::Reset();return;}
+    // Admission was serviced before optional world reconciliation above.
     TickWorldGate(rt,heap,w,map,now);
     unsigned count=0;
     for(size_t index=0;index<kNetPeers;++index){

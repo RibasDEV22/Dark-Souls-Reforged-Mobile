@@ -199,18 +199,18 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 received=true;sameMap|=own!=null&&own.data[0]==remote.data[0];
             }
         }
-        if(!connected)return Strings.t("mp_sync_transport");
-        String result=own==null||now-own.at>STATE_TTL?Strings.t("mp_sync_local"):
+        String result=!connected?Strings.t("mp_sync_transport"):
+            own==null||now-own.at>STATE_TTL?Strings.t("mp_sync_local"):
             !received?Strings.t("mp_sync_peer"):Strings.t(sameMap?"mp_sync_same_map":"mp_sync_other_map");
         try{
             String nativeReport=new String(SettingsMenu.nativeNetworkReport(),java.nio.charset.StandardCharsets.UTF_8);
-            for(String line:nativeReport.split("\\n")){
-                if(line.startsWith("P2P spawn: ")||line.startsWith("P2P vaga ")||
-                   (!host()&&(line.startsWith("Spawn inicial")||
-                       line.startsWith("Warp inicial")||line.startsWith("Warp v2")))){
-                    result+="\n"+line;
-                    if(result.length()>700)break;
-                }
+            String[] lines=nativeReport.split("\\n");
+            // Put the admission status ahead of potentially lengthy actor reports.
+            if(!host())for(String line:lines)if(line.startsWith("Spawn inicial")||
+                    line.startsWith("Warp inicial")||line.startsWith("Warp v2"))
+                result+="\n"+line;
+            for(String line:lines)if(line.startsWith("P2P spawn: ")){
+                result+="\n"+line;break;
             }
         }catch(RuntimeException|UnsatisfiedLinkError ignored){}
         return result;
