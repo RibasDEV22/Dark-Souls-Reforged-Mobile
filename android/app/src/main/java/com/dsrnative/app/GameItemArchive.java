@@ -187,7 +187,7 @@ final class GameItemArchive {
         if(count<0||count>4096||!fits(32,28L*count,raw.length))return;
         for(int i=0;i<count;i++){
             int p=32+i*28,size=b.getInt(p+4),name=b.getInt(p+20),full=b.getInt(p+24);long off=b.getLong(p+8);
-            String member=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace('\\\\','/');
+            String member=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace((char)92,'/');
             int kind=AchievementCatalog.textKind(member.substring(member.lastIndexOf('/')+1));
             if(kind==0||size<=0||size>8*1024*1024||!fits(off,size,raw.length))continue;
             byte[] text=Arrays.copyOfRange(raw,(int)off,(int)off+size);
