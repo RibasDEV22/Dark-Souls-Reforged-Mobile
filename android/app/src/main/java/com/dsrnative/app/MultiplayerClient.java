@@ -199,22 +199,29 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 received=true;sameMap|=own!=null&&own.data[0]==remote.data[0];
             }
         }
-        if(!connected)return Strings.t("mp_sync_transport");
-        if(own==null||now-own.at>STATE_TTL)return Strings.t("mp_sync_local");
-        if(!received)return Strings.t("mp_sync_peer");
-        String result=Strings.t(sameMap?"mp_sync_same_map":"mp_sync_other_map");
+        String result=!connected?Strings.t("mp_sync_transport"):
+            own==null||now-own.at>STATE_TTL?Strings.t("mp_sync_local"):
+            !received?Strings.t("mp_sync_peer"):Strings.t(sameMap?"mp_sync_same_map":"mp_sync_other_map");
         try{
             String nativeReport=new String(SettingsMenu.nativeNetworkReport(),java.nio.charset.StandardCharsets.UTF_8);
-            for(String line:nativeReport.split("\\n")){
-                if(line.startsWith("P2P spawn: ")||line.startsWith("P2P vaga ")||
-                   (!sameMap&&line.startsWith("Warp inicial"))){
-                    result+="\n"+line;
-                    if(result.length()>700)break;
+            String[] lines=nativeReport.split("\\n");
+            if(own==null||now-own.at>STATE_TTL){
+                result+="\n"+localCaptureStatus;
+                for(String line:lines)if(line.startsWith("P2P aquisição: ")){
+                    result+="\n"+line;break;
                 }
+            }
+            // Put the admission status ahead of potentially lengthy actor reports.
+            if(!host())for(String line:lines)if(line.startsWith("Spawn inicial")||
+                    line.startsWith("Warp inicial")||line.startsWith("Warp v2"))
+                result+="\n"+line;
+            for(String line:lines)if(line.startsWith("P2P spawn: ")){
+                result+="\n"+line;break;
             }
         }catch(RuntimeException|UnsatisfiedLinkError ignored){}
         return result;
     }
+    private String localCaptureStatus="aguardando JNI";
     private String lastGameplayLinkStatus="";
     private long nextGameplayLinkStatus;
     String admissionStatus(){
@@ -727,6 +734,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(!networkNative){SettingsMenu.nativeNetworkEnabled(true);networkNative=true;}
             int[] own=SettingsMenu.nativeNetworkLocal();
             final boolean ownValid=validState(own);
+            localCaptureStatus=own==null||own.length==0?"JNI: sem amostra local":
+                ownValid?"JNI: amostra válida":"JNI: amostra rejeitada ("+own.length+" campos)";
             // While the host waits, enable only the empty native sampling bridge;
             // never submit peer frames, report combat or run Java world sync.
             if(host()&&!hostGameplayReady(own,now))return;
@@ -794,9 +803,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }
             // Invaders also need a validated cross-map landing. Keep the
             // same one-shot token across transient transport interruptions.
+            PlayerState admissionHost=sessionHost==null?null:playerStates.get(sessionHost.id);
+            // Membership and a fresh, validated host sample authorize the one-shot
+            // admission; a transient transport state is not an admission reset.
             if(localMember!=null&&("ally".equals(localMember.role)||"invader".equals(localMember.role))&&sessionHost!=null&&
-               sessionHost.online&&linkState(sessionHost)==MultiplayerPeers.State.CONNECTED&&
-               playerStates.containsKey(sessionHost.id))
+               sessionHost.online&&admissionHost!=null&&validState(admissionHost.data)&&
+               admissionHost.data[1]>0&&now>=admissionHost.at&&now-admissionHost.at<=STATE_TTL)
                 frame[trailer]=joinSpawnToken;
             // The roster defines authority; a brief ICE/transport transition must
             // not clear native combat bindings while a valid snapshot is fresh.
@@ -912,7 +924,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     if(!next.equals(lastGameplayLinkStatus)){lastGameplayLinkStatus=next;notifyMenu();}
                 }
                 if(nextStateAt==0){nextStateAt=t;stateFraction=0;}
-                // Skip overdue slots instead of flooding the UI thread.
+                // 1000 / 18 = 55 + 10/18 ms. Skip missed slots instead
+                // of scheduling 1 ms catch-up bursts on a saturated UI thread.
                 nextStateAt+=55;stateFraction+=10;
                 if(stateFraction>=18){++nextStateAt;stateFraction-=18;}
                 if(nextStateAt<=t){nextStateAt=t+55;stateFraction=10;}

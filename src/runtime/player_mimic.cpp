@@ -1,4 +1,5 @@
 #include "runtime/player_mimic.h"
+#include "runtime/rnm_native_player.h"
 #include "runtime/entity_sync/health_registry.h"
 #include "runtime/ground_items/ground_item_sync.h"
 #include "runtime/mimic_invasion.h"
@@ -149,6 +150,9 @@ struct NetActor {
     std::array<int32_t,39> appearanceWords{};
     int32_t hair=-1;
     animation::RemoteState animation;
+    int32_t rnmSequence=0;
+    Clock::time_point rnmConsumed{},rnmDiverged{};
+    bool rnmRejected=false;
 };
 std::array<NetActor,kNetPeers> remote;
 std::mutex netMutex;
@@ -178,6 +182,8 @@ std::atomic<const char*> joinSpawnStatus{"inativo"};
 std::atomic<uint32_t> joinSpawnFrom{0},joinSpawnTo{0};
 std::atomic<unsigned> joinSpawnAttempts{0},joinSpawnVerified{0};
 std::atomic<bool> joinWarpActive{false};
+std::atomic<unsigned> joinArrivalUnverified{0};
+std::atomic<uintptr_t> joinOwnedLoader{0};
 std::atomic<unsigned> joinWarpRequests{0},joinWarpArrived{0};
 std::atomic<unsigned> joinWarpRejected{0};
 std::atomic<int32_t> joinTokenSeen{0},joinPendingRegion{-1},joinWarpFlag{-1};
@@ -240,6 +246,9 @@ std::atomic<bool> propsQueued{false};
 std::atomic<unsigned> characterRecovered{0},characterRecoveryFailed{0};
 std::atomic<int> characterRecoveryResult{0},characterRefill{0},characterHpBefore{-1},characterHpAfter{-1},characterHpMax{-1};
 std::atomic<const char*> netSampleStatus{"desativado"};
+std::atomic<unsigned> netFrameTicks{0};
+std::atomic<const char*> netPullStatus{"não consultado"};
+std::atomic<const char*> netMapSource{"não consultado"};
 std::array<std::atomic<const char*>,kNetPeers> netPeerStatus{};
 std::array<std::atomic<uint32_t>,kNetPeers> netPeerMap{};
 auto& netLocalRole=invasion::localRole;
@@ -341,6 +350,57 @@ World ReadWorld(const Runtime& runtime, const Heap& heap) {
         }
     }
     return world;
+}
+
+// Guest-frame-only map acquisition. The diagnostic worker uses /proc/self/mem,
+// but the frame already owns a validated guest heap. Native 122444 reads the
+// selected block; the native loader also reads the local actor's region through
+// 394704 (actor+328 -> region+10 -> descriptor+288).
+std::optional<uint32_t> ReadFrameMap(const Runtime& rt,const Heap& heap){
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId){
+        netMapSource="build incompatível";return {};
+    }
+    auto valid=[](uint32_t id){
+        const auto area=id>>24;
+        return area>0&&area<=99&&((id>>16)&255)<=99&&((id>>8)&255)<=99&&(id&255)<=99;
+    };
+    auto selected=[&]() -> std::optional<uint32_t> {
+        const auto manager=Root(rt,kWorldMapManager);
+        if(!heap.Contains(manager,0x2c)){netMapSource="gerenciador de mapa ausente";return {};}
+        const int index=heap.Read<int32_t>(manager+0x28);
+        const auto table=heap.Read<uintptr_t>(manager+0x10);
+        if(!heap.Contains(table,0x28)){netMapSource="tabela de mapas ausente";return {};}
+        const int count=heap.Read<int32_t>(table+0x18);
+        const auto entries=heap.Read<uintptr_t>(table+0x20);
+        if(index<0||count<=index||count>1024){netMapSource="índice de mapa indisponível";return {};}
+        if(!heap.Contains(entries,size_t(count)*0x68)){netMapSource="registros de mapas indisponíveis";return {};}
+        const auto address=entries+size_t(index)*0x68+8;
+        const uint32_t id=heap.Read<uint32_t>(address);
+        if(!valid(id)){netMapSource="ID selecionado inválido";return {};}
+        if(Root(rt,kWorldMapManager)!=manager||heap.Read<uintptr_t>(manager+0x10)!=table||
+           heap.Read<int32_t>(manager+0x28)!=index||heap.Read<int32_t>(table+0x18)!=count||
+           heap.Read<uintptr_t>(table+0x20)!=entries||heap.Read<uint32_t>(address)!=id){
+            netMapSource="seleção de mapa em transição";return {};
+        }
+        return id;
+    };
+    if(auto id=selected()){netMapSource="bloco nativo direto";return id;}
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||!heap.Contains(live.local,0x330)){netMapSource="jogador local sem região";return {};}
+    const auto region=heap.Read<uintptr_t>(live.local+0x328);
+    if(!heap.Contains(region,0x18)){netMapSource="região do jogador ausente";return {};}
+    const auto descriptor=heap.Read<uintptr_t>(region+0x10);
+    if(!heap.Contains(descriptor,0x28c)){netMapSource="descritor regional ausente";return {};}
+    const auto id=heap.Read<uint32_t>(descriptor+0x288);
+    if(!world_sync::SupportedJoinWarpMap(id)){netMapSource="ID regional não suportado";return {};}
+    const auto again=ReadLivePlayerTable(rt,heap);
+    if(!again||again.local!=live.local||again.manager!=live.manager||
+       heap.Read<uintptr_t>(live.local+0x328)!=region||
+       heap.Read<uintptr_t>(region+0x10)!=descriptor||heap.Read<uint32_t>(descriptor+0x288)!=id){
+        netMapSource="região do jogador em transição";return {};
+    }
+    netMapSource="região nativa do jogador";
+    return id;
 }
 
 struct GraphicsContext { uintptr_t writer; uint32_t handle; };
@@ -1007,7 +1067,7 @@ void Tick(const Runtime& runtime) {
             const auto now=Clock::now();
             if (now>=active.nextWorld) {
                 active.nextWorld=now+std::chrono::milliseconds(100);
-                const auto map=player_reader::ReadMimicMap(runtime,heap.base,heap.size);
+                const auto map=ReadFrameMap(runtime,heap);
                 active.worldValid=map && *map==active.map;
                 if (!active.worldValid) {
                     combat::SuspendOffline();
@@ -1031,7 +1091,7 @@ void Tick(const Runtime& runtime) {
     const Request captured = *request;
     request.reset();
     if (Clock::now() - captured.sampled > std::chrono::seconds(1) ||
-        player_reader::ReadMimicMap(runtime, heap.base, heap.size) != captured.source.mapId) {
+        ReadFrameMap(runtime,heap) != captured.source.mapId) {
         status = "aguardando amostra recente no mapa atual";
         return;
     }
@@ -1094,6 +1154,9 @@ bool NetValid(const NetState& v){
 }
 bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,NetState& v,NetHints& hints){
     if(!w.local||!map){netSampleStatus="aguardando mapa/jogador";return false;}
+    if(!heap.Contains(w.local,0x7e0)||heap.Read<uintptr_t>(w.local)!=rt.main.Addr(kPlayerVtable)){
+        netSampleStatus="identidade local inválida";return false;
+    }
     // Reading a source pose does not require the target's physics-write flag.
     // Match the independent Runtime reader's validated spatial chain.
     Pose pose{};
@@ -1111,7 +1174,9 @@ bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Net
     }
     auto hp=heap.Read<std::array<int32_t,2>>(w.local+0x388);
     v.fill(-1);v[0]=int32_t(map);v[1]=hp[0];v[2]=hp[1];v[3]=invasion::SourceBody(heap,w.manager,w.local);
-    for(int k=0;k<3;++k){if(std::abs(pose.position[k])>20000.f)return false;v[4+k]=int32_t(std::round(pose.position[k]*1000.f));}
+    for(int k=0;k<3;++k){if(std::abs(pose.position[k])>20000.f){netSampleStatus="posição fora da faixa";return false;}v[4+k]=int32_t(std::round(pose.position[k]*1000.f));}
+    if(hp[0]<0||hp[1]<=0||hp[0]>hp[1]||hp[1]>1000000){netSampleStatus="HP local inválido";return false;}
+    if(v[3]!=0&&v[3]!=8){netSampleStatus="tipo do personagem local inválido";return false;}
     v[7]=int32_t(std::round(std::remainder(pose.rotation[1],6.28318530718f)*1000.f));
     animation::CaptureSnapshot(rt,heap,w.local,v,hints);
     const auto profile=heap.Read<uintptr_t>(w.dataManager+0x10),equip=heap.Read<uintptr_t>(w.local+0x7d8);
@@ -2023,6 +2088,10 @@ void JoinLoadPlacement(uintptr_t load){
         Pose landing{};bool returning=false;int32_t token=0;
         if(ResolveOwnedWarpLanding(heap.Read<uint32_t>(load+0x54),landing,returning,token)&&
            heap.Read<int32_t>(load+0x50)==(returning?-1:joinWarpTargetEntity.load())){
+            uintptr_t expected=0;
+            if(!returning&&!joinOwnedLoader.compare_exchange_strong(expected,load)&&expected!=load){
+                Call(rt,0x6bd850,load);return;
+            }
             alignas(16) auto pos=landing.position;
             alignas(16) auto rot=landing.rotation;
             Call(rt,0x35db6c,pos.data());
@@ -2068,7 +2137,7 @@ bool JoinWarpContext(const Runtime& rt,const Heap& heap,const World& w){
     const auto event=Root(rt,world_sync::kWarpEventContext);
     const char* why="pronto";
     if(!heap.Contains(ctx,0xd2a))why="contexto de transição ausente";
-    else if(!heap.Contains(event,0x10))why="contexto EMEVD ausente";
+    else if(!heap.Contains(event,0x10)||!heap.Read<uintptr_t>(event+8))why="contexto EMEVD ausente";
     else if(heap.Read<uint8_t>(ctx+9))why="transição nativa já ativa";
     else if(heap.Read<uint8_t>(ctx+0xb70))why="WarpPlayer bloqueado pelo jogo";
     else if(heap.Read<uint8_t>(ctx+0xd20)||heap.Read<uint8_t>(ctx+0xd29))why="eventos em reconstrução";
@@ -2145,7 +2214,7 @@ void TickClientReturn(const Runtime& rt){
         clientReturnStatus="retorno: aguardando encerramento da sessão";return;
     }
     Heap heap;const auto w=ReadWorld(rt,heap);
-    const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
+    const auto map=w.manager?ReadFrameMap(rt,heap):std::optional<uint32_t>{};
     const auto ctx=Root(rt,world_sync::kEventGate);
     Pose actual{};
     const bool actorReady=map&&w.manager&&heap.Contains(w.manager,0x548)&&
@@ -2320,7 +2389,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     Pose actual{};
     const bool readable=localReady&&ReadPose(heap,w.local,actual);
     const auto stopWarp=[&]{
-        warping=0;joinLoadToken=0;joinWarpActive=false;joinWarpTargetEntity=-1;readySince={};readyActor=0;
+        warping=0;joinLoadToken=0;joinWarpActive=false;joinOwnedLoader=0;joinWarpTargetEntity=-1;readySince={};readyActor=0;
     };
     const auto retryWarp=[&](const char* why,unsigned attempts){
         stopWarp();checking=0;waitingSince=now;
@@ -2354,6 +2423,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         }
         const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(now-warpSince).count();
         if(clientReturnStage.load()!=2||(token>0&&token!=warping)){
+            if(!gateIdle){joinSpawnStatus="warp: aguardando encerramento do carregador";return;}
             joinSpawnStatus="warp: sessão encerrada";stopWarp();return;
         }
         // Dispatcher acceptance can become visible on a later guest frame.
@@ -2379,6 +2449,10 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         if(!join_transition::Arrived(map.value_or(0),destination,gateIdle,loaderObserved,changedMap)||!localReady){
             readySince={};readyActor=0;joinSpawnStatus="warp: aguardando carregamento do mapa";return;
         }
+        const auto session=Root(rt,0x230d428);
+        if(!heap.Contains(session,0x40d)||heap.Read<uint8_t>(session+0x40c)){
+            readySince={};readyActor=0;joinSpawnStatus="warp: aguardando liberação do carregador";return;
+        }
         if(!fresh||!heap.Contains(warpCtx,0xd2a)||joinWarpFlag.load()!=0||joinPendingMap.load()!=0xffffffffu||
            heap.Read<uint8_t>(warpCtx+0xd20)||heap.Read<uint8_t>(warpCtx+0xd29)||
            heap.Read<int32_t>(w.manager+0x544)!=0){
@@ -2396,8 +2470,10 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
             if(now-readySince<std::chrono::milliseconds(2500)){
                 joinSpawnStatus="warp: verificando ponto de chegada";return;
             }
+            const bool near=readable&&join_landing::NearHost(live.position,actual.position);
+            if(!near)++joinArrivalUnverified;else ++joinSpawnVerified;
             consumed=warping;stopWarp();++joinWarpArrived;
-            joinSpawnStatus="mapa confirmado · posição nativa preservada";return;
+            joinSpawnStatus=near?"chegada confirmada perto do host":"mapa confirmado · chegada não verificada";return;
         }
         // A valid native landing can be adopted. A default, overlapping, or
         // displaced spawn must go through the same guarded local placement.
@@ -2405,8 +2481,10 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         JoinPositionReport(target,actual.position);
         if((JoinDistanceSquared(actual.position,target)>.40f*.40f||
             !join_landing::NearHost(live.position,actual.position))&&!place(*landing)){
+            const bool near=readable&&join_landing::NearHost(live.position,actual.position);
+            if(!near)++joinArrivalUnverified;else ++joinSpawnVerified;
             consumed=warping;stopWarp();++joinWarpArrived;
-            joinSpawnStatus="mapa confirmado · posição nativa preservada";return;
+            joinSpawnStatus=near?"chegada confirmada perto do host":"mapa confirmado · chegada não verificada";return;
         }
         checking=warping;stopWarp();++joinWarpArrived;
         verifiedActor=w.local;positionSince=now;stableSince={};
@@ -2417,7 +2495,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     if(checking){
         if(now-positionSince>std::chrono::seconds(20)){
             if(map&&*map==destination){
-                consumed=checking;checking=0;joinSpawnStatus="mapa confirmado · fim da verificação";return;
+                consumed=checking;checking=0;++joinArrivalUnverified;joinSpawnStatus="mapa confirmado · chegada não verificada";return;
             }
             checking=0;++verifyRetries;nextWarpAttempt=now+std::chrono::milliseconds(750);
             joinSpawnStatus="mapa mudou durante a verificação";return;
@@ -2444,12 +2522,16 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
         // Once native load/placement finishes, never pull the player back
         // across the same map. User movement is not a failed warp.
         if(now-positionSince>=std::chrono::milliseconds(1800)){
-            consumed=checking;checking=0;joinSpawnStatus="mapa confirmado · movimento livre";
+            consumed=checking;checking=0;++joinArrivalUnverified;joinSpawnStatus="mapa confirmado · movimento livre; chegada não verificada";
         }
         return;
     }
 
-    if(token<=0){joinSpawnStatus="aguardando token de entrada (aliados ou invasores)";return;}
+    if(netHosting.load())return;
+    if(token<=0){
+        joinSpawnStatus=!fresh?"warp: aguardando snapshot válido do host":"warp: aguardando token Java";
+        return;
+    }
     if(token==consumed)return;
     if(waitingToken!=token){
         waitingToken=token;waitingSince=now;nextProbe={};nextWarpAttempt={};
@@ -2457,7 +2539,9 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     }
     const auto entry=join_transition::Decide(map.value_or(0),uint32_t(host.state[0]),fresh,localReady);
     if(entry==join_transition::Entry::Wait){
-        joinSpawnStatus=fresh?"aguardando mundo e jogador":"aguardando posição atual do host";return;
+        joinSpawnStatus=!fresh?"warp: snapshot do host ausente ou vencido":
+            !map?"warp: mapa local indisponível":!localReady?"warp: jogador local indisponível":
+            "warp: mapa do host indisponível";return;
     }
     destination=uint32_t(host.state[0]);joinSpawnFrom=*map;joinSpawnTo=destination;
     if(entry==join_transition::Entry::SameMap){
@@ -2468,8 +2552,14 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     // A cross-map join needs readable actor identity, not a writable
     // transform in the origin map. The native transition owns placement.
     Pose localRead{};
-    if(resetStage.load()>0||resetPending.load()||!ReadAdmissionPose(heap,w.local,localRead)){
-        joinSpawnStatus="aguardando mundo e jogador estáveis";return;
+    if(clientReturnStage.load()!=2){joinSpawnStatus="warp: aguardando preparação da entrada";return;}
+    // An optional queued remote reset must not precede cross-map admission.
+    // The actual native reconstruction stage is still an absolute gate.
+    if(!heap.Contains(w.manager,0x548)||heap.Read<int32_t>(w.manager+0x544)!=0){
+        joinSpawnStatus="warp: aguardando reconstrução nativa";return;
+    }
+    if(!ReadAdmissionPose(heap,w.local,localRead)){
+        joinSpawnStatus="warp: posição local indisponível";return;
     }
     constexpr int32_t mimicTarget=-1;
     Pose mimicReference{};
@@ -2502,7 +2592,7 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     joinLastMimicEntity=mimicTarget;
     if(mimicTarget>=0)++joinMimicRequests;
     if(hostStreamAnchor)++joinHostStreamAnchors;
-    joinLoadPlacedToken=0;joinResolvedToken=0;
+    joinOwnedLoader=0;joinLoadPlacedToken=0;joinResolvedToken=0;
     joinLoadToken=token;joinWarpActive=true;++joinWarpRequests;pendingObserved=false;loaderObserved=false;
     joinSpawnStatus=mimicTarget>=0?"warp nativo solicitado ao mimic host":
         hostStreamAnchor?"warp solicitado perto do host; aguardando chão seguro":
@@ -2520,6 +2610,136 @@ void TickJoinSpawn(const Runtime& rt,const Heap& heap,const World& w,
     // The token is consumed only after verified placement or bounded failure.
     if(!pendingObserved)joinSpawnStatus="warp: aguardando confirmação do motor";
 }
+// RNM experimental backend. Keep Legacy as fallback, and never create a
+// second actor. Only an exact-build, unique BL to the original spatial receiver
+// in the native controller may be replaced. No fabricated middleware identity.
+std::atomic<bool> rnmSpatialHook{false};
+std::atomic<uint64_t> rnmReceived{0},rnmFallback{0};
+struct RnmFeed {
+    uintptr_t manager=0,actor=0,profile=0,controller=0,spatial=0;
+    size_t slot=0;
+    int32_t key=0,generation=0,sequence=0;
+    rnm::SpatialRecord packet{};
+};
+thread_local std::array<RnmFeed,kNetPeers> rnmFeeds{};
+thread_local bool rnmFrameActive=false;
+void PrepareRnmFrame(const Runtime& rt) {
+    rnmFrameActive=false;
+    if(!rnmSpatialHook.load()||!netEnabled.load()||!netCount.load()||
+       joinWarpActive.load()||resetPending.load()||resetStage.load()>0||
+       clientReturnStage.load()==1||clientReturnStage.load()>=3)return;
+    Heap heap;const auto w=ReadWorld(rt,heap);
+    if(!w.manager||!w.local||!heap.Contains(w.manager,0x548)||
+       !heap.Contains(w.local,0x510)||heap.Read<int32_t>(w.manager+0x544)!=0)return;
+    const auto ctx=Root(rt,world_sync::kEventGate);
+    if(!heap.Contains(ctx,0xd2a)||heap.Read<uint8_t>(ctx+9)||
+       heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu||
+       heap.Read<uint8_t>(ctx+0xd20)||heap.Read<uint8_t>(ctx+0xd29))return;
+    const auto map=ReadFrameMap(rt,heap);
+    if(!map)return;
+    std::array<NetInput,kNetPeers> inputs{};
+    {
+        std::unique_lock lock(netMutex,std::try_to_lock);
+        if(!lock||!netEnabled.load())return;
+        inputs=netInputs;
+    }
+    rnmFeeds={};
+    const auto now=Clock::now();
+    const auto localController=heap.Read<uintptr_t>(w.local+0x50);
+    for(size_t i=0;i<kNetPeers;++i){
+        const auto& n=remote[i];const auto& a=n.actor;const auto& in=inputs[i];
+        if(n.rnmRejected||a.spawned==Clock::time_point{}||
+           now-a.spawned<std::chrono::milliseconds(500)||n.generation!=in.generation||
+           in.generation<=0||in.sequence<=0||a.role!=in.role||a.map!=*map||uint32_t(in.state[0])!=*map||
+           in.state[1]<=0||now<in.at||now-in.at>=std::chrono::milliseconds(1500)||
+           !Owned(heap,w,a))continue;
+        const auto controller=heap.Read<uintptr_t>(a.entity+0x50);
+        if(!heap.Contains(controller,0x340)||controller==localController||
+           heap.Read<uintptr_t>(controller)!=rt.main.Addr(rnm::kRemoteVtable))continue;
+        const auto spatial=heap.Read<uintptr_t>(controller+0x258);
+        if(!heap.Contains(spatial,0x68))continue;
+        const auto packet=rnm::Spatial(in.state[4],in.state[5],in.state[6],in.state[7]);
+        if(!packet)continue;
+        rnmFeeds[i]={w.manager,a.entity,a.profile,controller,spatial,a.slot,a.key,in.generation,in.sequence,*packet};
+        rnmFrameActive=true;
+    }
+}
+uint32_t RnmSpatialReceive(uintptr_t spatial) {
+    const auto& rt=GetRuntime();
+    if(rnmFrameActive&&netEnabled.load()){
+        for(size_t i=0;i<kNetPeers;++i){
+            const auto& f=rnmFeeds[i];
+            if(!f.spatial||f.spatial!=spatial)continue;
+            auto& n=remote[i];
+            // Already-consumed snapshots must not run native identity validation
+            // again or reach the original receiver with synthetic data.
+            if(n.generation!=f.generation||n.rnmRejected||n.rnmSequence>=f.sequence)return 0;
+            if(joinWarpActive.load()||resetPending.load()||resetStage.load()>0||
+               clientReturnStage.load()==1||clientReturnStage.load()>=3)return 0;
+            Heap heap;const auto live=ReadLivePlayerTable(rt,heap);
+            if(!live||live.manager!=f.manager||f.slot==0||f.slot>=kSlotCount||
+               f.actor==live.local||f.profile==live.profile||
+               heap.Read<uintptr_t>(live.entries+f.slot*kSlotStride)!=f.actor||
+               !heap.Contains(f.actor,0xa00)||heap.Read<int32_t>(f.actor+0x500)!=f.key||
+               heap.Read<uintptr_t>(f.actor+0x508)!=f.profile||
+               heap.Read<uintptr_t>(f.actor+0x50)!=f.controller||
+               !heap.Contains(f.controller,0x340)||
+               heap.Read<uintptr_t>(f.controller)!=rt.main.Addr(rnm::kRemoteVtable)||
+               heap.Read<uintptr_t>(f.controller+0x258)!=spatial||!heap.Contains(spatial,0x68)||
+               n.generation!=f.generation||n.rnmRejected)return 0;
+            // Consume each accepted DSRM snapshot once. 05bc76c copies the
+            // basic record and clears the extended-format byte, leaving the
+            // native identity and auxiliary fields untouched.
+            // A JNI update can invalidate the prepared generation between
+            // PrepareRnmFrame and the receiver. Never block the guest frame
+            // waiting for that update, and never call guest code under this lock.
+            std::unique_lock lock(netMutex,std::try_to_lock);
+            if(!lock||!netEnabled.load()||netInputs[i].generation!=f.generation||
+               netInputs[i].sequence<f.sequence||netInputs[i].role!=n.actor.role||
+               netInputs[i].state[1]<=0||uint32_t(netInputs[i].state[0])!=n.actor.map)return 0;
+            std::memcpy(reinterpret_cast<void*>(spatial),f.packet.data(),f.packet.size());
+            Write(spatial+0x28,uint8_t(0));
+            n.rnmSequence=f.sequence;n.rnmConsumed=Clock::now();++rnmReceived;
+            return 1;
+        }
+    }
+    return Call<uint32_t>(rt,rnm::kSpatialReceive,spatial);
+}
+void InstallRnmSpatial(Runtime& rt) {
+    uint64_t site=0;unsigned matches=0;
+    for(uint64_t pc=rnm::kControllerUpdateBegin;pc<rnm::kControllerUpdateEnd;pc+=4){
+        if(!TextTarget(rt,rt.main.Addr(pc)))return;
+        uint32_t op=0;std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+        if(op==rnm::ExpectedBl(pc,rnm::kSpatialReceive)){site=pc;++matches;}
+    }
+    if(matches!=1){LOGI("RNM","native spatial call not uniquely verified: %u; Legacy retained",matches);return;}
+    std::string why;
+    rnmSpatialHook=rt.main.HookCall(site,rnm::ExpectedBl(site,rnm::kSpatialReceive),
+        reinterpret_cast<const void*>(&RnmSpatialReceive),&why);
+    LOGI("RNM","native spatial hook=%d %s",int(rnmSpatialHook.load()),why.c_str());
+}
+bool RnmOwnsMotion(const Runtime& rt,const Heap& heap,NetActor& n,const NetInput& in,Clock::time_point now){
+    if(n.rnmRejected||n.rnmConsumed==Clock::time_point{}||
+       now-n.rnmConsumed>std::chrono::milliseconds(300))return false;
+    Pose actual{};
+    if(!ReadPose(heap,n.actor.entity,actual)){
+        n.rnmDiverged={};
+        return false;
+    }
+    {
+        const auto target=NetPose(in.state,in.at);
+        float error=0;
+        for(size_t k=0;k<3;++k){const float d=actual.position[k]-target.position[k];error+=d*d;}
+        if(!std::isfinite(error)||error>64.f){
+            if(n.rnmDiverged==Clock::time_point{})n.rnmDiverged=now;
+            if(now-n.rnmDiverged>std::chrono::milliseconds(750)){
+                n.rnmRejected=true;++rnmFallback;return false;
+            }
+        }else n.rnmDiverged={};
+    }
+    return true;
+}
+
 void TickNetwork(const Runtime& rt){
     const auto now=Clock::now();
     static Clock::time_point nextSample{},nextMap{},nextSpawn{};
@@ -2535,7 +2755,7 @@ void TickNetwork(const Runtime& rt){
         NetInput host{};int32_t admission=0,checkpoint=kUnknownCheckpoint;
         {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;
          host=netInputs[0];checkpoint=netHostCheckpoint;admission=netEnabled.load()?joinSpawnToken:0;netLocalAt={};}
-        map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
+        map=w.manager?ReadFrameMap(rt,heap):std::optional<uint32_t>{};
         netMap=map.value_or(0);
         TickJoinSpawn(rt,heap,w,map,host,admission,now);
         if(!joinWarpActive.load()){
@@ -2545,11 +2765,46 @@ void TickNetwork(const Runtime& rt){
         }
         return;
     }
-    if(!w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
+    if(!w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";if(netEnabled.load()&&!netHosting.load())joinSpawnStatus="warp: gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
     if(lastWorld!=w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();lastWorld=w.manager;map.reset();nextMap={};}
-    if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=player_reader::ReadMimicMap(rt,heap.base,heap.size);netMap=map.value_or(0);}
+    if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=ReadFrameMap(rt,heap);netMap=map.value_or(0);}
     bool enabled=netEnabled.load();
     if(!enabled||!map)combat::Reset();
+    if(enabled&&now>=nextSample){
+        if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
+        nextSample+=kPoseInterval;
+        if(nextSample<=now)nextSample=now+kPoseInterval;
+        NetState v{};NetHints hints=kEmptyHints;
+        if(!map)netSampleStatus="mapa local indisponível";
+        const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints);
+        const auto attack=ok&&heap.Read<int32_t>(w.manager+0x544)==0?combat::ReadLocal(rt,heap,w.local,heap.Read<uintptr_t>(w.local+0x508)):combat::Packet{};
+        if(ok)PublishHostLanding(rt,heap,w,v,hints,now);
+        const bool hosting=netHosting.load();
+        const auto checkpoint=ok&&hosting?ReadCheckpoint(rt,heap):kUnknownCheckpoint;
+        std::unique_lock lock(netMutex,std::try_to_lock);
+        if(lock&&netEnabled.load()){
+            if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalCheckpoint=hosting&&netHosting.load()?checkpoint:kUnknownCheckpoint;netLocalAt=now;}
+            else netLocalAt={};
+        }
+    }
+    // Admit a guest before optional world work. Native stage and event gates
+    // remain checked inside TickJoinSpawn; this does not bypass engine locks.
+    if(enabled&&!netHosting.load()){
+        NetInput host{};int32_t admission=0;
+        {std::unique_lock lock(netMutex,std::try_to_lock);
+         if(lock){host=netInputs[0];admission=joinSpawnToken;}
+         else {joinSpawnStatus="warp: aguardando bridge JNI";return;}}
+        const auto before=joinSpawnAttempts.load();
+        TickJoinSpawn(rt,heap,w,map,host,admission,now);
+        static Clock::time_point nextWarpTrace{};
+        if(now>=nextWarpTrace){
+            nextWarpTrace=now+std::chrono::seconds(2);
+            LOGI("PlayerMimic","RNM warp admission token=%d hostGen=%d hostMap=%08x localMap=%08x stage=%d status=%s gate=%s requests=%u",
+                admission,host.generation,uint32_t(host.state[0]),map.value_or(0),clientReturnStage.load(),
+                joinSpawnStatus.load(),joinWarpGate.load(),joinWarpRequests.load());
+        }
+        if(joinWarpActive.load()||joinSpawnAttempts.load()!=before){combat::Reset();return;}
+    }
     if(enabled&&map)ObserveWorld(rt,heap,w,*map,now);
     const bool resetting=enabled&&TickWorldReset(rt,heap,w,map,now);
     const int nativeStage=heap.Read<int32_t>(w.manager+0x544);
@@ -2575,23 +2830,7 @@ void TickNetwork(const Runtime& rt){
             else ++combat::pvpDiscarded;
         }
     }
-    if(enabled&&now>=nextSample){
-        if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
-        nextSample+=kPoseInterval;
-        if(nextSample<=now)nextSample=now+kPoseInterval;
-        NetState v{};NetHints hints=kEmptyHints;
-        if(!map)netSampleStatus="mapa local indisponível";
-        const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints);
-        const auto attack=ok&&!resetting?combat::ReadLocal(rt,heap,w.local,heap.Read<uintptr_t>(w.local+0x508)):combat::Packet{};
-        if(ok)PublishHostLanding(rt,heap,w,v,hints,now);
-        const bool hosting=netHosting.load();
-        const auto checkpoint=ok&&hosting?ReadCheckpoint(rt,heap):kUnknownCheckpoint;
-        std::unique_lock lock(netMutex,std::try_to_lock);
-        if(lock&&netEnabled.load()){
-            if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalCheckpoint=hosting&&netHosting.load()?checkpoint:kUnknownCheckpoint;netLocalAt=now;}
-            else netLocalAt={};
-        }
-    }
+    // Local sampling runs before optional world synchronization.
     // Do not create or reposition mimics while native world reconstruction is active.
     if(nativeBusy){combat::Reset();return;}
     // Object/prop reconciliation is optional; only the actual native
@@ -2601,11 +2840,7 @@ void TickNetwork(const Runtime& rt){
     int32_t admission=0,checkpoint=kUnknownCheckpoint;
     {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;input=netInputs;admission=joinSpawnToken;checkpoint=netHostCheckpoint;}
     if(enabled&&map)SyncAdmissionCheckpoint(rt,heap,w,input[0],checkpoint,now);
-    const auto attemptsBefore=joinSpawnAttempts.load();
-    if(enabled)TickJoinSpawn(rt,heap,w,map,input[0],admission,now);
-    // A position request may change native world ownership. Re-read the
-    // world on the next frame instead of using the pre-relocation pointers.
-    if(joinWarpActive.load()||joinSpawnAttempts.load()!=attemptsBefore){combat::Reset();return;}
+    // Admission was serviced before optional world reconciliation above.
     TickWorldGate(rt,heap,w,map,now);
     unsigned count=0;
     for(size_t index=0;index<kNetPeers;++index){
@@ -2705,6 +2940,8 @@ void TickNetwork(const Runtime& rt){
         }
         ++count;
         if(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||now-a.spawned<std::chrono::milliseconds(500)){combat::Suspend(index);continue;}
+        if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.lastPose={};}
+        else {
         if(n.history.empty()||n.history.back().time!=in.at){n.history.push_back(NetPose(v,in.at));while(n.history.size()>16)n.history.pop_front();}
         auto when=now-std::chrono::milliseconds(110);
         while(n.history.size()>1&&n.history[1].time<=when)n.history.pop_front();
@@ -2723,6 +2960,7 @@ void TickNetwork(const Runtime& rt){
             target.rotation[1]=actual.rotation[1]+std::remainder(target.rotation[1]-actual.rotation[1],6.28318530718f)*alpha;
             alignas(16) auto pos=target.position;alignas(16) auto rot=target.rotation;
             Call(rt,kSetPosition,a.entity,pos.data());Call(rt,kSetRotation,a.entity,rot.data());
+        }
         }
         const bool sampleDue=now>=a.nextSample;
         if(sampleDue){
@@ -2798,7 +3036,7 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
         recent.push_back("["+std::to_string(ms)+" ms] "+std::move(s));
     };
     Heap heap;const auto w=ReadWorld(rt,heap);
-    const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
+    const auto map=w.manager?ReadFrameMap(rt,heap):std::optional<uint32_t>{};
     const bool stable=map&&w.manager&&!joinWarpActive.load()&&heap.Read<int32_t>(w.manager+0x544)==0;
     static hybrid_animation::Observer hac;
     std::array<hybrid_animation::Actor,2+kNetPeers> actors{};
@@ -3531,8 +3769,14 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     if(now<next)return;
     next=now+std::chrono::milliseconds(100);
     Heap heap;const auto w=ReadWorld(rt,heap);
-    const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
+    const auto map=w.manager?ReadFrameMap(rt,heap):std::optional<uint32_t>{};
     const auto ctx=Root(rt,world_sync::kEventGate);
+    static Clock::time_point nextAudit{};
+    // The bank walk is a read-only research diagnostic, not an authority
+    // or isolation gate. Keep its potentially large scan out of normal play.
+    if(worldDiagEnabled.load()&&now>=nextAudit){nextAudit=now+std::chrono::seconds(1);AuditWorldBanks(rt,heap);
+        liveWorldEmevdCandidate=heap.Contains(Root(rt,world_sync::kEventManager),0x10)&&
+            TextTarget(rt,rt.main.Addr(world_isolation::kEmevdReceive))&&TextTarget(rt,rt.main.Addr(world_isolation::kEmevdDispatch));}
     const auto cycle=resetCompleted.load();
     if(cycle!=observedReset){observedReset=cycle;liveOverrides.clear();
         std::lock_guard lock(liveWorldMutex);liveWorldOverlay.Clear();liveWorldSample.clear();liveWorldSampleAt={};
@@ -3543,11 +3787,6 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
         {std::lock_guard lock(liveWorldMutex);liveWorldSample.clear();liveWorldSampleAt={};}
         liveWorldStatus=1;return;
     }
-    static Clock::time_point nextAudit{};
-    // Research-only audit; do not scan the banks during normal gameplay.
-    if(worldDiagEnabled.load()&&now>=nextAudit){nextAudit=now+std::chrono::seconds(1);AuditWorldBanks(rt,heap);
-        liveWorldEmevdCandidate=heap.Contains(Root(rt,world_sync::kEventManager),0x10)&&
-            TextTarget(rt,rt.main.Addr(world_isolation::kEmevdReceive))&&TextTarget(rt,rt.main.Addr(world_isolation::kEmevdDispatch));}
     const auto block=ReadLiveBlock(rt,heap,*map);
     if(!block){
         {std::lock_guard lock(liveWorldMutex);liveWorldSample.clear();liveWorldSampleAt={};}
@@ -3557,6 +3796,7 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     std::vector<world_registry::Row> rows,target;
     rows.reserve(objects.size());
     for(const auto& o:objects)rows.push_back(o.row);
+    // Sorting/deduplication and encoding do not need the JNI-facing mutex.
     auto encoded=!online||rows.empty()?std::vector<int32_t>{}:world_registry::Encode(*map,world_registry::Unique(rows));
     bool fresh=false;
     {
@@ -3630,17 +3870,25 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
 }
 void FrameCall(uintptr_t object, float step) {
     const Runtime& runtime = GetRuntime();
+    // A nested guest frame must not overwrite the outer frame's TLS feed
+    // or run replica maintenance twice. Preserve the original guest call.
     static thread_local bool insideFrame=false;
     if(insideFrame){
+        const bool previous=rnmFrameActive;
+        rnmFrameActive=false;
         Call(runtime,kOriginalFrameCall,object,step);
+        rnmFrameActive=previous;
         return;
     }
     struct FrameScope {
         bool& inside;
         explicit FrameScope(bool& flag):inside(flag){inside=true;}
-        ~FrameScope(){inside=false;}
+        ~FrameScope(){rnmFrameActive=false;inside=false;}
     } scope(insideFrame);
+    ++netFrameTicks;
+    PrepareRnmFrame(runtime);
     Call(runtime, kOriginalFrameCall, object, step);
+    rnmFrameActive=false;
     Tick(runtime);
     // Run the legacy residual check even on the first offline frame sequence.
     // No phantom type is ever applied to the local player by the launcher.
@@ -3673,7 +3921,7 @@ void FrameCall(uintptr_t object, float step) {
            heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu||heap.Read<uint8_t>(ctx+0xd20)||
            heap.Read<uint8_t>(ctx+0xd29))entity_sync::Clear();
         else{
-            const auto map=player_reader::ReadMimicMap(runtime,heap.base,heap.size);
+            const auto map=ReadFrameMap(runtime,heap);
             const bool trial=!netHosting.load()&&netLocalRole.load()==invasion::Role::Ally&&
                 clientReturnStage.load()==2&&heap.Read<int32_t>(w.local+0x388)>0&&
                 entity_sync::access.load()&&!hle::fs::TemporarySavePath().empty();
@@ -3733,6 +3981,7 @@ void Install(Runtime& runtime) {
     if (installed) {
         status = "desativado";
         LOGI("PlayerMimic", "frame hook installed for supported Switch 1.0.0");
+        InstallRnmSpatial(runtime);
         rewards::Install(runtime);
         uint64_t placementSite=0;unsigned matches=0;
         for(uint64_t pc=0x6bf5f8;pc<0x6bf7b8;pc+=4){
@@ -3858,10 +4107,13 @@ std::string WorldDiagnostics(){
 std::string NetworkStatus(){
     std::string out=std::string("Runtime Mimic revision: DEATH-CRITICAL-10\nP2P runtime: ")+(netEnabled.load()?"ativo":"desativado")+
         " · entidades "+std::to_string(netCount.load())+"/5 · estados inválidos "+std::to_string(netRejected.load())+
-        "\nP2P aquisição: "+netSampleStatus.load()+" · mapa "+std::to_string(netMap.load())+
+        "\nP2P aquisição: "+netSampleStatus.load()+" · JNI "+netPullStatus.load()+
+        " · hook "+(installed.load()?"ON":"OFF")+" · frames "+std::to_string(netFrameTicks.load())+" · mapa "+std::to_string(netMap.load())+
+        " · fonte "+netMapSource.load()+
         " · amostras "+std::to_string(netSamples.load())+" · recebidos JNI "+std::to_string(netAccepted.load())+
         "\nP2P spawn: "+std::to_string(netSpawnSuccess.load())+"/"+std::to_string(netSpawnAttempts.load())+
         animation::NetworkStatus();
+    out+="\nRNM spatial trial · hook "+std::string(rnmSpatialHook.load()?"ON":"OFF")+" · native consumed "+std::to_string(rnmReceived.load())+" · divergence fallback "+std::to_string(rnmFallback.load());
     out+="\n"+combat::StatusLine()+"\n"+death::DeathStatus();
     out+="\nWorld Live · status "+std::to_string(liveWorldStatus.load())+
         " · aplicações verificadas "+std::to_string(liveWorldApplied.load())+
@@ -3895,7 +4147,7 @@ std::string NetworkStatus(){
     out+="\nFogueira · "+std::string(InvasionRestBlocked()?"bloqueada por invasão":"liberada")+" · hook "+(bonfireRestHook.load()?"ON":"OFF")+" · tentativas negadas "+std::to_string(bonfireRestDenied.load())+" · resets remotos negados "+std::to_string(bonfireRemoteDenied.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
-        "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+
+        "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · chegadas não verificadas "+std::to_string(joinArrivalUnverified.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+
         "\nWarp v2 · token "+std::to_string(joinTokenSeen.load())+" · ticks "+std::to_string(joinFrames.load())+
         " · gate "+joinWarpGate.load()+" · pendente "+std::to_string(joinPendingMap.load())+
         " · região "+std::to_string(joinPendingRegion.load())+" · flag "+std::to_string(joinWarpFlag.load())+
@@ -4033,9 +4285,12 @@ std::vector<int32_t> WorldProbe(){
     return {worldProbe.begin(),worldProbe.end()};
 }
 std::vector<int32_t> NetworkLocal(){
-    if(!installed||!netEnabled.load())return {};
+    if(!installed){netPullStatus="hook de frame indisponível";return {};}
+    if(!netEnabled.load()){netPullStatus="bridge desativada";return {};}
     std::lock_guard lock(netMutex);
-    if(netLocalAt==Clock::time_point{}||Clock::now()-netLocalAt>std::chrono::milliseconds(500))return {};
+    if(netLocalAt==Clock::time_point{}){netPullStatus="sem amostra";return {};}
+    if(Clock::now()-netLocalAt>std::chrono::milliseconds(500)){netPullStatus="amostra vencida";return {};}
+    netPullStatus="amostra entregue";
     std::vector<int32_t> snapshot;
     snapshot.reserve(kNetWords+kNetworkHintWords+kNetworkCombatWords);
     snapshot.insert(snapshot.end(),netLocal.begin(),netLocal.end());
