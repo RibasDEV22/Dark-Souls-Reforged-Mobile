@@ -1496,6 +1496,38 @@ public:
         it.draws = pass_draws_;
         it.pass = capture_pass_;
         it.fs_hash = pass_fs_hash_;
+        // Diagnostic captures must not exhaust the game's GPU/host memory.
+        constexpr VkDeviceSize budget = 64ull << 20;
+        VkDeviceSize reserved = 0;
+        auto fits = [&](VkDeviceSize bytes) {
+            if (capture_bytes_ > budget || reserved > budget - capture_bytes_ ||
+                bytes > budget - capture_bytes_ - reserved) return false;
+            reserved += bytes;
+            return true;
+        };
+        auto hostMemory = [&](uint32_t type) {
+            constexpr VkMemoryPropertyFlags required =
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            return type < mem_props_.memoryTypeCount &&
+                   (mem_props_.memoryTypes[type].propertyFlags & required) == required;
+        };
+        auto allocate = [&](const VkMemoryAllocateInfo& info, VkDeviceMemory& output) {
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            if (vkAllocateMemory(device_, &info, nullptr, &memory) != VK_SUCCESS) return false;
+            output = memory;
+            return true;
+        };
+        // No commands have been recorded for the item when this is called.
+        auto skip = [&] {
+            if (it.buffer) vkDestroyBuffer(device_, it.buffer, nullptr);
+            if (it.memory) vkFreeMemory(device_, it.memory, nullptr);
+            if (it.image) vkDestroyImage(device_, it.image, nullptr);
+            if (it.image_memory) vkFreeMemory(device_, it.image_memory, nullptr);
+            it.buffer = VK_NULL_HANDLE; it.memory = VK_NULL_HANDLE;
+            it.image = VK_NULL_HANDLE; it.image_memory = VK_NULL_HANDLE;
+            it.flags = 1; it.w = it.h = 0;
+            capture_items_.push_back(it);
+        };
         const bool depth = IsDepthFormat(img.nvn_format);
         // Raw copies (full size, layer 0, mip 0): depth (as the driver stores it, float on Adreno) and float
         // colour formats, whose values an 8-bit blit would clamp (negatives, HDR).
@@ -1529,8 +1561,12 @@ public:
             VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
             ai.allocationSize = req.size;
             ai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-            vkAllocateMemory(device_, &ai, nullptr, &it.memory);
-            vkBindBufferMemory(device_, it.buffer, it.memory, 0);
+            if (!fits(req.size) || !hostMemory(ai.memoryTypeIndex) ||
+                !allocate(ai, it.memory) ||
+                vkBindBufferMemory(device_, it.buffer, it.memory, 0) != VK_SUCCESS) {
+                skip(); return;
+            }
+            capture_bytes_ += reserved;
             Begin();
             EndRendering();
             const VkImageLayout restore = img.layout;
@@ -1572,20 +1608,27 @@ public:
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(device_, &ai, nullptr, &it.image_memory) != VK_SUCCESS) {
-            vkDestroyImage(device_, it.image, nullptr);
-            return;
+        if (!fits(req.size) ||
+            !allocate(ai, it.image_memory) ||
+            vkBindImageMemory(device_, it.image, it.image_memory, 0) != VK_SUCCESS) {
+            skip(); return;
         }
-        vkBindImageMemory(device_, it.image, it.image_memory, 0);
         VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bci.size = VkDeviceSize(w) * h * 4;
         bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        vkCreateBuffer(device_, &bci, nullptr, &it.buffer);
+        if (vkCreateBuffer(device_, &bci, nullptr, &it.buffer) != VK_SUCCESS) {
+            it.buffer = VK_NULL_HANDLE;
+            skip(); return;
+        }
         vkGetBufferMemoryRequirements(device_, it.buffer, &req);
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        vkAllocateMemory(device_, &ai, nullptr, &it.memory);
-        vkBindBufferMemory(device_, it.buffer, it.memory, 0);
+        if (!fits(req.size) || !hostMemory(ai.memoryTypeIndex) ||
+            !allocate(ai, it.memory) ||
+            vkBindBufferMemory(device_, it.buffer, it.memory, 0) != VK_SUCCESS) {
+            skip(); return;
+        }
+        capture_bytes_ += reserved;
 
         Begin();
         EndRendering();
@@ -1696,6 +1739,7 @@ public:
         LOGI(kTag, "frame capture %d: %zu images, %zu bytes -> Download/DSRNative/logs/%s", captures_done_,
              capture_items_.size(), bytes, fd >= 0 ? name : "(could not create file)");
         capture_items_.clear();
+        capture_bytes_ = 0;
     }
 
     void Present(const TexRef& tex) override {
@@ -2148,6 +2192,7 @@ private:
         sharp_imgs_ = {};
         retired_ = {};
         capture_items_ = {};
+        capture_bytes_ = 0;
         fallbacks_ = {};
         small_rts_ = {};
         pipelines_ = {};
@@ -8705,7 +8750,11 @@ private:
         ci.pDynamicState = &dy;
         ci.layout = j.layout;
         j.result = vkCreateGraphicsPipelines(j.device, j.cache, 1, &ci, nullptr, &j.pipeline);
-        if (j.result != VK_SUCCESS) j.pipeline = VK_NULL_HANDLE;
+        if (j.result != VK_SUCCESS) {
+            // Vulkan may return a valid handle alongside a failed result.
+            if (j.pipeline) vkDestroyPipeline(j.device, j.pipeline, nullptr);
+            j.pipeline = VK_NULL_HANDLE;
+        }
         j.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         j.Publish();
     }
@@ -8720,6 +8769,7 @@ private:
     bool pipeline_pending_ = false;  // the last GetPipeline returned null because it is still compiling
     uint64_t pending_key_ = 0;       // its key
     uint64_t one_shot_waits_ = 0;
+    uint64_t brief_wait_present_ = UINT64_MAX;
     // A draw whose pipeline is still compiling is skipped (async_pipelines): fine for what is drawn every frame
     // (it appears a frame or two later), not for something drawn once into a texture the game keeps (the player's
     // face is drawn into its texture when a character loads: skipped, the texture kept garbage). A draw into a
@@ -8792,7 +8842,10 @@ private:
         PipelineJob& j = *e.second;
         if (!j.done.load(std::memory_order_acquire)) return VK_NULL_HANDLE;
         compile_ms_ += j.ms;
-        if (j.result != VK_SUCCESS) LogOnce("pipeline", "vkCreateGraphicsPipelines failed: %d", j.result);
+        if (j.result != VK_SUCCESS) {
+            NoteLost(j.result, "async graphics pipeline");
+            LogOnce("pipeline", "vkCreateGraphicsPipelines failed: %d", j.result);
+        }
         const VkPipeline p = j.pipeline;
         pipelines_[e.first] = p;
         if (p) pipelines_fast_.Insert(h, p);
@@ -8813,6 +8866,7 @@ private:
         fk.Add(topology);
         fk.Add(color_formats.data(), color_formats.size() * sizeof(VkFormat));
         fk.Add(depth_format);
+        fk.Add(depth_nvn_format);
         fk.Add(&st_.polygon, sizeof(st_.polygon));
         fk.Add(&st_.depth, sizeof(st_.depth));
         fk.Add(&st_.color, sizeof(st_.color));
@@ -8824,8 +8878,8 @@ private:
         auto running = compiling_.find(fk.h);
         if (running != compiling_.end()) {
             VkPipeline p = FinishCompile(fk.h, running->second);
-            pipeline_pending_ = !p;
-            if (!p) {
+            pipeline_pending_ = !p && compiling_.find(fk.h) != compiling_.end();
+            if (pipeline_pending_) {
                 pipeline_waits_++;
                 pending_key_ = fk.h;
             }
@@ -8835,7 +8889,7 @@ private:
         auto add = [&](const void* p, size_t n) {
             const size_t at = key.size();
             key.resize(at + (n + 3) / 4, 0);
-            memcpy(&key[at], p, n);
+            if(n) memcpy(&key[at], p, n);
         };
         uint64_t mods[2] = {reinterpret_cast<uint64_t>(vs->module), reinterpret_cast<uint64_t>(fs->module)};
         add(mods, sizeof(mods));
@@ -8845,11 +8899,13 @@ private:
         key.push_back(uint32_t(topology));
         add(color_formats.data(), color_formats.size() * sizeof(VkFormat));
         key.push_back(uint32_t(depth_format));
+        key.push_back(uint32_t(depth_nvn_format));
         add(&st_.polygon, sizeof(st_.polygon));
         add(&st_.depth, sizeof(st_.depth));
         add(&st_.color, sizeof(st_.color));
         add(&st_.channel, sizeof(st_.channel));
         for (size_t i = 0; i < color_formats.size(); i++) add(&st_.blend[i], sizeof(BlendStateObj));
+        add(&layout, sizeof(layout));
         auto it = pipelines_.find(key);
         if (it != pipelines_.end()) {
             pipelines_fast_.Insert(fk.h, it->second);
@@ -8926,19 +8982,30 @@ private:
             compile_cv_.notify_one();
             auto& entry = compiling_[fk.h];
             entry = {std::move(key), job};
-            job->WaitBriefly();
+            // Multiple cache misses used to each wait up to 2.5 ms in a
+            // single presented frame. Keep one speculative wait; one-shot
+            // draws still use their existing correctness-preserving wait.
+            if (brief_wait_present_ != presented_) {
+                brief_wait_present_ = presented_;
+                job->WaitBriefly();
+            }
             pipeline = FinishCompile(fk.h, entry);
             if (!pipeline) {
-                pipeline_waits_++;
-                pipeline_pending_ = true;
-                pending_key_ = fk.h;
+                pipeline_pending_ = compiling_.find(fk.h) != compiling_.end();
+                if (pipeline_pending_) {
+                    pipeline_waits_++;
+                    pending_key_ = fk.h;
+                }
                 return VK_NULL_HANDLE;
             }
         } else {
             BuildPipeline(j);
             compile_ms_ += j.ms;
             pipeline = j.pipeline;
-            if (j.result != VK_SUCCESS) LogOnce("pipeline", "vkCreateGraphicsPipelines failed: %d", j.result);
+            if (j.result != VK_SUCCESS) {
+                NoteLost(j.result, "graphics pipeline");
+                LogOnce("pipeline", "vkCreateGraphicsPipelines failed: %d", j.result);
+            }
             pipelines_[key] = pipeline;
             if (pipeline) pipelines_fast_.Insert(fk.h, pipeline);
         }
@@ -10590,8 +10657,11 @@ private:
         ci.renderPass = rp;
         VkPipeline pipe = VK_NULL_HANDLE;
         const auto compile_begin = std::chrono::steady_clock::now();
-        if (vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &ci, nullptr, &pipe) != VK_SUCCESS) {
-            LOGW(kTag, "post-processing pipeline %d (format %d) failed", kind, int(fmt));
+        const VkResult result = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &ci, nullptr, &pipe);
+        if (result != VK_SUCCESS) {
+            NoteLost(result, "post-processing pipeline");
+            LOGW(kTag, "post-processing pipeline %d (format %d) failed: %d", kind, int(fmt), int(result));
+            if (pipe) vkDestroyPipeline(device_, pipe, nullptr);
             pipe = VK_NULL_HANDLE;
         }
         const double compile_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_begin).count();
@@ -11366,6 +11436,7 @@ private:
     uint64_t draw_images_draw_ = ~0ull;
     uint64_t tex_desc_draw_ = ~0ull;
     std::vector<CaptureItem> capture_items_;
+    VkDeviceSize capture_bytes_ = 0;
     VkExtent2D no_attachment_extent_{0, 0};  // render area for a draw with no attachments (storage-only)
     uint64_t fast_draws_ = 0, big_checks_ = 0, big_changes_ = 0;
     FlatMap<std::pair<uint32_t, uint32_t>> index_ranges_;
