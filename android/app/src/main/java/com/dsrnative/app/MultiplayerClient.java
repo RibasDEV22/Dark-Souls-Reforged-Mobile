@@ -497,27 +497,38 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(now<nextPvpPoll)return;
         nextPvpPoll=now+400;
         int[] raw=SettingsMenu.nativePvpReceipts();
-        if(raw==null||raw.length%7!=0||raw.length>224)return;
+        if(raw==null||raw.length%9!=0||raw.length>288)return;
         Map<String,JSONArray> batches=new HashMap<>();
         String relay=null;
         if(!host())for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){relay=m.id;break;}
-        for(int i=0;i<raw.length;i+=7){
+        for(int i=0;i<raw.length;i+=9){
             int slot=raw[i+2],gen=raw[i+3],before=raw[i+4],after=raw[i+5],age=raw[i+6];
+            int reaction=raw[i+7],reactionSlot=raw[i+8];
             if(raw[i]<=0||raw[i+1]!=map||slot<0||slot>=STATE_SLOTS||nativeIds[slot]==null||
-               nativeGenerations[slot]!=gen||before<=0||before>10000000||after<0||after>=before||age<0||age>2500)continue;
+               nativeGenerations[slot]!=gen||before<=0||before>10000000||after<0||after>before||age<0||age>2500||
+               !validPvpReaction(before-after,reaction,reactionSlot))continue;
             String victim=nativeIds[slot];
             if(!pvpOpponents(member(self),member(victim))||!pvpMap(victim,map,now))continue;
             String dest=host()?victim:relay;
             if(dest==null||!targets.containsKey(dest))continue;
             JSONArray rows=batches.computeIfAbsent(dest,k->new JSONArray());
             if(rows.length()>=32)continue;
-            rows.put(json("seq",raw[i],"victim",victim,"damage",before-after,"age",age));
+            rows.put(json("seq",raw[i],"victim",victim,"damage",before-after,"age",age,"reaction",reaction,"reactionSlot",reactionSlot));
         }
         for(Map.Entry<String,JSONArray> e:batches.entrySet()){
             JSONObject msg=json("pvpv",1,"room",room.id,"attacker",self,"epoch",pvpEpoch,"map",map,"hits",e.getValue());
             peers.sendText(java.util.Collections.singletonMap(e.getKey(),targets.get(e.getKey())),msg.toString(),n->{});
             pvpSent+=e.getValue().length();
         }
+    }
+    private static boolean validPvpReaction(int damage,int id,int slot){
+        if(damage<0||damage>10000000)return false;
+        if(id==-1&&slot==-1)return damage>0;
+        if(id<0||id>0xffffff||slot<0||slot>=29)return false;
+        int suffix=id%10000,hand=suffix/1000,action=suffix%1000;
+        return (suffix>=9000&&suffix<=9469)||(hand>=3&&hand<=5&&
+            ((action>=201&&action<=203)||(action>=206&&action<=208)||
+             (action>=400&&action<=408)||action==980||action==985));
     }
     private void receivePvp(Member sender,JSONObject msg,long now)throws JSONException{
         enterPvp();
@@ -531,13 +542,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             JSONObject row=rows.optJSONObject(i);if(row==null)continue;
             String victim=row.optString("victim","");
             int seq=row.optInt("seq",0),damage=row.optInt("damage",0),age=row.optInt("age",-1);
-            if(seq<=0||damage<=0||damage>10000000||age<0||age>2500||
+            int reaction=row.optInt("reaction",-1),reactionSlot=row.optInt("reactionSlot",-1);
+            if(seq<=0||!validPvpReaction(damage,reaction,reactionSlot)||age<0||age>2500||
                !pvpOpponents(member(attacker),member(victim))||!pvpMap(victim,map,now))continue;
             if(self.equals(victim)){
                 String key=attacker+":"+epoch;
                 if(seq<=pvpSeen.getOrDefault(key,0))continue;
                 for(int slot=0;slot<STATE_SLOTS;slot++)if(attacker.equals(nativeIds[slot])){
-                    if(SettingsMenu.nativePvpSubmit(slot,nativeGenerations[slot],map,damage)){
+                    if(SettingsMenu.nativePvpSubmit(slot,nativeGenerations[slot],map,damage,reaction,reactionSlot)){
                         if(!pvpSeen.containsKey(key)&&pvpSeen.size()>=64)pvpSeen.remove(pvpSeen.keySet().iterator().next());
                         pvpSeen.put(key,seq);pvpReceived++;
                     }

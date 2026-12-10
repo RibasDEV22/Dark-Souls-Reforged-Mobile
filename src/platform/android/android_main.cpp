@@ -1422,8 +1422,8 @@ jintArray JNICALL MenuPvpReceipts(JNIEnv* env,jclass){
     if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());
     return out;
 }
-jboolean JNICALL MenuPvpSubmit(JNIEnv*,jclass,jint slot,jint generation,jint map,jint damage){
-    return dsr::player_mimic::PvpSubmit(slot,generation,map,damage)?JNI_TRUE:JNI_FALSE;
+jboolean JNICALL MenuPvpSubmit(JNIEnv*,jclass,jint slot,jint generation,jint map,jint damage,jint reaction,jint reactionSlot){
+    return dsr::player_mimic::PvpSubmit(slot,generation,map,damage,reaction,reactionSlot)?JNI_TRUE:JNI_FALSE;
 }
 void JNICALL MenuGroundSession(JNIEnv*,jclass,jint token){dsr::ground_items::Session(token);}
 jintArray JNICALL MenuGroundPoll(JNIEnv* env,jclass,jint token){
@@ -1704,7 +1704,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeNetworkLocal"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuNetworkLocal)},
         {const_cast<char*>("nativeCombatReceipts"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuCombatReceipts)},
         {const_cast<char*>("nativePvpReceipts"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuPvpReceipts)},
-        {const_cast<char*>("nativePvpSubmit"), const_cast<char*>("(IIII)Z"), reinterpret_cast<void*>(&MenuPvpSubmit)},
+        {const_cast<char*>("nativePvpSubmit"), const_cast<char*>("(IIIIII)Z"), reinterpret_cast<void*>(&MenuPvpSubmit)},
         {const_cast<char*>("nativeGroundSession"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuGroundSession)},
         {const_cast<char*>("nativeGroundPoll"), const_cast<char*>("(I)[I"), reinterpret_cast<void*>(&MenuGroundPoll)},
         {const_cast<char*>("nativeGroundSubmit"), const_cast<char*>("(I[I)Z"), reinterpret_cast<void*>(&MenuGroundSubmit)},

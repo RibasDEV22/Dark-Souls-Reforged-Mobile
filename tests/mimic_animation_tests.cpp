@@ -1,3 +1,19 @@
+#include "runtime/mimic_animation/critical_actions.h"
+using dsr::player_mimic::animation::CriticalObservation;
+using dsr::player_mimic::animation::NewCritical;
+using dsr::player_mimic::animation::ValidPvpReaction;
+using dsr::player_mimic::animation::ResolvedSpecialAction;
+static_assert(ValidPvpReaction(100,-1,-1));
+static_assert(!ValidPvpReaction(0,-1,-1));
+static_assert(ValidPvpReaction(0,9000,14));
+static_assert(!ValidPvpReaction(1,9000,29));
+static_assert(!ValidPvpReaction(1,12,0));
+static_assert(NewCritical({},CriticalObservation{9000,0,4}));
+static_assert(!NewCritical({9000,0,4},{9000,0,4}));
+static_assert(NewCritical({9000,0,4},{9000,0,5}));
+static_assert(ResolvedSpecialAction(123,123,1,false,false,.2f,1.f));
+static_assert(!ResolvedSpecialAction(123,124,1,false,false,.2f,1.f));
+static_assert(!ResolvedSpecialAction(123,123,1,false,true,.2f,1.f));
 #include "runtime/network_animation.h"
 #include "runtime/hybrid_animation/critical_capture.h"
 #include <cstdlib>

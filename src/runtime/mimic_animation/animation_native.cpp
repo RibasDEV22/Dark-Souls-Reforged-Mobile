@@ -1,6 +1,7 @@
 #include "runtime/mimic_animation/animation_native.h"
 #include "runtime/mimic_death/death_controller.h"
 #include "runtime/mimic_death/death_resolver.h"
+#include "runtime/mimic_animation/animation_catalog.h"
 
 namespace dsr::player_mimic::animation {
 std::atomic<uintptr_t> animationSource{0};
@@ -369,6 +370,7 @@ std::string NetworkStatus(){
         " · poses superiores restauradas "+std::to_string(netUpperPoseRestored.load())+
         "\nHAC críticas · amostras handle "+std::to_string(netCriticalHandleSamples.load())+
         " · amostras slot especial "+std::to_string(netCriticalFallbackSamples.load())+
-        " · reproduzidas "+std::to_string(netCriticalPlayed.load())+" · último ID "+std::to_string(netLastCriticalId.load());
+        " · reproduzidas "+std::to_string(netCriticalPlayed.load())+" · último ID "+std::to_string(netLastCriticalId.load())+
+        "\nCatálogo de animações · IDs observados "+std::to_string(catalog::distinct.load());
 }
 } // namespace dsr::player_mimic::animation

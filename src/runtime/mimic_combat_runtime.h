@@ -2,6 +2,7 @@
 #include "runtime/mimic_combat.h"
 #include "runtime/mimic_invasion.h"
 #include "runtime/mimic_runtime_access.h"
+#include "runtime/mimic_animation/animation_controller.h"
 #include "common/log.h"
 #include <mutex>
 #include <vector>
@@ -51,17 +52,24 @@ inline std::vector<int32_t> HostReceipts(){
 // PvP is a separate event stream: only actual native HP loss on the
 // attacker's replica is exported. Never mix it with NPC diagnostics.
 inline std::mutex pvpMutex;
-inline std::array<ReceiptEntry,kReceiptLimit> pvpReceipts{};
+struct PvpReceiptEntry {HitReceipt values{};Clock::time_point at{};int reaction=-1,reactionSlot=-1;};
+inline std::array<PvpReceiptEntry,kReceiptLimit> pvpReceipts{};
 inline uint32_t pvpSequence=0;
-struct PvpPending { int32_t slot,generation,map,damage; Clock::time_point at; };
+struct PvpPending { int32_t slot,generation,map,damage,reaction,reactionSlot; Clock::time_point at; };
 inline std::vector<PvpPending> pvpPending;
 inline std::atomic<unsigned> pvpQueued{0},pvpApplied{0},pvpDiscarded{0};
-inline void RecordPvp(const Binding& b,int32_t before,int32_t after){
+inline std::atomic<unsigned> pvpReactionsSent{0},pvpReactionsSeen{0},pvpReactionsMatched{0};
+inline std::atomic<int> pvpLastReaction{-1};
+inline void RecordPvp(const Binding& b,int32_t before,int32_t after,animation::CriticalObservation reaction){
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||pvpSequence>=0x7fffffffu)return;
     HitReceipt row{int32_t(pvpSequence+1),b.map,b.logicalSlot,b.generation,before,after,0};
-    if(!ValidHitReceipt(row))return;
-    ++pvpSequence;pvpReceipts[(pvpSequence-1)%kReceiptLimit]={row,Clock::now()};
+    const int id=reaction.Valid()?reaction.id:-1,slot=reaction.Valid()?reaction.slot:-1;
+    if(before<=0||before>10000000||after<0||after>before||b.map<=0||
+       b.logicalSlot<0||b.logicalSlot>=5||b.generation<=0||
+       !animation::ValidPvpReaction(before-after,id,slot))return;
+    ++pvpSequence;pvpReceipts[(pvpSequence-1)%kReceiptLimit]={row,Clock::now(),id,slot};
+    if(id>=0)++pvpReactionsSent;
 }
 inline std::vector<int32_t> PvpReceipts(){
     std::lock_guard lock(pvpMutex);std::vector<int32_t> out;
@@ -75,14 +83,16 @@ inline std::vector<int32_t> PvpReceipts(){
         const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-item.at).count();
         if(age<0||age>2500)continue;
         v[6]=int32_t(age);out.insert(out.end(),v.begin(),v.end());
+        out.push_back(item.reaction);out.push_back(item.reactionSlot);
     }
     return out;
 }
-inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage){
-    if(!netEnabled.load()||slot<0||slot>=5||gen<=0||map<=0||damage<=0||damage>10000000)return false;
+inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t reaction,int32_t reactionSlot){
+    if(!netEnabled.load()||slot<0||slot>=5||gen<=0||map<=0||
+       !animation::ValidPvpReaction(damage,reaction,reactionSlot))return false;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||pvpPending.size()>=32)return false;
-    pvpPending.push_back({slot,gen,map,damage,Clock::now()});++pvpQueued;return true;
+    pvpPending.push_back({slot,gen,map,damage,reaction,reactionSlot,Clock::now()});++pvpQueued;return true;
 }
 inline std::vector<PvpPending> TakePvp(){
     std::lock_guard lock(pvpMutex);std::vector<PvpPending> out;out.swap(pvpPending);return out;

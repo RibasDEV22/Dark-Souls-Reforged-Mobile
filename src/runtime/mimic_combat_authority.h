@@ -207,6 +207,8 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     else ++applyHits;
     if(mode&1u)++visualHits;
     const int32_t before=heap.Read<int32_t>(victim+0x388);
+    const bool observeReaction=pvp&&!incoming&&authority!=HitAuthority::Offline;
+    const auto priorReaction=observeReaction?animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{};
     Capture(rt,heap,victim,payload,mode);
     // No reinterpretation or threshold can veto a legitimate native hit.
     // Preserve invulnerability and all other native checks. Apply only once.
@@ -245,7 +247,13 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
         if(after<before){
             ++pvpHpChanged;
             if(incoming)++pvpIncomingReduced;
-            else {++pvpOutgoingReduced;if(authority!=HitAuthority::Offline)RecordPvp(accepted,before,after);}
+            else ++pvpOutgoingReduced;
+        }
+        if(observeReaction){
+            const auto observed=Eligible(rt,heap,victim,attacker)==authority?
+                animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{};
+            const auto reaction=animation::NewCritical(priorReaction,observed)?observed:animation::CriticalObservation{};
+            if(after<before||reaction.Valid())RecordPvp(accepted,before,after,reaction);
         }
         return;
     }

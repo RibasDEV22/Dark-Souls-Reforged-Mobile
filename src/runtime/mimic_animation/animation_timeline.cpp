@@ -1,5 +1,6 @@
 #include "runtime/mimic_animation/animation_native.h"
 #include "runtime/hybrid_animation/critical_capture.h"
+#include "runtime/mimic_animation/animation_catalog.h"
 
 namespace dsr::player_mimic::animation {
 // Inspect the actual playback path (not the requested ID at slot+0).
@@ -70,16 +71,32 @@ int32_t Locomotion(const Runtime& rt,const Heap& heap,uintptr_t component) {
     return Call<int32_t>(rt,kLocomotionId,component);
 }
 
+CriticalObservation ReadActiveCritical(const Heap& heap,uintptr_t actor){
+    const auto component=Component(heap,actor),slots=Slots(heap,component);
+    if(!slots)return {};
+    for(int slot=0;slot<29;++slot){
+        const auto record=slots+size_t(slot)*0xa8;
+        const auto request=heap.Read<int32_t>(record);
+        if(!hybrid_animation::CriticalClip(request)||heap.Read<uint8_t>(record+0xa1))continue;
+        const auto t=ReadTimeline(heap,component,slot);
+        if(t.token!=-1&&hybrid_animation::CriticalTrackCandidate(request,t.id,t.state,t.loop,false,t.time,t.duration))
+            return {t.id,slot,t.token};
+    }
+    return {};
+}
+
 void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState& v,NetHints& hints){
     auto sc=Component(heap,local),ss=Slots(heap,sc);
     if(ss){
         hints[0]=0;
+        std::array<int32_t,29> observed;observed.fill(-1);
         for(int i=0;i<29;++i){
             const int id=heap.Read<int32_t>(ss+size_t(i)*0xa8);
             if(id<0||id>0xffffff)continue;
-            v[8+i]=id;
+            v[8+i]=id;observed[i]=id;
             if(SlotLoops(heap,ss,i))hints[0]|=1<<i;
         }
+        catalog::Observe(observed);
     }
     const int behavior=Locomotion(rt,heap,sc);
     if(behavior>=0&&behavior<=0xffffff)v[68]=behavior;
@@ -133,6 +150,20 @@ void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState
                 ++netCriticalFallbackSamples;
             }
         }else ++netCriticalHandleSamples;
+        // Noncritical special slots can also carry one-shots. Never replace
+        // an active principal action or promote a pending/unknown clip.
+        const auto active=[](const Timeline& t){return t.id>=0&&!t.loop&&t.state>=1&&t.state<3&&t.time>=0.f&&t.time<t.duration-.035f;};
+        if(!normalCritical&&!active(tracks[0])&&!active(tracks[1])){
+            for(int slot=0;slot<29;++slot){
+                if(slot==0||slot==14||slot==selected[0]||slot==selected[1])continue;
+                const auto record=ss+size_t(slot)*0xa8;
+                const int request=heap.Read<int32_t>(record);
+                if(request<0||SlotLoops(heap,ss,slot)||heap.Read<uint8_t>(record+0xa1))continue;
+                const auto t=ReadTimeline(heap,sc,slot);
+                if(!ResolvedSpecialAction(request,t.id,t.state,t.loop,false,t.time,t.duration))continue;
+                selected[1]=slot;tracks[1]=t;break;
+            }
+        }
         for(int layer=0;layer<2;++layer){
             const int idWord=layer==0?108:111,base=layer==0?113:118;
             if(selected[layer]<0)continue;

@@ -151,6 +151,7 @@ struct NetActor {
     std::array<int32_t,39> appearanceWords{};
     int32_t hair=-1;
     animation::RemoteState animation;
+    animation::CriticalMotionHold criticalMotion;
     int32_t rnmSequence=0;
     Clock::time_point rnmConsumed{},rnmDiverged{};
     bool rnmRejected=false;
@@ -2678,7 +2679,8 @@ void PrepareRnmFrame(const Runtime& rt) {
     const auto localSpatial=heap.Read<uintptr_t>(localController+0x258);
     for(size_t i=0;i<kNetPeers;++i){
         const auto& n=remote[i];const auto& a=n.actor;const auto& in=inputs[i];
-        if(n.rnmRejected||a.spawned==Clock::time_point{}||
+        if(n.criticalMotion.Active(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())||
+           n.rnmRejected||a.spawned==Clock::time_point{}||
            now-a.spawned<std::chrono::milliseconds(500)||n.generation!=in.generation||
            in.generation<=0||in.sequence<=0||a.role!=in.role||a.map!=*map||uint32_t(in.state[0])!=*map||
            in.state[1]<=0||now<in.at||now-in.at>=std::chrono::milliseconds(1500)||
@@ -2862,6 +2864,14 @@ void TickNetwork(const Runtime& rt){
             }
             const auto hp=heap.Read<std::array<int32_t,2>>(w.local+0x388);
             if(hp[0]<=0||hp[0]>hp[1]||hp[1]>10000000){++combat::pvpDiscarded;continue;}
+            if(hit.reaction>=0){
+                ++combat::pvpReactionsSeen;combat::pvpLastReaction=hit.reaction;
+                const auto localReaction=animation::ReadActiveCritical(heap,w.local);
+                if(localReaction.Valid()&&localReaction.id==hit.reaction)++combat::pvpReactionsMatched;
+                // Do not issue a remote-chosen animation on slot zero.
+                // The native paired-event dispatcher is not verified yet.
+            }
+            if(hit.damage==0)continue;
             Call(rt,kSetHp,w.local,std::max(0,hp[0]-hit.damage));
             if(heap.Read<int32_t>(w.local+0x388)<hp[0])++combat::pvpApplied;
             else ++combat::pvpDiscarded;
@@ -2972,7 +2982,7 @@ void TickNetwork(const Runtime& rt){
             }
             ++netSpawnSuccess;
             animation::StartRemote(index,n.animation,n.generation!=in.generation);
-            n.generation=in.generation;n.history.clear();n.appearance=false;
+            n.generation=in.generation;n.history.clear();n.appearance=false;n.criticalMotion={};
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
         ++count;
@@ -2982,7 +2992,11 @@ void TickNetwork(const Runtime& rt){
             combat::Suspend(index);animation::SuspendRemote(index);
             n.history.clear();n.lastPose={};netPeerStatus[index]="movimento suspenso · isolamento local";continue;
         }
-        if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.lastPose={};}
+        const auto criticalTrack=animation::ReadActiveCritical(heap,a.entity);
+        const bool criticalHold=n.criticalMotion.Update(criticalTrack,
+            std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+        if(criticalHold){n.history.clear();n.lastPose={};n.rnmDiverged={};}
+        else if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.lastPose={};}
         else {
         if(n.history.empty()||n.history.back().time!=in.at){n.history.push_back(NetPose(v,in.at));while(n.history.size()>16)n.history.pop_front();}
         auto when=now-std::chrono::milliseconds(110);
@@ -3033,7 +3047,11 @@ void TickNetwork(const Runtime& rt){
         // its separate, stricter permission to modify profile attributes.
         combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map),a.role);
         a.death.priorId=v[108]>=0?v[108]:death::CurrentBaseClip(heap,a.entity);
-        animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
+        // Preserve a locally observed native critical reaction rather than
+        // replacing it with the remote owner's still-stale locomotion.
+        const bool sourceCritical=hybrid_animation::CriticalClip(v[108])||hybrid_animation::CriticalClip(v[111]);
+        if(criticalHold&&!sourceCritical)animation::SuspendRemote(index);
+        else animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
     }
     netCount=count;
 }
@@ -4115,7 +4133,9 @@ bool EnemyHealthSubmit(const int32_t* words,size_t count){
     return entity_sync::Submit(words,count);
 }
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
-bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage){return installed&&combat::QueuePvp(slot,generation,map,damage);}
+bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage,int32_t reaction,int32_t reactionSlot){
+    return installed&&combat::QueuePvp(slot,generation,map,damage,reaction,reactionSlot);
+}
 void SetWorldDiagnostics(bool enabled){
     if(worldDiagEnabled.exchange(enabled)!=enabled)++worldDiagEpoch;
     if(!enabled)hybrid_animation::CancelTrial();
@@ -4192,6 +4212,10 @@ std::string NetworkStatus(){
     if(netEnabled.load()||worldDiagEnabled.load()){
         std::lock_guard lock(liveReadReportMutex);out+=liveReadReport;
     }
+    out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
+        " · received "+std::to_string(combat::pvpReactionsSeen.load())+
+        " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+
+        " · last ID "+std::to_string(combat::pvpLastReaction.load());
     out+="\nInvasion · papel local "+std::string(invasion::Name(netLocalRole.load()))+" · "+invasion::LocalVisualStatus()+" · facção nativa não validada";
     out+="\nFogueira · "+std::string(InvasionRestBlocked()?"bloqueada por invasão":"liberada")+" · hook "+(bonfireRestHook.load()?"ON":"OFF")+" · tentativas negadas "+std::to_string(bonfireRestDenied.load())+" · resets remotos negados "+std::to_string(bonfireRemoteDenied.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
