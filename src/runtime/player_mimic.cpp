@@ -444,6 +444,18 @@ std::optional<GraphicsContext> ReadGraphicsContext(const Runtime& rt, const Heap
     return GraphicsContext{writer, handle};
 }
 
+// Fail closed when a replica shares the live player's movement storage.
+std::atomic<unsigned> localIsolationBlocks{0};
+bool IsolatedMotion(const Runtime& rt,const Heap& heap,uintptr_t actor,uintptr_t profile,int32_t key) {
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!RegisteredMimic(rt,heap,live,actor,profile,key))return false;
+    const auto lc=Component(heap,live.local),rc=Component(heap,actor);
+    if(!lc||!rc||lc==rc)return false;
+    const auto lt=heap.Read<uintptr_t>(lc+0x20),rtf=heap.Read<uintptr_t>(rc+0x20);
+    return heap.Contains(lt,0x1f0)&&heap.Contains(rtf,0x1f0)&&lt!=rtf&&
+        Component(heap,live.local)==lc&&Component(heap,actor)==rc&&
+        heap.Read<uintptr_t>(lc+0x20)==lt&&heap.Read<uintptr_t>(rc+0x20)==rtf;
+}
 bool OwnsCombatProfile(const Heap& heap,const World& world,const Instance& actor) {
     return actor.profileIndex>=0&&actor.profileIndex<5&&world.manager==actor.manager&&
         world.profiles==actor.profileBase&&world.flags==actor.flags&&
@@ -760,6 +772,12 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
         spawnFailure="personagem sem transform pronto";if(offline)status = "personagem sem transform pronto";
         return;
     }
+    if(!IsolatedMotion(runtime,heap,actor.entity,actor.profile,key)){
+        ++localIsolationBlocks;
+        spawnFailure="isolamento de movimento indisponível";if(offline)status=spawnFailure;
+        RemoveActor(runtime,heap,world,destination,offline);
+        return;
+    }
     auto xyz = *source.position;
     alignas(16) std::array<float, 4> position{xyz[0] + (offline?0.75f:0.f), xyz[1], xyz[2], 1.0f};
     // Use the character-level wrapper at main+2d33d4, which obtains the component itself.
@@ -961,8 +979,10 @@ void MirrorPose(const Runtime& runtime,const Heap& heap,const World& world,Clock
     pose.rotation[1]=target.rotation[1]+std::remainder(pose.rotation[1]-target.rotation[1],6.28318530718f)*alpha;
     alignas(16) auto position=pose.position;
     alignas(16) auto rotation=pose.rotation;
+    if(!IsolatedMotion(runtime,heap,active.entity,active.profile,active.key)){++localIsolationBlocks;return;}
     Call(runtime,kSetPosition,active.entity,position.data());
-    Call(runtime,kSetRotation,active.entity,rotation.data());
+    if(IsolatedMotion(runtime,heap,active.entity,active.profile,active.key))
+        Call(runtime,kSetRotation,active.entity,rotation.data());
 }
 void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) {
     const auto now=Clock::now();
@@ -1371,6 +1391,11 @@ void NetAppearance(const Runtime& rt,const Heap& heap,const World& w,NetActor& n
 }
 void NetEffects(const Runtime& rt,const Heap& heap,NetActor& n,const NetState& v){
     auto& a=n.actor;auto mgr=heap.Read<uintptr_t>(a.entity+0x248);
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!RegisteredMimic(rt,heap,live,a.entity,a.profile,a.key)||
+       !mgr||mgr==heap.Read<uintptr_t>(live.local+0x248)){
+        ++localIsolationBlocks;return;
+    }
     if(!Effects(heap,mgr))return;
     auto desired=[&](int id){return std::find(v.begin()+60,v.begin()+68,id)!=v.begin()+68;};
     for(auto it=a.appliedEffects.begin();it!=a.appliedEffects.end();){
@@ -2649,6 +2674,8 @@ void PrepareRnmFrame(const Runtime& rt) {
     rnmFeeds={};
     const auto now=Clock::now();
     const auto localController=heap.Read<uintptr_t>(w.local+0x50);
+    if(!heap.Contains(localController,0x260))return;
+    const auto localSpatial=heap.Read<uintptr_t>(localController+0x258);
     for(size_t i=0;i<kNetPeers;++i){
         const auto& n=remote[i];const auto& a=n.actor;const auto& in=inputs[i];
         if(n.rnmRejected||a.spawned==Clock::time_point{}||
@@ -2656,11 +2683,12 @@ void PrepareRnmFrame(const Runtime& rt) {
            in.generation<=0||in.sequence<=0||a.role!=in.role||a.map!=*map||uint32_t(in.state[0])!=*map||
            in.state[1]<=0||now<in.at||now-in.at>=std::chrono::milliseconds(1500)||
            !Owned(heap,w,a))continue;
+        if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){++localIsolationBlocks;continue;}
         const auto controller=heap.Read<uintptr_t>(a.entity+0x50);
         if(!heap.Contains(controller,0x340)||controller==localController||
            heap.Read<uintptr_t>(controller)!=rt.main.Addr(rnm::kRemoteVtable))continue;
         const auto spatial=heap.Read<uintptr_t>(controller+0x258);
-        if(!heap.Contains(spatial,0x68))continue;
+        if(!heap.Contains(spatial,0x68)||spatial==localSpatial)continue;
         const auto packet=rnm::Spatial(in.state[4],in.state[5],in.state[6],in.state[7]);
         if(!packet)continue;
         rnmFeeds[i]={w.manager,a.entity,a.profile,controller,spatial,a.slot,a.key,in.generation,in.sequence,*packet};
@@ -2690,6 +2718,12 @@ uint32_t RnmSpatialReceive(uintptr_t spatial) {
                heap.Read<uintptr_t>(f.controller)!=rt.main.Addr(rnm::kRemoteVtable)||
                heap.Read<uintptr_t>(f.controller+0x258)!=spatial||!heap.Contains(spatial,0x68)||
                n.generation!=f.generation||n.rnmRejected)return 0;
+            const auto localController=heap.Read<uintptr_t>(live.local+0x50);
+            if(!heap.Contains(localController,0x260)||localController==f.controller||
+               heap.Read<uintptr_t>(localController+0x258)==spatial||
+               !IsolatedMotion(rt,heap,f.actor,f.profile,f.key)){
+                ++localIsolationBlocks;return 0;
+            }
             // Consume each accepted DSRM snapshot once. 05bc76c copies the
             // basic record and clears the extended-format byte, leaving the
             // native identity and auxiliary fields untouched.
@@ -2943,6 +2977,11 @@ void TickNetwork(const Runtime& rt){
         }
         ++count;
         if(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||now-a.spawned<std::chrono::milliseconds(500)){combat::Suspend(index);continue;}
+        if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
+            ++localIsolationBlocks;
+            combat::Suspend(index);animation::SuspendRemote(index);
+            n.history.clear();n.lastPose={};netPeerStatus[index]="movimento suspenso · isolamento local";continue;
+        }
         if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.lastPose={};}
         else {
         if(n.history.empty()||n.history.back().time!=in.at){n.history.push_back(NetPose(v,in.at));while(n.history.size()>16)n.history.pop_front();}
@@ -2962,7 +3001,14 @@ void TickNetwork(const Runtime& rt){
             for(int k=0;k<3;++k)target.position[k]=actual.position[k]+(target.position[k]-actual.position[k])*alpha;
             target.rotation[1]=actual.rotation[1]+std::remainder(target.rotation[1]-actual.rotation[1],6.28318530718f)*alpha;
             alignas(16) auto pos=target.position;alignas(16) auto rot=target.rotation;
-            Call(rt,kSetPosition,a.entity,pos.data());Call(rt,kSetRotation,a.entity,rot.data());
+            if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
+                ++localIsolationBlocks;combat::Suspend(index);animation::SuspendRemote(index);continue;
+            }
+            Call(rt,kSetPosition,a.entity,pos.data());
+            if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
+                ++localIsolationBlocks;combat::Suspend(index);animation::SuspendRemote(index);continue;
+            }
+            Call(rt,kSetRotation,a.entity,rot.data());
         }
         }
         const bool sampleDue=now>=a.nextSample;
@@ -4150,6 +4196,7 @@ std::string NetworkStatus(){
     out+="\nFogueira · "+std::string(InvasionRestBlocked()?"bloqueada por invasão":"liberada")+" · hook "+(bonfireRestHook.load()?"ON":"OFF")+" · tentativas negadas "+std::to_string(bonfireRestDenied.load())+" · resets remotos negados "+std::to_string(bonfireRemoteDenied.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
+        "\nLocal isolation · bloqueios "+std::to_string(localIsolationBlocks.load())+
         "\nWarp inicial · pedidos "+std::to_string(joinWarpRequests.load())+" · chegadas não verificadas "+std::to_string(joinArrivalUnverified.load())+" · mapas confirmados "+std::to_string(joinWarpArrived.load())+" · carregando "+(joinWarpActive.load()?"sim":"não")+
         "\nWarp v2 · token "+std::to_string(joinTokenSeen.load())+" · ticks "+std::to_string(joinFrames.load())+
         " · gate "+joinWarpGate.load()+" · pendente "+std::to_string(joinPendingMap.load())+
