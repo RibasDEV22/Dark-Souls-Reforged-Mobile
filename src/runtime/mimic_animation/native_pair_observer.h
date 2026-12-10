@@ -11,6 +11,10 @@ struct Observation {
     uint32_t param=0xffffffffu;
     uint8_t localState=0,remoteState=0;
     explicit operator bool()const{return param!=0xffffffffu;}
+    PairEvidence Evidence()const{
+        if(!*this||param>0x7fffffffu)return {};
+        return {int32_t(param),int32_t(localState)|(int32_t(remoteState)<<8)};
+    }
 };
 struct Node {
     uintptr_t address=0,parameter=0;

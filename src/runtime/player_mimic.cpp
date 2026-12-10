@@ -154,6 +154,10 @@ struct NetActor {
     animation::RemoteState animation;
     animation::CriticalMotionHold criticalMotion;
     uint32_t nativePairParam=0xffffffffu;
+    animation::PairEvidence publishedPair{};
+    animation::PairEvidence receivedPair{};
+    Clock::time_point receivedPairAt{};
+    bool receivedPairMatched=false;
     int32_t rnmSequence=0;
     Clock::time_point rnmConsumed{},rnmDiverged{};
     bool rnmRejected=false;
@@ -2855,7 +2859,7 @@ void TickNetwork(const Runtime& rt){
     const int nativeStage=heap.Read<int32_t>(w.manager+0x544);
     const bool nativeBusy=nativeStage!=0;
     // Only the guest frame thread may mutate the current local player's HP.
-    if(enabled&&map&&!resetting){
+    if(enabled&&map&&!resetting&&!nativeBusy){
         for(const auto& hit:combat::TakePvp()){
             if(!netEnabled.load()||hit.map!=int32_t(*map)||now-hit.at>std::chrono::milliseconds(1500)||
                !heap.Contains(w.local,0x510)||heap.Read<uintptr_t>(w.local)!=rt.main.Addr(kPlayerVtable)){
@@ -2870,6 +2874,19 @@ void TickNetwork(const Runtime& rt){
             }
             const auto hp=heap.Read<std::array<int32_t,2>>(w.local+0x388);
             if(hp[0]<=0||hp[0]>hp[1]||hp[1]>10000000){++combat::pvpDiscarded;continue;}
+            if(hit.pair.Valid()){
+                auto& peer=remote[size_t(hit.slot)];
+                if(peer.generation!=hit.generation||peer.actor.entity!=b.actor){++combat::pvpDiscarded;continue;}
+                ++combat::pairEvidenceReceived;combat::pairEvidenceLast=hit.pair.param;
+                peer.receivedPair=hit.pair;peer.receivedPairAt=hit.at;peer.receivedPairMatched=false;
+                // Compare the peer's observation with the original engine,
+                // never initiate a gameplay action from a network claim.
+                const auto observed=animation::native_pair::Read(rt,heap,w.local,b.actor).Evidence();
+                if(animation::MirroredPair(hit.pair,observed)){
+                    ++combat::pairEvidenceMatched;peer.receivedPairMatched=true;
+                }
+                continue;
+            }
             if(hit.reaction>=0){
                 ++combat::pvpReactionsSeen;combat::pvpLastReaction=hit.reaction;
                 const auto localReaction=animation::ReadActiveCritical(heap,w.local);
@@ -2989,7 +3006,7 @@ void TickNetwork(const Runtime& rt){
             ++netSpawnSuccess;
             animation::StartRemote(index,n.animation,n.generation!=in.generation);
             n.generation=in.generation;n.history.clear();n.appearance=false;n.criticalMotion={};
-            n.nativePairParam=0xffffffffu;
+            n.nativePairParam=0xffffffffu;n.publishedPair={};n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
         ++count;
@@ -3000,6 +3017,14 @@ void TickNetwork(const Runtime& rt){
             n.history.clear();n.lastPose={};netPeerStatus[index]="movimento suspenso · isolamento local";continue;
         }
         const auto pair=animation::native_pair::Read(rt,heap,w.local,a.entity);
+        const auto pairEvidence=pair.Evidence();
+        if(n.receivedPair.Valid()){
+            if(now-n.receivedPairAt>std::chrono::milliseconds(1500)){
+                n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
+            }else if(!n.receivedPairMatched&&animation::MirroredPair(n.receivedPair,pairEvidence)){
+                ++combat::pairEvidenceMatched;n.receivedPairMatched=true;
+            }
+        }
         if(pair){
             ++nativePairFrames;
             if(n.nativePairParam!=pair.param){
@@ -3009,7 +3034,7 @@ void TickNetwork(const Runtime& rt){
             }
             n.nativePairParam=pair.param;
         }else if(n.nativePairParam!=0xffffffffu){
-            n.nativePairParam=0xffffffffu;
+            n.nativePairParam=0xffffffffu;n.publishedPair={};
             // Expire stale writer claims and re-evaluate continuous state.
             // Preserve consumed tokens so completed actions are not replayed.
             animation::SuspendRemote(index);n.animation.nextAnim={};
@@ -3056,8 +3081,10 @@ void TickNetwork(const Runtime& rt){
             if(heap.Read<int32_t>(a.entity+0x38c)!=hp[1])Write(a.entity+0x38c,hp[1]);
             if(heap.Read<int32_t>(a.entity+0x388)!=hp[0])Call(rt,kSetHp,a.entity,hp[0]);
         }
-        const bool appearanceDue=now>=n.nextAppearance;
-        const bool gripDue=n.appearance&&v[57]>=0&&v[57]!=n.selectors[0]&&now>=n.nextGrip;
+        // Do not change model/equipment/handedness while the native pair
+        // controller owns the actor. Resume ordinary refresh after release.
+        const bool appearanceDue=!pair&&now>=n.nextAppearance;
+        const bool gripDue=!pair&&n.appearance&&v[57]>=0&&v[57]!=n.selectors[0]&&now>=n.nextGrip;
         // Handedness is an animation prerequisite; refresh changed selectors
         // before playback instead of waiting for the next appearance sweep.
         if(appearanceDue||gripDue){
@@ -3070,6 +3097,14 @@ void TickNetwork(const Runtime& rt){
         // Owned validates the registered entity/profile; ApplyCombat keeps
         // its separate, stricter permission to modify profile attributes.
         combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map),a.role);
+        // Export observed native entry/continuation/escape separately from
+        // hits, including pairs whose entry never changed HP.
+        if(pairEvidence.Valid()&&!(pairEvidence==n.publishedPair)&&
+           invasion::DecideHit(netLocalRole.load(),a.role,invasion::Target::Player,true,false)==invasion::HitDecision::Authorize){
+            combat::Binding bound{};
+            {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
+            if(combat::RecordPvp(bound,v[1],v[1],{},pairEvidence))n.publishedPair=pairEvidence;
+        }
         a.death.priorId=v[108]>=0?v[108]:death::CurrentBaseClip(heap,a.entity);
         // Preserve a locally observed native critical reaction rather than
         // replacing it with the remote owner's still-stale locomotion.
@@ -4157,8 +4192,9 @@ bool EnemyHealthSubmit(const int32_t* words,size_t count){
     return entity_sync::Submit(words,count);
 }
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
-bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage,int32_t reaction,int32_t reactionSlot){
-    return installed&&combat::QueuePvp(slot,generation,map,damage,reaction,reactionSlot);
+bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage,int32_t reaction,int32_t reactionSlot,
+               int32_t pairParam,int32_t pairStates,int32_t age){
+    return installed&&combat::QueuePvp(slot,generation,map,damage,reaction,reactionSlot,{pairParam,pairStates},age);
 }
 void SetWorldDiagnostics(bool enabled){
     if(worldDiagEnabled.exchange(enabled)!=enabled)++worldDiagEpoch;
@@ -4237,7 +4273,11 @@ std::string NetworkStatus(){
         std::lock_guard lock(liveReadReportMutex);out+=liveReadReport;
     }
     out+="\nNative paired action · starts "+std::to_string(nativePairStarts.load())+
-        " · owned frames "+std::to_string(nativePairFrames.load());
+        " · owned frames "+std::to_string(nativePairFrames.load())+
+        "\nNative pair evidence · sent "+std::to_string(combat::pairEvidenceSent.load())+
+        " · received "+std::to_string(combat::pairEvidenceReceived.load())+
+        " · mirrored "+std::to_string(combat::pairEvidenceMatched.load())+
+        " · last param "+std::to_string(combat::pairEvidenceLast.load());
     out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+
         " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+

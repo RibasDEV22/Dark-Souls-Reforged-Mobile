@@ -36,6 +36,26 @@ constexpr bool NativePairStates(unsigned a,unsigned b){
     return (a==1&&b==2)||(a==2&&b==1)||(a==3&&b==4)||(a==4&&b==3)||
            (a==5&&b==6)||(a==6&&b==5);
 }
+// Transport uses the sender's orientation (local, replica). Reverse it
+// when comparing to an observed pair on the receiving device.
+struct PairEvidence {
+    int32_t param=-1,states=0;
+    constexpr unsigned Local()const{return unsigned(states)&0xffu;}
+    constexpr unsigned Remote()const{return (unsigned(states)>>8)&0xffu;}
+    constexpr bool Valid()const{return param>=0&&states>0&&states<=0xffff&&NativePairStates(Local(),Remote());}
+    constexpr bool Empty()const{return param==-1&&states==0;}
+    constexpr bool operator==(const PairEvidence& b)const{return param==b.param&&states==b.states;}
+};
+constexpr bool PairFields(int damage,int id,int slot,PairEvidence pair){
+    // Pair-only observations cannot carry HP damage. The ordinary hit
+    // receipt remains independently validated and authoritative.
+    return pair.Empty()?ValidPvpReaction(damage,id,slot):
+        pair.Valid()&&damage==0&&id==-1&&slot==-1;
+}
+constexpr bool MirroredPair(PairEvidence sender,PairEvidence receiver){
+    return sender.Valid()&&receiver.Valid()&&sender.param==receiver.param&&
+        sender.Local()==receiver.Remote()&&sender.Remote()==receiver.Local();
+}
 constexpr bool NativePairIdentity(uint32_t aHandle,uint32_t bHandle,
                                   uint32_t aPartner,uint32_t bPartner,
                                   uint32_t aParam,uint32_t bParam){
