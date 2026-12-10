@@ -28,4 +28,33 @@ constexpr bool Corroborates(ClipPlan plan,PairEvidence pair,int reaction,int slo
            SpecialSlot(slot);
 }
 constexpr bool Fresh(int64_t age,int64_t limit){return age>=0&&age<=limit;}
+enum class WatchResult { Waiting, Started, Playing, Finished, Failed };
+// Accepted commands are not proof of playback. Require actual instance
+// tokens and a recent observation; never extend a repeated action's cap.
+struct PlaybackWatch {
+    int localToken=-1,remoteToken=-1;
+    int64_t start=-1,last=-1;
+    bool confirmed=false;
+    constexpr bool Busy(int64_t now)const{return start>=0&&Fresh(now-start,3500);}
+    constexpr bool Holds(int64_t now)const{return confirmed&&Busy(now)&&Fresh(now-last,120);}
+    constexpr void Begin(int token,int64_t now){*this={-1,token,now,-1,false};}
+    constexpr WatchResult Update(int local,int remote,int64_t now){
+        if(!Busy(now)||remote<0||remote!=remoteToken){*this={};return WatchResult::Failed;}
+        if(!confirmed){
+            if(!Fresh(now-start,300)){*this={};return WatchResult::Failed;}
+            if(local<0)return WatchResult::Waiting;
+            localToken=local;confirmed=true;last=now;return WatchResult::Started;
+        }
+        if(local!=localToken){*this={};return WatchResult::Finished;}
+        last=now;return WatchResult::Playing;
+    }
+};
+constexpr bool PairCaptureCandidate(ClipPlan plan,unsigned state,int request,int resolved,
+                                    int slot,bool loop,bool pending,int trackState,float time,float duration){
+    if(!plan.Valid()||!SpecialSlot(slot)||loop||pending||trackState<1||trackState>=3||
+       !(time>=0.f&&time<duration-.035f))return false;
+    if(state==1)return InitiatorVariant(request,plan.initiator)&&InitiatorVariant(resolved,plan.initiator);
+    if(state==2)return request==plan.recipient&&resolved==plan.recipient;
+    return false;
+}
 }

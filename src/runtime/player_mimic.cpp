@@ -162,6 +162,10 @@ struct NetActor {
     int32_t receivedReaction=-1,receivedReactionSlot=-1;
     Clock::time_point receivedReactionAt{},nextPairProbe{};
     int32_t pairFallbackToken=-1,pairFallbackParam=-1;
+    int32_t publishedPairReaction=-1;
+    animation::pair_clip::PlaybackWatch pairWatch{};
+    int watchLocalId=-1,watchRemoteId=-1,watchRemoteSlot=-1,watchLocalSlot=-1;
+    uintptr_t watchLocalComponent=0,watchRemoteComponent=0;
     int32_t rnmSequence=0;
     Clock::time_point rnmConsumed{},rnmDiverged{};
     bool rnmRejected=false;
@@ -170,6 +174,8 @@ std::array<NetActor,kNetPeers> remote;
 std::atomic<unsigned> nativePairStarts{0},nativePairFrames{0};
 std::atomic<unsigned> pairClipCandidates{0},pairClipSubmitted{0},pairClipPartial{0},pairClipRejected{0};
 std::atomic<int> pairClipLastId{-1};
+std::atomic<unsigned> pairClipStarted{0},pairClipFinished{0},pairClipUnconfirmed{0},pairClipLateEvidence{0};
+std::atomic<int> pairClipPhaseDifferenceMs{-1};
 std::mutex netMutex;
 std::array<NetInput,kNetPeers> netInputs{};
 NetState netLocal{};
@@ -2692,7 +2698,8 @@ void PrepareRnmFrame(const Runtime& rt) {
     const auto localSpatial=heap.Read<uintptr_t>(localController+0x258);
     for(size_t i=0;i<kNetPeers;++i){
         const auto& n=remote[i];const auto& a=n.actor;const auto& in=inputs[i];
-        if(n.criticalMotion.Active(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())||
+        if(n.pairWatch.Holds(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())||
+           n.criticalMotion.Active(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())||
            n.rnmRejected||a.spawned==Clock::time_point{}||
            now-a.spawned<std::chrono::milliseconds(500)||n.generation!=in.generation||
            in.generation<=0||in.sequence<=0||a.role!=in.role||a.map!=*map||uint32_t(in.state[0])!=*map||
@@ -3019,7 +3026,7 @@ void TickNetwork(const Runtime& rt){
             n.generation=in.generation;n.history.clear();n.appearance=false;n.criticalMotion={};
             n.nativePairParam=0xffffffffu;n.publishedPair={};n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
             n.receivedReaction=n.receivedReactionSlot=-1;n.receivedReactionAt={};n.nextPairProbe={};
-            n.pairFallbackToken=n.pairFallbackParam=-1;
+            n.pairFallbackToken=n.pairFallbackParam=-1;n.publishedPairReaction=-1;n.pairWatch={};
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
         ++count;
@@ -3031,6 +3038,29 @@ void TickNetwork(const Runtime& rt){
         }
         const auto pair=animation::native_pair::Read(rt,heap,w.local,a.entity);
         const auto pairEvidence=pair.Evidence();
+        const auto pairNow=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        if(n.pairWatch.start>=0){
+            if(pair||resetting||n.watchLocalComponent!=Component(heap,w.local)||
+               n.watchRemoteComponent!=Component(heap,a.entity)){
+                n.pairWatch={};++pairClipUnconfirmed;
+            }else{
+                auto localTrack=animation::pair_clip::ExactTrack(heap,w.local,n.watchLocalId,n.watchLocalSlot);
+                if(!n.pairWatch.confirmed&&localTrack.id<0){
+                    const int alternate=n.watchLocalSlot==28?12:28;
+                    localTrack=animation::pair_clip::ExactTrack(heap,w.local,n.watchLocalId,alternate);
+                    if(localTrack.id>=0)n.watchLocalSlot=alternate;
+                }
+                const auto remoteTrack=animation::pair_clip::ExactTrack(heap,a.entity,n.watchRemoteId,n.watchRemoteSlot);
+                const auto result=n.pairWatch.Update(localTrack.token,remoteTrack.token,pairNow);
+                using Watch=animation::pair_clip::WatchResult;
+                if(result==Watch::Started)++pairClipStarted;
+                if(result==Watch::Finished)++pairClipFinished;
+                if(result==Watch::Failed)++pairClipUnconfirmed;
+                if(result==Watch::Started||result==Watch::Playing)
+                    pairClipPhaseDifferenceMs=int(std::round((remoteTrack.time-localTrack.time)*1000.f));
+            }
+        }
+        const bool independentHold=n.pairWatch.Holds(pairNow);
         if(n.receivedPair.Valid()){
             if(now-n.receivedPairAt>std::chrono::milliseconds(1500)){
                 n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
@@ -3041,7 +3071,9 @@ void TickNetwork(const Runtime& rt){
         // Independent paired-animation fallback. Only an actual local
         // native contact, matching observed recipient clip, fresh sender
         // timeline and a valid local ThrowParam can authorize submission.
-        if(!pair&&!resetting&&!n.receivedPairMatched&&now>=n.nextPairProbe&&
+        bool localPairBusy=false;
+        for(const auto& peer:remote)if(peer.pairWatch.Busy(pairNow)){localPairBusy=true;break;}
+        if(!pair&&!resetting&&!localPairBusy&&!n.receivedPairMatched&&now>=n.nextPairProbe&&
            animation::pair_clip::EntryFromInitiator(n.receivedPair)&&
            n.receivedReactionAt!=Clock::time_point{}&&
            animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-n.receivedPairAt).count(),900)&&
@@ -3050,8 +3082,12 @@ void TickNetwork(const Runtime& rt){
            invasion::DecideHit(a.role,netLocalRole.load(),invasion::Target::Player,true,false)==invasion::HitDecision::Authorize){
             n.nextPairProbe=now+std::chrono::milliseconds(50);
             const auto plan=animation::pair_clip::ReadPlan(rt,heap,n.receivedPair.param);
-            const int token=animation::pair_clip::SourceToken(v,plan);
-            if(token>=0&&(token!=n.pairFallbackToken||n.receivedPair.param!=n.pairFallbackParam)&&
+            const auto source=animation::pair_clip::Source(v,plan);
+            const auto remoteTrack=animation::pair_clip::ExactTrack(heap,a.entity,source.id,source.slot);
+            const int token=source.token;
+            if(token>=0&&remoteTrack.token>=0&&
+               std::abs(remoteTrack.time-source.elapsed/1000.f)<=.40f&&
+               (token!=n.pairFallbackToken||n.receivedPair.param!=n.pairFallbackParam)&&
                animation::pair_clip::Corroborates(plan,n.receivedPair,n.receivedReaction,n.receivedReactionSlot)){
                 Pose localPose{},remotePose{};
                 if(ReadPose(heap,w.local,localPose)&&ReadPose(heap,a.entity,remotePose)){
@@ -3067,9 +3103,13 @@ void TickNetwork(const Runtime& rt){
                                 n.pairFallbackToken=token;n.pairFallbackParam=n.receivedPair.param;
                                 ++pairClipCandidates;pairClipLastId=plan.recipient;
                                 const auto result=animation::pair_clip::SubmitLocal(rt,heap,w.local,a.entity,plan.recipient,graph);
-                                if(result==animation::pair_clip::PlayResult::Submitted)++pairClipSubmitted;
-                                else if(result==animation::pair_clip::PlayResult::Partial)++pairClipPartial;
-                                else ++pairClipRejected;
+                                if(result==animation::pair_clip::PlayResult::Submitted||result==animation::pair_clip::PlayResult::Partial){
+                                    if(result==animation::pair_clip::PlayResult::Submitted)++pairClipSubmitted;else ++pairClipPartial;
+                                    n.watchLocalId=plan.recipient;n.watchLocalSlot=28;
+                                    n.watchRemoteId=source.id;n.watchRemoteSlot=source.slot;
+                                    n.watchLocalComponent=graph.component;n.watchRemoteComponent=Component(heap,a.entity);
+                                    n.pairWatch.Begin(remoteTrack.token,pairNow);
+                                }else ++pairClipRejected;
                             }
                         }
                     }
@@ -3085,7 +3125,7 @@ void TickNetwork(const Runtime& rt){
             }
             n.nativePairParam=pair.param;
         }else if(n.nativePairParam!=0xffffffffu){
-            n.nativePairParam=0xffffffffu;n.publishedPair={};
+            n.nativePairParam=0xffffffffu;n.publishedPair={};n.publishedPairReaction=-1;
             // Expire stale writer claims and re-evaluate continuous state.
             // Preserve consumed tokens so completed actions are not replayed.
             animation::SuspendRemote(index);n.animation.nextAnim={};
@@ -3095,7 +3135,7 @@ void TickNetwork(const Runtime& rt){
         const auto criticalTrack=animation::ReadActiveCritical(heap,a.entity);
         const bool criticalHold=n.criticalMotion.Update(criticalTrack,
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
-        if(pair||criticalHold){n.history.clear();n.lastPose={};n.rnmDiverged={};}
+        if(pair||criticalHold||independentHold){n.history.clear();n.lastPose={};n.rnmDiverged={};}
         else if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.lastPose={};}
         else {
         if(n.history.empty()||n.history.back().time!=in.at){n.history.push_back(NetPose(v,in.at));while(n.history.size()>16)n.history.pop_front();}
@@ -3134,8 +3174,8 @@ void TickNetwork(const Runtime& rt){
         }
         // Do not change model/equipment/handedness while the native pair
         // controller owns the actor. Resume ordinary refresh after release.
-        const bool appearanceDue=!pair&&now>=n.nextAppearance;
-        const bool gripDue=!pair&&n.appearance&&v[57]>=0&&v[57]!=n.selectors[0]&&now>=n.nextGrip;
+        const bool appearanceDue=!pair&&!independentHold&&now>=n.nextAppearance;
+        const bool gripDue=!pair&&!independentHold&&n.appearance&&v[57]>=0&&v[57]!=n.selectors[0]&&now>=n.nextGrip;
         // Handedness is an animation prerequisite; refresh changed selectors
         // before playback instead of waiting for the next appearance sweep.
         if(appearanceDue||gripDue){
@@ -3155,6 +3195,24 @@ void TickNetwork(const Runtime& rt){
             combat::Binding bound{};
             {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
             if(combat::RecordPvp(bound,v[1],v[1],{},pairEvidence))n.publishedPair=pairEvidence;
+        }
+        // Hit apply may precede resolution of the recipient track. Publish
+        // the observed entry once, separately from any damage receipt.
+        if(animation::pair_clip::EntryFromInitiator(pairEvidence)&&n.publishedPairReaction<0&&
+           invasion::DecideHit(netLocalRole.load(),a.role,invasion::Target::Player,true,false)==invasion::HitDecision::Authorize){
+            const auto plan=animation::pair_clip::ReadPlan(rt,heap,pairEvidence.param);
+            if(plan.Valid()&&hybrid_animation::CriticalClip(plan.recipient)){
+                for(int slot:{28,12}){
+                    const auto t=animation::pair_clip::ExactTrack(heap,a.entity,plan.recipient,slot);
+                    if(t.token<0)continue;
+                    combat::Binding bound{};
+                    {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
+                    if(combat::RecordPvp(bound,v[1],v[1],{t.id,slot,t.token})){
+                        n.publishedPairReaction=t.token;++pairClipLateEvidence;
+                    }
+                    break;
+                }
+            }
         }
         a.death.priorId=v[108]>=0?v[108]:death::CurrentBaseClip(heap,a.entity);
         // Preserve a locally observed native critical reaction rather than
@@ -4333,7 +4391,12 @@ std::string NetworkStatus(){
         " · submitted "+std::to_string(pairClipSubmitted.load())+
         " · partial "+std::to_string(pairClipPartial.load())+
         " · rejected "+std::to_string(pairClipRejected.load())+
-        " · last ID "+std::to_string(pairClipLastId.load());
+        " · last ID "+std::to_string(pairClipLastId.load())+
+        "\nPair clip playback · observed starts "+std::to_string(pairClipStarted.load())+
+        " · local track released "+std::to_string(pairClipFinished.load())+
+        " · unconfirmed/interrupted "+std::to_string(pairClipUnconfirmed.load())+
+        " · late reaction evidence "+std::to_string(pairClipLateEvidence.load())+
+        " · last phase difference ms "+std::to_string(pairClipPhaseDifferenceMs.load());
     out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+
         " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+

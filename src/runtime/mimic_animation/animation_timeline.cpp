@@ -1,6 +1,7 @@
 #include "runtime/mimic_animation/animation_native.h"
 #include "runtime/hybrid_animation/critical_capture.h"
 #include "runtime/mimic_animation/animation_catalog.h"
+#include "runtime/mimic_animation/pair_clip_runtime.h"
 
 namespace dsr::player_mimic::animation {
 // Inspect the actual playback path (not the requested ID at slot+0).
@@ -128,6 +129,12 @@ void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState
             const auto& t=tracks[l];
             normalCritical|=hybrid_animation::CriticalTrackCandidate(int(h[0]),t.id,t.state,t.loop,
                 heap.Read<uint8_t>(ss+size_t(h[1])*0xa8+0xa1)!=0,t.time,t.duration);
+        }
+        const auto paired=pair_clip::CaptureEntry(rt,heap,local,previous[0].slot);
+        if(paired.id>=0){
+            selected[0]=paired.slot;tracks[0]=paired;
+            if(selected[1]==paired.slot){selected[1]=-1;tracks[1]={};}
+            normalCritical=true;
         }
         if(!normalCritical){
             int best=-1;Timeline chosen{};

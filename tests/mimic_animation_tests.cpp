@@ -1,6 +1,24 @@
 #include "runtime/mimic_animation/pair_clip_policy.h"
 namespace pc=dsr::player_mimic::animation::pair_clip;
 static_assert(pc::EntryFromInitiator({10,0x0201}));
+static_assert(pc::PairCaptureCandidate({3201,9000},1,233201,233201,28,false,false,1,.1f,1.f));
+static_assert(pc::PairCaptureCandidate({3201,9000},2,9000,9000,12,false,false,2,.1f,1.f));
+static_assert(!pc::PairCaptureCandidate({3201,9000},2,9000,9001,12,false,false,2,.1f,1.f));
+static_assert(!pc::PairCaptureCandidate({3201,9000},2,9000,9000,12,false,true,2,.1f,1.f));
+constexpr bool PairWatchTests(){
+    pc::PlaybackWatch w;
+    w.Begin(4,1000);
+    if(w.Holds(1000)||w.Update(-1,4,1050)!=pc::WatchResult::Waiting)return false;
+    if(w.Update(8,4,1100)!=pc::WatchResult::Started||!w.Holds(1100)||w.Holds(1221))return false;
+    if(w.Update(8,4,1150)!=pc::WatchResult::Playing)return false;
+    if(w.Update(-1,4,1200)!=pc::WatchResult::Finished||w.Busy(1200))return false;
+    w.Begin(4,2000);
+    if(w.Update(8,5,2010)!=pc::WatchResult::Failed)return false;
+    w.Begin(4,3000);
+    if(w.Update(-1,4,3301)!=pc::WatchResult::Failed)return false;
+    return !w.Holds(3301);
+}
+static_assert(PairWatchTests());
 static_assert(!pc::EntryFromInitiator({10,0x0102}));
 static_assert(pc::Corroborates({3201,9000},{10,0x0201},9000,28));
 static_assert(!pc::Corroborates({3201,9000},{10,0x0201},9001,28));

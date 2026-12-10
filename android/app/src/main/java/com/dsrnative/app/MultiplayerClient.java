@@ -495,7 +495,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void sendPvp(Map<String,String> targets,int map,long now)throws JSONException{
         enterPvp();
         if(now<nextPvpPoll)return;
-        nextPvpPoll=now+400;
+        // Poll the bounded receipt stream sooner so entry evidence has
+        // more chance of reaching the receiver while its track is active.
+        nextPvpPoll=now+150;
         int[] raw=SettingsMenu.nativePvpReceipts();
         if(raw==null||raw.length%11!=0||raw.length>352)return;
         Map<String,JSONArray> batches=new HashMap<>();

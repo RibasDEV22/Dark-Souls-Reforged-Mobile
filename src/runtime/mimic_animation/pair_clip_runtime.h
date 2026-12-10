@@ -42,13 +42,49 @@ inline ClipPlan ReadPlan(const Runtime& rt,const Heap& heap,int32_t param){
     }
     return {};
 }
-inline int SourceToken(const NetState& state,ClipPlan plan){
+struct SourceClip {int id=-1,slot=-1,token=-1,elapsed=-1;};
+inline SourceClip Source(const NetState& state,ClipPlan plan){
     for(int layer=0;layer<2;++layer){
         const int iw=layer?111:108,base=layer?118:113;
         if(SourceFrame(plan,state[iw],state[iw+1],state[base],state[base+1],
-                       state[base+3],state[base+4]))return state[base+4];
+                       state[base+3],state[base+4]))return {state[iw],state[iw+1],state[base+4],state[base]};
     }
-    return -1;
+    return {};
+}
+inline int SourceToken(const NetState& state,ClipPlan plan){return Source(state,plan).token;}
+inline Timeline ExactTrack(const Heap& heap,uintptr_t actor,int id,int slot){
+    if(id<0||!SpecialSlot(slot))return {};
+    const auto component=Component(heap,actor),slots=Slots(heap,component);
+    if(!slots||heap.Read<uint8_t>(slots+size_t(slot)*0xa8+0xa1))return {};
+    const auto t=ReadTimeline(heap,component,slot);
+    if(t.id!=id||t.token<0||t.loop||t.state<1||t.state>=3||
+       !(t.time>=0.f&&t.time<t.duration-.035f))return {};
+    return t;
+}
+inline Timeline CaptureEntry(const Runtime& rt,const Heap& heap,uintptr_t local,int preferred){
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return {};
+    const auto node=native_pair::ReadNode(heap,local);
+    if(!node.address||(node.state!=1&&node.state!=2)||node.param>0x7fffffffu)return {};
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||live.local!=local)return {};
+    bool paired=false;
+    for(size_t entry=1;entry<6;++entry){
+        const auto actor=heap.Read<uintptr_t>(live.entries+entry*0x38);
+        if(native_pair::Read(rt,heap,local,actor)){paired=true;break;}
+    }
+    if(!paired)return {};
+    const auto plan=ReadPlan(rt,heap,int32_t(node.param));
+    if(!plan.Valid())return {};
+    const auto component=Component(heap,local),slots=Slots(heap,component);
+    if(!slots)return {};
+    for(int slot:{preferred,28,12}){
+        if(!SpecialSlot(slot))continue;
+        const auto record=slots+size_t(slot)*0xa8;
+        const auto t=ReadTimeline(heap,component,slot);
+        if(PairCaptureCandidate(plan,node.state,heap.Read<int32_t>(record),t.id,slot,t.loop,
+                                heap.Read<uint8_t>(record+0xa1)!=0,t.state,t.time,t.duration)&&t.token>=0)return t;
+    }
+    return {};
 }
 inline bool LocalNodeIdle(const Heap& heap,uintptr_t actor){
     const auto node=heap.Read<uintptr_t>(actor+0x3e8);
