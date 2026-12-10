@@ -160,6 +160,7 @@ final class GameItemArchive {
             if(index.containsKey(hash(stem+".dcx")))paths.add(stem+".dcx");
         }
         Set<Slice> scanned=new HashSet<>();
+        result.archiveEntries=index.size();
         int visited=0;
         for(String path:paths){
             if(Thread.currentThread().isInterrupted()||visited++>=2048)break;
@@ -179,6 +180,13 @@ final class GameItemArchive {
             String stem="script/talk/m"+(area<10?"0":"")+area+"_"+(map<10?"0":"")+map+"_00_00.talkesdbnd";
             if(index.containsKey(hash(stem)))talkPaths.add(stem);
             if(index.containsKey(hash(stem+".dcx")))talkPaths.add(stem+".dcx");
+        }
+        // Menu state machines can request awards too (bonfire, reinforcement and menus).
+        for(String folder:new String[]{"script","script/menu","script/talk","menu"}){
+            File[] loose=new File(dir,folder).listFiles();
+            if(loose!=null)for(File f:loose){String n=f.getName().toLowerCase(Locale.ROOT);
+                if(f.isFile()&&(n.endsWith(".esd")||n.endsWith(".esd.dcx")||n.endsWith(".esdbnd")||n.endsWith(".esdbnd.dcx")))talkPaths.add(folder+"/"+f.getName());
+            }
         }
         int talkVisited=0;
         for(String path:talkPaths){
@@ -212,7 +220,8 @@ final class GameItemArchive {
         ordered.sort((x,y)->{int f=x.getValue().file.compareTo(y.getValue().file);
             return f!=0?f:Long.compare(x.getValue().offset,y.getValue().offset);});
         RandomAccessFile in=null;File current=null;
-        final int prefixLimit=64*1024, maxEntries=25000;
+        final int prefixLimit=64*1024, maxEntries=200000;
+        final int headerLimit=512;
         final long readBudget=384L*1024*1024;
         byte[] input=new byte[prefixLimit],decoded=new byte[prefixLimit];
         long read=0;
@@ -220,7 +229,7 @@ final class GameItemArchive {
             for(Map.Entry<Integer,Slice> e:ordered){
                 if(Thread.currentThread().isInterrupted())return;
                 Slice sl=e.getValue();if(scanned.contains(sl))continue;
-                int n=Math.min(sl.size,prefixLimit);
+                int n=Math.min(sl.size,headerLimit);
                 if(result.archiveProbed>=maxEntries||read+n>readBudget){result.archiveLimited=true;break;}
                 if(!sl.file.equals(current)){
                     if(in!=null)in.close();in=new RandomAccessFile(sl.file,"r");current=sl.file;
@@ -232,10 +241,12 @@ final class GameItemArchive {
                     ByteBuffer header=ByteBuffer.wrap(input).order(ByteOrder.BIG_ENDIAN);
                     int expected=header.getInt(28),packed=header.getInt(32);
                     if(expected<=0||expected>LIMIT||packed<=0||!fits(76,packed,sl.size))continue;
+                    // Identify compressed magic with a short read first. Only expand the
+                    // prefix if it identifies a binder, not every texture/map asset.
                     Inflater inflater=new Inflater();
                     try{
                         inflater.setInput(input,76,Math.min(packed,n-76));size=0;
-                        int bound=Math.min(expected,decoded.length);
+                        int bound=Math.min(expected,32);
                         while(size<bound&&!inflater.finished()){
                             int got=inflater.inflate(decoded,size,bound-size);if(got<=0)break;size+=got;
                         }
@@ -245,7 +256,24 @@ final class GameItemArchive {
                 if(size<4)continue;
                 String magic=tag(prefix,0,4);
                 int kind=magic.equals("fSSL")||magic.equals("fsSL")?1:
-                    magic.equals("EVD"+(char)0)?2:scriptBinderKind(prefix,size);
+                    magic.equals("EVD"+(char)0)?2:0;
+                if(magic.equals("BND3")){
+                    int extra=Math.min(sl.size,prefixLimit);
+                    if(read+extra>readBudget){result.archiveLimited=true;continue;}
+                    in.seek(sl.offset);in.readFully(input,0,extra);read+=extra;
+                    size=extra;prefix=input;
+                    if(extra>=76&&tag(input,0,3).equals("DCX")){
+                        ByteBuffer hdr=ByteBuffer.wrap(input).order(ByteOrder.BIG_ENDIAN);
+                        int packed=hdr.getInt(32),expected=hdr.getInt(28);
+                        Inflater inf=new Inflater();
+                        try{inf.setInput(input,76,Math.min(packed,extra-76));size=0;
+                            int bound=Math.min(expected,decoded.length);
+                            while(size<bound&&!inf.finished()){int got=inf.inflate(decoded,size,bound-size);if(got<=0)break;size+=got;}
+                            prefix=decoded;
+                        }catch(java.util.zip.DataFormatException invalid){continue;}finally{inf.end();}
+                    }
+                    kind=scriptBinderKind(prefix,size);
+                }
                 if(kind==0)continue;
                 result.archiveCandidates++;
                 if(sl.size>LIMIT||read+sl.size>readBudget){result.archiveLimited=true;continue;}
@@ -296,7 +324,7 @@ final class GameItemArchive {
     private void achievementParams(AchievementCatalog result){
         byte[] raw=resource("param/gameparam/gameparam.parambnd.dcx");
         if(raw==null)raw=resource("param/gameparam/gameparam.parambnd");
-        if(raw==null||raw.length<32||raw.length>16*1024*1024||!tag(raw,0,4).equals("BND3")||raw[13]!=0){result.paramRejected++;return;}
+        if(raw==null||raw.length<32||raw.length>LIMIT||!tag(raw,0,4).equals("BND3")||raw[13]!=0){result.paramRejected++;return;}
         int fmt=raw[12]&255;if(fmt!=0x5c&&fmt!=0x7c){result.paramRejected++;return;}
         ByteBuffer p=le(raw);int n=p.getInt(16);
         if(n<1||n>4096||!fits(32,28L*n,raw.length)){result.paramRejected++;return;}

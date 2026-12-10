@@ -22,3 +22,7 @@ Validate on the actual Switch 1.0.0 game data: scan, inspect file counts and unr
 - `main+0x5f9130`: goods collection group at +0x32, returns group ID only once requirements are fulfilled. `main+0x5fecec`: weapon collection groups at +0xd8, returns ID 3 after group completion. C export lines 1037850–1037904 and 1043261–1043322.
 - Scanner now reads these fields from local typed PARAM tables with bounds checks. A PARAM reference is not a live award or an unlocked achievement. The schema is supported by the analyzed 1.0.0 executable; other builds require independent validation.
 - Next: validate real PARAM data, correlate central award requests in a private device session, trace outstanding IDs and separate request from completion. No live hook or save mutation added.
+
+## Coverage and installation checks
+
+The archive scan first reads short headers (512 bytes), expands candidate binder headers only, then reads validated script payloads. This avoids exhausting the read budget on unrelated textures before reaching later entries. Menu ESD files are included. The Studio reports references by source and missing original IDs separately; the 41-slot range is a diagnostic expectation, not a synthetic list of awards. Install error triage uses the Android package installer reason; verified CI signature and checksum do not guarantee an on-device update is accepted. Do not remove saves or bypass security warnings.

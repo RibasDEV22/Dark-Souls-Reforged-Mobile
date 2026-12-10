@@ -19,9 +19,11 @@ final class AchievementCatalog {
     }
     final TreeMap<Integer,Entry> entries=new TreeMap<>();
     int eventFiles, rejectedFiles, unresolvedParameters, textTables, esdFiles, rejectedEsd, unresolvedEsd, messageBundles, messageMembers;
-    int archiveProbed, archiveCandidates, archiveRejected;
+    int archiveEntries, archiveProbed, archiveCandidates, archiveRejected;
     boolean archiveLimited;
     int paramTables,paramRows,paramRefs,paramRejected;
+    int eventRefs,esdRefs;
+    private final Set<String> paramSources=new HashSet<>();
     private Entry entry(int id){
         if(id<0||id>0x7ffffffe)return null;
         Entry e=entries.get(id);
@@ -30,7 +32,7 @@ final class AchievementCatalog {
     }
     private void award(int id,String source,int event){
         Entry e=entry(id);
-        if(e!=null&&e.origins.size()<12)e.origins.add(source+" · event "+Integer.toUnsignedString(event));
+        if(e!=null){eventRefs++;if(e.origins.size()<12)e.origins.add(source+" · event "+Integer.toUnsignedString(event));}
     }
     private static boolean range(long off,long len,long limit){return off>=0&&len>=0&&off<=limit&&len<=limit-off;}
     private static final class Deferred {
@@ -109,6 +111,7 @@ final class AchievementCatalog {
             default:return;
         }
         if(raw==null||raw.length<48){paramRejected++;return;}
+        if(!paramSources.add(source))return;
         ByteBuffer p=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
         int n=p.getShort(10)&65535, strings=p.getInt(0);
         int end=48+12*n;
@@ -155,7 +158,7 @@ final class AchievementCatalog {
             ds=wide?24:16, as=wide?16:8;
         int length=b.getInt(20),groups=b.getInt(40),states=b.getInt(48),conditions=b.getInt(56),
             commands=b.getInt(64),args=b.getInt(72);
-        if(b.getInt(4)!=1||b.getInt(8)!=1||b.getInt(12)!=1||b.getInt(16)!=84||
+        if(b.getInt(4)!=1||b.getInt(8)!=1||b.getInt(12)!=1||b.getInt(16)!=84||b.getInt(24)!=6||b.getInt(32)!=1||
             b.getInt(28)!=inner||b.getInt(36)!=gs||b.getInt(44)!=ss||b.getInt(52)!=cs||
             b.getInt(60)!=ds||b.getInt(68)!=as||length<inner||!range(start,length,raw.length)||
             groups<0||states<0||conditions<0||commands<0||args<0||
@@ -186,9 +189,17 @@ final class AchievementCatalog {
             int id=n==2&&op>=0x40&&op<=0x7f?op-0x40:n==6&&op==0x82?b.getInt(pos+1):-1;
             if(id<0){unresolvedEsd++;continue;}
             Entry e=entry(id);
-            if(e!=null&&e.origins.size()<12)e.origins.add(source+" · ESD command "+i);
+            if(e!=null){esdRefs++;if(e.origins.size()<12)e.origins.add(source+" · ESD command "+i);}
         }
     }
+    String missingOriginalIds(){
+        StringBuilder out=new StringBuilder();
+        for(int id=0;id<41;id++)if(!entries.containsKey(id)||entries.get(id).origins.isEmpty()){
+            if(out.length()>0)out.append(", ");out.append(id);
+        }
+        return out.length()==0?"none":out.toString();
+    }
+    int verifiedOriginalIds(){int count=0;for(Entry e:entries.values())if(e.id>=0&&e.id<41&&!e.origins.isEmpty())count++;return count;}
     // Only dedicated achievement/trophy tables are eligible; never use item or menu
     // text just because its numeric row ID happens to match.
     static int textKind(String filename){

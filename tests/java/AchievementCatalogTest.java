@@ -17,7 +17,7 @@ public final class AchievementCatalogTest {
         byte[] raw=new byte[250];ByteBuffer b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
         b.put(0,(byte)'f');b.put(1,(byte)'S');b.put(2,(byte)'S');b.put(3,(byte)'L');
         b.putInt(4,1);b.putInt(8,1);b.putInt(12,1);b.putInt(16,84);b.putInt(20,142);
-        b.putInt(28,44);b.putInt(36,16);b.putInt(40,1);b.putInt(44,36);b.putInt(48,1);
+        b.putInt(24,6);b.putInt(28,44);b.putInt(32,1);b.putInt(36,16);b.putInt(40,1);b.putInt(44,36);b.putInt(48,1);
         b.putInt(52,28);b.putInt(56,0);b.putInt(60,16);b.putInt(64,1);b.putInt(68,8);b.putInt(72,1);
         int p=108+44+16+36;b.putInt(p,1);b.putInt(p+4,51);b.putInt(p+8,112);b.putInt(p+12,1);
         b.putInt(220,120);b.putInt(224,2);b.put(228,(byte)(64+id));b.put(229,(byte)0xa1);
@@ -44,6 +44,8 @@ public final class AchievementCatalogTest {
         AchievementCatalog nativeCatalog=new AchievementCatalog();
         nativeCatalog.equipment(paramFixture(19,5),"EQUIP_PARAM_WEAPON_ST","synthetic");
         check(nativeCatalog.entries.containsKey(19)&&nativeCatalog.entries.containsKey(3));
+        check(nativeCatalog.verifiedOriginalIds()==2&&nativeCatalog.missingOriginalIds().startsWith("0, 1, 2, 4"));
+        check(c.eventRefs==2&&c.esdRefs==1);
         nativeCatalog.equipment(paramFixture(-1,-1),"EQUIP_PARAM_WEAPON_ST","no award");
         check(nativeCatalog.entries.size()==2);
         nativeCatalog.equipment(paramFixture(41,-1),"EQUIP_PARAM_WEAPON_ST","invalid award");
