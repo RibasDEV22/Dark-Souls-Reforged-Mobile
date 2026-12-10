@@ -51,6 +51,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/achievement-tests"
           javac -d "$RUNNER_TEMP/achievement-tests" android/app/src/main/java/com/dsrnative/app/ItemNameTable.java android/app/src/main/java/com/dsrnative/app/AchievementCatalog.java tests/java/AchievementCatalogTest.java
           java -cp "$RUNNER_TEMP/achievement-tests" com.dsrnative.app.AchievementCatalogTest
+          javac -d "$RUNNER_TEMP/achievement-tests" android/app/src/main/java/com/dsrnative/app/AchievementDefinitions.java tests/java/AchievementDefinitionsTest.java
+          java -cp "$RUNNER_TEMP/achievement-tests" com.dsrnative.app.AchievementDefinitionsTest
 
       - name: Verify Android startup request routing
         run: python3 tests/startup_import_policy_test.py

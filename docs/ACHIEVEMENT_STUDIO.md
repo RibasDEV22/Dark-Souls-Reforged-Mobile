@@ -1,14 +1,14 @@
 # Reforged Achievement Studio
 
-The developer-only Studio now discovers entries from the selected local game rather than built-in presets. It does not award achievements or modify saves.
+The developer-only Studio combines authored Reforged labels for IDs #0–#40 with evidence discovered from the selected local game. It does not award achievements or modify saves.
 
 - DS1 EMEVD 32-bit format: read the event and instruction tables and discover AwardAchievement (2003[28]) IDs. Deduplicate by ID and retain source path and event ID. Resolve simple same-file constant initialization arguments; report unresolved parameterized awards.
 - Discover loose event files, common scripts, and archive paths matching the DS1 map naming convention using the existing RomFS BHD5 index.
-- Read dedicated achievement/trophy FMGs from local language bundles, with English fallback. No item-text ID matching or hardcoded achievement list. Missing name/description is explicitly shown. Text-only IDs are not proof of an award trigger.
+- Read dedicated achievement/trophy FMGs from local language bundles, with English fallback. No item-text ID matching. Authored Reforged names and descriptions in `AchievementDefinitions` are presentation defaults for IDs #0–#40; local game text and award evidence remain separate. Text-only IDs are not proof of an award trigger.
 - The Switch edition does not provide a platform trophy service. Its retail data may omit award instructions or text; the detector cannot assert a complete catalog without validating the actual installed files.
 - Background scanning, bounded resource reads, rescan control, in-memory cache keyed by game directory/language and archive timestamps.
 - The 41 original trophy slots are available in the Studio even when local discovery finds no name or trigger; missing evidence is labeled as such. Selecting an ID opens its own editor. Each ID has a stable default combination of effects, color, icon, seal and tier. Name, description, positioning, motion, timing and every existing visual control can be overridden independently.
-- **Save achievement** stores the selected ID's profile in private Android preferences; **Preview in game** is temporary, and **Reset this achievement** removes only that ID's override. Profiles do not contain unlock status or game files. Auto-discovered names/descriptions are defaults until overridden. Custom artwork is not serialized by the editor.
+- **Save achievement** stores the selected ID's profile in private Android preferences; **Preview in game** is temporary, and **Reset this achievement** removes only that ID's override. Profiles do not contain unlock status or game files. Authored names/descriptions are defaults for the 41 original IDs; discovered game text remains available as reference. Player edits take precedence. Custom artwork is not serialized by the editor.
 - No guest calls, hooks, network access, unlock persistence, or save changes. Original banner appearance and dimensions retained.
 
 Format references: https://soulsmods.github.io/emedf/ds1-emedf.html and https://github.com/JKAnderson/SoulsFormats/tree/master/SoulsFormats/Formats/EMEVD.

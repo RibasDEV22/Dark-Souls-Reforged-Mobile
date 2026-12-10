@@ -37,8 +37,12 @@ final class AchievementProfiles {
         spec.icon = glyphs[Math.floorMod(id, glyphs.length)];
         spec.seal = glyphs[Math.floorMod(id / glyphs.length + 8, glyphs.length)];
         spec.tier = AchievementBanner.Tier.values()[Math.floorMod(id / effects.length, AchievementBanner.Tier.values().length)];
-        spec.title = originalName == null || originalName.isEmpty() ? "Achievement #" + id : originalName;
-        spec.description = originalDescription == null ? "" : originalDescription;
+        String authoredName = AchievementDefinitions.name(id);
+        String authoredDescription = AchievementDefinitions.description(id);
+        spec.title = authoredName != null ? authoredName :
+            originalName == null || originalName.isEmpty() ? "Achievement #" + id : originalName;
+        spec.description = authoredDescription != null ? authoredDescription :
+            originalDescription == null ? "" : originalDescription;
 
         String raw = prefs.getString(key(id), null);
         if (raw == null) return spec.normalized();

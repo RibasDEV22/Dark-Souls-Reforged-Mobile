@@ -297,9 +297,9 @@ final class AchievementBanner {
             (data.entries.isEmpty()?"\nNo verified achievement entries in the readable files.":""));
         // The executable has 41 trophy slots. Keep every slot editable even when
         // local discovery finds no metadata or award reference for that ID.
-        for(int id=0;id<41;id++)addCatalogRow(rows,id,data.entries.get(id));
+        for(int id=0;id<AchievementDefinitions.COUNT;id++)addCatalogRow(rows,id,data.entries.get(id));
         for(AchievementCatalog.Entry e:data.entries.values())
-            if(e.id>=41)addCatalogRow(rows,e.id,e);
+            if(e.id>=AchievementDefinitions.COUNT)addCatalogRow(rows,e.id,e);
     }
     private void addCatalogRow(LinearLayout rows,int id,AchievementCatalog.Entry entry){
         String name=entry==null?"":entry.name,description=entry==null?"":entry.description;
@@ -312,8 +312,9 @@ final class AchievementBanner {
             entry.origins.isEmpty()?"Text ID only; award trigger not verified":
             android.text.TextUtils.join(" | ",entry.origins);
         TextView details=EnhancedDialog.text(activity,
-            (custom?spec.description:(description.isEmpty()?"Description unavailable in game files":description))+
-            "\n"+evidence+(entry==null||entry.textSource.isEmpty()?"":"\nText: "+entry.textSource),
+            spec.description+"\n"+evidence+
+            (name.isEmpty()||name.equals(spec.title)?"":"\nGame title: "+name)+
+            (entry==null||entry.textSource.isEmpty()?"":"\nText: "+entry.textSource),
             12,0xffc6becd);
         details.setPadding(dp(6),0,dp(6),dp(8));rows.addView(details);
         button.setOnClickListener(v->reopenFor(id));
