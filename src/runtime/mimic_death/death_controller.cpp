@@ -48,6 +48,12 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
         if(now-d.lastProgress<std::chrono::seconds(8))return false;
         ++deathTimeouts;ClearDeath(remoteIndex);return true;
     };
+    // The death path must enforce the same live ownership as ordinary
+    // animation playback before it stops layers or advances native time.
+    if(!IsolatedAnimation(rt,heap,local,entity)){
+        ClearDeath(remoteIndex);
+        return timeout();
+    }
     // Completion has already been observed; retain terminal ownership
     // during the post-animation hold even if the engine releases its track.
     if(d.completed){
@@ -217,7 +223,9 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
     const auto stamp=TickStamp();
     const auto sourceTick=localTicks.load();
     const auto lastTick=remoteIndex>=0?remoteLastTick[size_t(remoteIndex)].load():lastMimicTick.load();
-    if(updateHook.load()&&network_animation::NeedsManualTick(stamp,lastTick,localTickIntervalMs.load(),
+    if(updateHook.load()&&IsolatedAnimation(rt,heap,local,entity)&&
+       Component(heap,entity)==dc&&Slots(heap,dc)==ds&&
+       network_animation::NeedsManualTick(stamp,lastTick,localTickIntervalMs.load(),
            sourceTick,d.lastManualSourceTick)){
         const auto vt=heap.Read<uintptr_t>(dc);
         if(heap.Contains(dc,0x1a0)&&InRange(rt.main.base(),rt.main.size(),vt,0x100)){
