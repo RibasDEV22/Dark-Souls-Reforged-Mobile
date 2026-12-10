@@ -4182,8 +4182,8 @@ void FrameCall(uintptr_t object, float step) {
     Call(runtime, kOriginalFrameCall, object, step);
     rnmFrameActive=false;
     Tick(runtime);
-    // Run the legacy residual check even on the first offline frame sequence.
-    // No phantom type is ever applied to the local player by the launcher.
+    // Run legacy residual recovery even on the first offline frame.
+    // The independent local invader rendering never changes body type.
     {
         Heap heap;const auto w=ReadWorld(runtime,heap);
         const bool safe=w.manager&&heap.Contains(w.dataManager,0x18)&&
@@ -4198,6 +4198,17 @@ void FrameCall(uintptr_t object, float step) {
     // Do not run network/world writes before capturing the original position,
     // or against the world being reconstructed by a return warp.
     if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4)TickNetwork(runtime);
+    // Apply/restore only after return and network state transitions for this
+    // frame. The lease never survives process exit or enters save data.
+    {
+        Heap heap;const auto w=ReadWorld(runtime,heap);
+        const bool safe=w.manager&&heap.Contains(w.manager,0x548)&&heap.Contains(w.dataManager,0x18)&&
+            heap.Read<int32_t>(w.manager+0x544)==0&&!joinWarpActive.load()&&
+            clientReturnStage.load()!=4;
+        const bool requested=invasion::LocalPhantomRequested(netEnabled.load(),netHosting.load(),
+            netLocalRole.load(),clientSaveRole.load(),clientReturnStage.load());
+        invasion::TickInvaderRender(runtime,heap,safe?heap.Read<uintptr_t>(w.dataManager+0x10):0,safe,requested);
+    }
     if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4&&ground_items::NeedsTick()){
         Heap heap;const auto w=ReadWorld(runtime,heap);
         const auto map=w.manager?ReadFrameMap(runtime,heap):std::optional<uint32_t>{};

@@ -74,6 +74,28 @@ static_assert(!RecoverPlayerHit(true,false,100,100,30,0,1,0));
 static_assert(!RecoverPlayerHit(true,false,100,100,30,0,0,1));
 static_assert(!RecoverPlayerHit(false,false,100,100,30,0,0,0));
 static_assert(!RecoverPlayerHit(true,false,100,100,0,0,0,0));
+static_assert(LocalPhantomRequested(true,false,Role::Invader,Role::Invader,2));
+static_assert(!LocalPhantomRequested(false,false,Role::Invader,Role::Invader,2));
+static_assert(!LocalPhantomRequested(true,true,Role::Invader,Role::Invader,2));
+static_assert(!LocalPhantomRequested(true,false,Role::Host,Role::Invader,2));
+static_assert(!LocalPhantomRequested(true,false,Role::Ally,Role::Ally,2));
+static_assert(!LocalPhantomRequested(true,false,Role::Invader,Role::Ally,2));
+static_assert(!LocalPhantomRequested(true,false,Role::Invader,Role::Invader,0));
+static_assert(!LocalPhantomRequested(true,false,Role::Invader,Role::Invader,1));
+static_assert(!LocalPhantomRequested(true,false,Role::Invader,Role::Invader,3));
+static_assert(!LocalPhantomRequested(true,false,Role::Invader,Role::Invader,4));
+static_assert(!LocalPhantomRequested(true,false,Role::Invader,Role::Invader,5));
+static_assert(BlackPhantomPalette(false)==3&&BlackPhantomPalette(true)==8);
+static_assert(GhostByte(0x80,1)==0x81&&GhostByte(0x81,0)==0x80);
+constexpr bool RenderLeaseTests(){
+    RenderOverride r;
+    if(r.Update(0,3)!=3||r.Update(3,3)!=3||r.Release(3)!=0||r.owned)return false;
+    if(r.Update(6,3)!=3||r.Update(3,8)!=8||r.Release(8)!=6)return false;
+    if(r.Update(0,3)!=3||r.Update(2,3)!=3||r.Release(3)!=2)return false;
+    if(r.Update(0,3)!=3||r.Release(7)!=7)return false;
+    return r.Release(8)==8&&!r.owned;
+}
+static_assert(RenderLeaseTests());
 int main(){
     using dsr::join_landing::AlreadyNearby;
     assert(AlreadyNearby({0,0,0,1},{0,0,0,1}));

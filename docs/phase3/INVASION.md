@@ -10,9 +10,9 @@ isolated in mimic_invasion_runtime.h. Combat uses validated native actor binding
   local and the other is a validated registered replica. No forced HP subtraction,
   global protection overrides or PvP NPC receipts. The victim publishes its own HP.
 - Replica-to-replica PvP is blocked; invader teammates cannot damage one another.
-- The local online invader uses the existing body-2 candidate and guarded native
-  refresh. The original body is preserved for the wire snapshot and restored on
-  exit/death while the same local entity is valid. No explicit local profile write.
+- The local online invader uses a separate, session-scoped render-only overlay.
+  The actual actor body and personal profile remain unchanged; body 2 remains
+  reserved for remote replicas. Legacy residual recovery is independent.
 - The offline test still spawns an invader replica; the local player is its opponent.
 
 ## Device validation
@@ -56,3 +56,29 @@ to animation, damage, warp, save or P2P wire formats.
 Ally admission checkpoint no longer requires temporary-save routing when the configured session uses personal saves. It only adopts a valid host checkpoint in the host map, with a validated living local actor and a captured personal checkpoint. Invaders never adopt it. In personal-save mode this may be autosaved; manual living return still restores the captured checkpoint. Defeated invaders latch the native zero-HP actor independently of lobby membership and wait for observed native world/actor transition and living respawn before any return warp. This avoids the prior immediate HP-zero finish; exact loading-screen timing and cases with no transition need device validation. Direct authenticated opponent receipt routing is preferred where available, with host relay fallback. Receipt role/map/identity/dedup gates are unchanged. This does not prove native target eligibility for locally controlled invaders; native combat counters still need comparison in both directions.
 
 Native Process 02d6b88 (Ghidra 488214–488243) uses mode bit 0 to gate native paired admission. The incoming visual-only flag intentionally remains set because simply clearing it can cause independently applied native damage in addition to the authoritative receipt. Incoming authorized contact is also captured in Process, not just Apply, and outgoing invader diagnostic counters distinguish contact, authorization, native HP change and receipt. These diagnose missing native collision/faction contacts versus transport loss without bypassing protection checks. Direct/relayed reordering is handled by a bounded per-attacker receipt window.
+
+## Local invader render lease (Switch 1.0.0)
+Ghidra C 513217–513236 constructs actor+0x40 (ChrModel, vtable 1b29928)
+and actor+0x7e8 (equipment model, vtable 1b29860); constructors at
+953569 and 948686 establish their identities. Native visual setters at
+953923–953990 and 950777–950805 update the ghost byte, palette selector
+and render dirty bits 0x08/0x10. 1087816–1087915 shows body-2 ordinary
+invader palette 3 (alternate 8); 959549–959620 sends these model fields
+to graphics commands. The new frame-thread lease uses only those render
+fields, preserving the ghost byte's high bit and unrelated dirty bits.
+It never writes the local body (+0xac), personal profile (+0xa4), faction,
+equipment, opacity, animation, save files or wire snapshot. Request requires
+network active, not hosting, both admission and roster Invader, stage 2.
+Both model identities are verified against current slot zero, exact build,
+personal profile, native vtable, render ID and other registered actors'
+model pointers. Apply on verified stable frames; restore the native values
+only if still owned, adopt independently changed native values as baseline,
+and rebind if a model is reconstructed. Never dereference a cached model
+after its identity is lost. Force-close leaves no persisted overlay or
+cleanup requirement; a fresh process starts with an empty lease and offline
+role. Existing legacy recovery still only repairs body 1/2 when personal
+profile independently has normal body 0/8; no guessing or save edit if both
+are already phantom. Visual result, especially equipped weapon coverage,
+render command timing and alternate palette, requires actual device testing.
+Test invasion, leave, death, reconnect, map change, equipment swap,
+force-stop during invasion, restart and switch character with a backup save.

@@ -50,6 +50,28 @@ constexpr bool RecoverPlayerHit(bool authorized,bool setterCalled,int32_t before
 // Experimental visual candidate, not a native TeamType.
 constexpr int32_t EffectiveBody(Role role,int32_t source){return role==Role::Invader?2:source;}
 constexpr bool SourceBodyValid(int32_t v){return v==0||v==8;}
+// Rendering only: the actual actor/profile type remains unchanged.
+constexpr bool LocalPhantomRequested(bool online,bool hosting,Role roster,Role admission,int stage){
+    return online&&!hosting&&roster==Role::Invader&&admission==Role::Invader&&stage==2;
+}
+// Native graphics selector 063ecd0, body 2, ordinary invader variant.
+constexpr uint8_t BlackPhantomPalette(bool alternate){return alternate?8u:3u;}
+// Keep the renderer's high bit (a separate native command flag).
+constexpr uint8_t GhostByte(uint8_t current,uint8_t value){
+    return uint8_t((current&0x80u)|(value&0x7fu));
+}
+struct RenderOverride {
+    uint8_t baseline=0,applied=0;
+    bool owned=false;
+    constexpr uint8_t Update(uint8_t current,uint8_t desired){
+        if(!owned||current!=applied)baseline=current;
+        applied=desired;owned=true;return desired;
+    }
+    constexpr uint8_t Release(uint8_t current){
+        const auto restored=owned&&current==applied?baseline:current;
+        *this={};return restored;
+    }
+};
 // Only known phantom types can be restored from a verified normal profile.
 constexpr bool RecoverLocalBody(int32_t body,int32_t source){
     return (body==1||body==2)&&SourceBodyValid(source);
