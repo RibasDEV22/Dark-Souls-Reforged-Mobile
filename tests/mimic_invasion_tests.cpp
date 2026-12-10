@@ -38,6 +38,25 @@ static_assert(RestBlocked(Role::Ally,2,false));
 static_assert(RestBlocked(Role::Offline,0,true));
 static_assert(RestBody(0,true)==2&&RestBody(8,true)==2&&RestBody(1,true)==2);
 static_assert(RestBody(0,false)==0&&RestBody(8,false)==8&&RestBody(2,false)==2);
+// Cover every session role and the transition from several invaders to none.
+// Roster count intentionally does not depend on the replica's map or freshness.
+constexpr bool RestPolicyMatrix(){
+    constexpr Role roles[]={Role::Offline,Role::Host,Role::Ally,Role::Invader};
+    constexpr uint32_t bodies[]={0,1,2,8,99};
+    constexpr bool offlineStates[]={false,true};
+    for(Role role:roles){
+        for(unsigned count=0;count<=7;++count){
+            for(bool offline:offlineStates){
+                const bool expected=role==Role::Invader||count!=0||offline;
+                if(RestBlocked(role,count,offline)!=expected)return false;
+                for(auto body:bodies)
+                    if(RestBody(body,RestBlocked(role,count,offline))!=(expected?2u:body))return false;
+            }
+        }
+    }
+    return true;
+}
+static_assert(RestPolicyMatrix());
 static_assert(DecideOfflineHit(Role::Offline,Role::Host,Target::Player,true,false)==HitDecision::Authorize);
 static_assert(DecideOfflineHit(Role::Host,Role::Offline,Target::Player,false,true)==HitDecision::Authorize);
 static_assert(DecideOfflineHit(Role::Invader,Role::Host,Target::Player,true,false)==HitDecision::Authorize);

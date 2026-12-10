@@ -692,10 +692,22 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         for(Member m:members)if("invader".equals(m.role))return true;
         return false;
     }
+    private boolean invasionRestPublished;
     private void publishInvasionRoster(){
         boolean blocked=restBlocked();
-        if(blocked)worldReset.cancelPending();
-        try{SettingsMenu.nativeInvasionRoster(blocked);}catch(UnsatisfiedLinkError ignored){}
+        if(blocked||invasionRestPublished){
+            worldReset.cancelPending();
+            // Sample the reset counter before unlocking. A cycle observed
+            // during an invasion must not become a fresh rest broadcast.
+            if(!blocked&&room!=null&&!closed&&!wantLeave){
+                try{worldReset.observeBlocked(SettingsMenu.nativeWorldResetStatus());}
+                catch(UnsatisfiedLinkError ignored){}
+            }
+        }
+        try{
+            SettingsMenu.nativeInvasionRoster(blocked);
+            invasionRestPublished=blocked;
+        }catch(UnsatisfiedLinkError ignored){}
     }
     private boolean stateActive(){return gameplayForeground&&healthActive()&&!hostGameplaySuspended&&!guestPreparing();}
     private void scopeHostGate(){
@@ -1868,17 +1880,18 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             // Fail closed if a server sends an incompatible or legacy session.
             room=nextRoom;leave();report("build_mismatch");return;
         }
-        boolean entered=room==null || !room.id.equals(nextRoom.id);
-        if(entered){clearNetwork();resetWorldNotices();}
-        room = nextRoom;
-        worldOfferSent=false;nextWorldOffer=0;
-        syncMenuSimulation();
-        if(entered && roomEntered!=null)roomEntered.run();
         JSONArray array = value.getJSONArray("members");
         List<Member> fresh = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) fresh.add(new Member(array.getJSONObject(i)));
+        boolean entered=room==null || !room.id.equals(nextRoom.id);
+        if(entered){clearNetwork();resetWorldNotices();worldReset.enter(nextRoom.id);}
+        room = nextRoom;
         members = fresh;
+        worldOfferSent=false;nextWorldOffer=0;
         scopeHostGate();
+        // Publish the authoritative roster before resuming the game or
+        // invoking the room-entered UI callback, regardless of P2P readiness.
+        publishInvasionRoster();
         // Reject resumed or unexpected guest admission without a prepared snapshot.
         Member localAdmission=member(self);
         if(localAdmission!=null&&!"host".equals(localAdmission.role)&&
@@ -1890,7 +1903,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         // Keep IDs across temporary offline/reconnect states; a real removal permits a new admission notice.
         announcedMembers.removeIf(id->member(id)==null);
         setInvasionRound(value.isNull("invasionRound")?null:value.optString("invasionRound",null));
-        publishInvasionRoster();
+        syncMenuSimulation();
+        if(entered && roomEntered!=null)roomEntered.run();
         health.keySet().removeIf(id->{Member m=member(id);return m==null || !m.online;});
         for (Member member : members) if (member.id.equals(self)) {
             if(clientReturnArmed){

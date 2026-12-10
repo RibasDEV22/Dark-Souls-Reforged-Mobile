@@ -29,7 +29,10 @@ The animation module, warp and signaling protocol are untouched.
 ## Bonfire lock
 A confirmed room roster with any invader (including the local invader) locks rest
 until the last invader is removed. Roster updates use a separate local JNI flag,
-not peer state freshness or P2P connectivity. Disconnect grace retains the lock;
+not peer state freshness or P2P connectivity. The roster is published before
+resuming menu simulation or notifying room-entry UI. On unlock, the reset
+counter is sampled before clearing the native lock so an already observed
+invasion-period reset is not broadcast as a new rest. Disconnect grace retains the lock;
 explicit leave, room closure and shutdown clear it. Offline invasion diagnostics
 also lock rest while the registered invader Mimic exists.
 
