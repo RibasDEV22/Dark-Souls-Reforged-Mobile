@@ -329,6 +329,12 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     }
     // Only the frame thread writes to the independently owned native slots.
     const auto submitClip=[&](int id,int slot,int layer,bool pair,bool loop,Clock::time_point deadline=Clock::time_point{}){
+        // Native calls can replace a graph during this same frame. Do not
+        // submit a clip through a cached component or slots table.
+        if(!IsolatedAnimation(rt,heap,local,entity)||Component(heap,entity)!=dc||
+           Slots(heap,dc)!=ds||SlotPool(heap,ds)!=dp){
+            SuspendRemote(index);++netAnimUnavailable;return false;
+        }
         if(id>=0&&!Call<int>(rt,kAnimationKeyValid,dp,id)){++netAnimRejected;return false;}
         // Identical live request: do not re-call native Play. 97388 dirties
         // blend/time and is the main source of stutter on bools.
@@ -729,6 +735,8 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         if(network_animation::LoopBlocked(actionMask,n.layerSlot[l]))n.phase[l]={};
         else ReconcileTimeline(heap,local,dc,ds,index,n,snapshot,l,now,sampled);
     }
+    if(!IsolatedAnimation(rt,heap,local,entity)||Component(heap,entity)!=dc||
+       Slots(heap,dc)!=ds){SuspendRemote(index);++netAnimUnavailable;return;}
     const auto stamp=TickStamp(),lastTick=remoteLastTick[index].load();
     const auto sourceTick=localTicks.load();
     if(!updateHook.load()||now-spawned<std::chrono::milliseconds(500)||
