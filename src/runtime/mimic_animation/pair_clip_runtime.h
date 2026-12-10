@@ -1,0 +1,104 @@
+#pragma once
+#include "runtime/mimic_animation/pair_clip_policy.h"
+#include "runtime/mimic_animation/native_pair_observer.h"
+#include "runtime/mimic_animation/animation_native.h"
+namespace dsr::player_mimic::animation::pair_clip {
+using namespace runtime_access;
+// Independent read-only ThrowParam lookup. Match both the sorted index and
+// the row ID. All bytes must be inside the currently loaded guest heap.
+// Do not call the native lookup's default-row fallback or pair initializer.
+inline ClipPlan ReadPlan(const Runtime& rt,const Heap& heap,int32_t param){
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId||param<0)return {};
+    const auto addr=rt.main.Addr(0x2314c08);
+    if(!InRange(rt.main.base(),rt.main.size(),addr,sizeof(uintptr_t)))return {};
+    uintptr_t root=0;std::memcpy(&root,reinterpret_cast<const void*>(addr),sizeof(root));
+    if(!heap.Contains(root,0x10))return {};
+    const auto container=heap.Read<uintptr_t>(root+8);
+    if(!heap.Contains(container,0x40))return {};
+    const auto table=heap.Read<uintptr_t>(container+0x38);
+    if(table<0x10||!heap.Contains(table-0x10,0x50,4))return {};
+    const auto count=heap.Read<uint16_t>(table+0xa);
+    const auto raw=heap.Read<int32_t>(table-0x10);
+    if(!count||raw<0||raw>0x4000000)return {};
+    const auto sorted=table+((uint32_t(raw)+15u)&~15u);
+    if(!heap.Contains(sorted,size_t(count)*8,4)||
+       !heap.Contains(table+0x30,size_t(count)*12,4))return {};
+    unsigned lo=0,hi=count;
+    while(lo<hi){
+        const unsigned mid=lo+(hi-lo)/2;
+        const auto entry=sorted+size_t(mid)*8;
+        const auto id=heap.Read<uint32_t>(entry);
+        if(id<uint32_t(param)){lo=mid+1;continue;}
+        if(id>uint32_t(param)){hi=mid;continue;}
+        const int idx=heap.Read<int32_t>(entry+4);
+        if(idx<0||idx>=count)return {};
+        const auto record=table+0x30+size_t(idx)*12;
+        if(heap.Read<uint32_t>(record)!=uint32_t(param))return {};
+        const auto offset=heap.Read<uint32_t>(record+4);
+        if(offset>0x4000000||offset<0x30||!heap.Contains(table+offset,0x3c,4))return {};
+        const auto row=table+offset;
+        ClipPlan plan{heap.Read<int32_t>(row+0x24),heap.Read<int32_t>(row+0x28)};
+        return plan.Valid()?plan:ClipPlan{};
+    }
+    return {};
+}
+inline int SourceToken(const NetState& state,ClipPlan plan){
+    for(int layer=0;layer<2;++layer){
+        const int iw=layer?111:108,base=layer?118:113;
+        if(SourceFrame(plan,state[iw],state[iw+1],state[base],state[base+1],
+                       state[base+3],state[base+4]))return state[base+4];
+    }
+    return -1;
+}
+inline bool LocalNodeIdle(const Heap& heap,uintptr_t actor){
+    const auto node=heap.Read<uintptr_t>(actor+0x3e8);
+    return heap.Contains(node,0xb0)&&heap.Read<uintptr_t>(node+8)==actor&&
+           heap.Read<uint8_t>(node+0x20)==0;
+}
+struct LocalGraph {uintptr_t component=0,slots=0,pool=0;};
+inline LocalGraph ReadyGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t peer,int id){
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||live.local!=local||!RegisteredMimic(rt,heap,live,peer)||
+       !IsolatedAnimation(rt,heap,local,peer)||!LocalNodeIdle(heap,local)||
+       heap.Read<int32_t>(local+0x388)<=0||ReadActiveCritical(heap,local).Valid())return {};
+    const auto component=Component(heap,local),slots=Slots(heap,component);
+    const auto pool=heap.Read<uintptr_t>(component+0x10);
+    if(!slots||!heap.Contains(pool,0x74)||pool==heap.Read<uintptr_t>(Component(heap,peer)+0x10)||
+       !heap.Contains(heap.Read<uintptr_t>(pool+0x10),0x10))return {};
+    const auto vt=heap.Read<uintptr_t>(component);
+    if(!InRange(rt.main.base(),rt.main.size(),vt,0x48)||
+       !TextTarget(rt,rt.main.Addr(kComponentPlay))||
+       !TextTarget(rt,rt.main.Addr(kAnimationKeyValid)))return {};
+    uintptr_t wrapper=0;std::memcpy(&wrapper,reinterpret_cast<const void*>(vt+0x40),8);
+    if(wrapper!=rt.main.Addr(kComponentPlay))return {};
+    for(int slot:{28,12}){
+        const auto record=slots+size_t(slot)*0xa8;
+        if(heap.Read<uint8_t>(record+0xa1))return {};
+        const auto t=ReadTimeline(heap,component,slot);
+        if(t.id>=0&&t.state>=1&&t.state<3&&!t.loop)return {};
+    }
+    if(!(Call<int>(rt,kAnimationKeyValid,pool,id)&1))return {};
+    return {component,slots,pool};
+}
+enum class PlayResult { Rejected, Partial, Submitted };
+// Only submit the original recipient clip to the two documented slots.
+// No ThrowNode initialization, transform, HP, controller flags or native
+// hit calls. The game may override these ordinary animation requests.
+inline PlayResult SubmitLocal(const Runtime& rt,const Heap& heap,uintptr_t local,
+                              uintptr_t peer,int id,LocalGraph graph){
+    const auto checked=ReadyGraph(rt,heap,local,peer,id);
+    if(!checked.component||checked.component!=graph.component||
+       checked.slots!=graph.slots||checked.pool!=graph.pool)return PlayResult::Rejected;
+    const auto play=[&](int slot){
+        const auto h=Call<uint64_t>(rt,kComponentPlay,graph.component,id,slot,0,0,0.10f);
+        return uint32_t(h>>32)==uint32_t(slot)&&int32_t(h)==id;
+    };
+    if(!play(28))return PlayResult::Rejected;
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||live.local!=local||!RegisteredMimic(rt,heap,live,peer)||
+       !LocalNodeIdle(heap,local)||heap.Read<int32_t>(local+0x388)<=0||
+       Component(heap,local)!=graph.component||Slots(heap,graph.component)!=graph.slots||
+       heap.Read<uintptr_t>(graph.component+0x10)!=graph.pool)return PlayResult::Partial;
+    return play(12)?PlayResult::Submitted:PlayResult::Partial;
+}
+}

@@ -34,6 +34,7 @@
 #include "runtime/world_reconcile.h"
 #include "runtime/mimic_animation/animation_controller.h"
 #include "runtime/mimic_animation/native_pair_observer.h"
+#include "runtime/mimic_animation/pair_clip_runtime.h"
 #include "runtime/hybrid_animation/observer.h"
 #include "runtime/hybrid_animation/native_trial.h"
 #include "runtime/mimic_death/death_controller.h"
@@ -158,12 +159,17 @@ struct NetActor {
     animation::PairEvidence receivedPair{};
     Clock::time_point receivedPairAt{};
     bool receivedPairMatched=false;
+    int32_t receivedReaction=-1,receivedReactionSlot=-1;
+    Clock::time_point receivedReactionAt{},nextPairProbe{};
+    int32_t pairFallbackToken=-1,pairFallbackParam=-1;
     int32_t rnmSequence=0;
     Clock::time_point rnmConsumed{},rnmDiverged{};
     bool rnmRejected=false;
 };
 std::array<NetActor,kNetPeers> remote;
 std::atomic<unsigned> nativePairStarts{0},nativePairFrames{0};
+std::atomic<unsigned> pairClipCandidates{0},pairClipSubmitted{0},pairClipPartial{0},pairClipRejected{0};
+std::atomic<int> pairClipLastId{-1};
 std::mutex netMutex;
 std::array<NetInput,kNetPeers> netInputs{};
 NetState netLocal{};
@@ -2888,11 +2894,16 @@ void TickNetwork(const Runtime& rt){
                 continue;
             }
             if(hit.reaction>=0){
+                auto& peer=remote[size_t(hit.slot)];
+                if(peer.generation==hit.generation&&peer.actor.entity==b.actor){
+                    peer.receivedReaction=hit.reaction;peer.receivedReactionSlot=hit.reactionSlot;
+                    peer.receivedReactionAt=hit.evidenceAt;
+                }
                 ++combat::pvpReactionsSeen;combat::pvpLastReaction=hit.reaction;
                 const auto localReaction=animation::ReadActiveCritical(heap,w.local);
                 if(localReaction.Valid()&&localReaction.id==hit.reaction)++combat::pvpReactionsMatched;
-                // Do not issue a remote-chosen animation on slot zero.
-                // The native paired-event dispatcher is not verified yet.
+                // A later frame may corroborate this observation with a
+                // local contact and a locally resolved pair parameter.
             }
             if(hit.damage==0)continue;
             Call(rt,kSetHp,w.local,std::max(0,hp[0]-hit.damage));
@@ -3007,6 +3018,8 @@ void TickNetwork(const Runtime& rt){
             animation::StartRemote(index,n.animation,n.generation!=in.generation);
             n.generation=in.generation;n.history.clear();n.appearance=false;n.criticalMotion={};
             n.nativePairParam=0xffffffffu;n.publishedPair={};n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
+            n.receivedReaction=n.receivedReactionSlot=-1;n.receivedReactionAt={};n.nextPairProbe={};
+            n.pairFallbackToken=n.pairFallbackParam=-1;
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
         ++count;
@@ -3023,6 +3036,44 @@ void TickNetwork(const Runtime& rt){
                 n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
             }else if(!n.receivedPairMatched&&animation::MirroredPair(n.receivedPair,pairEvidence)){
                 ++combat::pairEvidenceMatched;n.receivedPairMatched=true;
+            }
+        }
+        // Independent paired-animation fallback. Only an actual local
+        // native contact, matching observed recipient clip, fresh sender
+        // timeline and a valid local ThrowParam can authorize submission.
+        if(!pair&&!resetting&&!n.receivedPairMatched&&now>=n.nextPairProbe&&
+           animation::pair_clip::EntryFromInitiator(n.receivedPair)&&
+           n.receivedReactionAt!=Clock::time_point{}&&
+           animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-n.receivedPairAt).count(),900)&&
+           animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-n.receivedReactionAt).count(),900)&&
+           animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-in.at).count(),300)&&
+           invasion::DecideHit(a.role,netLocalRole.load(),invasion::Target::Player,true,false)==invasion::HitDecision::Authorize){
+            n.nextPairProbe=now+std::chrono::milliseconds(50);
+            const auto plan=animation::pair_clip::ReadPlan(rt,heap,n.receivedPair.param);
+            const int token=animation::pair_clip::SourceToken(v,plan);
+            if(token>=0&&(token!=n.pairFallbackToken||n.receivedPair.param!=n.pairFallbackParam)&&
+               animation::pair_clip::Corroborates(plan,n.receivedPair,n.receivedReaction,n.receivedReactionSlot)){
+                Pose localPose{},remotePose{};
+                if(ReadPose(heap,w.local,localPose)&&ReadPose(heap,a.entity,remotePose)){
+                    float distance2=0.f;
+                    for(size_t k=0;k<3;++k){const float d=localPose.position[k]-remotePose.position[k];distance2+=d*d;}
+                    if(std::isfinite(distance2)&&distance2<=16.f){
+                        const auto graph=animation::pair_clip::ReadyGraph(rt,heap,w.local,a.entity,plan.recipient);
+                        if(graph.component){
+                            combat::Binding bound{};
+                            {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
+                            if(bound.actor==a.entity&&bound.generation==in.generation&&bound.map==int32_t(*map)&&
+                               combat::authority::FreshBinding(bound)&&combat::ConsumeIncomingContact(bound,w.local,now)){
+                                n.pairFallbackToken=token;n.pairFallbackParam=n.receivedPair.param;
+                                ++pairClipCandidates;pairClipLastId=plan.recipient;
+                                const auto result=animation::pair_clip::SubmitLocal(rt,heap,w.local,a.entity,plan.recipient,graph);
+                                if(result==animation::pair_clip::PlayResult::Submitted)++pairClipSubmitted;
+                                else if(result==animation::pair_clip::PlayResult::Partial)++pairClipPartial;
+                                else ++pairClipRejected;
+                            }
+                        }
+                    }
+                }
             }
         }
         if(pair){
@@ -4277,7 +4328,12 @@ std::string NetworkStatus(){
         "\nNative pair evidence · sent "+std::to_string(combat::pairEvidenceSent.load())+
         " · received "+std::to_string(combat::pairEvidenceReceived.load())+
         " · mirrored "+std::to_string(combat::pairEvidenceMatched.load())+
-        " · last param "+std::to_string(combat::pairEvidenceLast.load());
+        " · last param "+std::to_string(combat::pairEvidenceLast.load())+
+        "\nIndependent pair clip · candidates "+std::to_string(pairClipCandidates.load())+
+        " · submitted "+std::to_string(pairClipSubmitted.load())+
+        " · partial "+std::to_string(pairClipPartial.load())+
+        " · rejected "+std::to_string(pairClipRejected.load())+
+        " · last ID "+std::to_string(pairClipLastId.load());
     out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+
         " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+

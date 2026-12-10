@@ -61,9 +61,33 @@ inline uint32_t pvpSequence=0;
 struct PvpPending {
     int32_t slot,generation,map,damage,reaction,reactionSlot;
     animation::PairEvidence pair{};
-    Clock::time_point at;
+    Clock::time_point at,evidenceAt;
 };
 inline std::vector<PvpPending> pvpPending;
+// Local native contact is independent of network claims. Never serialize it.
+struct IncomingContact {
+    uintptr_t victim=0,attacker=0,profile=0;
+    int32_t generation=0,map=0;
+    uint64_t epoch=0;
+    Clock::time_point at{};
+};
+inline std::array<IncomingContact,5> incomingContacts{};
+inline void RecordIncomingContact(const Binding& b,uintptr_t victim){
+    if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return;
+    std::lock_guard lock(pvpMutex);
+    if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return;
+    incomingContacts[size_t(b.logicalSlot)]={victim,b.actor,b.profile,b.generation,b.map,b.receiptEpoch,Clock::now()};
+}
+inline bool ConsumeIncomingContact(const Binding& b,uintptr_t victim,Clock::time_point now){
+    if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return false;
+    std::lock_guard lock(pvpMutex);
+    auto& c=incomingContacts[size_t(b.logicalSlot)];
+    if(!netEnabled.load()||c.epoch!=receiptEpoch.load()||c.epoch!=b.receiptEpoch||
+       c.victim!=victim||c.attacker!=b.actor||c.profile!=b.profile||
+       c.generation!=b.generation||c.map!=b.map||c.at==Clock::time_point{}||
+       now<c.at||now-c.at>std::chrono::milliseconds(1200))return false;
+    c={};return true;
+}
 inline std::atomic<unsigned> pvpQueued{0},pvpApplied{0},pvpDiscarded{0};
 inline std::atomic<unsigned> pvpReactionsSent{0},pvpReactionsSeen{0},pvpReactionsMatched{0};
 inline std::atomic<int> pvpLastReaction{-1};
@@ -109,13 +133,14 @@ inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t
     if(!netEnabled.load()||pvpPending.size()>=32)return false;
     // Pair observations use their original capture age; damage retains
     // the existing receipt lifetime behavior.
-    const auto at=Clock::now()-(pair.Valid()?std::chrono::milliseconds(age):std::chrono::milliseconds(0));
-    pvpPending.push_back({slot,gen,map,damage,reaction,reactionSlot,pair,at});++pvpQueued;return true;
+    const auto now=Clock::now(),evidenceAt=now-std::chrono::milliseconds(age);
+    const auto at=pair.Valid()?evidenceAt:now;
+    pvpPending.push_back({slot,gen,map,damage,reaction,reactionSlot,pair,at,evidenceAt});++pvpQueued;return true;
 }
 inline std::vector<PvpPending> TakePvp(){
     std::lock_guard lock(pvpMutex);std::vector<PvpPending> out;out.swap(pvpPending);return out;
 }
-inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();}
+inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();incomingContacts={};}
 inline void ClearReceipts(){std::lock_guard lock(receiptMutex);++receiptEpoch;receipts={};}
 // Offline diagnostics have their own lifecycle. Network resets must never
 // clear the local mirror or require a P2P room for its native combat path.

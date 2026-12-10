@@ -1,3 +1,16 @@
+#include "runtime/mimic_animation/pair_clip_policy.h"
+namespace pc=dsr::player_mimic::animation::pair_clip;
+static_assert(pc::EntryFromInitiator({10,0x0201}));
+static_assert(!pc::EntryFromInitiator({10,0x0102}));
+static_assert(pc::Corroborates({3201,9000},{10,0x0201},9000,28));
+static_assert(!pc::Corroborates({3201,9000},{10,0x0201},9001,28));
+static_assert(!pc::Corroborates({3201,9000},{10,0x0201},9000,0));
+static_assert(pc::SourceFrame({3201,9000},233201,12,100,1000,2,1));
+static_assert(pc::SourceFrame({3201,9000},234201,28,100,1000,4,1));
+static_assert(!pc::SourceFrame({3201,9000},233201,12,950,1000,2,1));
+static_assert(!pc::SourceFrame({3201,9000},233201,12,100,1000,3,1));
+static_assert(!pc::SourceFrame({3201,9000},233201,0,100,1000,2,1));
+static_assert(!pc::Fresh(-1,900)&&pc::Fresh(900,900)&&!pc::Fresh(901,900));
 #include "runtime/mimic_animation/critical_actions.h"
 using dsr::player_mimic::animation::CriticalObservation;
 using dsr::player_mimic::animation::NewCritical;

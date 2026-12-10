@@ -221,6 +221,8 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     // A disappearing/recycled target must never be interpreted as zero HP.
     if(!heap.Contains(victim,0x4b8)||heap.Read<uintptr_t>(victim)!=targetTable)return;
     int32_t after=hit.scope.logicalZero?0:heap.Read<int32_t>(victim+0x388);
+    if(pvp&&incoming&&authority!=HitAuthority::Offline&&after>0)
+        RecordIncomingContact(accepted,victim);
     if(pvp){
         // Incoming online replicas are presentation-only; the sender's
         // confirmed receipt owns their actual damage. Offline and outgoing
