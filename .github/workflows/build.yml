@@ -54,6 +54,11 @@ jobs:
           javac -d "$RUNNER_TEMP/achievement-tests" android/app/src/main/java/com/dsrnative/app/AchievementDefinitions.java tests/java/AchievementDefinitionsTest.java
           java -cp "$RUNNER_TEMP/achievement-tests" com.dsrnative.app.AchievementDefinitionsTest
 
+      - name: Verify native achievement trigger queue
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -pthread -I src tests/achievement_trigger_queue_tests.cpp -o "$RUNNER_TEMP/achievement-trigger-tests"
+          "$RUNNER_TEMP/achievement-trigger-tests"
+
       - name: Verify Android startup request routing
         run: python3 tests/startup_import_policy_test.py
 

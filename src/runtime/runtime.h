@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "loader/module.h"
 #include "loader/nso.h"
@@ -227,6 +228,9 @@ int RunGame();
 
 // Patches engine functions of this game build (log/panic output, frame rate). Called by LoadGame.
 void InstallGameHooks();
+// IDs requested by the verified native trophy dispatcher, drained by Android UI.
+// Empty for unsupported builds; does not represent persistent unlock status.
+std::vector<int> PollAchievementTriggers();
 // The game version the hooks recognised ("1.0.0", "1.0.3"), or null for an unknown build.
 const char* GameVersion();
 // The game's current per-frame time step in seconds (1/30 unless the 60 fps patches are active).

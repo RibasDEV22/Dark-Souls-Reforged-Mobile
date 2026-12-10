@@ -14,8 +14,8 @@ import android.widget.*;
 import java.util.ArrayDeque;
 import java.util.Random;
 
-/** Android-only cinematic achievement renderer and developer preview. No guest/JNI,
- * multiplayer, achievement persistence, network or engine calls. */
+/** Android-only cinematic achievement renderer. Native IDs enter through AchievementNotices;
+ * the developer Studio uses the same renderer for previews. */
 final class AchievementBanner {
     enum Fx {
         EMBER(0xffe9a15f, 3, 1.5f), DIVINE(0xffe8ce8a, 5, 3),
@@ -73,7 +73,8 @@ final class AchievementBanner {
     private int generation;
     private boolean pending;
     AchievementBanner(GameActivity activity){this.activity=activity;this.profiles=new AchievementProfiles(activity);}
-    private boolean allowed(){return activity.developerActive()&&!activity.isFinishing()&&!activity.isDestroyed();}
+    private boolean activeWindow(){return !activity.isFinishing()&&!activity.isDestroyed();}
+    private boolean allowed(){return activity.developerActive()&&activeWindow();}
     private int dp(float n){return EnhancedDialog.dp(activity,n);}
     private static String trim(String s,int n){if(s==null)return "";s=s.replace('\n',' ').trim();return s.length()>n?s.substring(0,n):s;}
     private static float clamp(float v,float lo,float hi){return Float.isNaN(v)?lo:Math.max(lo,Math.min(hi,v));}
@@ -93,15 +94,22 @@ final class AchievementBanner {
         queue.addLast(spec.normalized());if(scene==null&&!pending)next();
     }
     void preview(Spec spec){clearPlayback();enqueue(spec);}
+    void enqueueRuntime(int id){
+        if(!activeWindow()||id<0||id>=AchievementDefinitions.COUNT)return;
+        Spec spec=profiles.load(id,null,null);
+        if(!profiles.hasCustomization(id))spec.heading="CONQUISTA";
+        queue.addLast(spec);
+        if(scene==null&&!pending)next();
+    }
     private void next(){
-        if(!allowed()){clearPlayback();return;}
+        if(!activeWindow()){clearPlayback();return;}
         Spec s=queue.pollFirst();if(s==null)return;
         final int token=generation;pending=true;
         ui.postDelayed(new Runnable(){
             int attempts=24;
             @Override public void run(){
                 if(token!=generation)return;
-                if(!allowed()){clearPlayback();return;}
+                if(!activeWindow()){clearPlayback();return;}
                 View d=activity.getWindow().getDecorView();
                 if(!activity.hasWindowFocus()||d.getWindowToken()==null||d.getWidth()==0||d.getHeight()==0){
                     if(--attempts>0)ui.postDelayed(this,100);else{pending=false;next();}return;

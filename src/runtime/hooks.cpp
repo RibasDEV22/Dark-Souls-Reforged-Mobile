@@ -27,6 +27,8 @@
 #include <atomic>
 
 #include "runtime/runtime.h"
+#include "runtime/achievement_trigger_queue.h"
+#include "arch/arch.h"
 #include "hle/nvn/enhanced_rendering/policy.h"
 
 namespace dsr {
@@ -134,6 +136,57 @@ const GameBuild kBuilds[] = {
      {0x364494, 0x364508}, 0x364a04, {0x362f3c, 0x362f4c}, 0x356a7c},
 };
 const GameBuild* g_build = nullptr;
+AchievementTriggerQueue g_achievement_events;
+std::atomic<uintptr_t> g_original_award{0};
+
+// Switch 1.0.0: main+0x6a7510 forwards the game ID in x1 to the trophy
+// manager at main+0x6a7f68. Observe only its unique direct call and let
+// the unmodified target execute before notifying Android. Never guess offsets
+// on another build; a mismatch leaves the original BL in place.
+uintptr_t AchievementAwardRequest(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3,
+                                  uintptr_t a4, uintptr_t a5, uintptr_t a6) {
+    const uintptr_t result = arch::GuestCall<uintptr_t>(reinterpret_cast<void*>(g_original_award.load(std::memory_order_acquire)),
+                                                        a0, a1, a2, a3, a4, a5, a6);
+    if (a1 < AchievementTriggerQueue::kCount)
+        g_achievement_events.Record(static_cast<int>(a1));
+    return result;
+}
+void InstallAchievementAwardHook(Runtime& rt) {
+    if (rt.main_nso.build_id_hex.rfind("5a797a3a5da6c4f3468cb7c84e4dde63", 0) != 0) {
+        LOGI("hooks", "achievement trigger bridge unavailable for this build; original trophy path retained");
+        return;
+    }
+    constexpr uint64_t start = 0x6a7510, end = start + 0x100, target = 0x6a7f68;
+    if (end > rt.main_nso.text.size || target >= rt.main_nso.text.size) return;
+    uint64_t call = 0;
+    uint32_t expected = 0;
+    unsigned matches = 0;
+    for (uint64_t off = start; off < end; off += 4) {
+        uint32_t ins = 0;
+        memcpy(&ins, reinterpret_cast<const void*>(rt.main.base() + off), sizeof(ins));
+        if ((ins & 0xfc000000u) != 0x94000000u) continue;
+        int64_t displacement = int64_t(ins & 0x03ffffffu) * 4;
+        if (displacement & (1ll << 27)) displacement -= 1ll << 28;
+        if (int64_t(off) + displacement == int64_t(target)) {
+            call = off;
+            expected = ins;
+            ++matches;
+        }
+    }
+    if (matches != 1) {
+        LOGW("hooks", "achievement trigger bridge: expected one native award call, found %u", matches);
+        return;
+    }
+    g_achievement_events.Reset();
+    g_original_award.store(rt.main.Addr(target), std::memory_order_release);
+    std::string err;
+    if (!rt.main.HookCall(call, expected, reinterpret_cast<void*>(&AchievementAwardRequest), &err)) {
+        g_original_award.store(0, std::memory_order_release);
+        LOGW("hooks", "achievement trigger bridge disabled: %s", err.c_str());
+        return;
+    }
+    LOGI("hooks", "achievement trigger bridge ready at main+0x%lx", (unsigned long)call);
+}
 
 // Skip intro logos (settings skip_intro). The title screen's step machine (TitleStep / TitleStep_forNS, step
 // number at this+0xc) opens the company logo dialog (menu dialog 60, FrpgMenuDlgLogo) by setting its request word
@@ -982,6 +1035,10 @@ struct Hook {
 
 }  // namespace
 
+std::vector<int> PollAchievementTriggers() {
+    return g_original_award.load(std::memory_order_acquire) ? g_achievement_events.Drain() : std::vector<int>{};
+}
+
 float GameFrameTime() { return g_game_step ? *g_game_step : 1.0f / 30.0f; }
 bool LimiterPacedRecently() {
     return std::chrono::steady_clock::now().time_since_epoch().count() - g_limiter_paced_at.load(std::memory_order_relaxed) <
@@ -1128,6 +1185,7 @@ void InstallGameHooks() {
     }
     const GameBuild& b = *g_build;
     LOGI("hooks", "game version %s (build %.16s...)", b.version, rt.main_nso.build_id_hex.c_str());
+    InstallAchievementAwardHook(rt);
     // The program and the data files must be the same version (e.g. the 1.0.3 exefs over 1.0.0 data is not).
     if (FILE* f = fopen((rt.config.game_dir + "/DataVersion.txt").c_str(), "r")) {
         char data[64] = {};

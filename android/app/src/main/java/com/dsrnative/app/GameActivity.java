@@ -748,6 +748,7 @@ public class GameActivity extends NativeActivity {
         resumed = false;
         if(updater!=null)updater.onPause();
         if (pickupNotices != null) pickupNotices.stop();
+        if (achievementNotices != null) achievementNotices.stop();
         thermalHandler.removeCallbacks(thermalPoll);
         if (runtimePanel != null) runtimePanel.foreground(false);
         if(multiplayer!=null)multiplayer.gameplayForeground(false);
@@ -888,6 +889,7 @@ public class GameActivity extends NativeActivity {
         }
     }
     private PickupNotices pickupNotices;
+    private AchievementNotices achievementNotices;
     private String voiceRequestRoom;
 
     private RuntimePanel runtimePanel;
@@ -958,6 +960,7 @@ public class GameActivity extends NativeActivity {
         if (mImportDialog != null) mImportDialog.dismiss();
         if(updater!=null)updater.close();
         if (pickupNotices != null) pickupNotices.close();
+        if (achievementNotices != null) achievementNotices.close();
         if (runtimePanel != null) runtimePanel.close();
         if (playerHealthOverlay != null) playerHealthOverlay.close();
         if (communicationOverlay != null) communicationOverlay.close();
@@ -983,6 +986,8 @@ public class GameActivity extends NativeActivity {
         try{if(SettingsMenu.nativeClientReturn(-1)==5&&reloadPersonalSave())return;}catch(UnsatisfiedLinkError ignored){}
         if (pickupNotices == null) pickupNotices = new PickupNotices(this);
         pickupNotices.start();
+        if (achievementNotices == null) achievementNotices = new AchievementNotices(this);
+        achievementNotices.start();
         if (thermalListener != null && Build.VERSION.SDK_INT >= 30) {
             thermalHandler.removeCallbacks(thermalPoll);
             thermalHandler.postDelayed(thermalPoll, 15000);

@@ -9,11 +9,11 @@ The developer-only Studio combines authored Reforged labels for IDs #0–#40 wit
 - Background scanning, bounded resource reads, rescan control, in-memory cache keyed by game directory/language and archive timestamps.
 - The 41 original trophy slots are available in the Studio even when local discovery finds no name or trigger; missing evidence is labeled as such. Selecting an ID opens its own editor. Each ID has a stable default combination of effects, color, icon, seal and tier. Name, description, positioning, motion, timing and every existing visual control can be overridden independently.
 - **Save achievement** stores the selected ID's profile in private Android preferences; **Preview in game** is temporary, and **Reset this achievement** removes only that ID's override. Profiles do not contain unlock status or game files. Authored names/descriptions are defaults for the 41 original IDs; discovered game text remains available as reference. Player edits take precedence. Custom artwork is not serialized by the editor.
-- No guest calls, hooks, network access, unlock persistence, or save changes. Original banner appearance and dimensions retained.
+- The live banner consumes only native trophy requests from the verified 1.0.0 dispatcher. A bounded native queue retains IDs while Android is paused, and suppresses repeated requests for the same ID during that running game. The original game call still executes. No synthetic award triggers, network access, unlock persistence, or save changes. The original banner appearance and dimensions remain.
 
 Format references: https://soulsmods.github.io/emedf/ds1-emedf.html and https://github.com/JKAnderson/SoulsFormats/tree/master/SoulsFormats/Formats/EMEVD.
 
-Validate on the actual Switch 1.0.0 game data: scan, inspect file counts and unresolved awards, check language fallback and repeat with missing data. The synthetic parser tests do not establish retail completeness.
+Validate on the actual Switch 1.0.0 game data: scan, inspect file counts and unresolved awards, check language fallback and repeat with missing data. Confirm the live hook log reports a unique call, earn a fresh achievement in a private device session, and check that the game still records progress. The synthetic parser and queue tests do not establish retail runtime behavior.
 
 ## Native award research (Switch 1.0.0 Ghidra export)
 
@@ -23,7 +23,8 @@ Validate on the actual Switch 1.0.0 game data: scan, inspect file counts and unr
 - `main+0x251f74`, `main+0x253828`, `main+0x2544a0`, `main+0x270864`: direct award fields read from weapon (+0xda), accessory (+0x28), goods (+0x34); signed 16-bit values, negative means no award. Native conditions still apply.
 - `main+0x5f9130`: goods collection group at +0x32, returns group ID only once requirements are fulfilled. `main+0x5fecec`: weapon collection groups at +0xd8, returns ID 3 after group completion. C export lines 1037850–1037904 and 1043261–1043322.
 - Scanner now reads these fields from local typed PARAM tables with bounds checks. A PARAM reference is not a live award or an unlocked achievement. The schema is supported by the analyzed 1.0.0 executable; other builds require independent validation.
-- Next: validate real PARAM data, correlate central award requests in a private device session, trace outstanding IDs and separate request from completion. No live hook or save mutation added.
+- Live bridge: on the known 1.0.0 Build ID only, find the unique direct call from `main+0x6a7510` to `main+0x6a7f68` within a bounded function range, validate its BL instruction, and redirect that call through a host callback that invokes the original target before queuing the requested game ID. A missing or ambiguous call disables the bridge without touching the game. The Android activity polls native IDs and displays the corresponding saved visual profile even without developer mode.
+- A request is not proof that the platform acknowledged an unlock. The default live banner says “CONQUISTA” rather than claiming a platform unlock. On 1.0.3 the live bridge remains disabled until its exact dispatcher call and signature have been validated against that build. Device validation must confirm all ID mappings and the game's behavior after the original call.
 
 ## Coverage and installation checks
 

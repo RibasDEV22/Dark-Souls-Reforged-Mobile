@@ -123,6 +123,7 @@ public final class SettingsMenu {
     static native boolean nativeGroundSubmit(int token,int[] values);
     static native String nativeGroundStatus();
     static native int[] nativePickupNotices();
+    static native int[] nativeAchievementTriggers();
     static native String nativeItemTextureNames();
     static String itemGameDirectory() { return sGameDir; }
     static native int[] nativeWorldProbe();
