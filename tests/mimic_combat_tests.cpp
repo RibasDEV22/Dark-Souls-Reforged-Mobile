@@ -18,4 +18,15 @@ static_assert(!ValidHitReceipt({1,100,0,1,100,110,0}));
 static_assert(!ValidHitReceipt({1,100,5,1,100,80,0}));
 static_assert(!ValidHitReceipt({1,100,0,0,100,80,0}));
 static_assert(!ValidHitReceipt({1,100,0,1,100,80,3001}));
+static_assert(IncomingPairCandidate(true,true,1,0,0));
+static_assert(!IncomingPairCandidate(false,true,1,0,0));
+static_assert(!IncomingPairCandidate(true,false,1,0,0));
+static_assert(!IncomingPairCandidate(true,true,0,0,0));
+static_assert(!IncomingPairCandidate(true,true,1,1,0));
+static_assert(!IncomingPairCandidate(true,true,1,0,1));
+static_assert(IncomingProcessMode(7,true)==6);
+static_assert(IncomingProcessMode(6,false)==7);
+static_assert(IncomingProcessMode(7,false)==7);
+static_assert(IncomingApplyMode(IncomingProcessMode(7,true))==7);
+static_assert(IncomingApplyMode(0)==1);
 int main(){return 0;}

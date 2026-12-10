@@ -159,7 +159,7 @@ struct NetActor {
     animation::PairEvidence receivedPair{};
     Clock::time_point receivedPairAt{};
     bool receivedPairMatched=false;
-    int32_t receivedReaction=-1,receivedReactionSlot=-1;
+    int32_t receivedReaction=-1,receivedReactionSlot=-1,receivedReactionParam=-1;
     Clock::time_point receivedReactionAt{},nextPairProbe{};
     int32_t pairFallbackToken=-1,pairFallbackParam=-1;
     int32_t publishedPairReaction=-1;
@@ -2933,10 +2933,21 @@ void TickNetwork(const Runtime& rt){
                 if(animation::pair_clip::EntryFromInitiator(hit.pair)||
                    !animation::pair_clip::EntryFromInitiator(peer.receivedPair)||
                    now-peer.receivedPairAt>std::chrono::milliseconds(900)){
+                    // The paired recipient clip belongs to this exact
+                    // ThrowParam entry, not to a generic damage reaction.
+                    // A fresh entry-only receipt starts a new correlation.
+                    if(peer.receivedPair.param!=hit.pair.param||
+                       !animation::pair_clip::EntryFromInitiator(hit.pair)||
+                       (hit.reaction<0&&hit.evidenceAt>=peer.receivedReactionAt)){
+                        peer.receivedReaction=peer.receivedReactionSlot=peer.receivedReactionParam=-1;
+                        peer.receivedReactionAt={};
+                    }
                     peer.receivedPair=hit.pair;peer.receivedPairAt=hit.at;peer.receivedPairMatched=false;
                 }
-                if(hit.reaction>=0&&animation::pair_clip::EntryFromInitiator(hit.pair)){
+                if(hit.reaction>=0&&animation::pair_clip::EntryFromInitiator(hit.pair)&&
+                   peer.receivedPair==hit.pair&&hit.evidenceAt>=peer.receivedReactionAt){
                     peer.receivedReaction=hit.reaction;peer.receivedReactionSlot=hit.reactionSlot;
+                    peer.receivedReactionParam=hit.pair.param;
                     peer.receivedReactionAt=hit.evidenceAt;
                     ++combat::pvpReactionsSeen;combat::pvpLastReaction=hit.reaction;
                 }
@@ -2949,16 +2960,12 @@ void TickNetwork(const Runtime& rt){
                 continue;
             }
             if(hit.reaction>=0){
-                auto& peer=remote[size_t(hit.slot)];
-                if(peer.generation==hit.generation&&peer.actor.entity==b.actor){
-                    peer.receivedReaction=hit.reaction;peer.receivedReactionSlot=hit.reactionSlot;
-                    peer.receivedReactionAt=hit.evidenceAt;
-                }
+                // Generic hit reactions are observational only. Never
+                // overwrite the explicitly correlated paired-entry clip.
                 ++combat::pvpReactionsSeen;combat::pvpLastReaction=hit.reaction;
                 const auto localReaction=animation::ReadActiveCritical(heap,w.local);
                 if(localReaction.Valid()&&localReaction.id==hit.reaction)++combat::pvpReactionsMatched;
-                // A later frame may corroborate this observation with a
-                // local contact and a locally resolved pair parameter.
+                // Pair-only receipts carry their own correlated clip.
             }
             if(hit.damage==0)continue;
             Call(rt,kSetHp,w.local,std::max(0,hp[0]-hit.damage));
@@ -3073,7 +3080,7 @@ void TickNetwork(const Runtime& rt){
             animation::StartRemote(index,n.animation,n.generation!=in.generation);
             n.generation=in.generation;n.history.clear();n.appearance=false;n.criticalMotion={};
             n.nativePairParam=0xffffffffu;n.publishedPair={};n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
-            n.receivedReaction=n.receivedReactionSlot=-1;n.receivedReactionAt={};n.nextPairProbe={};
+            n.receivedReaction=n.receivedReactionSlot=n.receivedReactionParam=-1;n.receivedReactionAt={};n.nextPairProbe={};
             n.pairFallbackToken=n.pairFallbackParam=-1;n.publishedPairReaction=-1;n.pairWatch={};
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
@@ -3112,6 +3119,7 @@ void TickNetwork(const Runtime& rt){
         if(n.receivedPair.Valid()){
             if(now-n.receivedPairAt>std::chrono::milliseconds(1500)){
                 n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
+                n.receivedReaction=n.receivedReactionSlot=n.receivedReactionParam=-1;n.receivedReactionAt={};
             }else if(!n.receivedPairMatched&&animation::MirroredPair(n.receivedPair,pairEvidence)){
                 ++combat::pairEvidenceMatched;n.receivedPairMatched=true;
             }
@@ -3123,7 +3131,7 @@ void TickNetwork(const Runtime& rt){
         for(const auto& peer:remote)if(peer.pairWatch.Busy(pairNow)){localPairBusy=true;break;}
         if(!pair&&!resetting&&!localPairBusy&&!n.receivedPairMatched&&now>=n.nextPairProbe&&
            animation::pair_clip::EntryFromInitiator(n.receivedPair)&&
-           n.receivedReactionAt!=Clock::time_point{}&&
+           n.receivedReactionAt!=Clock::time_point{}&&n.receivedReactionParam==n.receivedPair.param&&
            animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-n.receivedPairAt).count(),900)&&
            animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-n.receivedReactionAt).count(),900)&&
            animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-in.at).count(),300)&&

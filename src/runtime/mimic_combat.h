@@ -21,6 +21,17 @@ constexpr bool ReservedMimicKey(int32_t key){return (key>=32760&&key<=32766);}
 constexpr uintptr_t NativeHitMode(uintptr_t mode,HitAuthority authority){
     return (authority==HitAuthority::None||authority==HitAuthority::Blocked)?mode:mode&~uintptr_t(1);
 }
+// Process bit 0 suppresses native pair admission as well as damage.
+ // Permit native admission only for an independently validated local contact;
+ // Apply still uses visual-only mode for the incoming online replica.
+constexpr bool IncomingPairCandidate(bool verified,bool applySiteReady,uint8_t pairMarker,
+                                     uint8_t excluded,uintptr_t arg5){
+    return verified&&applySiteReady&&pairMarker==1&&excluded==0&&(arg5&1u)==0;
+}
+constexpr uintptr_t IncomingProcessMode(uintptr_t mode,bool admitPair){
+    return admitPair?mode&~uintptr_t(1):mode|uintptr_t(1);
+}
+constexpr uintptr_t IncomingApplyMode(uintptr_t mode){return mode|uintptr_t(1);}
 // Host receipts confirm observed native HP reductions. Never use a
 // receipt as a command to subtract HP or identify an NPC in another world.
 inline constexpr size_t kReceiptWords=7,kReceiptLimit=32;
