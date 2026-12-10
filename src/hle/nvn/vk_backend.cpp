@@ -10992,7 +10992,15 @@ private:
             return nullptr;
         }
         const uint32_t native_state = dsr::NativeDepthFxState();
-        const uint32_t active = dsr::enhanced_rendering::GameControlledDepthEffects(eligible, native_state);
+        const auto nf=dsr::GetNativeFxParameters();
+        uint32_t active = dsr::enhanced_rendering::GameControlledDepthEffects(eligible, native_state);
+        // Respect an area's zero-strength settings. Apart from avoiding a
+        // redundant full-screen pass, this keeps the launcher switches from
+        // creating AO/DOF in scenes where the game explicitly removes them.
+        if ((nf.valid & 1u) && (nf.ao_radius <= 0.0f || nf.ao_power <= 0.0f))
+            active &= ~uint32_t(dsr::enhanced_rendering::AmbientOcclusion);
+        if ((nf.valid & 2u) && nf.far_strength <= 0.0f && nf.near_strength <= 0.0f)
+            active &= ~uint32_t(dsr::enhanced_rendering::DepthOfField);
         // Keep preflight readiness when the game intentionally disables both effects.
         // No GPU pass is needed; the next enabled area can resume without rearming.
         if (!active) {
@@ -11002,7 +11010,6 @@ private:
         }
         constexpr float focus[] = {0.035f, 0.018f, 0.008f};
         const float q = focus[std::clamp(dsr::GetRuntime().config.enhanced_dof_focus, 0, 2)];
-        const auto nf=dsr::GetNativeFxParameters();
         uint32_t half_push[18]={active,FloatBits(1.0f/w),FloatBits(1.0f/h),FloatBits(1.0f/src.width),FloatBits(1.0f/src.height),FloatBits(q),nf.valid,
             FloatBits(nf.clip_near),FloatBits(nf.clip_far),FloatBits(nf.far_begin),FloatBits(nf.far_end),FloatBits(nf.far_strength),
             FloatBits(nf.near_begin),FloatBits(nf.near_end),FloatBits(nf.near_strength),FloatBits(nf.ao_radius),FloatBits(nf.ao_bias),FloatBits(nf.ao_power)};

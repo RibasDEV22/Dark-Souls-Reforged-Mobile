@@ -17,26 +17,33 @@ float contactAO(highp vec2 uv, highp vec2 t, highp float z) {
     if(fade<0.001) return 1.0;
     // Perspective-scaled pixel radius: nearby creases get a larger footprint.
     highp float radiusScale=(pc.nativeValid&1u)!=0u?clamp(pc.aoRadius/0.56,0.15,2.0):1.0;
-    highp float radius=clamp(6.8*radiusScale*sqrt(q/0.018),3.0,18.0);
+    // Use a small inner ring and a wider outer ring. A fixed, very wide
+    // footprint turns ordinary silhouettes and distant geometry into halos.
+    highp float radius=clamp(5.0*radiusScale*sqrt(q/0.018),2.0,12.0);
+    highp float bias=(pc.nativeValid&1u)!=0u?clamp(pc.aoBias/0.30,0.3,2.0):1.0;
     float occ=0.0;
     for(int i=0;i<4;i++) {
-        highp vec2 d=dirs[i]*t*radius*(i<2?0.55:1.0);
+        highp vec2 d=dirs[i]*t*radius*(i<2?0.45:1.0);
+        // Clamped depth samples at the edge of the screen are not geometry.
+        if(any(lessThan(uv-d,vec2(0.0))) || any(greaterThanEqual(uv+d,vec2(1.0)))) continue;
         highp float a=(invDistance(depthAt(uv+d))-q)/q;
         highp float b=(invDistance(depthAt(uv-d))-q)/q;
         // Reciprocal depth is locally affine on a plane. Subtract the
         // opposing slope, retaining positive concave/contact curvature.
         highp float curve=max(a+b,0.0);
         highp float front=max(max(a,b),0.0);
-        highp float bias=0.00035*((pc.nativeValid&1u)!=0u?clamp(pc.aoBias/0.30,0.3,2.0):1.0);
-        float contact=smoothstep(bias,0.009,curve)*smoothstep(bias,0.018,front);
-        // Avoid dark outlines across unrelated foreground silhouettes.
-        float range=1.0-smoothstep(0.10,0.52,front);
-        float support=smoothstep(0.0004,0.012,max(min(a,b),0.0));
-        occ+=contact*range*mix(0.75,1.0,support);
+        // An unmatched depth jump is usually the outline of a foreground
+        // object, not a crevice on the receiving surface. Requiring both
+        // sides to be in range also removes the bright/dark fringe on walls.
+        highp float back=max(-min(a,b),0.0);
+        float sameSurface=1.0-smoothstep(0.045,0.18,max(front,back));
+        float contact=smoothstep(0.0015*bias,0.020*bias,curve)*
+                      smoothstep(0.001*bias,0.025*bias,front);
+        occ+=contact*sameSurface;
     }
     float power=(pc.nativeValid&1u)!=0u?clamp(pc.aoPower/0.31,0.0,2.0):1.0;
     if((pc.nativeValid&1u)!=0u&&pc.aoRadius<=0.0) power=0.0;
-    return 1.0-float(fade)*0.38*(1.0-exp(-occ*0.66*power));
+    return 1.0-float(fade)*0.42*(1.0-exp(-occ*0.85*power));
 }
 void main() {
     highp vec2 uv=gl_FragCoord.xy*vec2(pc.invW,pc.invH);

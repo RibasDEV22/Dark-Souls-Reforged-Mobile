@@ -21,7 +21,7 @@ float signedCircleOfConfusion(highp float z) {
         highp float distance=pc.clipNear*pc.clipFar/max(pc.clipNear+(pc.clipFar-pc.clipNear)*(1.0-z),0.000001);
         highp float nativeFar=smoothstep(pc.farBegin,pc.farEnd,distance);
         highp float focusScale=clamp(0.018/max(pc.focusQ,0.000001),0.65,2.0);
-        highp float protectedForeground=smoothstep(6.0,12.0,distance);
+        highp float protectedForeground=smoothstep(8.0,15.0,distance);
         highp float background=smoothstep(12.0*focusScale,42.0*focusScale,distance);
         highp float farCoC=clamp(max(nativeFar,0.75*background)*pc.farStrength*farBoost,0.0,1.0)*protectedForeground;
         highp float nativeNear=0.0;
@@ -31,15 +31,15 @@ float signedCircleOfConfusion(highp float z) {
         // Keep normal gameplay subjects sharp and avoid center autofocus.
         highp float closeEnd=max(0.65,pc.clipNear*2.0);
         highp float closeBegin=max(3.0,pc.clipNear*6.0);
-        highp float closeCoC=0.90*(1.0-smoothstep(closeEnd,closeBegin,distance));
-        highp float nearCoC=clamp(max(nativeNear*1.25,closeCoC),0.0,1.0);
+        highp float closeCoC=0.50*(1.0-smoothstep(closeEnd,closeBegin,distance));
+        highp float nearCoC=clamp(max(nativeNear,closeCoC),0.0,0.65);
         return float(nearCoC>farCoC?-nearCoC:farCoC);
     }
     // Stable fallback for builds/frames without validated native parameters.
     highp float ratio=invDistance(z)/max(pc.focusQ,0.000001);
     highp float foreground=1.0-smoothstep(0.60,0.95,ratio);
     highp float farCoC=clamp((1.0-smoothstep(0.15,0.82,ratio))*1.35,0.0,1.0)*foreground;
-    highp float nearCoC=0.90*smoothstep(2.8,6.0,ratio);
+    highp float nearCoC=0.55*smoothstep(2.8,6.0,ratio);
     return float(nearCoC>farCoC?-nearCoC:farCoC);
 }
 // Reject cross-layer color bleeding: foreground cannot borrow distant color,
