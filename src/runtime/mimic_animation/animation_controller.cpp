@@ -366,6 +366,7 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     SuspendRemote(index);
     const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
     if(!graph)return;
+    n.nextAnim={};n.lastAnimSample={};
     if(AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now))++passiveGraphTicks;
     const auto pair=native_pair::Read(rt,heap,local,entity);
     if(!pair||pair.localState!=1||pair.remoteState!=2||pair.param>0x7fffffffu)return;
@@ -773,7 +774,11 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const bool sourceUpperEnded=snapshot[118]>=0&&!(snapshot[121]&1)&&snapshot[121]/2>=3;
             const bool sourceUpperAbsent=snapshot[111]<0&&snapshot[22]<0;
             const bool sourceIndependentRepeat=network_animation::IndependentUpperRepeat(snapshot[8],snapshot[22],hints[0]);
-            const bool obsoleteUpper=freshAction&&!sourceIndependentRepeat&&(sourceUpperEnded||sourceUpperAbsent);
+            const bool sourceUpperReplaced=freshAction&&snapshot[111]>=0&&
+                snapshot[111]!=trigger.id&&snapshot[112]!=slot&&snapshot[118]>=0&&
+                snapshot[121]/2<3;
+            const bool obsoleteUpper=freshAction&&!sourceIndependentRepeat&&
+                (sourceUpperEnded||sourceUpperAbsent||sourceUpperReplaced);
             const bool upperOwned=n.layerSlot[1]==slot&&!obsoleteUpper;
             if(!hybrid_animation::CanReleasePose(boundLower,boundUpper,upperOwned,replacementLive,partnerActive)){
                 ++netTriggerHandoffDeferred;continue;

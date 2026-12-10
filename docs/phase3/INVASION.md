@@ -51,3 +51,6 @@ diagnostic (hook ON, denied attempts, denied remote resets). The gate prevents
 the identified recovery/reset branch; visual prompt, menu, sit animation and
 other native interaction paths are not yet verified or patched. No changes
 to animation, damage, warp, save or P2P wire formats.
+
+## Guest return and PvP follow-up
+Ally admission checkpoint no longer requires temporary-save routing when the configured session uses personal saves. It only adopts a valid host checkpoint in the host map, with a validated living local actor and a captured personal checkpoint. Invaders never adopt it. In personal-save mode this may be autosaved; manual living return still restores the captured checkpoint. Defeated invaders latch the native zero-HP actor independently of lobby membership and wait for observed native world/actor transition and living respawn before any return warp. This avoids the prior immediate HP-zero finish; exact loading-screen timing and cases with no transition need device validation. Direct authenticated opponent receipt routing is preferred where available, with host relay fallback. Receipt role/map/identity/dedup gates are unchanged. This does not prove native target eligibility for locally controlled invaders; native combat counters still need comparison in both directions.

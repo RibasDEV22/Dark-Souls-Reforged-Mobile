@@ -245,6 +245,8 @@ std::atomic<const char*> clientReturnStatus{"inativo"};
 Pose clientReturnPose{};
 std::atomic<bool> clientReturnLoadPlaced{false};
 Clock::time_point clientReturnSince{},clientReturnReadySince{};
+bool clientDefeatSeen=false,clientDefeatLoadSeen=false;
+uintptr_t clientDefeatActor=0,clientDefeatManager=0;
 unsigned clientReturnCorrections=0;
 uintptr_t clientReturnReadyActor=0;
 uint32_t clientCaptureReadyMap=0; // clientReturnMutex; stable world before copying personal save
@@ -2218,10 +2220,16 @@ bool SetCheckpoint(const Runtime& rt,const Heap& heap,int32_t id){
 }
 void SyncAdmissionCheckpoint(const Runtime& rt,const Heap& heap,const World& w,
                              const NetInput& host,int32_t checkpoint,Clock::time_point now,bool afterWarp=false){
-    if(!netEnabled.load()||netHosting.load()||host.role!=invasion::Role::Host||
-       host.generation<=0||now-host.at>std::chrono::milliseconds(350))return;
+    if(!netEnabled.load()||netHosting.load()||netLocalRole.load()!=invasion::Role::Ally||
+       host.role!=invasion::Role::Host||host.generation<=0||host.state[1]<=0||
+       now<host.at||now-host.at>std::chrono::milliseconds(1200)||!ValidCheckpoint(checkpoint))return;
     std::unique_lock lock(clientReturnMutex,std::try_to_lock);
-    if(!lock||clientReturnStage.load()!=2||hle::fs::TemporarySavePath().empty())return;
+    if(!lock||clientReturnStage.load()!=2||clientSaveRole.load()!=invasion::Role::Ally)return;
+    if(kUseTemporaryRoomSave&&hle::fs::TemporarySavePath().empty())return;
+    // Personal-save mode is intentional. Apply only in the host's loaded
+    // map, after identity and the admission anchor have been captured.
+    const auto map=ReadFrameMap(rt,heap);
+    if(!map||*map!=uint32_t(host.state[0])||clientPersonalCheckpoint.load()==kUnknownCheckpoint)return;
     const auto ctx=Root(rt,world_sync::kEventGate);
     if(!heap.Contains(ctx,0xd2a)||heap.Read<uint8_t>(ctx+9)||
        heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu||heap.Read<uint8_t>(ctx+0xd20)||heap.Read<uint8_t>(ctx+0xd29)||
@@ -2231,18 +2239,45 @@ void SyncAdmissionCheckpoint(const Runtime& rt,const Heap& heap,const World& w,
     const int32_t previous=clientSessionCheckpoint.load();
     if(!afterWarp&&previous!=kUnknownCheckpoint)return;
     const int32_t target=previous==kUnknownCheckpoint?checkpoint:previous;
-    if(!ValidCheckpoint(target))return;
+    if(target<0||!ValidCheckpoint(target))return;
     if(SetCheckpoint(rt,heap,target)){
         clientSessionCheckpoint=target;++clientCheckpointWrites;
         LOGI("PlayerMimic","session checkpoint host=%d personal=%d afterWarp=%d",target,clientPersonalCheckpoint.load(),int(afterWarp));
     }
 }
 void TickClientReturn(const Runtime& rt){
-    if(clientReturnStage.load()==0||clientReturnStage.load()==2||clientReturnStage.load()==5)return;
+    const int initial=clientReturnStage.load();
+    if(initial==0||initial==5)return;
     std::unique_lock lock(clientReturnMutex,std::try_to_lock);
     if(!lock)return;
     const int stage=clientReturnStage.load();
-    if(stage==0||stage==2||stage==5)return;
+    if(stage==0||stage==5)return;
+    // Latch death independently from signaling membership and HP snapshots.
+    // A defeated invader may be removed by the server before native fade/load.
+    if(clientSaveRole.load()==invasion::Role::Invader&&(stage==2||stage==3)){
+        Heap h;const auto live=ReadLivePlayerTable(rt,h);
+        if(live&&h.Read<int32_t>(live.local+0x388)<=0&&!clientDefeatSeen){
+            clientDefeatSeen=true;clientDefeatActor=live.local;clientDefeatManager=live.manager;
+        }
+        if(clientDefeatSeen){
+            const auto gate=Root(rt,world_sync::kEventGate);
+            const bool transition= !live||live.local!=clientDefeatActor||live.manager!=clientDefeatManager||
+                (h.Contains(live.manager,0x548)&&h.Read<int32_t>(live.manager+0x544)!=0)||
+                (h.Contains(gate,0xd2a)&&(h.Read<uint8_t>(gate+0xd20)||h.Read<uint8_t>(gate+0xd29)));
+            if(transition)clientDefeatLoadSeen=true;
+            if(stage==3&&!clientDefeatLoadSeen){
+                clientReturnStatus="retorno: aguardando transição nativa da morte";
+                return;
+            }
+            // In personal-save mode no save swap is required. Let the native
+            // death/respawn complete before requesting any living-actor warp.
+            if(stage==3&&!live){clientReturnStatus="retorno: carregamento nativo da morte";return;}
+            if(stage==3&&h.Read<int32_t>(live.local+0x388)<=0){
+                clientReturnStatus="retorno: aguardando respawn nativo";return;
+            }
+        }
+    }
+    if(stage==2)return;
     if(stage==3&&(VictoryBannerBlocksReturn()||rewards::BlocksReturn()))return;
     const auto now=Clock::now();
     const auto finish=[&](const char* why){
@@ -2252,7 +2287,7 @@ void TickClientReturn(const Runtime& rt){
     };
     if(stage>=3){
         if(clientReturnSince==Clock::time_point{})clientReturnSince=now;
-        if(now-clientReturnSince>std::chrono::seconds(75)){
+        if(now-clientReturnSince>std::chrono::seconds(75)&&!clientDefeatSeen){
             finish("retorno: tempo limite sem confirmação");return;
         }
     }
@@ -2341,6 +2376,7 @@ void TickClientReturn(const Runtime& rt){
         }
         clientAdmissionFailure=0;
         clientPersonalCheckpoint=personalCheckpoint;clientSessionCheckpoint=kUnknownCheckpoint;
+        clientDefeatSeen=false;clientDefeatLoadSeen=false;clientDefeatActor=clientDefeatManager=0;
         {std::lock_guard poseLock(clientReturnLandingMutex);clientReturnPose=actual;}
         clientReturnMap=*map;clientReturnStatus=kUseTemporaryRoomSave
             ? "origem registrada; save temporário ativo" : "origem registrada; save pessoal ativo";
@@ -2354,7 +2390,7 @@ void TickClientReturn(const Runtime& rt){
         // A defeated or unloaded client cannot reliably execute a living
         // actor warp. The isolated process reload still restores the
         // personal save, without waiting for a respawn in the visited world.
-        if(stage>=3&&((w.local&&heap.Contains(w.local,0x510)&&heap.Read<int32_t>(w.local+0x388)<=0)||
+        if(stage>=3&&!clientDefeatSeen&&((w.local&&heap.Contains(w.local,0x510)&&heap.Read<int32_t>(w.local+0x388)<=0)||
            now-clientReturnSince>std::chrono::seconds(12))){
             finish("retorno: recarga do save pessoal sem warp");return;
         }
@@ -2891,11 +2927,17 @@ void TickNetwork(const Runtime& rt){
                 auto& peer=remote[size_t(hit.slot)];
                 if(peer.generation!=hit.generation||peer.actor.entity!=b.actor){++combat::pvpDiscarded;continue;}
                 ++combat::pairEvidenceReceived;combat::pairEvidenceLast=hit.pair.param;
-                peer.receivedPair=hit.pair;peer.receivedPairAt=hit.at;peer.receivedPairMatched=false;
+                // Preserve an unexpired entry phase while later phase
+                // observations arrive; the entry fallback needs that ID.
+                if(animation::pair_clip::EntryFromInitiator(hit.pair)||
+                   !animation::pair_clip::EntryFromInitiator(peer.receivedPair)||
+                   now-peer.receivedPairAt>std::chrono::milliseconds(900)){
+                    peer.receivedPair=hit.pair;peer.receivedPairAt=hit.at;peer.receivedPairMatched=false;
+                }
                 // Compare the peer's observation with the original engine,
                 // never initiate a gameplay action from a network claim.
                 const auto observed=animation::native_pair::Read(rt,heap,w.local,b.actor).Evidence();
-                if(animation::MirroredPair(hit.pair,observed)){
+                if(animation::MirroredPair(peer.receivedPair,observed)){
                     ++combat::pairEvidenceMatched;peer.receivedPairMatched=true;
                 }
                 continue;
@@ -3218,7 +3260,7 @@ void TickNetwork(const Runtime& rt){
         // Preserve a locally observed native critical reaction rather than
         // replacing it with the remote owner's still-stale locomotion.
         const bool sourceCritical=hybrid_animation::CriticalClip(v[108])||hybrid_animation::CriticalClip(v[111]);
-        if(pair||(criticalHold&&!sourceCritical))
+        if(pair||(criticalHold&&!sourceCritical)||independentHold)
             animation::TickPassiveRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,Clock::now());
         else animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
     }
@@ -4142,7 +4184,11 @@ void FrameCall(uintptr_t object, float step) {
     // Do not run network/world writes before capturing the original position,
     // or against the world being reconstructed by a return warp.
     if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4)TickNetwork(runtime);
-    if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4&&ground_items::NeedsTick()){ Heap heap; const auto w=ReadWorld(runtime,heap); ground_items::Tick(runtime,w.local,netEnabled.load()&&!joinWarpActive.load()&&resetStage.load()<=0); }
+    if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4&&ground_items::NeedsTick()){
+        Heap heap;const auto w=ReadWorld(runtime,heap);
+        const auto map=w.manager?ReadFrameMap(runtime,heap):std::optional<uint32_t>{};
+        ground_items::Tick(runtime,w.local,map.value_or(0),netEnabled.load()&&!joinWarpActive.load()&&resetStage.load()<=0);
+    }
     const auto now=Clock::now();
     static Clock::time_point nextEntitySample{};
     if(!netEnabled.load()||clientReturnStage.load()==1||clientReturnStage.load()>=3||
@@ -4472,6 +4518,7 @@ int32_t ClientReturn(int32_t action){
         clientAdmissionSamples=0;clientCaptureReadyManager=0;
         clientCaptureReadyCheckpoint=kUnknownCheckpoint;clientAdmissionLastLog={};
         clientPersonalCheckpoint=kUnknownCheckpoint;clientSessionCheckpoint=kUnknownCheckpoint;
+        clientDefeatSeen=false;clientDefeatLoadSeen=false;clientDefeatActor=clientDefeatManager=0;
         clientReturnMap=0;clientReturnSince={};clientReturnReadySince={};clientReturnReadyActor=0;clientCaptureReadyMap=0;
         clientReturnStatus="aguardando posição local anterior à entrada";
         clientReturnStage=1;

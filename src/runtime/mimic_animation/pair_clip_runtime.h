@@ -175,16 +175,26 @@ inline PlayResult SubmitLocal(const Runtime& rt,const Heap& heap,uintptr_t local
     const auto checked=ReadyGraph(rt,heap,local,peer,id);
     if(!checked.component||checked.component!=graph.component||
        checked.slots!=graph.slots||checked.pool!=graph.pool)return PlayResult::Rejected;
-    const auto play=[&](int slot){
-        const auto h=Call<uint64_t>(rt,kComponentPlay,graph.component,id,slot,0,0,0.10f);
-        return uint32_t(h>>32)==uint32_t(slot)&&int32_t(h)==id;
-    };
-    if(!play(28))return PlayResult::Rejected;
-    const auto live=ReadLivePlayerTable(rt,heap);
-    if(!live||live.local!=local||!RegisteredMimic(rt,heap,live,peer)||
-       !LocalNodeIdle(heap,local)||heap.Read<int32_t>(local+0x388)<=0||
-       Component(heap,local)!=graph.component||Slots(heap,graph.component)!=graph.slots||
-       heap.Read<uintptr_t>(graph.component+0x10)!=graph.pool)return PlayResult::Partial;
-    return play(12)?PlayResult::Submitted:PlayResult::Partial;
+    // Ghidra 02de528 is the native actor-level paired clip dispatcher.
+    // Unlike two bare component requests it records the special handles
+    // and current action state. Do not create a ThrowNode or replay damage.
+    const auto action=heap.Read<uintptr_t>(local+0x20);
+    const auto context=heap.Read<uintptr_t>(graph.component+0x40);
+    const auto managerAddress=rt.main.Addr(0x22cf200);
+    if(!InRange(rt.main.base(),rt.main.size(),managerAddress,8)||
+       !TextTarget(rt,rt.main.Addr(0x2de528))||!heap.Contains(local,0x3f0)||
+       !heap.Contains(action,4,4)||!heap.Contains(heap.Read<uintptr_t>(local+0x3e8),0xb0)||
+       (context&&!heap.Contains(context,0x80)))return PlayResult::Rejected;
+    uintptr_t manager=0;std::memcpy(&manager,reinterpret_cast<const void*>(managerAddress),8);
+    if(!heap.Contains(manager,0x98))return PlayResult::Rejected;
+    // An independent presentation may be overridden by the native state
+    // machine; the watcher must still observe both real tracks.
+    const auto result=Call<uint64_t>(rt,0x2de528,local,id);
+    if(!(result&1))return PlayResult::Rejected;
+    if(Component(heap,local)!=graph.component)return PlayResult::Partial;
+    const auto a=heap.Read<uint64_t>(local+0x14c),b=heap.Read<uint64_t>(local+0x154);
+    const bool first=int32_t(a)==id&&uint32_t(a>>32)==28;
+    const bool second=int32_t(b)==id&&uint32_t(b>>32)==12;
+    return first&&second?PlayResult::Submitted:PlayResult::Partial;
 }
 }

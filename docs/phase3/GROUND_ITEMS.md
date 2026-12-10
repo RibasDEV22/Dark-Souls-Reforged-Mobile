@@ -29,3 +29,5 @@ transitions, all pickup paths, performance, and actual gameplay remain
 experimental. Diagnostics include hooks, offers, spawns, claims, receipt
 verification, blocked pickups, failures and pending records. Do not
 interpret a successful Android compile as a verified game session.
+
+Ground synchronization now consumes the same validated frame map as player replication rather than the older independent map reader. The room ledger/authority epoch is retained across temporary host pauses; materialization remains gated by native gameplay. CreateHook forwards the dispatcher arguments (Ghidra C 554921–554925 and 556775–556797) rather than dropping the trailing registers. No change to host revision or pickup authority. Device validation is still required; hooks remain exact-build gated.

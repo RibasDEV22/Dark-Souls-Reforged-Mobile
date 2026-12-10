@@ -22,6 +22,10 @@ static_assert(DecideHit(Role::Invader,Role::Offline,Target::Npc,false,false)==Hi
 static_assert(DecideHit(Role::Ally,Role::Offline,Target::Npc,true,false)==HitDecision::Authorize);
 static_assert(DecideHit(Role::Host,Role::Offline,Target::Npc,false,false)==HitDecision::Native);
 static_assert(DecideHit(Role::Invader,Role::Host,Target::Player,true,false)==HitDecision::Authorize);
+static_assert(DecideHit(Role::Invader,Role::Host,Target::Player,false,true)==HitDecision::Authorize);
+static_assert(DecideHit(Role::Invader,Role::Ally,Target::Player,true,false)==HitDecision::Authorize);
+static_assert(DecideHit(Role::Ally,Role::Invader,Target::Player,false,true)==HitDecision::Authorize);
+static_assert(DecideHit(Role::Host,Role::Invader,Target::Player,true,false)==HitDecision::Authorize);
 static_assert(DecideHit(Role::Invader,Role::Ally,Target::Player,false,true)==HitDecision::Authorize);
 static_assert(DecideHit(Role::Host,Role::Invader,Target::Player,false,true)==HitDecision::Authorize);
 static_assert(DecideHit(Role::Ally,Role::Invader,Target::Player,true,false)==HitDecision::Authorize);

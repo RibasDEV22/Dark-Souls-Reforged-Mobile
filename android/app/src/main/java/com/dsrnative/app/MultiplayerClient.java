@@ -512,7 +512,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                (pairParam>=0&&age>1500))continue;
             String victim=nativeIds[slot];
             if(!pvpOpponents(member(self),member(victim))||!pvpMap(victim,map,now))continue;
-            String dest=host()?victim:relay;
+            // Prefer the authenticated opponent link when available; relay
+            // through the authenticated host only when the direct link is absent.
+            String dest=targets.containsKey(victim)?victim:host()?null:relay;
             if(dest==null||!targets.containsKey(dest))continue;
             JSONArray rows=batches.computeIfAbsent(dest,k->new JSONArray());
             if(rows.length()>=32)continue;
@@ -546,7 +548,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         int map=msg.optInt("map",0);
         JSONArray rows=msg.optJSONArray("hits");
         if(epoch.length()!=36||map<=0||rows==null||rows.length()==0||rows.length()>32||
-           (host()?!sender.id.equals(attacker):!"host".equals(sender.role))||!pvpMap(attacker,map,now))return;
+           (!sender.id.equals(attacker)&&!"host".equals(sender.role))||
+           (host()&&!sender.id.equals(attacker))||!pvpMap(attacker,map,now))return;
         Map<String,JSONArray> forward=new HashMap<>();
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);if(row==null)continue;
@@ -567,7 +570,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     }
                     break;
                 }
-            }else if(host()){
+            }else if(host()&&sender.id.equals(attacker)){
                 Member dest=member(victim);
                 if(dest!=null&&linkState(dest)==MultiplayerPeers.State.CONNECTED)
                     forward.computeIfAbsent(victim,k->new JSONArray()).put(row);
@@ -745,7 +748,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         hostGameplaySuspended=suspended;nextHostGateNotice=0;
         if(suspended){
             // Drop native replicas, pending world operations and stale HP, not membership.
-            resetPlayerState();groundItems.leave();health.clear();healthRoom=null;nextHealthSend=0;
+            // The room/authority epoch must survive a temporary host pause.
+            // The native gameplay gate suspends materialization, not the ledger.
+            resetPlayerState();health.clear();healthRoom=null;nextHealthSend=0;
         }
         notifyMenu();
     }

@@ -191,9 +191,10 @@ void OverflowHook(uintptr_t manager,uintptr_t list,uint32_t random,uint32_t mode
     }
     Call(GetRuntime(),kOverflow,manager,list,random,mode);
 }
-uintptr_t CreateHook(uintptr_t manager,uintptr_t entry){
+uintptr_t CreateHook(uintptr_t manager,uintptr_t entry,uintptr_t x2,uintptr_t x3,
+                     uintptr_t x4,uintptr_t x5,uintptr_t x6,uintptr_t x7){
     const auto& rt=GetRuntime();
-    auto object=Call<uintptr_t>(rt,kCreateDispatch,manager,entry);
+    auto object=Call<uintptr_t>(rt,kCreateDispatch,manager,entry,x2,x3,x4,x5,x6,x7);
     if(!installed.load()||transfer||!requested.load()||!object)return object;
     std::lock_guard lock(mu);
     if(active!=requested.load()||!currentMap||manager!=currentManager||stable<3||records.size()>=kMaxRecords||sequence==INT32_MAX)return object;
@@ -269,7 +270,7 @@ void Install(Runtime& rt){
 }
 void Session(int32_t token){requested=token>0?token:0;}
 bool NeedsTick(){return installed.load()&&(requested.load()!=0||active.load()!=0);}
-void Tick(const Runtime& rt,uintptr_t local,bool gameplay){
+void Tick(const Runtime& rt,uintptr_t local,uint32_t frameMap,bool gameplay){
     if(!installed.load())return;
     const auto now=Clock::now();
     std::lock_guard lock(mu);
@@ -277,7 +278,8 @@ void Tick(const Runtime& rt,uintptr_t local,bool gameplay){
     if(now<nextTick)return;
     nextTick=now+std::chrono::milliseconds(75);
     Heap heap;currentMap=0;currentManager=0;
-    auto map=player_reader::ReadMimicMap(rt,heap.base,heap.size);
+    const std::optional<uint32_t> map=world_sync::SupportedJoinWarpMap(frameMap)
+        ?std::optional<uint32_t>{frameMap}:std::nullopt;
     auto manager=Root(rt,kManagerSlot);
     if(!map||!heap.Contains(manager,0x30)||!heap.Contains(local,0x50)){stable=0;return;}
     auto comp=heap.Read<uintptr_t>(local+0x48);if(!heap.Contains(comp,0x28)){stable=0;return;}
