@@ -194,7 +194,8 @@ void OverflowHook(uintptr_t manager,uintptr_t list,uint32_t random,uint32_t mode
 uintptr_t CreateHook(uintptr_t manager,uintptr_t entry,uintptr_t x2,uintptr_t x3,
                      uintptr_t x4,uintptr_t x5,uintptr_t x6,uintptr_t x7){
     const auto& rt=GetRuntime();
-    auto object=Call<uintptr_t>(rt,kCreateDispatch,manager,entry,x2,x3,x4,x5,x6,x7);
+    auto object=dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kCreateDispatch)),
+                                manager,entry,x2,x3,x4,x5,x6,x7);
     if(!installed.load()||transfer||!requested.load()||!object)return object;
     std::lock_guard lock(mu);
     if(active!=requested.load()||!currentMap||manager!=currentManager||stable<3||records.size()>=kMaxRecords||sequence==INT32_MAX)return object;
