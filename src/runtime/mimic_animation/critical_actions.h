@@ -50,7 +50,8 @@ constexpr bool PairFields(int damage,int id,int slot,PairEvidence pair){
     // Pair-only observations cannot carry HP damage. The ordinary hit
     // receipt remains independently validated and authoritative.
     return pair.Empty()?ValidPvpReaction(damage,id,slot):
-        pair.Valid()&&damage==0&&id==-1&&slot==-1;
+        pair.Valid()&&damage==0&&((id==-1&&slot==-1)||
+            (pair.Local()==1&&pair.Remote()==2&&hybrid_animation::CriticalClip(id)&&(slot==12||slot==28)));
 }
 constexpr bool MirroredPair(PairEvidence sender,PairEvidence receiver){
     return sender.Valid()&&receiver.Valid()&&sender.param==receiver.param&&

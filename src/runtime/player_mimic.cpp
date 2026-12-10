@@ -2228,6 +2228,7 @@ void SyncAdmissionCheckpoint(const Runtime& rt,const Heap& heap,const World& w,
     if(kUseTemporaryRoomSave&&hle::fs::TemporarySavePath().empty())return;
     // Personal-save mode is intentional. Apply only in the host's loaded
     // map, after identity and the admission anchor have been captured.
+    if(!afterWarp&&clientSessionCheckpoint.load()!=kUnknownCheckpoint)return;
     const auto map=ReadFrameMap(rt,heap);
     if(!map||*map!=uint32_t(host.state[0])||clientPersonalCheckpoint.load()==kUnknownCheckpoint)return;
     const auto ctx=Root(rt,world_sync::kEventGate);
@@ -2934,6 +2935,11 @@ void TickNetwork(const Runtime& rt){
                    now-peer.receivedPairAt>std::chrono::milliseconds(900)){
                     peer.receivedPair=hit.pair;peer.receivedPairAt=hit.at;peer.receivedPairMatched=false;
                 }
+                if(hit.reaction>=0&&animation::pair_clip::EntryFromInitiator(hit.pair)){
+                    peer.receivedReaction=hit.reaction;peer.receivedReactionSlot=hit.reactionSlot;
+                    peer.receivedReactionAt=hit.evidenceAt;
+                    ++combat::pvpReactionsSeen;combat::pvpLastReaction=hit.reaction;
+                }
                 // Compare the peer's observation with the original engine,
                 // never initiate a gameplay action from a network claim.
                 const auto observed=animation::native_pair::Read(rt,heap,w.local,b.actor).Evidence();
@@ -3249,7 +3255,7 @@ void TickNetwork(const Runtime& rt){
                     if(t.token<0)continue;
                     combat::Binding bound{};
                     {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
-                    if(combat::RecordPvp(bound,v[1],v[1],{t.id,slot,t.token})){
+                    if(combat::RecordPvp(bound,v[1],v[1],{t.id,slot,t.token},pairEvidence)){
                         n.publishedPairReaction=t.token;++pairClipLateEvidence;
                     }
                     break;
@@ -4443,7 +4449,11 @@ std::string NetworkStatus(){
         " · local track released "+std::to_string(pairClipFinished.load())+
         " · unconfirmed/interrupted "+std::to_string(pairClipUnconfirmed.load())+
         " · late reaction evidence "+std::to_string(pairClipLateEvidence.load())+
-        " · last phase difference ms "+std::to_string(pairClipPhaseDifferenceMs.load());
+        " · last phase difference ms "+std::to_string(pairClipPhaseDifferenceMs.load())+
+        "\nInvader outgoing · native contacts "+std::to_string(combat::authority::invaderContact.load())+
+        " · authorized "+std::to_string(combat::authority::invaderAuthorized.load())+
+        " · native HP reductions "+std::to_string(combat::authority::invaderOutgoingApplied.load())+
+        " · receipts "+std::to_string(combat::authority::invaderReceipts.load());
     out+=animation::PassiveGraphStatus();
     out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+

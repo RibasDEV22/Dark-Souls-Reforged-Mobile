@@ -477,7 +477,23 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private String pvpRoom,pvpEpoch;
     private long nextPvpPoll;
     private int pvpSent,pvpReceived;
-    private final Map<String,Integer> pvpSeen=new java.util.LinkedHashMap<>();
+    // A direct route can overtake a relayed batch. A bounded sequence
+    // window deduplicates retransmissions without losing legitimate earlier
+    // receipts merely because a newer one arrived first.
+    private static final class PvpWindow {
+        int high;long bits;
+        boolean seen(int seq){
+            if(seq<=0)return true;
+            if(seq>high)return false;
+            int delta=high-seq;
+            return delta>=64||(bits&(1L<<delta))!=0;
+        }
+        void mark(int seq){
+            if(seq>high){int delta=seq-high;bits=delta>=64?1L:(bits<<delta)|1L;high=seq;}
+            else if(high-seq<64)bits|=1L<<(high-seq);
+        }
+    }
+    private final Map<String,PvpWindow> pvpSeen=new java.util.LinkedHashMap<>();
     private void enterPvp(){
         if(room.id.equals(pvpRoom))return;
         pvpRoom=room.id;pvpEpoch=java.util.UUID.randomUUID().toString();
@@ -538,9 +554,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private static boolean validPvpEvidence(int damage,int reaction,int slot,int pairParam,int states){
         if(pairParam==-1&&states==0)return validPvpReaction(damage,reaction,slot);
-        if(pairParam<0||states<=0||states>0xffff||damage!=0||reaction!=-1||slot!=-1)return false;
+        if(pairParam<0||states<=0||states>0xffff||damage!=0)return false;
         int a=states&255,b=(states>>>8)&255;
-        return (a==1&&b==2)||(a==2&&b==1)||(a==3&&b==4)||(a==4&&b==3)||(a==5&&b==6)||(a==6&&b==5);
+        boolean phases=(a==1&&b==2)||(a==2&&b==1)||(a==3&&b==4)||(a==4&&b==3)||(a==5&&b==6)||(a==6&&b==5);
+        return phases&&((reaction==-1&&slot==-1)||(a==1&&b==2&&(slot==12||slot==28)&&validPvpReaction(0,reaction,slot)));
     }
     private void receivePvp(Member sender,JSONObject msg,long now)throws JSONException{
         enterPvp();
@@ -562,11 +579,15 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                !pvpOpponents(member(attacker),member(victim))||!pvpMap(victim,map,now))continue;
             if(self.equals(victim)){
                 String key=attacker+":"+epoch;
-                if(seq<=pvpSeen.getOrDefault(key,0))continue;
+                PvpWindow window=pvpSeen.get(key);
+                if(window!=null&&window.seen(seq))continue;
                 for(int slot=0;slot<STATE_SLOTS;slot++)if(attacker.equals(nativeIds[slot])){
                     if(SettingsMenu.nativePvpSubmit(slot,nativeGenerations[slot],map,damage,reaction,reactionSlot,pairParam,pairStates,age)){
-                        if(!pvpSeen.containsKey(key)&&pvpSeen.size()>=64)pvpSeen.remove(pvpSeen.keySet().iterator().next());
-                        pvpSeen.put(key,seq);pvpReceived++;
+                        if(window==null){
+                            if(pvpSeen.size()>=64)pvpSeen.remove(pvpSeen.keySet().iterator().next());
+                            window=new PvpWindow();pvpSeen.put(key,window);
+                        }
+                        window.mark(seq);pvpReceived++;
                     }
                     break;
                 }

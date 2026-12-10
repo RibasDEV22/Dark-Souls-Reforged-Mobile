@@ -12,6 +12,7 @@ inline std::atomic<unsigned> invasionBlocked{0},pvpHits{0},pvpHpChanged{0};
 inline std::atomic<unsigned> pvpIncoming{0},pvpOutgoing{0},pvpIncomingReduced{0},pvpOutgoingReduced{0},pvpProcessed{0};
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
 inline std::atomic<unsigned> pvpNativeEntries{0},pvpNativeApply{0},pvpPolicyNative{0},pvpRecovery{0},pvpNoHp{0};
+inline std::atomic<unsigned> invaderContact{0},invaderAuthorized{0},invaderOutgoingApplied{0},invaderReceipts{0};
 inline std::atomic<unsigned> botRawIncoming{0},botRawOutgoing{0};
 inline std::atomic<unsigned> hostProcessHits{0},hostApplyHits{0},hostHpChanged{0},hostHpUnchanged{0};
 inline std::atomic<unsigned> clientProcessHits{0},clientApplyHits{0},clientHpChanged{0},clientHpUnchanged{0},unboundHits{0};
@@ -164,7 +165,12 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
                         flags,arg5,arg6,arg7,arg8);
     };
     Heap heap;
-    if(payload&&PlayerContact(rt,heap,victim,attacker))++pvpNativeEntries;
+    if(payload&&PlayerContact(rt,heap,victim,attacker)){
+        ++pvpNativeEntries;
+        const auto live=ReadLivePlayerTable(rt,heap);
+        if(live&&live.local==attacker&&netEnabled.load()&&invasion::localRole.load()==invasion::Role::Invader)
+            ++invaderContact;
+    }
     Binding accepted{};
     const auto authority=payload?Eligible(rt,heap,victim,attacker,&accepted):HitAuthority::None;
     if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
@@ -178,8 +184,14 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     // reaction/death logic; preserve all other flags and all arguments.
     const bool incomingPvp=authority!=HitAuthority::Offline&&accepted.actor==attacker&&
         heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable);
-    // Online attacker owns hit detection. The victim's replica simulation
-    // can still show reactions but must not apply the same HP loss twice.
+    // Capture authorized incoming contact even when the original Process
+    // takes a paired/reaction branch without reaching Apply.
+    if(incomingPvp)RecordIncomingContact(accepted,victim);
+    else if(authority!=HitAuthority::Offline&&accepted.actor==victim&&invasion::localRole.load()==invasion::Role::Invader)
+        ++invaderAuthorized;
+    // Keep the visual-only mode. Native paired admission tests its bit 0
+    // before calling the throw dispatcher; removing it would introduce
+    // unaccounted native pair damage. The separate action bridge owns replay.
     original(incomingPvp?mode|uintptr_t(1):NativeHitMode(mode,authority));
 }
 inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t arg4,uintptr_t mode){
@@ -252,10 +264,14 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
             else ++pvpOutgoingReduced;
         }
         if(observeReaction){
+            const bool localInvader=invasion::localRole.load()==invasion::Role::Invader;
+            if(localInvader&&after<before)++invaderOutgoingApplied;
             const auto observed=Eligible(rt,heap,victim,attacker)==authority?
                 animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{};
             const auto reaction=animation::NewCritical(priorReaction,observed)?observed:animation::CriticalObservation{};
-            if(after<before||reaction.Valid())RecordPvp(accepted,before,after,reaction);
+            if(after<before||reaction.Valid()){
+                if(RecordPvp(accepted,before,after,reaction)&&localInvader&&after<before)++invaderReceipts;
+            }
         }
         return;
     }

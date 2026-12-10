@@ -192,9 +192,11 @@ inline PlayResult SubmitLocal(const Runtime& rt,const Heap& heap,uintptr_t local
     const auto result=Call<uint64_t>(rt,0x2de528,local,id);
     if(!(result&1))return PlayResult::Rejected;
     if(Component(heap,local)!=graph.component)return PlayResult::Partial;
-    const auto a=heap.Read<uint64_t>(local+0x14c),b=heap.Read<uint64_t>(local+0x154);
-    const bool first=int32_t(a)==id&&uint32_t(a>>32)==28;
-    const bool second=int32_t(b)==id&&uint32_t(b>>32)==12;
+    // These two handles are only four-byte aligned.
+    const auto a=heap.Read<std::array<uint32_t,2>>(local+0x14c);
+    const auto b=heap.Read<std::array<uint32_t,2>>(local+0x154);
+    const bool first=int32_t(a[0])==id&&a[1]==28;
+    const bool second=int32_t(b[0])==id&&b[1]==12;
     return first&&second?PlayResult::Submitted:PlayResult::Partial;
 }
 }
