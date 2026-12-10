@@ -49,7 +49,7 @@ final class WorldRegistrySync {
     boolean due(long now){return now>=next;}
     static boolean valid(int[] data){
         if(data==null||data.length<2||data[0]<=0||data[1]<0||data[1]>MAX||data.length!=2+data[1]*WORDS)return false;
-        Set<String> seen=new HashSet<>();
+        WorldRegistryKeys seen=WorldRegistryKeys.start();
         for(int i=2;i<data.length;i+=WORDS){
             int entity=data[i],event=data[i+1],type=data[i+2],flag=data[i+3],state=data[i+4],anim=data[i+5],elapsed=data[i+6],duration=data[i+7],activation=data[i+8],flagState=data[i+9];
             if(entity<=0||event< -1||type<0||type>3||flag< -1||(type==0&&flag!=-1)||
@@ -57,11 +57,10 @@ final class WorldRegistrySync {
                flagState< -1||flagState>1||(flagState!=-1&&(flag<0||(type!=1&&type!=2)))||
                state<0||state>4||anim< -1||anim>10000000)return false;
             if(!((elapsed==-1&&duration==-1)||(anim>=0&&duration>0&&duration<=120000&&elapsed>=0&&elapsed<=duration)))return false;
-            if(!seen.add(key(data,i)))return false;
+            if(!seen.add(data,i))return false;
         }
         return true;
     }
-    private static String key(int[] d,int i){return d[i]+":"+d[i+1]+":"+d[i+2]+":"+d[i+3]+":"+d[i+8];}
     private static int parts(int n){return Math.max(1,(n+PART-1)/PART);}
     void tick(boolean host,int[] sample,long now){
         next=now+120;
@@ -70,7 +69,9 @@ final class WorldRegistrySync {
                 if(t.data!=null&&t.data[0]!=sample[0]){t.data=null;t.queued=t.waiting=t.finalSubmitted=false;}
                 if(t.delivered!=null&&t.delivered[0]!=sample[0]){t.delivered=null;t.nextStart=0;}
             }
-            local=Arrays.copyOf(sample,sample.length);localAt=now;
+            // JNI creates a fresh array for each sample; the caller hands it to this
+            // registry and never mutates it. A peer transfer takes its own copy below.
+            local=sample;localAt=now;
         }else{
             // Do not advertise the previous map while the native catalog
             // reports a loading/reset gap. Cancel its outstanding transfers.

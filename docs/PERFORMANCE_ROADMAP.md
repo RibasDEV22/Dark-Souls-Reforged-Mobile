@@ -66,3 +66,7 @@ Compare identical routes in Asylum, Burg and a particle-heavy scene; validate me
 
 ### Device gates for the remaining proposals
 Record three identical cold and warm routes on the Galaxy A56 and a second GPU family, with detailed FPS and a native render capture on one representative slow frame. Capture the 10-second P2P timing lines for offline, an empty hosted room, and a room with peers. Compare CPU/GPU p95/p99, RSS and thermal headroom over 15–20 minutes. Make separate changes for pipeline prewarming, dynamic staging/geometry budgets, render pass fusion, world-delta sampling, and compiler options only when their corresponding measured bottleneck is present; compare image output and multiplayer authority before enabling each change.
+
+## Wave 8 — world catalog sampling allocations
+- Preserve all five identity fields for object duplicate detection, but use a reusable exact-key table instead of building one string per object at every 120 ms sample. A hash collision probes and compares the complete tuple, so it never treats distinct objects as the same. Compare randomized 512-object catalogs against the prior string-key behavior in CI.
+- Keep the fresh JNI sample as the local snapshot; only copy when freezing a peer transfer. Do not change the sampling interval, world authority, event delivery, object count or registry protocol. Measure allocation and UI-tick p95/p99 during active co-op before making further world-sync changes.
