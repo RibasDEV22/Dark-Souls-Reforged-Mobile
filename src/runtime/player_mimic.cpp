@@ -30,6 +30,7 @@
 #include "runtime/world_sync.h"
 #include "runtime/world_registry.h"
 #include "runtime/world_session_isolation.h"
+#include "runtime/session_save_policy.h"
 #include "runtime/world_reconcile.h"
 #include "runtime/mimic_animation/animation_controller.h"
 #include "runtime/hybrid_animation/observer.h"
@@ -204,6 +205,8 @@ Pose joinLoadLanding{},joinMimicReference{};
 // 5 restart required (guest world memory must never reach the personal save).
 std::mutex clientReturnMutex,clientReturnLandingMutex;
 std::atomic<int32_t> clientReturnStage{0};
+// Pin requested guest role before any save routing; a roster must not upgrade an invader.
+std::atomic<invasion::Role> clientSaveRole{invasion::Role::Offline};
 // Pause save switching until session progress can be applied selectively.
 constexpr bool kUseTemporaryRoomSave = false;
 // ClientReturn(-2): 1 unsupported map, 2 no checkpoint,
@@ -4199,12 +4202,14 @@ int32_t ClientReturn(int32_t action){
     if(action<0)return clientReturnStage.load();
     std::lock_guard lock(clientReturnMutex);
     const int stage=clientReturnStage.load();
-    if(action==1&&!installed.load()){
+    const bool prepare=action==1||action==3;
+    if(prepare&&!installed.load()){
         clientAdmissionFailure=6;
         LOGW("PlayerMimic","room join rejected: game build or frame hook unavailable");
         return stage;
     }
-    if(action==1&&stage==0){
+    if(prepare&&stage==0){
+        clientSaveRole=action==3?invasion::Role::Invader:invasion::Role::Ally;
         clientAdmissionFailure=7;
         clientAdmissionSamples=0;clientCaptureReadyManager=0;
         clientCaptureReadyCheckpoint=kUnknownCheckpoint;clientAdmissionLastLog={};
@@ -4311,7 +4316,11 @@ void NetworkSubmit(const int32_t* words,size_t count){
     const size_t stride=kNetWords+3+(extended?kNetworkHintWords:0)+(withCombat?kNetworkCombatWords:oldCombat?5:0);
     const size_t payload=kNetPeers*stride;
     if(withRoles && !invasion::SessionRole(words[payload+2]))return;
-    netLocalRole=withRoles?static_cast<invasion::Role>(words[payload+2]):invasion::Role::Offline;
+    const auto submittedRole=withRoles?static_cast<invasion::Role>(words[payload+2]):invasion::Role::Offline;
+    if(clientReturnStage.load()==2&&(!withRoles||!session_save::Guest(submittedRole)||submittedRole!=clientSaveRole.load())){
+        ++netRejected;return;
+    }
+    netLocalRole=submittedRole;
     joinSpawnToken=count>payload?std::max(0,words[payload]):0;
     const bool hosting=extended&&words[payload+1]==1;
     netHostCheckpoint=withCheckpoint&&!hosting&&words[payload+3]==int32_t(invasion::Role::Host)&&

@@ -180,6 +180,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private static final long HOST_READY_STABILITY_MS=750, HOST_GATE_HEARTBEAT_MS=500;
     // This belongs to the lobby admission, not the temporary P2P bridge.
     private boolean clientReturnArmed,clientReturnAdmitted;
+    private String requestedGuestRole="";
     private int admissionGeneration;
     private boolean admissionRequestSent;
     private int admissionProgress=-1;
@@ -1400,7 +1401,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 "role", password == null ? "invader" : "ally");
         if(password!=null){if(lanMode)put(data,"proof",LanLobby.proof(target.id,password,lanChallenge));else put(data,"password",password);}
         invasionResultKey=null;
-        clientReturnArmed=clientReturn(1)==1;
+        requestedGuestRole=password==null?"invader":"ally";
+        clientReturnArmed=clientReturn(password==null?3:1)==1;
         clientReturnAdmitted=false;
         if(!clientReturnArmed){
             android.widget.Toast.makeText(context,Strings.t(clientReturn(-2)==6?"mp_join_build":"mp_save_failed"),
@@ -1833,7 +1835,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         // Reject resumed or unexpected guest admission without a prepared snapshot.
         Member localAdmission=member(self);
         if(localAdmission!=null&&!"host".equals(localAdmission.role)&&
-                (!clientReturnArmed||!RoomAdmissionPolicy.acceptGuestStage(clientReturn(-1)))){
+                (!clientReturnArmed||!requestedGuestRole.equals(localAdmission.role)||
+                 !RoomAdmissionPolicy.acceptGuestStage(clientReturn(-1)))){
             leave();
             android.widget.Toast.makeText(context,Strings.t("mp_save_failed"),android.widget.Toast.LENGTH_LONG).show();return;
         }

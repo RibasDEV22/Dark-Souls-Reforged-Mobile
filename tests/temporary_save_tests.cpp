@@ -38,8 +38,12 @@ int main(){
     assert(!CopySnapshot(personal,copy,ec));
     disk::create_directory(temp/"session-ABC123");
     std::ofstream(temp/"keep.txt")<<"unrelated";
-    assert(RemoveStaleSnapshots(temp,ec)&&!ec);
-    assert(!disk::exists(temp/"session-ABC123"));
+    // Preparing another session may not discard an unfinished snapshot.
+    disk::create_directory(temp/"session-new001");
+    std::ofstream(temp/"session-ABC123"/"pending")<<"unmerged progress";
+    ec.clear();
+    assert(CopySnapshot(personal,temp/"session-new001",ec)&&!ec);
+    assert(disk::is_regular_file(temp/"session-ABC123"/"pending"));
     assert(disk::exists(temp/"keep.txt"));
     disk::remove_all(root);
 }

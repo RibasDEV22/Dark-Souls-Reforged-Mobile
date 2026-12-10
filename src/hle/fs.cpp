@@ -509,10 +509,8 @@ bool BeginTemporarySave(){
     if(ec||!disk::is_directory(disk::symlink_status(parent,ec))||ec){
         LOGW(kTag,"save preparation: temporary directory unavailable: %s",ec.message().c_str());return false;
     }
-    if(!save_session::RemoveStaleSnapshots(parent,ec)){
-        LOGW(kTag,"save preparation: stale private snapshots could not be cleared: %s",ec.message().c_str());
-        return false;
-    }
+    // Never delete a previous session automatically: it may contain
+    // unsynchronized progress. Only a validated finalizer may retire it.
     std::string pattern=parent+"/session-XXXXXX";
     if(!mkdtemp(pattern.data())){LOGW(kTag,"save preparation: cannot create session: %s",strerror(errno));return false;}
     const std::string staged=pattern;
@@ -586,7 +584,9 @@ HLE_FUNC(_ZN2nn2fs14CommitSaveDataEPKc, uint32_t, fs_CommitSaveData, (const char
     for(const std::string& d:dirs){const int e=SyncPath(d,true);if(e){std::lock_guard<std::mutex> lock(g_dirty_mutex);g_dirty_dirs.insert(d);if(!err)err=e;}}
     static int logged = 0;
     if (err && logged++ < 5) LOGW(kTag, "CommitSaveData: flushing the save failed: %s", strerror(err));
-    return fs_timer_.Ret(kOk);
+    // Preserve compatibility of personal saves; an isolated save must not
+    // report a failed commit as durable to the session finalizer.
+    return fs_timer_.Ret(err&&!g_temporary_root.empty()?kUnexpected:kOk);
 }
 HLE_FUNC(_ZN2nn2fs12SetAllocatorEPFPvmEPFvS1_mE, void, fs_SetAllocator, (const void*, const void*)) {}
 
