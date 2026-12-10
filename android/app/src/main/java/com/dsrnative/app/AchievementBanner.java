@@ -68,9 +68,11 @@ final class AchievementBanner {
     private String cachedKey="";
     private Scene scene;
     private Spec draft=new Spec();
+    private final AchievementProfiles profiles;
+    private int selectedId=-1;
     private int generation;
     private boolean pending;
-    AchievementBanner(GameActivity activity){this.activity=activity;}
+    AchievementBanner(GameActivity activity){this.activity=activity;this.profiles=new AchievementProfiles(activity);}
     private boolean allowed(){return activity.developerActive()&&!activity.isFinishing()&&!activity.isDestroyed();}
     private int dp(float n){return EnhancedDialog.dp(activity,n);}
     private static String trim(String s,int n){if(s==null)return "";s=s.replace('\n',' ').trim();return s.length()>n?s.substring(0,n):s;}
@@ -175,15 +177,28 @@ final class AchievementBanner {
     private static String[] names(Enum<?>[] values){String[] out=new String[values.length];for(int i=0;i<values.length;i++)out[i]=values[i].name();return out;}
     void open(){
         if(!allowed()||editor!=null)return;clearPlayback();
-        final Spec s=draft.copy();
+        final int editingId=selectedId;
+        AchievementCatalog.Entry selected=cachedCatalog==null?null:cachedCatalog.entries.get(editingId);
+        final Spec s=editingId<0?draft.copy():profiles.load(editingId,
+            selected==null?"":selected.name,selected==null?"":selected.description);
         LinearLayout body=new LinearLayout(activity);body.setOrientation(LinearLayout.VERTICAL);
-        body.addView(EnhancedDialog.text(activity,"REFORGED / ACHIEVEMENT STUDIO · Local visual preview only",12,0xffc5afdf));
+        body.addView(EnhancedDialog.text(activity,editingId<0?
+            "REFORGED / ACHIEVEMENT STUDIO · Local visual preview only":
+            "REFORGED / ACHIEVEMENT #"+editingId+" · "+(profiles.hasCustomization(editingId)?"Saved visual":"Default visual"),
+            12,0xffc5afdf));
         caption(body,"DISCOVERED GAME ACHIEVEMENTS");
         TextView catalogStatus=EnhancedDialog.text(activity,"Reading local game data…",12,0xffc9b9d5);
         body.addView(catalogStatus);
         TextView rescan=EnhancedDialog.action(activity,"Rescan game files",false);body.addView(rescan);
         LinearLayout catalogRows=new LinearLayout(activity);catalogRows.setOrientation(LinearLayout.VERTICAL);
         body.addView(catalogRows);
+        if(editingId>=0){
+            TextView reset=EnhancedDialog.action(activity,"Reset this achievement to its defaults",false);
+            body.addView(reset);
+            reset.setOnClickListener(v->{profiles.reset(editingId);reopenFor(editingId);});
+        }
+        TextView clearPreview=EnhancedDialog.action(activity,"Clear preview",false);
+        clearPreview.setOnClickListener(v->clearPlayback());body.addView(clearPreview);
         caption(body,"PREVIEW CONTENT");
         EditText heading=field(body,"Heading",s.heading,64),title=field(body,"Achievement",s.title,100),
             description=field(body,"Description",s.description,220),fxLabel=field(body,"FX label",s.fxLabel,24),
@@ -208,23 +223,43 @@ final class AchievementBanner {
         toggle(body,"Achievement icon",s.showIcon,i->s.showIcon=i!=0);
         toggle(body,"FX seal",s.showSeal,i->s.showSeal=i!=0);
         toggle(body,"FX caption",s.showFxLabel,i->s.showFxLabel=i!=0);
-        editor=new EnhancedDialog.Builder(activity).setTitle("Achievement Studio · Reforged").setView(body)
-            .setNegativeButton("Close",null).setNeutralButton("Clear",(d,w)->clearPlayback())
+        Runnable capture=()->{
+            s.heading=heading.getText().toString();s.title=title.getText().toString();
+            s.description=description.getText().toString();s.fxLabel=fxLabel.getText().toString();
+            try{s.color=Color.parseColor(color.getText().toString().trim());}
+            catch(IllegalArgumentException ex){s.color=s.fx.tint;}
+        };
+        editor=new EnhancedDialog.Builder(activity).setTitle(
+            editingId<0?"Achievement Studio · Reforged":"Achievement #"+editingId+" · Reforged").setView(body)
+            .setNegativeButton("Close",null)
+            .setNeutralButton(editingId<0?"Clear":"Save achievement",(d,w)->{
+                if(!allowed())return;
+                if(editingId<0)clearPlayback();
+                else{capture.run();profiles.save(editingId,s);}
+            })
             .setPositiveButton("Preview in game",(d,w)->{
                 if(!allowed())return;
-                s.heading=heading.getText().toString();s.title=title.getText().toString();s.description=description.getText().toString();s.fxLabel=fxLabel.getText().toString();
-                try{s.color=Color.parseColor(color.getText().toString().trim());}catch(IllegalArgumentException ex){s.color=s.fx.tint;}
-                draft=s.normalized();preview(draft);
+                capture.run();draft=s.normalized();preview(draft);
             }).create();
         final EnhancedDialog opened=editor;
         editor.setOnDismissListener(d->{if(editor==opened){editor=null;cancelCatalog();}});GameActivity.showImmersive(editor);
         rescan.setOnClickListener(v->loadCatalog(catalogStatus,catalogRows,title,description,true));
         loadCatalog(catalogStatus,catalogRows,title,description,false);
     }
+    private void reopenFor(int id){
+        if(!allowed())return;
+        selectedId=id;
+        if(editor!=null){editor.dismiss();ui.post(this::open);}
+        else open();
+    }
     private void loadCatalog(TextView status,LinearLayout rows,EditText title,EditText description,boolean force){
         cancelCatalog();rows.removeAllViews();
         final String root=SettingsMenu.itemGameDirectory(),lang=Strings.itemLanguage();
-        if(root==null||root.isEmpty()){status.setText("Install or select the game before scanning achievements.");return;}
+        if(root==null||root.isEmpty()){
+            showCatalog(new AchievementCatalog(),status,rows,title,description);
+            status.setText("Game files unavailable. All 41 original slots can still be configured locally; names and triggers are unverified.");
+            return;
+        }
         java.io.File folder=new java.io.File(root);
         final String key=root+"|"+lang+"|"+new java.io.File(folder,"dvdbnd0.bhd5").lastModified()+"|"+
             new java.io.File(folder,"dvdbnd1.bhd5").lastModified()+"|"+new java.io.File(folder,"event").lastModified();
@@ -242,8 +277,12 @@ final class AchievementBanner {
             resultHandler.post(()->{
                 if(token!=catalogGeneration||editor==null||!allowed())return;
                 catalogWorker=null;
-                if(result==null){status.setText("Scan failed. Verify the game files and retry.");return;}
-                if(result.eventFiles>0||result.esdFiles>0||result.textTables>0||result.paramTables>0){cachedCatalog=result;cachedKey=key;}
+                if(result==null){
+                    showCatalog(new AchievementCatalog(),status,rows,title,description);
+                    status.setText("Scan failed. Verify the game files and retry. Local visual profiles remain editable.");
+                    return;
+                }
+                cachedCatalog=result;cachedKey=key;
                 showCatalog(result,status,rows,title,description);
             });
         },"AchievementCatalog");
@@ -256,20 +295,28 @@ final class AchievementBanner {
             data.eventFiles+" EMEVD ("+data.eventRefs+" refs) · "+data.esdFiles+" ESD ("+data.esdRefs+" refs) · "+data.paramTables+" PARAM tables / "+data.paramRows+" rows / "+data.paramRefs+" native award references · "+data.paramRejected+" rejected PARAM · "+data.rejectedFiles+" rejected EMEVD · "+data.rejectedEsd+" rejected ESD · "+
             data.unresolvedParameters+" unresolved event awards · "+data.unresolvedEsd+" unresolved ESD awards · "+data.textTables+" dedicated text tables / "+data.messageMembers+" FMGs in "+data.messageBundles+" bundles · "+data.archiveProbed+"/"+data.archiveEntries+" archive entries probed · "+data.archiveCandidates+" additional script containers · "+data.archiveRejected+" archive errors"+(data.archiveLimited?" · scan limit reached":"")+"\nOriginal ID references: "+data.verifiedOriginalIds()+"/41 · Missing: "+data.missingOriginalIds()+
             (data.entries.isEmpty()?"\nNo verified achievement entries in the readable files.":""));
-        for(AchievementCatalog.Entry e:data.entries.values()){
-            String label=e.name.isEmpty()?"Name unavailable in game files":e.name;
-            TextView button=EnhancedDialog.action(activity,"#"+e.id+" · "+label,false);
-            rows.addView(button);
-            TextView details=EnhancedDialog.text(activity,(e.description.isEmpty()?"Description unavailable in game files":e.description)+
-                "\n"+(e.origins.isEmpty()?"Text ID only; award trigger not verified":android.text.TextUtils.join(" | ",e.origins))+
-                (e.textSource.isEmpty()?"":"\nText: "+e.textSource),12,0xffc6becd);
-            details.setPadding(dp(6),0,dp(6),dp(8));rows.addView(details);
-            button.setOnClickListener(v->{
-                title.setText(e.name.isEmpty()?"Achievement #"+e.id:e.name);
-                description.setText(e.description);
-                status.setText("Selected ID "+e.id+" · "+(e.name.isEmpty()?"No original name":e.name));
-            });
-        }
+        // The executable has 41 trophy slots. Keep every slot editable even when
+        // local discovery finds no metadata or award reference for that ID.
+        for(int id=0;id<41;id++)addCatalogRow(rows,id,data.entries.get(id));
+        for(AchievementCatalog.Entry e:data.entries.values())
+            if(e.id>=41)addCatalogRow(rows,e.id,e);
+    }
+    private void addCatalogRow(LinearLayout rows,int id,AchievementCatalog.Entry entry){
+        String name=entry==null?"":entry.name,description=entry==null?"":entry.description;
+        boolean custom=profiles.hasCustomization(id);
+        AchievementBanner.Spec spec=profiles.load(id,name,description);
+        TextView button=EnhancedDialog.action(activity,"#"+id+" · "+spec.title+
+            (custom?" · customized":""),false);
+        rows.addView(button);
+        String evidence=entry==null?"No reference found in local game files":
+            entry.origins.isEmpty()?"Text ID only; award trigger not verified":
+            android.text.TextUtils.join(" | ",entry.origins);
+        TextView details=EnhancedDialog.text(activity,
+            (custom?spec.description:(description.isEmpty()?"Description unavailable in game files":description))+
+            "\n"+evidence+(entry==null||entry.textSource.isEmpty()?"":"\nText: "+entry.textSource),
+            12,0xffc6becd);
+        details.setPadding(dp(6),0,dp(6),dp(8));rows.addView(details);
+        button.setOnClickListener(v->reopenFor(id));
     }
     private static final Typeface SERIF=Typeface.create("serif",Typeface.BOLD), SANS=Typeface.create("sans-serif-medium",Typeface.NORMAL);
     private final class Scene extends View {
