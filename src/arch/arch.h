@@ -15,7 +15,8 @@ void dsr_unimplemented_named_entry();
 uint64_t dsr_guest_call(const void* fn, ...);  // see GuestCall below for the real contract
 // Separate integer/pointer-only eight-argument bridge. The ninth host
 // argument (guest x7) is passed on the host stack by AAPCS64.
-void dsr_guest_call8(const void* fn, uintptr_t a0, uintptr_t a1, uintptr_t a2,
+// The assembly preserves guest x0 on return; void callers may ignore it.
+uint64_t dsr_guest_call8(const void* fn, uintptr_t a0, uintptr_t a1, uintptr_t a2,
                      uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7);
 int dsr_setjmp(void* buf);
 void dsr_longjmp(void* buf, int val);
