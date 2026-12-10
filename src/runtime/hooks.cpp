@@ -139,53 +139,51 @@ const GameBuild* g_build = nullptr;
 AchievementTriggerQueue g_achievement_events;
 std::atomic<uintptr_t> g_original_award{0};
 
-// Switch 1.0.0: main+0x6a7510 forwards the game ID in x1 to the trophy
-// manager at main+0x6a7f68. Observe only its unique direct call and let
-// the unmodified target execute before notifying Android. Never guess offsets
-// on another build; a mismatch leaves the original BL in place.
-uintptr_t AchievementAwardRequest(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3,
-                                  uintptr_t a4, uintptr_t a5, uintptr_t a6) {
-    const uintptr_t result = arch::GuestCall<uintptr_t>(reinterpret_cast<void*>(g_original_award.load(std::memory_order_acquire)),
-                                                        a0, a1, a2, a3, a4, a5, a6);
-    if (a1 < AchievementTriggerQueue::kCount)
-        g_achievement_events.Record(static_cast<int>(a1));
-    return result;
+// Verified against the user's 1.0.0 NSO (build 5a797a3a...):
+//   ldr x0,[x0,#8]; cbz x0,+8; b main+0x6a7f68; ret
+// This is a tail branch, not a BL. Replace only this complete four-instruction
+// forwarding function, and retain its null check and all eight register arguments.
+void AchievementAwardRequest(uintptr_t owner, uintptr_t id, uintptr_t a2, uintptr_t a3,
+                             uintptr_t a4, uintptr_t a5, uintptr_t a6, uintptr_t a7) {
+    if (!owner) return;
+    const uintptr_t manager = *reinterpret_cast<const uintptr_t*>(owner + 8);
+    if (!manager) return;
+    dsr_guest_call8(reinterpret_cast<void*>(g_original_award.load(std::memory_order_acquire)),
+                    manager, id, a2, a3, a4, a5, a6, a7);
+    if (id < AchievementTriggerQueue::kCount &&
+        g_achievement_events.Record(static_cast<int>(id)))
+        LOGI("hooks", "achievement game request: id %u", static_cast<unsigned>(id));
 }
 void InstallAchievementAwardHook(Runtime& rt) {
     if (rt.main_nso.build_id_hex.rfind("5a797a3a5da6c4f3468cb7c84e4dde63", 0) != 0) {
         LOGI("hooks", "achievement trigger bridge unavailable for this build; original trophy path retained");
         return;
     }
-    constexpr uint64_t start = 0x6a7510, end = start + 0x100, target = 0x6a7f68;
-    if (end > rt.main_nso.text.size || target >= rt.main_nso.text.size) return;
-    uint64_t call = 0;
-    uint32_t expected = 0;
-    unsigned matches = 0;
-    for (uint64_t off = start; off < end; off += 4) {
-        uint32_t ins = 0;
-        memcpy(&ins, reinterpret_cast<const void*>(rt.main.base() + off), sizeof(ins));
-        if ((ins & 0xfc000000u) != 0x94000000u) continue;
-        int64_t displacement = int64_t(ins & 0x03ffffffu) * 4;
-        if (displacement & (1ll << 27)) displacement -= 1ll << 28;
-        if (int64_t(off) + displacement == int64_t(target)) {
-            call = off;
-            expected = ins;
-            ++matches;
-        }
-    }
-    if (matches != 1) {
-        LOGW("hooks", "achievement trigger bridge: expected one native award call, found %u", matches);
+    constexpr uint64_t start = 0x6a7510, target = 0x6a7f68;
+    constexpr uint32_t expected[] = {0xf9400400u, 0xb4000040u, 0x14000294u, 0xd65f03c0u};
+    if (start + sizeof(expected) > rt.main_nso.text.size ||
+        target >= rt.main_nso.text.size || rt.main.Patched(start, sizeof(expected))) {
+        LOGW("hooks", "achievement trigger bridge: forwarding function unavailable");
         return;
+    }
+    for (size_t i = 0; i < std::size(expected); ++i) {
+        uint32_t ins = 0;
+        memcpy(&ins, reinterpret_cast<const void*>(rt.main.base() + start + 4 * i), sizeof(ins));
+        if (ins != expected[i]) {
+            LOGW("hooks", "achievement trigger bridge: main+0x%lx instruction %08x (expected %08x)",
+                 (unsigned long)(start + 4 * i), ins, expected[i]);
+            return;
+        }
     }
     g_achievement_events.Reset();
     g_original_award.store(rt.main.Addr(target), std::memory_order_release);
     std::string err;
-    if (!rt.main.HookCall(call, expected, reinterpret_cast<void*>(&AchievementAwardRequest), &err)) {
+    if (!rt.main.HookFunction(start, reinterpret_cast<void*>(&AchievementAwardRequest), &err)) {
         g_original_award.store(0, std::memory_order_release);
         LOGW("hooks", "achievement trigger bridge disabled: %s", err.c_str());
         return;
     }
-    LOGI("hooks", "achievement trigger bridge ready at main+0x%lx", (unsigned long)call);
+    LOGI("hooks", "achievement trigger bridge ready at main+0x%lx", (unsigned long)start);
 }
 
 // Skip intro logos (settings skip_intro). The title screen's step machine (TitleStep / TitleStep_forNS, step

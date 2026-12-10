@@ -13,7 +13,7 @@ The developer-only Studio combines authored Reforged labels for IDs #0–#40 wit
 
 Format references: https://soulsmods.github.io/emedf/ds1-emedf.html and https://github.com/JKAnderson/SoulsFormats/tree/master/SoulsFormats/Formats/EMEVD.
 
-Validate on the actual Switch 1.0.0 game data: scan, inspect file counts and unresolved awards, check language fallback and repeat with missing data. Confirm the live hook log reports a unique call, earn a fresh achievement in a private device session, and check that the game still records progress. The synthetic parser and queue tests do not establish retail runtime behavior.
+Validate on the actual Switch 1.0.0 game data: scan, inspect file counts and unresolved awards, check language fallback and repeat with missing data. Confirm the live hook log reports an installed forwarding-function hook, earn a fresh achievement in a private device session, and check that the game still records progress. The synthetic parser and queue tests do not establish retail runtime behavior.
 
 ## Native award research (Switch 1.0.0 Ghidra export)
 
@@ -23,7 +23,7 @@ Validate on the actual Switch 1.0.0 game data: scan, inspect file counts and unr
 - `main+0x251f74`, `main+0x253828`, `main+0x2544a0`, `main+0x270864`: direct award fields read from weapon (+0xda), accessory (+0x28), goods (+0x34); signed 16-bit values, negative means no award. Native conditions still apply.
 - `main+0x5f9130`: goods collection group at +0x32, returns group ID only once requirements are fulfilled. `main+0x5fecec`: weapon collection groups at +0xd8, returns ID 3 after group completion. C export lines 1037850–1037904 and 1043261–1043322.
 - Scanner now reads these fields from local typed PARAM tables with bounds checks. A PARAM reference is not a live award or an unlocked achievement. The schema is supported by the analyzed 1.0.0 executable; other builds require independent validation.
-- Live bridge: on the known 1.0.0 Build ID only, find the unique direct call from `main+0x6a7510` to `main+0x6a7f68` within a bounded function range, validate its BL instruction, and redirect that call through a host callback that invokes the original target before queuing the requested game ID. A missing or ambiguous call disables the bridge without touching the game. The Android activity polls native IDs and displays the corresponding saved visual profile even without developer mode.
+- Live bridge: the user's 1.0.0 NSO has exactly four instructions at `main+0x6a7510`: `ldr x0,[x0,#8]`, `cbz x0,+8`, `b main+0x6a7f68`, `ret` (words `f9400400 b4000040 14000294 d65f03c0`). The previous BL search could never find a call because this is a tail branch. The replacement now validates all four words and the exact Build ID, preserves the null check and all eight register arguments, and calls the untouched target before queuing the ID. Any mismatch leaves the original function intact. Android displays the saved visual profile without developer mode.
 - A request is not proof that the platform acknowledged an unlock. The default live banner says “CONQUISTA” rather than claiming a platform unlock. On 1.0.3 the live bridge remains disabled until its exact dispatcher call and signature have been validated against that build. Device validation must confirm all ID mappings and the game's behavior after the original call.
 
 ## Coverage and installation checks
