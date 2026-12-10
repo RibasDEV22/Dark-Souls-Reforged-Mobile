@@ -3218,7 +3218,8 @@ void TickNetwork(const Runtime& rt){
         // Preserve a locally observed native critical reaction rather than
         // replacing it with the remote owner's still-stale locomotion.
         const bool sourceCritical=hybrid_animation::CriticalClip(v[108])||hybrid_animation::CriticalClip(v[111]);
-        if(pair||(criticalHold&&!sourceCritical))animation::SuspendRemote(index);
+        if(pair||(criticalHold&&!sourceCritical))
+            animation::TickPassiveRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,Clock::now());
         else animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
     }
     netCount=count;
@@ -4397,6 +4398,7 @@ std::string NetworkStatus(){
         " · unconfirmed/interrupted "+std::to_string(pairClipUnconfirmed.load())+
         " · late reaction evidence "+std::to_string(pairClipLateEvidence.load())+
         " · last phase difference ms "+std::to_string(pairClipPhaseDifferenceMs.load());
+    out+=animation::PassiveGraphStatus();
     out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+
         " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+

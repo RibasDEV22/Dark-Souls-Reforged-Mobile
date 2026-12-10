@@ -19,6 +19,21 @@ constexpr bool PairWatchTests(){
     return !w.Holds(3301);
 }
 static_assert(PairWatchTests());
+constexpr bool VisualRepairTests(){
+    pc::VisualRepair r;
+    r.Observe(10,1000);
+    if(r.Ready(1050,.10f,false,false,false))return false;
+    r.Observe(10,1100);
+    if(!r.Ready(1100,.15f,false,false,false))return false;
+    if(r.Ready(1100,.15f,true,false,false)||r.Ready(1100,.15f,false,true,false)||
+       r.Ready(1100,.15f,false,false,true)||r.Ready(1100,.71f,false,false,false))return false;
+    r.attempted=true;r.Observe(10,1200);
+    if(r.Ready(1200,.20f,false,false,false))return false;
+    r.Observe(10,1800);r.Observe(10,1900);
+    if(!r.Ready(1900,.10f,false,false,false)||!r.MarkObserved()||r.MarkObserved())return false;
+    return !r.Ready(1900,.10f,false,false,false);
+}
+static_assert(VisualRepairTests());
 static_assert(!pc::EntryFromInitiator({10,0x0102}));
 static_assert(pc::Corroborates({3201,9000},{10,0x0201},9000,28));
 static_assert(!pc::Corroborates({3201,9000},{10,0x0201},9001,28));

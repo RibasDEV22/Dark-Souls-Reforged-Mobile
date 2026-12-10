@@ -15,6 +15,8 @@ void TickLocalClips(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,
 CriticalObservation ReadActiveCritical(const Heap&,uintptr_t actor);
 void CaptureSnapshot(const Runtime&,const Heap&,uintptr_t local,NetState&,NetHints&);
 void TickRemote(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState&,const NetState&,const NetHints&,Clock::time_point sampled,Clock::time_point now);
+void TickPassiveRemote(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState&,Clock::time_point now);
+std::string PassiveGraphStatus();
 void SuspendRemote(size_t index);
 void DetachRemote(size_t index);
 RemoteState PreserveOnRetirement(const RemoteState&);

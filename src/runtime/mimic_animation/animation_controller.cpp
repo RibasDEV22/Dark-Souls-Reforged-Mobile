@@ -5,6 +5,7 @@
 #include "runtime/hybrid_animation/action_handoff.h"
 #include "runtime/hybrid_animation/critical_capture.h"
 #include "runtime/mimic_animation/animation_continuous_playback.h"
+#include "runtime/mimic_animation/pair_clip_runtime.h"
 
 namespace dsr::player_mimic::animation {
 namespace {
@@ -308,13 +309,15 @@ void StartRemote(size_t index,RemoteState& state,bool generationChanged){
     if(generationChanged){state.triggers={};remoteTriggerIds[index].Clear();}
     state.clips.fill(-1);state.failedClip.fill(-1);state.clipRetry={};
 }
-void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& snapshot,const NetHints& hints,Clock::time_point sampled,Clock::time_point now){
-    if(!IsolatedAnimation(rt,heap,local,entity)){SuspendRemote(index);++netAnimUnavailable;return;}
+namespace {
+struct RemoteGraph {uintptr_t sc=0,dc=0,ss=0,ds=0,dp=0;explicit operator bool()const{return ds!=0;}};
+RemoteGraph BindRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,size_t index,RemoteState& n){
+    if(!IsolatedAnimation(rt,heap,local,entity)){SuspendRemote(index);++netAnimUnavailable;return {};}
     auto sc=Component(heap,local),dc=Component(heap,entity);
     auto ss=Slots(heap,sc),ds=Slots(heap,dc),dp=SlotPool(heap,ds);
-    if(!ss||!ds||ss==ds||!dp||sc==dc){SuspendRemote(index);++netAnimUnavailable;return;}
-    if(ds==updateMimicSlots.load()){SuspendRemote(index);++netAnimUnavailable;return;}
-    for(size_t other=0;other<kNetPeers;++other)if(other!=index&&ds==remoteSlots[other].load()){SuspendRemote(index);++netAnimUnavailable;return;}
+    if(!ss||!ds||ss==ds||!dp||sc==dc){SuspendRemote(index);++netAnimUnavailable;return {};}
+    if(ds==updateMimicSlots.load()){SuspendRemote(index);++netAnimUnavailable;return {};}
+    for(size_t other=0;other<kNetPeers;++other)if(other!=index&&ds==remoteSlots[other].load()){SuspendRemote(index);++netAnimUnavailable;return {};}
     if(remoteSlots[index].load()!=ds||remoteComponents[index].load()!=dc){
         remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;
         for(auto& wanted:remoteWanted[index])wanted=-1;
@@ -326,7 +329,79 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         n.clockToken.fill(-1);n.tokenRetry={};n.phase={};
         n.failedTrigger.fill(-1);n.triggerRetry={};n.playingTriggers={};n.suspendedLoops={};
         n.stableSlots={};n.layerCandidate={};n.lastAnimSample={};n.nextAnim={};n.lastManualSourceTick=0;
+        n.nativeVisual={};
     }
+    return {sc,dc,ss,ds,dp};
+}
+bool AdvanceRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,
+                        Clock::time_point spawned,size_t index,RemoteState& n,RemoteGraph graph,Clock::time_point now){
+    const auto sc=graph.sc,dc=graph.dc,ss=graph.ss,ds=graph.ds;
+    if(!IsolatedAnimation(rt,heap,local,entity)||Component(heap,entity)!=dc||
+       Slots(heap,dc)!=ds){SuspendRemote(index);++netAnimUnavailable;return false;}
+    const auto stamp=TickStamp(),lastTick=remoteLastTick[index].load();
+    const auto sourceTick=localTicks.load();
+    if(!updateHook.load()||now-spawned<std::chrono::milliseconds(500)||
+       !network_animation::NeedsManualTick(stamp,lastTick,localTickIntervalMs.load(),
+                                         sourceTick,n.lastManualSourceTick))return false;
+    auto vt=heap.Read<uintptr_t>(dc);
+    if(!heap.Contains(dc,0x1a0)||!InRange(rt.main.base(),rt.main.size(),vt,0x100))return false;
+    uintptr_t update=0,play=0;memcpy(&update,reinterpret_cast<const void*>(vt+0xf8),8);memcpy(&play,reinterpret_cast<const void*>(vt+0x40),8);
+    if(update!=rt.main.Addr(kUpdateComponent)||play!=rt.main.Addr(kComponentPlay))return false;
+    auto pool=heap.Read<uintptr_t>(dc+0x10),mgr=heap.Read<uintptr_t>(ds+0x1310);
+    if(!heap.Contains(pool,0xb4)||pool==heap.Read<uintptr_t>(sc+0x10)||!heap.Contains(mgr,0x38)||
+        mgr==heap.Read<uintptr_t>(ss+0x1310)||!heap.Contains(heap.Read<uintptr_t>(pool+0x18),8)||
+        !heap.Contains(heap.Read<uintptr_t>(pool+0x20),0x48))return false;
+    auto lt=lastLocalTick.load();float step=nativeStep.load();
+    if(lt<=0||stamp-lt>100||!std::isfinite(step)||step<=0||step>2.f)return false;
+    n.lastManualSourceTick=sourceTick;
+    remoteManual=true;Call(rt,kUpdateComponent,dc,step);remoteManual=false;++netManualUpdates;
+    return true;
+}
+std::atomic<unsigned> passiveGraphTicks{0},nativeVisualMissing{0},nativeVisualSubmitted{0},nativeVisualRecovered{0},nativeVisualRejected{0};
+}
+void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,
+                       Clock::time_point spawned,size_t index,RemoteState& n,Clock::time_point now){
+    // Yield animation choice, NOT animation processing. This path never
+    // mirrors remote locomotion, changes the local actor or moves the replica.
+    SuspendRemote(index);
+    const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
+    if(!graph)return;
+    if(AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now))++passiveGraphTicks;
+    const auto pair=native_pair::Read(rt,heap,local,entity);
+    if(!pair||pair.localState!=1||pair.remoteState!=2||pair.param>0x7fffffffu)return;
+    const auto stamp=TickStamp();
+    auto& repair=n.nativeVisual;
+    const auto plan=pair_clip::ReadPlan(rt,heap,int32_t(pair.param));
+    if(!plan.Valid())return;
+    repair.Observe(int32_t(pair.param),stamp);
+    const auto slots=pair_clip::InspectEntrySlots(heap,graph.dc,plan.recipient);
+    if(slots.active){
+        if(repair.MarkObserved()&&repair.submitted)++nativeVisualRecovered;
+        return;
+    }
+    // Missing playback can be a pending native request, not a missing
+    // animation. Give the original consumer priority and never restart
+    // an observed or completed matching instance.
+    const auto source=pair_clip::CaptureEntry(rt,heap,local,28);
+    if(source.id<0||source.token<0||!pair_clip::InitiatorVariant(source.id,plan.initiator)||
+       !repair.Ready(stamp,source.time,slots.pending,slots.occupied,slots.matching))return;
+    repair.attempted=true;++nativeVisualMissing;
+    const auto accepted=pair_clip::RestoreReplicaEntry(rt,heap,local,entity,int32_t(pair.param),plan.recipient,graph.dc,graph.ds);
+    repair.submitted=accepted>0;
+    if(accepted)++nativeVisualSubmitted;
+    else ++nativeVisualRejected;
+}
+std::string PassiveGraphStatus(){
+    return "\nNative pair visual · passive ticks "+std::to_string(passiveGraphTicks.load())+
+        " · missing entry "+std::to_string(nativeVisualMissing.load())+
+        " · requests accepted "+std::to_string(nativeVisualSubmitted.load())+
+        " · observed recovery "+std::to_string(nativeVisualRecovered.load())+
+        " · rejected "+std::to_string(nativeVisualRejected.load());
+}
+void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& snapshot,const NetHints& hints,Clock::time_point sampled,Clock::time_point now){
+    const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
+    if(!graph)return;
+    const auto sc=graph.sc,dc=graph.dc,ss=graph.ss,ds=graph.ds,dp=graph.dp;
     // Only the frame thread writes to the independently owned native slots.
     const auto submitClip=[&](int id,int slot,int layer,bool pair,bool loop,Clock::time_point deadline=Clock::time_point{}){
         // Native calls can replace a graph during this same frame. Do not
@@ -735,24 +810,6 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         if(network_animation::LoopBlocked(actionMask,n.layerSlot[l]))n.phase[l]={};
         else ReconcileTimeline(heap,local,dc,ds,index,n,snapshot,l,now,sampled);
     }
-    if(!IsolatedAnimation(rt,heap,local,entity)||Component(heap,entity)!=dc||
-       Slots(heap,dc)!=ds){SuspendRemote(index);++netAnimUnavailable;return;}
-    const auto stamp=TickStamp(),lastTick=remoteLastTick[index].load();
-    const auto sourceTick=localTicks.load();
-    if(!updateHook.load()||now-spawned<std::chrono::milliseconds(500)||
-       !network_animation::NeedsManualTick(stamp,lastTick,localTickIntervalMs.load(),
-                                         sourceTick,n.lastManualSourceTick))return;
-    auto vt=heap.Read<uintptr_t>(dc);
-    if(!heap.Contains(dc,0x1a0)||!InRange(rt.main.base(),rt.main.size(),vt,0x100))return;
-    uintptr_t update=0,play=0;memcpy(&update,reinterpret_cast<const void*>(vt+0xf8),8);memcpy(&play,reinterpret_cast<const void*>(vt+0x40),8);
-    if(update!=rt.main.Addr(kUpdateComponent)||play!=rt.main.Addr(kComponentPlay))return;
-    auto pool=heap.Read<uintptr_t>(dc+0x10),mgr=heap.Read<uintptr_t>(ds+0x1310);
-    if(!heap.Contains(pool,0xb4)||pool==heap.Read<uintptr_t>(sc+0x10)||!heap.Contains(mgr,0x38)||
-        mgr==heap.Read<uintptr_t>(ss+0x1310)||!heap.Contains(heap.Read<uintptr_t>(pool+0x18),8)||
-        !heap.Contains(heap.Read<uintptr_t>(pool+0x20),0x48))return;
-    auto lt=lastLocalTick.load();float step=nativeStep.load();
-    if(lt<=0||stamp-lt>100||!std::isfinite(step)||step<=0||step>2.f)return;
-    n.lastManualSourceTick=sourceTick;
-    remoteManual=true;Call(rt,kUpdateComponent,dc,step);remoteManual=false;++netManualUpdates;
+    AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now);
 }
 } // namespace dsr::player_mimic::animation

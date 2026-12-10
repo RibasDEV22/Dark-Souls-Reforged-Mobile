@@ -28,6 +28,24 @@ constexpr bool Corroborates(ClipPlan plan,PairEvidence pair,int reaction,int slo
            SpecialSlot(slot);
 }
 constexpr bool Fresh(int64_t age,int64_t limit){return age>=0&&age<=limit;}
+// Native movement and visual playback are separate. Allow at most one
+// missing-entry repair per continuous verified native interaction.
+struct VisualRepair {
+    int param=-1;
+    int64_t since=-1,last=-1;
+    bool attempted=false,submitted=false,observed=false;
+    constexpr void Observe(int id,int64_t now){
+        if(param!=id||last<0||now<last||now-last>500){
+            *this={id,now,now,false,false,false};
+        }else last=now;
+    }
+    constexpr bool Ready(int64_t now,float sourceTime,bool pending,bool occupied,bool matching)const{
+        return param>=0&&!attempted&&!observed&&Fresh(now-last,120)&&
+               now-since>=100&&now-since<=700&&sourceTime>=0.f&&sourceTime<=.70f&&
+               !pending&&!occupied&&!matching;
+    }
+    constexpr bool MarkObserved(){if(observed)return false;observed=true;return true;}
+};
 enum class WatchResult { Waiting, Started, Playing, Finished, Failed };
 // Accepted commands are not proof of playback. Require actual instance
 // tokens and a recent observation; never extend a repeated action's cap.

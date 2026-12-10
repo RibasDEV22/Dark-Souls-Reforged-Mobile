@@ -86,6 +86,56 @@ inline Timeline CaptureEntry(const Runtime& rt,const Heap& heap,uintptr_t local,
     }
     return {};
 }
+// The known native entry plays two recipient slots. Do not replace
+// existing or pending one-shots, including a completed matching track.
+struct EntrySlots {bool pending=false,occupied=false,matching=false,active=false;};
+inline EntrySlots InspectEntrySlots(const Heap& heap,uintptr_t component,int id){
+    EntrySlots out;
+    const auto slots=Slots(heap,component);
+    if(!slots){out.occupied=true;return out;}
+    for(int slot:{28,12}){
+        const auto record=slots+size_t(slot)*0xa8;
+        out.pending|=heap.Read<uint8_t>(record+0xa1)!=0;
+        const auto t=ReadTimeline(heap,component,slot);
+        out.matching|=t.id==id;
+        out.active|=t.id==id&&t.token>=0&&!t.loop&&t.state>=1&&t.state<3&&t.time<t.duration-.035f;
+        out.occupied|=t.id>=0&&!t.loop&&t.state>=1&&t.state<3;
+    }
+    return out;
+}
+// Only repair the replica's recipient clip, after native ownership and
+// the independent local initiator timeline have been established.
+inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t remote,
+                                    int param,int id,uintptr_t dc,uintptr_t ds){
+    const auto verified=[&](){
+        const auto pair=native_pair::Read(rt,heap,local,remote);
+        return pair&&pair.param==uint32_t(param)&&pair.localState==1&&pair.remoteState==2&&
+            IsolatedAnimation(rt,heap,local,remote)&&Component(heap,remote)==dc&&Slots(heap,dc)==ds&&
+            heap.Read<int32_t>(remote+0x388)>0&&heap.Read<int32_t>(local+0x388)>0;
+    };
+    if(!verified()||!ReadPlan(rt,heap,param).Valid()||ReadPlan(rt,heap,param).recipient!=id)return 0;
+    const auto sc=Component(heap,local),pool=heap.Read<uintptr_t>(dc+0x10);
+    if(!heap.Contains(pool,0x74)||pool==heap.Read<uintptr_t>(sc+0x10)||
+       !heap.Contains(heap.Read<uintptr_t>(pool+0x10),0x10)||
+       !TextTarget(rt,rt.main.Addr(kComponentPlay))||!TextTarget(rt,rt.main.Addr(kAnimationKeyValid)))return 0;
+    const auto vt=heap.Read<uintptr_t>(dc);
+    if(!InRange(rt.main.base(),rt.main.size(),vt,0x48))return 0;
+    uintptr_t wrapper=0;std::memcpy(&wrapper,reinterpret_cast<const void*>(vt+0x40),8);
+    if(wrapper!=rt.main.Addr(kComponentPlay)||!(Call<int>(rt,kAnimationKeyValid,pool,id)&1))return 0;
+    const auto slots=InspectEntrySlots(heap,dc,id);
+    if(slots.pending||slots.occupied||slots.matching||!verified())return 0;
+    unsigned accepted=0;
+    for(int slot:{28,12}){
+        if(!verified()||heap.Read<uintptr_t>(dc+0x10)!=pool)break;
+        const auto record=ds+size_t(slot)*0xa8;
+        const auto t=ReadTimeline(heap,dc,slot);
+        if(heap.Read<uint8_t>(record+0xa1)||(t.id>=0&&!t.loop&&t.state>=1&&t.state<3))break;
+        const auto h=Call<uint64_t>(rt,kComponentPlay,dc,id,slot,0,0,.10f);
+        if(uint32_t(h>>32)!=uint32_t(slot)||int32_t(h)!=id)break;
+        ++accepted;
+    }
+    return accepted;
+}
 inline bool LocalNodeIdle(const Heap& heap,uintptr_t actor){
     const auto node=heap.Read<uintptr_t>(actor+0x3e8);
     return heap.Contains(node,0xb0)&&heap.Read<uintptr_t>(node+8)==actor&&
