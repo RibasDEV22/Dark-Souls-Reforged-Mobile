@@ -29,6 +29,20 @@ struct CriticalMotionHold {
         return Active(now);
     }
 };
+// The original ThrowNode controller uses complementary states for entry,
+// continuation and escape (31:6e18, 31:6b80, 31:6b3c). A single state is
+// never evidence of a paired action.
+constexpr bool NativePairStates(unsigned a,unsigned b){
+    return (a==1&&b==2)||(a==2&&b==1)||(a==3&&b==4)||(a==4&&b==3)||
+           (a==5&&b==6)||(a==6&&b==5);
+}
+constexpr bool NativePairIdentity(uint32_t aHandle,uint32_t bHandle,
+                                  uint32_t aPartner,uint32_t bPartner,
+                                  uint32_t aParam,uint32_t bParam){
+    constexpr uint32_t invalid=0xffffffffu;
+    return aHandle!=invalid&&bHandle!=invalid&&aHandle!=bHandle&&
+           aPartner==bHandle&&bPartner==aHandle&&aParam!=invalid&&aParam==bParam;
+}
 constexpr bool ResolvedSpecialAction(int request,int clip,int state,bool loop,bool pending,float time,float duration){
     return request>=0&&request<=0xffffff&&request==clip&&state>=1&&state<3&&!loop&&!pending&&
         time>=0.f&&duration>0.f&&time<duration-.035f;

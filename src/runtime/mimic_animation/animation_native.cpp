@@ -2,6 +2,7 @@
 #include "runtime/mimic_death/death_controller.h"
 #include "runtime/mimic_death/death_resolver.h"
 #include "runtime/mimic_animation/animation_catalog.h"
+#include "runtime/mimic_animation/native_pair_observer.h"
 
 namespace dsr::player_mimic::animation {
 std::atomic<uintptr_t> animationSource{0};
@@ -113,15 +114,18 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
         const auto live=ReadLivePlayerTable(rt,heap);
         if(!live||slots==Slots(heap,Component(heap,live.local)))return {};
         const auto component=remoteComponents[i].load();
-        bool ownedActor=false;
+        uintptr_t ownedActor=0;
         if(component&&Slots(heap,component)==slots)
             for(size_t entry=1;entry<6;++entry){
                 const auto actor=heap.Read<uintptr_t>(live.entries+entry*0x38);
                 if(Component(heap,actor)==component&&IsolatedAnimation(rt,heap,live.local,actor)){
-                    ownedActor=true;break;
+                    ownedActor=actor;break;
                 }
             }
         if(!ownedActor)return {};
+        // The native paired controller, not a stale network lease, owns
+        // animation selection while the engine confirms both participants.
+        if(native_pair::Read(rt,heap,live.local,ownedActor))return {};
         // Full network authority for this slots table. The remote owns the
         // request state; native controllers are execution-only.
         const uint32_t actionMask=remoteActionMask[i].load();

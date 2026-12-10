@@ -33,6 +33,7 @@
 #include "runtime/session_save_policy.h"
 #include "runtime/world_reconcile.h"
 #include "runtime/mimic_animation/animation_controller.h"
+#include "runtime/mimic_animation/native_pair_observer.h"
 #include "runtime/hybrid_animation/observer.h"
 #include "runtime/hybrid_animation/native_trial.h"
 #include "runtime/mimic_death/death_controller.h"
@@ -152,11 +153,13 @@ struct NetActor {
     int32_t hair=-1;
     animation::RemoteState animation;
     animation::CriticalMotionHold criticalMotion;
+    uint32_t nativePairParam=0xffffffffu;
     int32_t rnmSequence=0;
     Clock::time_point rnmConsumed{},rnmDiverged{};
     bool rnmRejected=false;
 };
 std::array<NetActor,kNetPeers> remote;
+std::atomic<unsigned> nativePairStarts{0},nativePairFrames{0};
 std::mutex netMutex;
 std::array<NetInput,kNetPeers> netInputs{};
 NetState netLocal{};
@@ -2686,6 +2689,7 @@ void PrepareRnmFrame(const Runtime& rt) {
            in.state[1]<=0||now<in.at||now-in.at>=std::chrono::milliseconds(1500)||
            !Owned(heap,w,a))continue;
         if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){++localIsolationBlocks;continue;}
+        if(animation::native_pair::Read(rt,heap,w.local,a.entity))continue;
         const auto controller=heap.Read<uintptr_t>(a.entity+0x50);
         if(!heap.Contains(controller,0x340)||controller==localController||
            heap.Read<uintptr_t>(controller)!=rt.main.Addr(rnm::kRemoteVtable))continue;
@@ -2726,6 +2730,8 @@ uint32_t RnmSpatialReceive(uintptr_t spatial) {
                !IsolatedMotion(rt,heap,f.actor,f.profile,f.key)){
                 ++localIsolationBlocks;return 0;
             }
+            // A pair can begin inside the native frame, after preparation.
+            if(animation::native_pair::Read(rt,heap,live.local,f.actor))return 0;
             // Consume each accepted DSRM snapshot once. 05bc76c copies the
             // basic record and clears the extended-format byte, leaving the
             // native identity and auxiliary fields untouched.
@@ -2983,6 +2989,7 @@ void TickNetwork(const Runtime& rt){
             ++netSpawnSuccess;
             animation::StartRemote(index,n.animation,n.generation!=in.generation);
             n.generation=in.generation;n.history.clear();n.appearance=false;n.criticalMotion={};
+            n.nativePairParam=0xffffffffu;
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
         ++count;
@@ -2992,10 +2999,27 @@ void TickNetwork(const Runtime& rt){
             combat::Suspend(index);animation::SuspendRemote(index);
             n.history.clear();n.lastPose={};netPeerStatus[index]="movimento suspenso · isolamento local";continue;
         }
+        const auto pair=animation::native_pair::Read(rt,heap,w.local,a.entity);
+        if(pair){
+            ++nativePairFrames;
+            if(n.nativePairParam!=pair.param){
+                ++nativePairStarts;
+                LOGI("NativePair","param=%u local=%u remote=%u slot=%zu",
+                     pair.param,unsigned(pair.localState),unsigned(pair.remoteState),index);
+            }
+            n.nativePairParam=pair.param;
+        }else if(n.nativePairParam!=0xffffffffu){
+            n.nativePairParam=0xffffffffu;
+            // Expire stale writer claims and re-evaluate continuous state.
+            // Preserve consumed tokens so completed actions are not replayed.
+            animation::SuspendRemote(index);n.animation.nextAnim={};
+            n.animation.lastAnimSample={};
+            n.history.clear();n.lastPose={};n.rnmDiverged={};
+        }
         const auto criticalTrack=animation::ReadActiveCritical(heap,a.entity);
         const bool criticalHold=n.criticalMotion.Update(criticalTrack,
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
-        if(criticalHold){n.history.clear();n.lastPose={};n.rnmDiverged={};}
+        if(pair||criticalHold){n.history.clear();n.lastPose={};n.rnmDiverged={};}
         else if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.lastPose={};}
         else {
         if(n.history.empty()||n.history.back().time!=in.at){n.history.push_back(NetPose(v,in.at));while(n.history.size()>16)n.history.pop_front();}
@@ -3050,7 +3074,7 @@ void TickNetwork(const Runtime& rt){
         // Preserve a locally observed native critical reaction rather than
         // replacing it with the remote owner's still-stale locomotion.
         const bool sourceCritical=hybrid_animation::CriticalClip(v[108])||hybrid_animation::CriticalClip(v[111]);
-        if(criticalHold&&!sourceCritical)animation::SuspendRemote(index);
+        if(pair||(criticalHold&&!sourceCritical))animation::SuspendRemote(index);
         else animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
     }
     netCount=count;
@@ -4212,6 +4236,8 @@ std::string NetworkStatus(){
     if(netEnabled.load()||worldDiagEnabled.load()){
         std::lock_guard lock(liveReadReportMutex);out+=liveReadReport;
     }
+    out+="\nNative paired action · starts "+std::to_string(nativePairStarts.load())+
+        " · owned frames "+std::to_string(nativePairFrames.load());
     out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+
         " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+
