@@ -146,16 +146,20 @@ final class MultiplayerPeers {
         if(worker!=null)worker.post(()->{Peer p=peers.get(id);if(p!=null&&link.equals(p.link))p.fail(reason);});
     }
     private static final class StateSend {
-        final Map<String,String> recipients;final byte[] data;
-        StateSend(Map<String,String> recipients,byte[] data){this.recipients=recipients;this.data=data;}
+        final Map<String,String> recipients;
+        final java.util.function.Supplier<String> encode;
+        StateSend(Map<String,String> recipients,java.util.function.Supplier<String> encode){
+            this.recipients=recipients;this.encode=encode;
+        }
     }
     private final java.util.concurrent.atomic.AtomicReference<StateSend> latestState=new java.util.concurrent.atomic.AtomicReference<>();
     private final java.util.concurrent.atomic.AtomicBoolean stateQueued=new java.util.concurrent.atomic.AtomicBoolean();
-    void sendState(Map<String,String> recipients,String value){
+    void sendState(Map<String,String> recipients,java.util.function.Supplier<String> encode){
         Handler target=worker;
         if(communication||target==null||recipients.isEmpty())return;
-        byte[] bytes=value.getBytes(StandardCharsets.UTF_8);if(bytes.length>8192)return;
-        latestState.set(new StateSend(new HashMap<>(recipients),bytes));
+        // Only the newest pose survives worker backlog. Encode after coalescing,
+        // so JSON/Base64 and binary packing do not stall the Android UI thread.
+        latestState.set(new StateSend(new HashMap<>(recipients),encode));
         if(stateQueued.compareAndSet(false,true)){
             if(!target.post(this::drainState)){stateQueued.set(false);latestState.set(null);}
         }
@@ -163,11 +167,28 @@ final class MultiplayerPeers {
     private void drainState(){
         StateSend state=latestState.getAndSet(null);
         byte[] packed=null;boolean attempted=false;
+        byte[] bytes=null;
+        boolean hasRecipient=false;
         if(state!=null)for(Map.Entry<String,String> entry:state.recipients.entrySet()){
             Peer peer=peers.get(entry.getKey());
+            if(peer!=null&&entry.getValue().equals(peer.link)){hasRecipient=true;break;}
+        }
+        if(hasRecipient){
+            try{
+                String encoded=state.encode.get();
+                if(encoded!=null){
+                    byte[] candidate=encoded.getBytes(StandardCharsets.UTF_8);
+                    if(candidate.length<=8192)bytes=candidate;
+                }
+            }catch(RuntimeException failure){
+                android.util.Log.w("DSR-P2P","could not encode latest player state",failure);
+            }
+        }
+        if(state!=null&&bytes!=null)for(Map.Entry<String,String> entry:state.recipients.entrySet()){
+            Peer peer=peers.get(entry.getKey());
             if(peer!=null&&entry.getValue().equals(peer.link)){
-                if(peer.adaptive!=null&&!attempted){attempted=true;packed=PosePacketCodec.pack(state.data);}
-                peer.sendState(state.data,packed);
+                if(peer.adaptive!=null&&!attempted){attempted=true;packed=PosePacketCodec.pack(bytes);}
+                peer.sendState(bytes,packed);
             }
         }
         stateQueued.set(false);

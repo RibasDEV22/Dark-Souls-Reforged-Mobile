@@ -26,7 +26,28 @@ public final class FpsCounter {
     private static final Handler sHandler = new Handler(Looper.getMainLooper());
     private static Panel sView;
     private static long memoryReadAt;
-    private static int memoryMb;
+    private static volatile int memoryMb;
+    private static final java.util.concurrent.atomic.AtomicBoolean memoryReading = new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.ExecutorService memoryWorker =
+        java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task,"dsr-fps-memory");
+            thread.setDaemon(true);
+            return thread;
+        });
+
+    private static void sampleMemory(){
+        if(!memoryReading.compareAndSet(false,true))return;
+        memoryWorker.execute(() -> {
+            try(java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader("/proc/self/status"))){
+                for(String line;(line=reader.readLine())!=null;){
+                    if(!line.startsWith("VmRSS:"))continue;
+                    memoryMb=Integer.parseInt(line.substring(6).trim().split("\\s+")[0])/1024;
+                    break;
+                }
+            }catch(java.io.IOException|NumberFormatException ignored){memoryMb=0;}
+            finally{memoryReading.set(false);}
+        });
+    }
 
     /** One lightweight Canvas surface: no nested views or layout passes on a sample tick. */
     private static final class Panel extends View {
@@ -146,14 +167,8 @@ public final class FpsCounter {
             }
             int[] data = SettingsMenu.nativeFrameSamples();
             if (now - memoryReadAt >= 5_000_000_000L || memoryReadAt == 0) {
-                // Resident pages include Java, native and mapped memory; sample away from the render thread.
-                try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader("/proc/self/status"))) {
-                    for (String line; (line = reader.readLine()) != null;) {
-                        if (!line.startsWith("VmRSS:")) continue;
-                        memoryMb = Integer.parseInt(line.substring(6).trim().split("\\s+")[0]) / 1024;
-                        break;
-                    }
-                } catch (java.io.IOException | NumberFormatException ignored) { memoryMb = 0; }
+                // /proc I/O can stall a UI frame on slow storage or under memory pressure.
+                sampleMemory();
                 android.content.Intent batteryInfo = sView.getContext().registerReceiver(null,
                         new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
                 if (batteryInfo != null) {

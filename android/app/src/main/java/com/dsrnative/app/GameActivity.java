@@ -750,6 +750,7 @@ public class GameActivity extends NativeActivity {
         if (pickupNotices != null) pickupNotices.stop();
         if (achievementNotices != null) achievementNotices.stop();
         thermalHandler.removeCallbacks(thermalPoll);
+        ++thermalGeneration;
         if (runtimePanel != null) runtimePanel.foreground(false);
         if(multiplayer!=null)multiplayer.gameplayForeground(false);
         if (playerHealthOverlay != null) playerHealthOverlay.foreground(false);
@@ -804,26 +805,35 @@ public class GameActivity extends NativeActivity {
 
     private android.os.PowerManager.OnThermalStatusChangedListener thermalListener;
     private final android.os.Handler thermalHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final java.util.concurrent.ExecutorService thermalWorker =
+        java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task,"dsr-thermal-poll");
+            thread.setDaemon(true);
+            return thread;
+        });
+    private int thermalGeneration;
     private int thermalStatus, thermalForecast;
     private final Runnable thermalPoll = new Runnable() {
         @Override public void run() {
             if (thermalListener == null || !resumed || isDestroyed() || Build.VERSION.SDK_INT < 30) return;
             android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
-            if (power != null) {
-                try {
-                    float headroom = power.getThermalHeadroom(10);
-                    // 1.0 is the severe-throttling threshold; hysteresis prevents frequent FPS changes.
-                    if (Float.isFinite(headroom)) {
-                        if (headroom >= 1.0f) thermalForecast = 2;
-                        else if (headroom < 0.75f) thermalForecast = 0;
-                    } else thermalForecast = 0;
-                    SettingsMenu.nativeThermal(Math.max(thermalStatus, thermalForecast));
-                } catch (RuntimeException e) {
-                    thermalForecast = 0;
-                    SettingsMenu.nativeThermal(thermalStatus);
-                }
-            }
-            thermalHandler.postDelayed(this, 15000);
+            if (power == null) return;
+            final int generation=thermalGeneration;
+            thermalWorker.execute(() -> {
+                float headroom=Float.NaN;
+                try{headroom=power.getThermalHeadroom(10);}catch(RuntimeException ignored){}
+                final float sample=headroom;
+                thermalHandler.post(() -> {
+                    if(generation!=thermalGeneration||thermalListener==null||!resumed||isDestroyed())return;
+                    // Keep the original thresholds and hysteresis; only the binder query moves off UI.
+                    if(Float.isFinite(sample)){
+                        if(sample>=1.0f)thermalForecast=2;
+                        else if(sample<0.75f)thermalForecast=0;
+                    }else thermalForecast=0;
+                    SettingsMenu.nativeThermal(Math.max(thermalStatus,thermalForecast));
+                    thermalHandler.postDelayed(thermalPoll,15000);
+                });
+            });
         }
     };
 
@@ -832,6 +842,7 @@ public class GameActivity extends NativeActivity {
             android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
             if (power == null) return;
             thermalHandler.removeCallbacks(thermalPoll);
+            ++thermalGeneration;
             thermalForecast = 0;
             if (thermalListener != null) {
                 power.removeThermalStatusListener(thermalListener);
@@ -966,6 +977,7 @@ public class GameActivity extends NativeActivity {
         if (communicationOverlay != null) communicationOverlay.close();
         if (multiplayer != null) multiplayer.shutdown();
         if (thermalListener != null) setThermalControl(false);
+        thermalWorker.shutdownNow();
         FpsCounter.apply(this, "0");
         KeepAliveService.apply(this, false);  // the notification goes with the game
         super.onDestroy();

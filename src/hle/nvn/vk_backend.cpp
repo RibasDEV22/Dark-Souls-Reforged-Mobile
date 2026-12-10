@@ -2783,7 +2783,12 @@ private:
                 if (vkCreateQueryPool(device_, &oi, nullptr, &sl.occ) != VK_SUCCESS) sl.occ = VK_NULL_HANDLE;
             }
             desc_pool_ = MakeDescriptorPool();
-            if (!CreateStream() || !desc_pool_) return false;
+            if (!desc_pool_) return false;
+            if (!CreateStream()) {
+                vkDestroyDescriptorPool(device_, desc_pool_, nullptr);
+                desc_pool_ = VK_NULL_HANDLE;
+                return false;
+            }
             if (!persist_pool_) CreatePersistentPool();
             sl.stream = stream_;
             sl.mem = stream_memory_;
@@ -2844,16 +2849,33 @@ private:
         bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                    VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                    VK_BUFFER_USAGE_TRANSFER_DST_BIT;  // destination of texture -> buffer readbacks
-        if (vkCreateBuffer(device_, &bi, nullptr, &stream_) != VK_SUCCESS) return false;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkResult status = vkCreateBuffer(device_, &bi, nullptr, &buffer);
+        if (status != VK_SUCCESS) {
+            NoteLost(status, "create stream buffer");
+            LOGW(kTag, "stream buffer creation failed: %d", status);
+            return false;
+        }
         VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(device_, stream_, &req);
+        vkGetBufferMemoryRequirements(device_, buffer, &req);
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = StagingMemory(req.memoryTypeBits);
-        if (vkAllocateMemory(device_, &ai, nullptr, &stream_memory_) != VK_SUCCESS) return false;
-        vkBindBufferMemory(device_, stream_, stream_memory_, 0);
+        status = vkAllocateMemory(device_, &ai, nullptr, &memory);
+        if (status == VK_SUCCESS) status = vkBindBufferMemory(device_, buffer, memory, 0);
         void* p = nullptr;
-        if (vkMapMemory(device_, stream_memory_, 0, kStreamSize + kMaxUniformRange, 0, &p) != VK_SUCCESS) return false;
+        if (status == VK_SUCCESS) status = vkMapMemory(device_, memory, 0, kStreamSize + kMaxUniformRange, 0, &p);
+        if (status != VK_SUCCESS) {
+            NoteLost(status, "allocate stream buffer");
+            LOGW(kTag, "stream buffer %llu MB allocation, bind or map failed: %d",
+                 (unsigned long long)(bi.size >> 20), status);
+            vkDestroyBuffer(device_, buffer, nullptr);
+            if (memory) vkFreeMemory(device_, memory, nullptr);
+            return false;
+        }
+        stream_ = buffer;
+        stream_memory_ = memory;
         stream_ptr_ = static_cast<uint8_t*>(p);
         // A zero-filled uniform range for constant buffers the game did not bind.
         zero_offset_ = 0;
@@ -9281,22 +9303,52 @@ private:
     bool EnsureGeo() {
         if (geo_buf_) return true;
         if (geo_failed_) return false;
-        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        geo_size_ = VkDeviceSize(std::clamp(dsr::GetRuntime().config.geo_cache_mb, 32, 512)) << 20;
-        geo_size_ = GeometryBudget(geo_size_);
-        bi.size = geo_size_;
-        bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-        VkMemoryRequirements req;
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        void* p = nullptr;
-        if (vkCreateBuffer(device_, &bi, nullptr, &geo_buf_) != VK_SUCCESS) goto fail;
-        vkGetBufferMemoryRequirements(device_, geo_buf_, &req);
-        ai.allocationSize = req.size;
-        ai.memoryTypeIndex = StagingMemory(req.memoryTypeBits);
-        if (vkAllocateMemory(device_, &ai, nullptr, &geo_mem_) != VK_SUCCESS) goto fail;
-        vkBindBufferMemory(device_, geo_buf_, geo_mem_, 0);
-        if (vkMapMemory(device_, geo_mem_, 0, geo_size_, 0, &p) != VK_SUCCESS) goto fail;
-        geo_ptr_ = static_cast<uint8_t*>(p);
+        const VkDeviceSize requested = GeometryBudget(
+            VkDeviceSize(std::clamp(dsr::GetRuntime().config.geo_cache_mb, 32, 512)) << 20);
+        // A cache is optional. If the driver cannot commit the requested contiguous allocation,
+        // retain a smaller cache instead of permanently streaming every static mesh each frame.
+        // Do not retry a failed bind: that can indicate a lost device, not memory pressure.
+        for (VkDeviceSize candidate = requested; candidate >= (32ull << 20);
+             candidate = std::max<VkDeviceSize>(32ull << 20,
+                 (candidate / 2) & ~VkDeviceSize((1ull << 20) - 1))) {
+            VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            bi.size = candidate;
+            bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+            VkResult failure = vkCreateBuffer(device_, &bi, nullptr, &geo_buf_);
+            if (failure == VK_SUCCESS) {
+                VkMemoryRequirements req;
+                vkGetBufferMemoryRequirements(device_, geo_buf_, &req);
+                VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+                ai.allocationSize = req.size;
+                ai.memoryTypeIndex = StagingMemory(req.memoryTypeBits);
+                failure = vkAllocateMemory(device_, &ai, nullptr, &geo_mem_);
+                if (failure == VK_SUCCESS) {
+                    const VkResult bound = vkBindBufferMemory(device_, geo_buf_, geo_mem_, 0);
+                    if (bound != VK_SUCCESS) {
+                        NoteLost(bound, "bind geometry cache");
+                        LOGW(kTag, "geometry cache bind failed: %d", bound);
+                        break;
+                    }
+                    void* mapped = nullptr;
+                    failure = vkMapMemory(device_, geo_mem_, 0, candidate, 0, &mapped);
+                    if (failure == VK_SUCCESS) {
+                        geo_size_ = candidate;
+                        geo_ptr_ = static_cast<uint8_t*>(mapped);
+                        break;
+                    }
+                }
+            }
+            if (geo_buf_) vkDestroyBuffer(device_, geo_buf_, nullptr);
+            if (geo_mem_) vkFreeMemory(device_, geo_mem_, nullptr);
+            geo_buf_ = VK_NULL_HANDLE;
+            geo_mem_ = VK_NULL_HANDLE;
+            NoteLost(failure, "allocate geometry cache");
+            if (candidate == (32ull << 20) ||
+                (failure != VK_ERROR_OUT_OF_DEVICE_MEMORY && failure != VK_ERROR_OUT_OF_HOST_MEMORY)) break;
+            LOGW(kTag, "geometry cache: %llu MB allocation failed; trying a smaller cache",
+                 (unsigned long long)(candidate >> 20));
+        }
+        if (!geo_ptr_) goto fail;
         // 16 MB segments (the largest range the cache takes; 6 to 16 of them): two are always being emptied or about
         // to be, and with 4 of 24 MB on a 96 MB cache (OnePlus 6T) that was half the cache: twice the copying.
         geo_segs_ = int(std::clamp<VkDeviceSize>(geo_size_ / (16ull << 20), 6, kGeoMaxSegs));
