@@ -282,7 +282,8 @@ bool VictoryBannerBlocksReturn(){
     return (victoryBannerState==0&&now<victoryBannerDeadline)||now<victoryBannerHold;
 }
 void TickVictoryBanner(const Runtime& rt){
-    std::lock_guard lock(victoryBannerMutex);
+    std::unique_lock lock(victoryBannerMutex,std::try_to_lock);
+    if(!lock)return;
     if(victoryBannerState!=0)return;
     const auto now=Clock::now();
     if(now>=victoryBannerDeadline){
@@ -2576,12 +2577,20 @@ void TickNetwork(const Runtime& rt){
     }
     if(enabled&&now>=nextSample){
         if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
-        nextSample+=kPoseInterval;NetState v{};NetHints hints=kEmptyHints;
+        nextSample+=kPoseInterval;
+        if(nextSample<=now)nextSample=now+kPoseInterval;
+        NetState v{};NetHints hints=kEmptyHints;
         if(!map)netSampleStatus="mapa local indisponível";
         const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints);
         const auto attack=ok&&!resetting?combat::ReadLocal(rt,heap,w.local,heap.Read<uintptr_t>(w.local+0x508)):combat::Packet{};
         if(ok)PublishHostLanding(rt,heap,w,v,hints,now);
-        std::unique_lock lock(netMutex,std::try_to_lock);if(lock){if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalCheckpoint=netHosting.load()?ReadCheckpoint(rt,heap):kUnknownCheckpoint;netLocalAt=now;}else netLocalAt={};}
+        const bool hosting=netHosting.load();
+        const auto checkpoint=ok&&hosting?ReadCheckpoint(rt,heap):kUnknownCheckpoint;
+        std::unique_lock lock(netMutex,std::try_to_lock);
+        if(lock&&netEnabled.load()){
+            if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalCheckpoint=hosting&&netHosting.load()?checkpoint:kUnknownCheckpoint;netLocalAt=now;}
+            else netLocalAt={};
+        }
     }
     // Do not create or reposition mimics while native world reconstruction is active.
     if(nativeBusy){combat::Reset();return;}
@@ -3524,10 +3533,6 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     Heap heap;const auto w=ReadWorld(rt,heap);
     const auto map=w.manager?player_reader::ReadMimicMap(rt,heap.base,heap.size):std::optional<uint32_t>{};
     const auto ctx=Root(rt,world_sync::kEventGate);
-    static Clock::time_point nextAudit{};
-    if(now>=nextAudit){nextAudit=now+std::chrono::seconds(1);AuditWorldBanks(rt,heap);
-        liveWorldEmevdCandidate=heap.Contains(Root(rt,world_sync::kEventManager),0x10)&&
-            TextTarget(rt,rt.main.Addr(world_isolation::kEmevdReceive))&&TextTarget(rt,rt.main.Addr(world_isolation::kEmevdDispatch));}
     const auto cycle=resetCompleted.load();
     if(cycle!=observedReset){observedReset=cycle;liveOverrides.clear();
         std::lock_guard lock(liveWorldMutex);liveWorldOverlay.Clear();liveWorldSample.clear();liveWorldSampleAt={};
@@ -3538,6 +3543,11 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
         {std::lock_guard lock(liveWorldMutex);liveWorldSample.clear();liveWorldSampleAt={};}
         liveWorldStatus=1;return;
     }
+    static Clock::time_point nextAudit{};
+    // Research-only audit; do not scan the banks during normal gameplay.
+    if(worldDiagEnabled.load()&&now>=nextAudit){nextAudit=now+std::chrono::seconds(1);AuditWorldBanks(rt,heap);
+        liveWorldEmevdCandidate=heap.Contains(Root(rt,world_sync::kEventManager),0x10)&&
+            TextTarget(rt,rt.main.Addr(world_isolation::kEmevdReceive))&&TextTarget(rt,rt.main.Addr(world_isolation::kEmevdDispatch));}
     const auto block=ReadLiveBlock(rt,heap,*map);
     if(!block){
         {std::lock_guard lock(liveWorldMutex);liveWorldSample.clear();liveWorldSampleAt={};}
@@ -3545,12 +3555,14 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     }
     const auto objects=ReadLiveObjects(rt,heap,*block,*map);
     std::vector<world_registry::Row> rows,target;
+    rows.reserve(objects.size());
     for(const auto& o:objects)rows.push_back(o.row);
+    auto encoded=!online||rows.empty()?std::vector<int32_t>{}:world_registry::Encode(*map,world_registry::Unique(rows));
     bool fresh=false;
     {
         std::unique_lock lock(liveWorldMutex,std::try_to_lock);
-        if(!lock)return;
-        liveWorldSample=!online||rows.empty()?std::vector<int32_t>{}:world_registry::Encode(*map,world_registry::Unique(rows));liveWorldSampleAt=now;
+        if(!lock||(online&&!netEnabled.load()))return;
+        liveWorldSample=std::move(encoded);liveWorldSampleAt=now;
         fresh=ally&&liveWorldOverlay.Fresh(*map,now);
         if(fresh)target=liveWorldOverlay.rows;
     }
@@ -3618,6 +3630,16 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
 }
 void FrameCall(uintptr_t object, float step) {
     const Runtime& runtime = GetRuntime();
+    static thread_local bool insideFrame=false;
+    if(insideFrame){
+        Call(runtime,kOriginalFrameCall,object,step);
+        return;
+    }
+    struct FrameScope {
+        bool& inside;
+        explicit FrameScope(bool& flag):inside(flag){inside=true;}
+        ~FrameScope(){inside=false;}
+    } scope(insideFrame);
     Call(runtime, kOriginalFrameCall, object, step);
     Tick(runtime);
     // Run the legacy residual check even on the first offline frame sequence.
