@@ -347,7 +347,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
         if(validState(own)){
             if(own[1]>0&&!invasionDead)invasionSeenAlive=true;
-            if(own[1]==0&&invasionSeenAlive)invasionDead=true;
+            if(own[1]==0&&invasionSeenAlive&&!invasionDead){
+                invasionDead=true;
+                // Arm native death presentation before a terminal HP report
+                // can cause the server to detach the local invader.
+                if(clientReturnAdmitted&&"invader".equals(requestedGuestRole))clientReturn(4);
+            }
             invasionMax=own[2];
         }
         if(!invasionSeenAlive||invasionMax<=0)return;
