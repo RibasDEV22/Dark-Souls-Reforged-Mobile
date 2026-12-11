@@ -1138,6 +1138,8 @@ public:
     int watch_logs_ = 0;  // face texture diagnostics logged (render thread)
     std::mutex dirty_mutex_;
     std::vector<uint64_t> dirty_queue_;
+    // Render-owner scratch: alternate capacity with the producer, not its contents.
+    std::vector<uint64_t> dirty_scratch_;
     std::atomic<bool> dirty_pending_{false};
     static constexpr uint32_t kMaxCheckInterval = 16;
     void MarkTextureDirty(uint64_t addr) override {
@@ -1147,19 +1149,20 @@ public:
     }
     void ApplyDirtyMarks() {
         if (!dirty_pending_.load(std::memory_order_acquire)) return;
-        std::vector<uint64_t> q;
         {
             std::lock_guard<std::mutex> lk(dirty_mutex_);
-            q.swap(dirty_queue_);
+            dirty_scratch_.swap(dirty_queue_);
             dirty_pending_.store(false, std::memory_order_relaxed);
         }
-        for (uint64_t a : q) {
+        for (uint64_t a : dirty_scratch_) {
             auto it = images_.find(a);
             if (it == images_.end()) continue;
             it->second.next_check_list = 0;
             it->second.check_interval = 1;
             it->second.checked_in_list = 0;
         }
+        dirty_scratch_.clear();
+        if (dirty_scratch_.capacity() > 4096) std::vector<uint64_t>().swap(dirty_scratch_);
     }
 
     void SetTextureFrame(uint64_t addr, std::shared_ptr<const std::vector<uint8_t>> rgba, int w, int h) override {
@@ -2515,6 +2518,7 @@ private:
         if (instance_ && vkDestroyInstance) vkDestroyInstance(instance_, nullptr);
         instance_ = VK_NULL_HANDLE;
         phys_ = VK_NULL_HANDLE;
+        image_format_properties_.clear();
         g_system_driver_only = true;
         g_vk_lib_state = 0;
         init_failed_ = false;
@@ -2964,9 +2968,12 @@ private:
     std::atomic<uint64_t> cache_revision_{0}, cache_saved_revision_{0};
     void SavePipelineCache() {
         const auto revision = cache_revision_.load();
-        if (!pipeline_cache_ || PipelineCachePath().empty() || revision == cache_saved_revision_.load() ||
-            cache_saving_.exchange(true)) return;
+        if (!pipeline_cache_ || revision == cache_saved_revision_.load() ||
+            cache_saving_.load() || PipelineCachePath().empty() || cache_saving_.exchange(true)) return;
         std::thread([this, revision] {
+            pthread_setname_np(pthread_self(), "dsr-vk-cache");
+            dsr::platform::UseAllCores();
+            setpriority(PRIO_PROCESS, 0, 8);  // best effort; never boost above the render thread
             if (WritePipelineCache()) cache_saved_revision_.store(revision);
             cache_saving_.store(false);
         }).detach();
@@ -3428,6 +3435,17 @@ private:
     // What a BC texture is converted into when the GPU cannot sample BC: ETC2 when the GPU has it (BC1 always;
     // BC3 with settings bc3_etc2), else decoded. ETC2 keeps BC1 textures at their compressed size (8 bytes per
     // 4x4 block; decoded RGBA8 is 4x larger), which saves memory and texture bandwidth on Mali.
+    // These queried capabilities are invariant for this selected physical device.
+    // Called only from render-owned texture/image preparation, after driver setup.
+    std::unordered_map<VkFormat, VkFormatProperties> image_format_properties_;
+    VkFormatProperties ImageFormatProperties(VkFormat format) {
+        auto it = image_format_properties_.find(format);
+        if (it != image_format_properties_.end()) return it->second;
+        VkFormatProperties p{};
+        vkGetPhysicalDeviceFormatProperties(phys_, format, &p);
+        image_format_properties_.emplace(format, p);
+        return p;
+    }
     BcTo BcTarget(int nvn_format) {
         const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
         // bc_astc (experimental): BC1 / BC3 as ASTC RGBA and BC5 (normal maps) as ASTC luminance + alpha when the GPU
@@ -3789,8 +3807,7 @@ private:
             img.astc_block = blk;
             if (blk != AstcBlock()) {
                 const VkFormat bf = ConvertedFormat(t.tex.format, img.bc_to, blk);
-                VkFormatProperties bp;
-                vkGetPhysicalDeviceFormatProperties(phys_, bf, &bp);
+                const VkFormatProperties bp = ImageFormatProperties(bf);
                 if (bp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) {
                     vf = bf;
                     img.vk_format = vf;
@@ -11002,8 +11019,7 @@ private:
         Image spec;
         spec.vk_format = format; spec.nvn_format = nvn;
         spec.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
-        VkFormatProperties props{};
-        vkGetPhysicalDeviceFormatProperties(phys_, format, &props);
+        const VkFormatProperties props = ImageFormatProperties(format);
         spec.features = props.optimalTilingFeatures;
         constexpr VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
             VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |

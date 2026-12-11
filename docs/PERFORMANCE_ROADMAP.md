@@ -92,3 +92,8 @@ Record three identical cold and warm routes on the Galaxy A56 and a second GPU f
 - Do not train dynamic FPS with disabled-limiter, movie or >250 ms discontinuities. Expire GPU timings after 500 ms and restart smoothing when fresh samples return. Invalid/nonfinite GPU samples are rejected. CI covers sample boundaries. Existing fixed FPS, thermal caps, resolution options and gameplay time-step policy remain unchanged.
 - ADPF unsupported/unavailable fast path avoids acquiring a mutex every frame; retry transient session failures on resume, never force clocks.
 - Pass immutable worker-owned pose JSON directly into the existing packed codec instead of re-parsing the UTF-8 representation. Retain JSON size validation, wire layout, Base64 payload, fallback and snapshot coalescing. Allocate packed scratch by upper-bound row count instead of 8 KiB every call. Device round-trip and network benchmark still required.
+
+## Wave 13 — renderer housekeeping
+- Reuse dirty-texture notification scratch capacity across command lists. Preserve every notification, original order, locking and reupload policy; discard oversized idle scratch (>4096 entries).
+- Cache raw physical-device format properties for repeated ASTC fallback and Enhanced auxiliary image queries. Existing BC overrides, texture selection, feature requirements and driver fallback remain intact; clear the new cache on driver fallback.
+- Avoid constructing a pipeline-cache path when its revision is unchanged or a write is active. The existing writer runs with ordinary CPU affinity and best-effort lower priority; no cache format or synchronization change. Android measurement and visual regression tests remain required.
