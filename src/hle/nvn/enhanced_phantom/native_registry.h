@@ -7,10 +7,20 @@
 
 namespace dsr::enhanced_phantom {
 using Pair=std::pair<uint64_t,uint64_t>;
+// FUN_710045c1xx material expansion (Ghidra C 761170-761300):
+// Phn_ColDif base + 0x60 * mode + {0,0x10,0x20,0x30,0x40,0x50}.
+// The registration loops cover 25 groups of 0x60 through 0xa81.
+// FaceEye has 24 variants (1196170-1196223). IDs are indices, not hashes.
+constexpr bool BaseGhostSet(uint32_t id){
+    return id==0x52||id==0x53||(id>=0x122&&id<=0x131)||id==0xa82;
+}
+constexpr bool ExpandedGhostSet(uint32_t id){
+    return (id>=0x132&&id<=0xa81)||(id>=0xa83&&id<=0xa99);
+}
 struct Programs {
     std::set<Pair> pairs, excluded;
     std::set<uint64_t> vertices,fragments;
-    unsigned sets=0,discovery_stage=0,handles=0,registered=0;
+    unsigned sets=0,discovery_stage=0,handles=0,registered=0,expanded_sets=0,used_variants=0;
     void Index(){
         vertices.clear();fragments.clear();
         for(const auto& p:pairs){vertices.insert(p.first);fragments.insert(p.second);}
@@ -60,6 +70,11 @@ Programs Discover(uint64_t main,Read read,Hash hash){
             }
         return 0;
     };
+    // Read the native used-set flags in one bounded read. 0654690 sets
+    // materials+0xc27c+index to 1 whenever a material selects that variant.
+    // Avoid scanning thousands of preallocated but unused sets at runtime.
+    std::array<uint8_t,0xb5c> used{};
+    const bool flags_ok=read(materials+0xc27c,used.data(),used.size());
     auto collect=[&](uint32_t set,bool exclude){
         const auto e=resolve(u32(materials+0x950c+uint64_t(set)*4));
         if(!e)return;
@@ -67,7 +82,7 @@ Programs Discover(uint64_t main,Read read,Hash hash){
         if(type!=main+0x1b347d8&&type!=main+0x1b34978&&type!=main+0x1b614c8)return;
         std::array<uint32_t,32*7> rows{};
         if(!read(e+0x20,rows.data(),sizeof(rows)))return;
-        if(!exclude)++out.sets;
+        if(!exclude){++out.sets;if(ExpandedGhostSet(set))++out.expanded_sets;}
         auto& dest=exclude?out.excluded:out.pairs;
         for(unsigned pass=0;pass<32;++pass){
             const auto* r=rows.data()+pass*7;
@@ -79,6 +94,15 @@ Programs Discover(uint64_t main,Read read,Hash hash){
     collect(0x52,false);collect(0x53,false);
     for(uint32_t set=0x122;set<=0x131;++set)collect(set,false);
     collect(0xa82,false);
+    // Never guess an arbitrary shader from its color. Enumerate only the
+    // verified phantom registration interval, and only native-used variants.
+    // Read failure falls back to the known base family instead of a broad scan.
+    if(flags_ok){
+        for(uint32_t set=0x132;set<=0xa99;++set){
+            if(!ExpandedGhostSet(set)||!used[set])continue;
+            ++out.used_variants;collect(set,false);
+        }
+    }
     // Neighboring generic angular-alpha families and normal character variants
     // are negative controls. A shared pair must never tint ordinary materials.
     collect(0x54,true);collect(0x55,true);

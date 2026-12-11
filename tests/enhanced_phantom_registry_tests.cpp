@@ -28,7 +28,7 @@ int main(){
         put(obj(n)+0x18,obj(n)+0x100);
         put(obj(n)+0x100,main+(fragment?0x1b3fce8:0x1b3fca0));
     };
-    stage(2,false);stage(3,true);stage(4,true);stage(5,false);
+    stage(2,false);stage(3,true);stage(4,true);stage(5,false);stage(7,true);
     auto set=[&](unsigned id,unsigned n,unsigned v,unsigned f,unsigned alt){
         entity(n,main+0x1b614c8);
         put(materials+0x950c+id*4,uint32_t(0x80000000u|n));
@@ -41,19 +41,27 @@ int main(){
     };
     set(0x52,1,2,3,4);
     set(0x54,6,2,4,0); // conflicting exact pair must be excluded
+    set(0x182,8,5,7,0); // actual material-mode variant
+    set(0x192,9,2,7,0); // unused variant must not be discovered
+    for(unsigned i=0;i<0xb5c;++i)put(materials+0xc27c+i,uint8_t(0));
+    put(materials+0xc27c+0x182,uint8_t(1));
     unsigned calls=0;
     auto hash=[&](uint64_t addr,bool fragment)->uint64_t{
         ++calls;
-        for(unsigned n:{2u,3u,4u,5u})
-            if(addr==obj(n)+0x120&&fragment==(n==3||n==4))return n*100;
+        for(unsigned n:{2u,3u,4u,5u,7u})
+            if(addr==obj(n)+0x120&&fragment==(n==3||n==4||n==7))return n*100;
         return 0;
     };
     auto p=Discover(main,read,hash);
-    assert(p.discovery_stage==2&&p.sets==1&&p.registered==3&&calls==3);
+    assert(p.discovery_stage==2&&p.sets==2&&p.expanded_sets==1&&p.used_variants==1&&p.registered==5&&calls==5);
+    assert(p.Matches(500,700)&&!p.Matches(200,700));
     assert(p.Matches(200,300)&&!p.Matches(200,400)&&p.excluded.count({200,400}));
-    assert(!p.Matches(500,300)&&p.Partial(500,300)&&!p.Partial(500,400));
+    assert(!p.Matches(500,300)&&p.Partial(500,300)&&!p.Partial(999,400));
     Programs next;Merge(next,p);
     assert(next.Matches(200,300)&&next.Partial(200,999)&&!next.Matches(200,400));
     next.excluded.insert({200,300});Programs empty;Merge(empty,next);
     assert(!empty.Matches(200,300)&&!empty.Partial(200,300));
+    assert(empty.Matches(500,700));
+    static_assert(BaseGhostSet(0x122)&&ExpandedGhostSet(0x182)&&ExpandedGhostSet(0xa99));
+    static_assert(!ExpandedGhostSet(0x121)&&!ExpandedGhostSet(0xa9a));
 }

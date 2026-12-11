@@ -6799,8 +6799,9 @@ private:
         dsr::enhanced_phantom::Merge(next,phantom_programs_);
         if(!phantom_registry_reported_||next.discovery_stage!=phantom_programs_.discovery_stage||
            next.sets!=phantom_programs_.sets||next.registered!=phantom_programs_.registered||
+           next.expanded_sets!=phantom_programs_.expanded_sets||next.used_variants!=phantom_programs_.used_variants||
            next.pairs!=phantom_programs_.pairs||next.excluded!=phantom_programs_.excluded)
-            LOGI(kTag,"Enhanced Phantom registry: stage=%u sets=%u handles=%u programs=%u pairs=%zu excluded=%zu",next.discovery_stage,next.sets,next.handles,next.registered,next.pairs.size(),next.excluded.size());
+            LOGI(kTag,"Enhanced Phantom registry: stage=%u sets=%u expanded=%u used=%u handles=%u programs=%u pairs=%zu excluded=%zu",next.discovery_stage,next.sets,next.expanded_sets,next.used_variants,next.handles,next.registered,next.pairs.size(),next.excluded.size());
         phantom_registry_reported_=true;
         phantom_programs_=std::move(next);
     }
