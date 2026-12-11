@@ -85,3 +85,25 @@ force-stop during invasion, restart and switch character with a backup save.
 
 ### Follow-up: native graphics handle and body intensity
 Device report: local invader was unchanged. The previous signed model ID check was incorrect. Ghidra C 1443543–1443580 (0897144) constructs live entity handles with bit 31 set, and 1119512–1119670, 958486–958520 and 969417–969482 show the model constructors storing that handle at +8. Thus signed >=0 rejected actual live models, including the offline palette tester. Use unsigned tagged handle validation (reject null, untagged and all-ones sentinel) with existing live actor/profile/vtable and alias checks. Native 05942dc sets body strength at +0x88 to 1.0; 05a6d34 (C 969588–969597) submits it with the palette command. Save and restore that value independently using the same ownership policy; equipment has a palette-only command (059c118). Run lease before the native frame and reconcile after session changes, without setting body/profile values or modifying saves. Added policy assertions for tagged handles and strength restoration, and clearer identity/eligibility diagnostic states. Visual output still requires device testing.
+
+## Native attack-faction admission
+Switch 1.0.0 Ghidra C lines 424936 and 540567 show two hit-dispatch
+paths calling 02d5eec before entering the hit pipeline. Lines
+487441–487504 show collision/state checks and a separate faction
+predicate (0378884). Lines 607956–607970 show that predicate indexing
+a 19-by-19 attack relationship matrix using 02d46f4, which reads
+actor+0xb0 (with an effect-specific override). The body getter at
+02d32c0 reads actor+0xac instead. Thus a render-only invader does not
+necessarily become an opponent in this early native attack gate.
+The patch hooks only the unique pristine direct BL to 0378884 in
+02d5eec..02d601f. It uses the existing validated local/replica combat
+binding and session roles to permit opposing PvP contacts, reject
+blocked ones, and retain the native result for unrelated contacts.
+No global TeamType table, personal body/profile, NPC protections,
+collision preconditions, transport, HP setter or save writes change.
+Diagnostic: PvP facção (hook 1/1, authorized, native rejections
+corrected, blocked). On both devices compare that line with invader
+contact/authorization/HP/receipt and PvP network counters. Test normal
+attacks and guarded/dodged hits in both directions, a host plus ally,
+NPCs and two invaders. Runtime hook installation and actual gameplay
+remain subject to device verification.
