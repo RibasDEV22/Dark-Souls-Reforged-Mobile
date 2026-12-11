@@ -2,6 +2,7 @@
 #include "runtime/mimic_invasion.h"
 #include "runtime/mimic_runtime_access.h"
 #include <array>
+#include "common/log.h"
 namespace dsr::player_mimic::invasion {
 using namespace runtime_access;
 // Slot zero never receives a phantom body type. Its invasion appearance
@@ -34,6 +35,7 @@ struct RenderModel {
     uint32_t id=0;
     RenderOverride ghost{},palette{};
     RenderWordOverride strength{};
+    Clock::time_point nextRefresh{};
 };
 struct PhantomRenderLease {
     uintptr_t manager=0,actor=0,profile=0;
@@ -41,6 +43,56 @@ struct PhantomRenderLease {
     std::array<RenderModel,2> models{};
 };
 inline PhantomRenderLease phantomLease{};
+inline std::array<std::atomic<uint32_t>,2> phantomHandles{};
+inline std::atomic<uint32_t> phantomPalette{3};
+inline std::atomic<unsigned> phantomCommandHooks{0},phantomCommands{0};
+inline void ClearPhantomHandles(){for(auto& h:phantomHandles)h=0;}
+inline bool OwnsPhantomHandle(size_t model,uint32_t handle){
+    return RenderHandleValid(handle)&&phantomHandles[model].load()==handle;
+}
+// Native graphics command consumers 05a6d34 (body) and 059c118
+// (equipment). Override only the exact tagged local model handle, never
+// the global material selector or actor/profile/body type.
+inline void BodyGhostCommand(uintptr_t writer,uint32_t handle,uint32_t ghost){
+    if(OwnsPhantomHandle(0,handle)){ghost=1;++phantomCommands;}
+    Call(GetRuntime(),0x5ae7a4,writer,handle,ghost);
+}
+inline void BodyPaletteCommand(float strength,uintptr_t writer,uint32_t handle,uint32_t palette){
+    if(OwnsPhantomHandle(0,handle)){strength=1.f;palette=phantomPalette.load();++phantomCommands;}
+    Call(GetRuntime(),0x5ae844,strength,writer,handle,palette);
+}
+inline void EquipmentGhostCommand(uintptr_t writer,uint32_t handle,uint32_t ghost){
+    if(OwnsPhantomHandle(1,handle)){ghost=1;++phantomCommands;}
+    Call(GetRuntime(),0x5a3b68,writer,handle,ghost);
+}
+inline void EquipmentPaletteCommand(uintptr_t writer,uint32_t handle,uint32_t palette){
+    if(OwnsPhantomHandle(1,handle)){palette=phantomPalette.load();++phantomCommands;}
+    Call(GetRuntime(),0x5a3c08,writer,handle,palette);
+}
+inline void InstallPhantomCommands(Runtime& rt){
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return;
+    struct Site {uint64_t begin,end,target;const void* hook;};
+    const std::array<Site,4> sites{{
+        {0x5a6d34,0x5a6f9c,0x5ae7a4,reinterpret_cast<const void*>(&BodyGhostCommand)},
+        {0x5a6d34,0x5a6f9c,0x5ae844,reinterpret_cast<const void*>(&BodyPaletteCommand)},
+        {0x59c118,0x59c484,0x5a3b68,reinterpret_cast<const void*>(&EquipmentGhostCommand)},
+        {0x59c118,0x59c484,0x5a3c08,reinterpret_cast<const void*>(&EquipmentPaletteCommand)}
+    }};
+    for(const auto& site:sites){
+        uint64_t found=0;unsigned count=0;
+        for(uint64_t pc=site.begin;pc<site.end;pc+=4){
+            if(!TextTarget(rt,rt.main.Addr(pc)))break;
+            uint32_t op=0;std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+            const auto expected=0x94000000u|(uint32_t((int64_t(site.target)-int64_t(pc))/4)&0x03ffffffu);
+            if(op==expected){found=pc;++count;}
+        }
+        if(count!=1)continue;
+        const auto expected=0x94000000u|(uint32_t((int64_t(site.target)-int64_t(found))/4)&0x03ffffffu);
+        std::string error;
+        if(rt.main.HookCall(found,expected,site.hook,&error))++phantomCommandHooks;
+    }
+    LOGI("PlayerMimic","native phantom graphics hooks=%u/4",phantomCommandHooks.load());
+}
 inline uintptr_t ReadRenderModel(const Runtime& rt,const Heap& heap,const LivePlayerTable& live,const RenderLayout& layout){
     if(!heap.Contains(live.local,0x7f0))return 0;
     const auto object=heap.Read<uintptr_t>(live.local+layout.actorOffset);
@@ -72,7 +124,8 @@ inline void RenderValues(const Heap& heap,uintptr_t model,const RenderLayout& la
     }
     if(dirty)Write(model+layout.dirtyOffset,heap.Read<uint32_t>(model+layout.dirtyOffset)|dirty);
 }
-inline void TickInvaderRender(const Runtime& rt,const Heap& heap,uintptr_t personalProfile,bool safe,bool requested){
+inline void TickInvaderRender(const Runtime& rt,const Heap& heap,bool safe,bool requested){
+    ClearPhantomHandles();
     if(!requested&&!phantomLease.actor){phantomRenderStatus=nullptr;return;}
     const auto live=ReadLivePlayerTable(rt,heap);
     if(!live){
@@ -86,21 +139,22 @@ inline void TickInvaderRender(const Runtime& rt,const Heap& heap,uintptr_t perso
     const bool same=phantomLease.manager==live.manager&&phantomLease.actor==live.local&&
         phantomLease.profile==live.profile&&phantomLease.key==key;
     if(!same)phantomLease={};
-    if(!safe||live.profile!=personalProfile){
+    if(!safe){
         phantomRenderStatus=requested?"black phantom · aguardando modelo seguro":nullptr;
         return; // do not touch a model during native destruction/loading
     }
-    if(key!=heap.Read<int32_t>(live.profile+0x10)||(key>=32760&&key<=32766)){
+    if(key>=32760&&key<=32766){
         phantomLease={};phantomRenderStatus=requested?"black phantom · identidade da ficha recusada":nullptr;return;
     }
-    const bool active=requested&&SourceBodyValid(heap.Read<int32_t>(live.local+0xac))&&
-        SourceBodyValid(heap.Read<int32_t>(live.profile+0xa4))&&
-        (same||heap.Read<int32_t>(live.local+0x388)>0);
+    // Appearance is owned by the validated slot-zero render handles,
+    // not by the persistent profile or network snapshot role.
+    const bool active=requested&&(same||heap.Read<int32_t>(live.local+0x388)>0);
     if(active&&!same)phantomLease={live.manager,live.local,live.profile,key,{}};
     if(!active&&!same){
         phantomRenderStatus=requested?"black phantom · corpo ou HP não elegível":nullptr;return;
     }
     const bool alternate=(heap.Read<uint8_t>(live.local+0x279)&0x20u)!=0;
+    phantomPalette=BlackPhantomPalette(alternate);
     unsigned applied=0;
     for(size_t i=0;i<renderLayouts.size();++i){
         const auto& layout=renderLayouts[i];
@@ -121,7 +175,16 @@ inline void TickInvaderRender(const Runtime& rt,const Heap& heap,uintptr_t perso
             const auto g=model.ghost.Update(ghost,1);
             const auto p=model.palette.Update(palette,BlackPhantomPalette(alternate));
             const auto strength=hasStrength?model.strength.Update(currentStrength,kFullPhantomStrength):0u;
-            RenderValues(heap,object,layout,g,p,strength);++applied;
+            RenderValues(heap,object,layout,g,p,strength);
+            phantomHandles[i]=id;
+            // Reissue the native commands after model/material resets even
+            // when the cached palette bytes already equal the target.
+            const auto now=Clock::now();
+            if(now>=model.nextRefresh){
+                Write(object+layout.dirtyOffset,heap.Read<uint32_t>(object+layout.dirtyOffset)|0x18u);
+                model.nextRefresh=now+std::chrono::milliseconds(250);
+            }
+            ++applied;
         }else{
             const auto g=model.ghost.Release(ghost);
             const auto p=model.palette.Release(palette);
@@ -137,7 +200,7 @@ inline void TickInvaderRender(const Runtime& rt,const Heap& heap,uintptr_t perso
         if(!pending)phantomLease={};
         phantomRenderStatus=pending?"black phantom · aguardando restauração":nullptr;
     }else{
-        phantomRenderStatus=applied==2?"black phantom · visual isolado (2/2)":
+        phantomRenderStatus=applied==2?"black phantom · modelos locais (2/2)":
             applied==1?"black phantom · visual parcial (1/2)":"black phantom · modelos aguardando validação";
     }
 }
