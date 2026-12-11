@@ -104,6 +104,8 @@ public final class SettingsMenu {
     static native byte[] nativePlayerSnapshot(boolean includeMimicDraft);
     static native void nativePlayerMimic(boolean enabled);
     static native void nativePlayerMimicInvader(boolean enabled);
+    static native boolean nativePlayerMimicMode(boolean enabled,int palette);
+    static native boolean nativePlayerMimicPresent();
     static native void nativePlayerMimicAttacks(boolean enabled);
     static native long[] nativePlayerHealth();
     static native void nativeNetworkEnabled(boolean enabled);

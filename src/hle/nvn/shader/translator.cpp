@@ -752,6 +752,20 @@ private:
             const Id base = opt_.unlit_slot && unlit_tex_ && (omap & 7u) == 7u
                 ? b_.OpResult(SpvOpLoad, t_v4f_, {unlit_tex_}) : 0;
             if (base) info_.unlit_applied = true;
+            // Preserve the original spectral texture, animated edge colors, alpha and
+            // all resource bindings. The new fragment epilogue emits brighter RGB;
+            // an HDR target can preserve energy above 1, a normalized target cannot.
+            Id phantom_gain = 0;
+            if (opt_.phantom_emission && !base && omap == 0xFu && !(omap2 & 2u)) {
+                const auto cf = [&](float x){return b_.ConstFloat(x);};
+                auto mx = [&](Id a,Id b){return b_.Glsl(t_f32_,G::kFMax,{a,b});};
+                Id peak=mx(cf(0.f),mx(GetF(0),mx(GetF(1),GetF(2))));
+                Id knee=b_.OpResult(SpvOpFDiv,t_f32_,{peak,b_.OpResult(SpvOpFAdd,t_f32_,{peak,cf(.18f)})});
+                Id gain=b_.OpResult(SpvOpFAdd,t_f32_,{cf(1.f),b_.OpResult(SpvOpFMul,t_f32_,{knee,cf(2.2f)})});
+                Id limit=b_.OpResult(SpvOpFDiv,t_f32_,{cf(opt_.phantom_emission==2?3.5f:.99f),mx(peak,cf(.0001f))});
+                phantom_gain=b_.Glsl(t_f32_,G::kFMin,{gain,limit});
+                info_.phantom_emission_applied=true;
+            }
             for (uint32_t t = 0; t < 8; t++) {
                 uint32_t mask = (omap >> (t * 4)) & 0xF;
                 if (!mask) continue;
@@ -762,7 +776,8 @@ private:
                         const Id value = base && t == 0 && c < 3
                             ? b_.OpResult(SpvOpCompositeExtract, t_f32_, {base, c})
                             : GetF(src_reg);
-                        StoreComponent(var, c, value);
+                        StoreComponent(var, c, phantom_gain && t == 0 && c < 3
+                            ? b_.OpResult(SpvOpFMul,t_f32_,{value,phantom_gain}) : value);
                     }
                     else
                         StoreComponent(var, c, b_.ConstFloat(c == 3 ? 1.0f : 0.0f));

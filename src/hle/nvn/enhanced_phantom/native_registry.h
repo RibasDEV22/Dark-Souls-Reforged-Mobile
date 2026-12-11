@@ -1,0 +1,73 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <set>
+#include <utility>
+
+namespace dsr::enhanced_phantom {
+using Pair=std::pair<uint64_t,uint64_t>;
+struct Programs {
+    std::set<Pair> pairs, excluded;
+    unsigned sets=0;
+    bool Matches(uint64_t v,uint64_t f)const{return v&&f&&pairs.count({v,f})&&!excluded.count({v,f});}
+};
+// Switch 1.0.0 only. IDs from FUN_71006e531c / FUN_7100654544.
+// IDs are material indices, NOT shader hashes. Resolve live registered programs
+// using the same persistent-row ABI as water, never a partial hash match.
+// Rows 0..31 are supported by the native constructor (including 0x1e/0x1f).
+template<class Read,class Hash>
+Programs Discover(uint64_t main,Read read,Hash hash){
+    Programs out;
+    auto ptr=[&](uint64_t a)->uint64_t{uint64_t v=0;return a&&read(a,&v,8)&&!(v&7)?v:0;};
+    auto u32=[&](uint64_t a)->uint32_t{uint32_t v=0;return a&&read(a,&v,4)?v:0;};
+    if(!main||main>UINT64_MAX-0x2317588)return out;
+    const auto materials=ptr(main+0x2316db0),graphics=ptr(main+0x2317588);
+    if(!materials||!graphics)return out;
+    const auto registry=ptr(graphics+0x10),context=ptr(registry?registry+8:0),system=ptr(context);
+    const auto manager=ptr(system?system+0x30:0),table=ptr(manager?manager+8:0);
+    const auto capacity=u32(manager?manager+0x18:0);
+    if(!table||!capacity||capacity>0x1000000)return out;
+    auto resolve=[&](uint32_t id)->uint64_t{
+        const auto index=id&0xffffff;
+        return (id&0x80000000u)&&index<capacity?ptr(table+uint64_t(index)*8):0;
+    };
+    auto stage=[&](uint32_t handle,bool fragment)->uint64_t{
+        const auto e=resolve(handle);if(!e)return 0;
+        for(const auto p:{e,ptr(e+0x18),ptr(e+0x10),ptr(e+8)})
+            if(p&&ptr(p)==main+(fragment?0x1b3fce8:0x1b3fca0)){
+                const auto h=hash(p+0x20,fragment);if(h)return h;
+            }
+        return 0;
+    };
+    auto collect=[&](uint32_t set,bool exclude){
+        const auto e=resolve(u32(materials+0x950c+uint64_t(set)*4));
+        if(!e)return;
+        const auto type=ptr(e);
+        if(type!=main+0x1b347d8&&type!=main+0x1b34978&&type!=main+0x1b614c8)return;
+        std::array<uint32_t,32*7> rows{};
+        if(!read(e+0x20,rows.data(),sizeof(rows)))return;
+        if(!exclude)++out.sets;
+        auto& dest=exclude?out.excluded:out.pairs;
+        for(unsigned pass=0;pass<32;++pass){
+            const auto* r=rows.data()+pass*7;
+            const std::array<uint64_t,2> vs={stage(r[0],false),stage(r[3],false)};
+            const std::array<uint64_t,3> fs={stage(r[1],true),stage(r[4],true),stage(r[5],true)};
+            for(auto v:vs)for(auto f:fs)if(v&&f)dest.emplace(v,f);
+        }
+    };
+    collect(0x52,false);collect(0x53,false);
+    for(uint32_t set=0x122;set<=0x131;++set)collect(set,false);
+    collect(0xa82,false);
+    // Neighboring generic angular-alpha families and normal character variants
+    // are negative controls. A shared pair must never tint ordinary materials.
+    collect(0x54,true);collect(0x55,true);
+    for(uint32_t set=0x102;set<0x122;++set)collect(set,true);
+    for(const auto& p:out.excluded)out.pairs.erase(p);
+    return out;
+}
+inline void Merge(Programs& next,const Programs& previous){
+    next.pairs.insert(previous.pairs.begin(),previous.pairs.end());
+    next.excluded.insert(previous.excluded.begin(),previous.excluded.end());
+    for(const auto& p:next.excluded)next.pairs.erase(p);
+}
+}

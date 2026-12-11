@@ -25,7 +25,19 @@ final class RuntimePanel {
     private UiResearchLab uiLab;
     private TextView detail, overlay, mimicButton;
     private boolean wanted, foreground, pinned, closed;
-    private boolean mimicDraft, mimicAttacks, mimicInvader;
+    private boolean mimicDraft, mimicAttacks;
+    private static final int[] PHANTOM_PALETTES={-1,3,2,16,20,1,4,5,7,8,9,10,11,12,13,14,15,17,18,19,21};
+    private int mimicMode=0;
+    private String mimicModeLabel(){
+        switch(PHANTOM_PALETTES[mimicMode]){
+            case -1:return "Modo: normal";
+            case 3:return "Modo: invasor / vermelho";
+            case 2:return "Modo: branco";
+            case 16:return "Modo: paleta 16 (dourado a validar)";
+            case 20:return "Modo: paleta 20 (azul a validar)";
+            default:return "Modo: fantasma · paleta "+PHANTOM_PALETTES[mimicMode];
+        }
+    }
     private int hz = 5;
     private volatile int generation;
     private String report = "Nenhuma amostra adquirida.";
@@ -92,11 +104,11 @@ final class RuntimePanel {
         if(activity.multiplayer().room!=null)button(debugRow,"Sair da sala",()->{activity.multiplayer().leave();android.widget.Toast.makeText(activity,"Sala encerrada localmente. Aguarde a retirada dos peers antes de spawnar o bot.",android.widget.Toast.LENGTH_LONG).show();});
         LinearLayout roleRow = new LinearLayout(activity);
         body.addView(roleRow);
-        TextView role = button(roleRow, mimicInvader ? "Modo: invasor (experimental)" : "Modo: normal", null);
+        TextView role = button(roleRow, mimicModeLabel(), null);
         role.setOnClickListener(v -> {
             if(mimicDraft){android.widget.Toast.makeText(activity,"Desative o Mimic antes de trocar o modo.",android.widget.Toast.LENGTH_SHORT).show();return;}
-            mimicInvader=!mimicInvader;
-            role.setText(mimicInvader ? "Modo: invasor (experimental)" : "Modo: normal");
+            mimicMode=(mimicMode+1)%PHANTOM_PALETTES.length;
+            role.setText(mimicModeLabel());
         });
         LinearLayout movementRow = new LinearLayout(activity);
         body.addView(movementRow);
@@ -111,7 +123,7 @@ final class RuntimePanel {
         body.addView(EnhancedDialog.text(activity,"World Research: com a aquisição ligada, teste portas/alavancas e consulte as transições ObjAct e animações solicitadas no relatório. Somente leitura, inclusive offline.",12,SettingsMenu.TEXT));
         LinearLayout hacRow=new LinearLayout(activity);body.addView(hacRow);
         button(hacRow,"HAC · testar EZ1 (bot)",()->{
-            if(!activity.developerActive()||activity.multiplayer().room!=null||!mimicDraft||mimicInvader||mimicAttacks){android.widget.Toast.makeText(activity,"Teste exige bot normal offline, ataques OFF e nenhuma sala.",android.widget.Toast.LENGTH_LONG).show();return;}
+            if(!activity.developerActive()||activity.multiplayer().room!=null||!mimicDraft||mimicMode!=0||mimicAttacks){android.widget.Toast.makeText(activity,"Teste exige bot normal offline, ataques OFF e nenhuma sala.",android.widget.Toast.LENGTH_LONG).show();return;}
             start(false);SettingsMenu.nativeHacTrial();if(dialog!=null)dialog.dismiss();
             android.widget.Toast.makeText(activity,"Teste experimental armado por 8 s. Movimente-se normalmente.",android.widget.Toast.LENGTH_LONG).show();
         });
@@ -152,10 +164,12 @@ final class RuntimePanel {
         if (enabled && (!activity.developerActive() || activity.multiplayer().room!=null)) {
             android.widget.Toast.makeText(activity,"Spawn offline indisponível: saia da sala multiplayer e confirme o modo desenvolvedor.",android.widget.Toast.LENGTH_LONG).show();return false;
         }
-        if (mimicDraft == enabled) return true;
+        if(enabled)SettingsMenu.refreshDeveloperAccess(activity);
         SettingsMenu.nativePlayerMimicAttacks(mimicAttacks);
-        if(enabled && mimicInvader) SettingsMenu.nativePlayerMimicInvader(true);
-        else SettingsMenu.nativePlayerMimic(enabled);
+        if(!SettingsMenu.nativePlayerMimicMode(enabled,PHANTOM_PALETTES[mimicMode])){
+            if(enabled)android.widget.Toast.makeText(activity,"Pedido recusado. Confira o diagnóstico e a versão do jogo.",android.widget.Toast.LENGTH_LONG).show();
+            return !enabled;
+        }
         mimicDraft = enabled;
         if (mimicButton != null) mimicButton.setText(mimicLabel());
         return true;
@@ -209,11 +223,16 @@ final class RuntimePanel {
                     String next = "Aquisição: " + (running ? "ativa" : "aguardando o jogo")
                             + "  ·  " + rate + "  ·  " + cost / 1000 + " µs\n" + data;
                     String latestError = error;
+                    boolean stillRequested=true;
+                    try {if(includeMimicDraft)stillRequested=SettingsMenu.nativePlayerMimicPresent();}catch(RuntimeException|UnsatisfiedLinkError ignored){}
+                    final boolean nativePendingOrPresent=stillRequested;
                     ui.post(() -> {
                         if (token != generation) return;
                         report = next;
                         if (latestError != null) lastError = latestError;
-                        render();
+                        if(includeMimicDraft&&mimicDraft&&!nativePendingOrPresent){
+                            mimicDraft=false;if(mimicButton!=null)mimicButton.setText(mimicLabel());schedule();
+                        }else render();
                     });
                     published = now;
                 }

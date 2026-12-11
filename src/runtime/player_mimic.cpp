@@ -81,6 +81,9 @@ std::atomic<const char*> status{"indisponível para este executável"};
 std::mutex mutex;
 bool wanted = false;
 bool wantedInvader=false; // mutex
+int wantedPalette=-1; // render-only debug palette, never a save/body value
+Clock::time_point offlineRetry{},offlineDeadline{};
+bool spawnRetryable=false; // frame thread
 std::atomic<bool> replayBotAttacks{false};
 struct Pose {
     Clock::time_point time;
@@ -438,11 +441,28 @@ std::optional<GraphicsContext> ReadGraphicsContext(const Runtime& rt, const Heap
     if (!heap.Contains(table, 0x28)) return {};
     const auto count = heap.Read<int32_t>(table + 0x18);
     const auto entries = heap.Read<uintptr_t>(table + 0x20);
-    if (index < 0 || count <= index || count > 1024 ||
-        !heap.Contains(entries, size_t(count) * 0x68)) return {};
-    const auto entry = entries + size_t(index) * 0x68;
-    if (heap.Read<uint32_t>(entry + 8) != expectedMap) return {};
-    const auto handle = heap.Read<uint32_t>(entry + 0x50);
+    if(count<=0||count>1024||!heap.Contains(entries,size_t(count)*0x68))return {};
+    uintptr_t entry=0;
+    if(index>=0&&index<count){
+        const auto selected=entries+size_t(index)*0x68;
+        if(heap.Read<uint32_t>(selected+8)==expectedMap)entry=selected;
+    }
+    if(!entry){
+        // Fallback only to the exact map and the live player's own graphics
+        // handle; never pick an arbitrary loaded region.
+        const auto live=ReadLivePlayerTable(rt,heap);
+        if(!live)return {};
+        const auto localHandle=heap.Read<uint32_t>(live.local+0x138);
+        if(!(localHandle&0x80000000u)||localHandle==0xffffffffu)return {};
+        for(int i=0;i<count;++i){
+            const auto e=entries+size_t(i)*0x68;
+            if(heap.Read<uint32_t>(e+8)==expectedMap&&heap.Read<uint32_t>(e+0x50)==localHandle){
+                if(entry)return {};entry=e;
+            }
+        }
+        if(!entry)return {};
+    }
+    const auto handle=heap.Read<uint32_t>(entry+0x50);
     // HG handle decoder main+8ac1f0 rejects handles without the high bit.
     if (!(handle & 0x80000000u) || handle == 0xffffffffu) {
         LOGW("PlayerMimic", "map graphics handle unavailable: %08x", handle);
@@ -461,8 +481,8 @@ std::optional<GraphicsContext> ReadGraphicsContext(const Runtime& rt, const Heap
     if (Root(rt, kWorldMapManager) != manager ||
         heap.Read<int32_t>(manager + 0x28) != index ||
         heap.Read<uintptr_t>(manager + 0x10) != table ||
-        heap.Read<uintptr_t>(table + 0x20) != entries ||
-        heap.Read<uint32_t>(entry + 0x50) != handle) return {};
+        heap.Read<uintptr_t>(table + 0x20) != entries || heap.Read<int32_t>(table+0x18)!=count ||
+        heap.Read<uint32_t>(entry+8)!=expectedMap || heap.Read<uint32_t>(entry + 0x50) != handle) return {};
     return GraphicsContext{writer, handle};
 }
 
@@ -540,20 +560,20 @@ bool Remove(const Runtime& rt,const Heap& heap,const World& w){return RemoveActo
 
 void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const MimicSource& source,Instance& destination=active,int32_t key=kCharacterKey,bool offline=true,const NetState* snapshot=nullptr,const combat::Packet* combatSnapshot=nullptr,invasion::Role role=invasion::Role::Offline) {
     const int32_t body=invasion::EffectiveBody(role,*source.bodyType);
-    spawnFailure="inicializando";
+    spawnFailure="inicializando";spawnRetryable=false;
     if (!world.profiles || !world.flags || !heap.Contains(heap.Read<uintptr_t>(world.manager + 8), 0x1c)) {
-        spawnFailure="fichas do jogo ainda indisponíveis";if(offline)status = "fichas do jogo ainda indisponíveis";
+        spawnRetryable=true;spawnFailure="fichas do jogo ainda indisponíveis";if(offline)status = "fichas do jogo ainda indisponíveis";
         return;
     }
     const auto graphics = ReadGraphicsContext(runtime, heap, *source.mapId);
     if (!graphics) {
-        spawnFailure="contexto gráfico do mapa indisponível";if(offline)status = "contexto gráfico do mapa indisponível";
+        spawnRetryable=true;spawnFailure="contexto gráfico do mapa indisponível";if(offline)status = "contexto gráfico do mapa indisponível";
         LOGW("PlayerMimic", "graphics preflight rejected before spawn");
         return;
     }
     const auto hp = *source.hp;
     if (hp[0] <= 0 || hp[1] < hp[0]) {
-        spawnFailure="HP local inválido";if(offline)status = "HP local inválido";
+        spawnRetryable=true;spawnFailure="HP local inválido";if(offline)status = "HP local inválido";
         return;
     }
     LOGI("PlayerMimic", "graphics preflight: map=%08x handle=%08x localHandle=%08x writer=%p",
@@ -562,7 +582,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     size_t slot = 1;
     while (slot < kSlotCount && world.Slot(heap, slot)) ++slot;
     if (slot == kSlotCount) {
-        spawnFailure="sem vaga de jogador";if(offline)status = "sem vaga de jogador";
+        spawnRetryable=true;spawnFailure="sem vaga de jogador";if(offline)status = "sem vaga de jogador";
         return;
     }
     for (size_t i = 0; i < kSlotCount; ++i) {
@@ -574,7 +594,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     }
     const auto localProfile = heap.Read<uintptr_t>(world.dataManager + 0x10);
     if (!heap.Contains(localProfile, kProfileStride)) {
-        spawnFailure="referência da ficha local indisponível";if(offline)status = "referência da ficha local indisponível";
+        spawnRetryable=true;spawnFailure="referência da ficha local indisponível";if(offline)status = "referência da ficha local indisponível";
         return;
     }
     // The native resolver walks its auxiliary list after visiting the five multiplayer profiles.
@@ -593,7 +613,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
     const int index = Call<int>(runtime, kFindProfile);
     LOGI("PlayerMimic", "01 find profile: end index=%d", index);
     if (index < 0 || index >= 5 || heap.Read<uint8_t>(world.flags + index) != 0) {
-        spawnFailure="sem ficha livre";if(offline)status = "sem ficha livre";
+        spawnRetryable=true;spawnFailure="sem ficha livre";if(offline)status = "sem ficha livre";
         return;
     }
     Instance actor{world.manager, 0, world.profiles, world.flags, world.profiles + index * kProfileStride, slot, index};
@@ -706,7 +726,11 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
         spawnFailure="criação recusada pelo jogo";if(offline)status = "criação recusada pelo jogo";
         return;
     }
-    if (actor.entity == world.local || actor.entity != world.Slot(heap, slot) ||
+    size_t actualSlot=0;
+    for(size_t i=1;i<kSlotCount;++i)if(world.Slot(heap,i)==actor.entity){
+        if(actualSlot){actualSlot=0;break;}actualSlot=i;
+    }
+    if (actor.entity == world.local || !actualSlot ||
         !heap.Contains(actor.entity, 0xa00) ||
         heap.Read<int32_t>(actor.entity + 0x500) != key ||
         heap.Read<uintptr_t>(actor.entity + 0x508) != actor.profile) {
@@ -714,6 +738,7 @@ void Spawn(const Runtime& runtime, const Heap& heap, const World& world, const M
         LOGW("PlayerMimic", "spawn returned unexpected native registration");
         return;
     }
+    actor.slot=actualSlot;slot=actualSlot;
     combat::authority::ClearTerminal(actor.entity);
     destination = actor;
     if(offline)hasInstance = true;
@@ -1062,10 +1087,10 @@ void Tick(const Runtime& runtime) {
     std::unique_lock lock(mutex, std::try_to_lock);
     if (!lock) return;
     if (!pending && !active.entity) return;
-    if (wanted && !request && !active.entity) return;
     Heap heap;
     const World world = ReadWorld(runtime, heap);
     if (!world.manager) {
+        if(wanted&&!active.entity&&Clock::now()>=offlineDeadline){wanted=false;pending=false;status="spawn expirado · mundo indisponível";}
         combat::SuspendOffline();
         if (wanted && !active.entity) status = "aguardando mundo e tabela de jogadores";
         if (active.entity) { animation::ClearAnimation(); active.poses.clear(); active.desiredPose.reset(); active.nextPose={}; active.lastPoseFrame={}; animation::ResetLocalHistory(active.animation); active.worldValid=false; active.nextWorld={}; }
@@ -1087,8 +1112,10 @@ void Tick(const Runtime& runtime) {
             pending = false;
             status = "entidade liberada pelo jogo";
         } else if (!wanted && pending) {
+            if(Clock::now()<offlineRetry)return;
             const bool removed = Remove(runtime, heap, world);
-            pending = false;
+            pending = !removed;
+            offlineRetry=Clock::now()+std::chrono::milliseconds(350);
             status = removed ? "removido · vaga liberada" : "remoção sem confirmação";
         } else if (active.local != world.local) {
             animation::ClearAnimation();
@@ -1126,27 +1153,75 @@ void Tick(const Runtime& runtime) {
                     }
                 }
             }
-            if (active.entity && wanted && active.worldValid) TickOfflineBot(runtime,heap,world);
+            if (active.entity && wanted && active.worldValid) {
+                // Apply only to an owned offline actor, never slot zero or shared models.
+                if(wantedPalette>=0&&active.spawned!=Clock::time_point{}){
+                    const auto live=ReadLivePlayerTable(runtime,heap);
+                    if(RegisteredMimic(runtime,heap,live,active.entity,active.profile,active.key)){
+                        for(const auto& layout:invasion::renderLayouts){
+                            const auto model=heap.Read<uintptr_t>(active.entity+layout.actorOffset);
+                            if(!heap.Contains(model,layout.objectSize)||heap.Read<uintptr_t>(model)!=runtime.main.Addr(layout.vtable)||
+                               heap.Read<int32_t>(model+8)<0)continue;
+                            bool unique=true;
+                            for(size_t i=0;i<kSlotCount;++i){
+                                const auto other=world.Slot(heap,i);
+                                if(!other||other==active.entity)continue;
+                                if(!heap.Contains(other,0x7f0)){unique=false;break;}
+                                for(const auto& l:invasion::renderLayouts)
+                                    if(heap.Read<uintptr_t>(other+l.actorOffset)==model)unique=false;
+                            }
+                            if(unique)invasion::RenderValues(heap,model,layout,1,uint8_t(wantedPalette));
+                        }
+                    }
+                }
+                TickOfflineBot(runtime,heap,world);
+            }
         }
         return;
     }
 
-    if (!wanted) { pending = false; return; }
-    if (!request) return;
-    const Request captured = *request;
-    request.reset();
-    if (Clock::now() - captured.sampled > std::chrono::seconds(1) ||
-        ReadFrameMap(runtime,heap) != captured.source.mapId) {
-        status = "aguardando amostra recente no mapa atual";
-        return;
+    if (!wanted) { pending=false; return; }
+    const auto now=Clock::now();
+    if(netEnabled.load()){wanted=false;pending=false;status="teste offline: saia da sessão P2P";return;}
+    if(now<offlineRetry)return;
+    offlineRetry=now+std::chrono::milliseconds(350);
+    if(now>=offlineDeadline){wanted=false;pending=false;status="spawn expirado · consulte o log PlayerMimic";return;}
+    if(!heap.Contains(world.manager,0x548)||heap.Read<int32_t>(world.manager+0x544)!=0){
+        status="aguardando mapa estável";return;
     }
-    pending = false;
-    wanted = false;
-    Trace("00 local spawn request accepted");
-    if(wantedInvader && netEnabled.load()){status="teste invasor: saia da sessão P2P";return;}
-    Spawn(runtime, heap, world, captured.source,active,kOfflineBotKey,true,nullptr,nullptr,wantedInvader?invasion::Role::Invader:invasion::Role::Offline);
-    LOGI("PlayerMimic", "spawn result: %s", status.load());
-    wanted = active.entity != 0;
+    const auto live=ReadLivePlayerTable(runtime,heap);
+    const auto map=ReadFrameMap(runtime,heap);
+    Pose pose{};
+    const auto body=heap.Read<int32_t>(world.local+0xac);
+    const auto hp=heap.Read<std::array<int32_t,2>>(world.local+0x388);
+    if(!live||live.local!=world.local||live.manager!=world.manager||!map||
+       !invasion::SourceBodyValid(body)||hp[0]<=0||hp[1]<hp[0]||!ReadPose(heap,world.local,pose)){
+        status="aguardando personagem, posição e mapa válidos";return;
+    }
+    MimicSource source;source.mapId=*map;source.bodyType=body;source.hp=hp;
+    source.position=std::array<float,3>{pose.position[0],pose.position[1],pose.position[2]};
+    // Never reclaim an unowned reservation. Use the other known debug key
+    // only if both the live table and all profile sheets prove it is unused.
+    int32_t key=-1;
+    if(!world.profiles){status="aguardando fichas livres";return;}
+    for(int32_t candidate:{kOfflineBotKey,kCharacterKey}){
+        bool used=heap.Read<int32_t>(live.profile+0x10)==candidate;
+        for(size_t i=0;i<kSlotCount;++i){
+            const auto e=world.Slot(heap,i);
+            if(e&&(!heap.Contains(e,0x510)||heap.Read<int32_t>(e+0x500)==candidate))used=true;
+        }
+        for(size_t i=0;i<5;++i)if(heap.Read<int32_t>(world.profiles+i*kProfileStride+0x10)==candidate)used=true;
+        if(!used){key=candidate;break;}
+    }
+    if(key<0){status="aguardando chave de diagnóstico livre";return;}
+    request.reset();
+    Trace("00 local spawn request accepted on game frame");
+    Spawn(runtime,heap,world,source,active,key,true,nullptr,nullptr,wantedInvader?invasion::Role::Invader:invasion::Role::Offline);
+    LOGI("PlayerMimic","spawn result: %s",status.load());
+    if(active.entity&&active.spawned!=Clock::time_point{}){wanted=true;pending=false;}
+    else if(active.entity){wanted=false;pending=true;}
+    else if(spawnRetryable){wanted=true;pending=true;}
+    else {wanted=false;pending=false;}
 }
 
 uint64_t PackHealth(const Heap& heap,uintptr_t actor) {
@@ -4334,18 +4409,23 @@ void Install(Runtime& runtime) {
     }
 }
 
-void SetWanted(bool enabled,bool invader) {
-    if (!installed) return;
+bool SetWanted(bool enabled,bool invader,int palette) {
+    if(!installed)return false;
+    if(palette < -1||palette>21)return false;
     std::lock_guard lock(mutex);
-    if(enabled && netEnabled.load()){status="teste offline: saia da sessão P2P e aguarde a retirada das réplicas";return;}
-    wanted = enabled;
-    wantedInvader=enabled && invader;
-    if (!enabled) {combat::SuspendOffline();animation::ClearAnimation();}
+    if(enabled && netEnabled.load()){status="teste offline: saia da sessão P2P e aguarde a retirada das réplicas";return false;}
+    if(enabled&&active.entity){status="retire o bot atual antes de criar outro";return false;}
+    wanted=enabled;
+    wantedInvader=enabled&&invader;
+    wantedPalette=enabled?palette:-1;
+    offlineRetry={};offlineDeadline=Clock::now()+std::chrono::seconds(15);
+    if(!enabled){combat::SuspendOffline();animation::ClearAnimation();}
     request.reset();
-    pending = enabled || hasInstance;
-    status = enabled ? (hasInstance ? "ativo · registrado na tabela do jogo" : "aguardando amostra local")
-                     : (hasInstance ? "retirada solicitada" : "desativado");
+    pending=enabled||hasInstance;
+    status=enabled?"aguardando frame estável do jogo":(hasInstance?"retirada solicitada":"desativado");
+    return true;
 }
+bool MimicPendingOrPresent(){return pending.load()||hasInstance.load();}
 
 void SubmitLocal(const MimicSource& source) {
     if (!installed || !pending || !source.mapId || !source.position || !source.bodyType || !source.hp ||
