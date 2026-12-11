@@ -251,7 +251,7 @@ Clock::time_point clientReturnSince{},clientReturnReadySince{};
 std::atomic<bool> clientDefeatSeen{false};
 std::atomic<bool> clientDefeatLoadSeen{false},clientInvaderAdmitted{false};
 unsigned clientDefeatMissingFrames=0;
-uint32_t clientDefeatWorldGeneration=0;
+bool clientDefeatRebuildSeen=false;
 // Read by the frame-owned visual lease; never serialized or applied to a new actor.
 std::atomic<bool> clientDefeatPresentation{false};
 uintptr_t clientDefeatActor=0,clientDefeatManager=0;
@@ -2350,7 +2350,6 @@ void TickClientReturn(const Runtime& rt){
         // network sample and the next guest frame straddle native unloading.
         if(live&&!clientDefeatSeen){
             clientDefeatActor=live.local;clientDefeatManager=live.manager;
-            if(h.Contains(live.manager,0x548))clientDefeatWorldGeneration=h.Read<uint32_t>(live.manager+0x540);
             if(h.Read<int32_t>(live.local+0x388)<=0){
                 clientDefeatSeen=true;clientDefeatPresentation=true;
                 LOGI("PlayerMimic","invader defeated: waiting for native death transition");
@@ -2366,8 +2365,13 @@ void TickClientReturn(const Runtime& rt){
             const bool removed=clientDefeatActor&&
                 ((managerReadable&&(!slot||slot!=clientDefeatActor))||(!manager&&clientDefeatManager));
             clientDefeatMissingFrames=removed?std::min(2u,clientDefeatMissingFrames+1):0u;
-            const bool rebuilt=clientDefeatActor&&live&&h.Contains(live.manager,0x548)&&
-                (live.manager!=clientDefeatManager||h.Read<uint32_t>(live.manager+0x540)!=clientDefeatWorldGeneration)&&
+            // A world-update counter alone is not evidence of a loading screen.
+            if(h.Contains(manager,0x548)){
+                const auto phase=h.Read<uint32_t>(manager+0x544);
+                if(phase>=3&&phase<=5)clientDefeatRebuildSeen=true;
+            }
+            const bool rebuilt=clientDefeatActor&&live&&
+                (live.local!=clientDefeatActor||live.manager!=clientDefeatManager||clientDefeatRebuildSeen)&&
                 h.Read<int32_t>(live.local+0x388)>0;
             if((clientDefeatMissingFrames>=2||rebuilt)&&!clientDefeatLoadSeen){
                 clientDefeatLoadSeen=true;clientDefeatPresentation=false;
@@ -2486,7 +2490,7 @@ void TickClientReturn(const Runtime& rt){
         }
         clientAdmissionFailure=0;
         clientPersonalCheckpoint=personalCheckpoint;clientSessionCheckpoint=kUnknownCheckpoint;
-        clientDefeatSeen=false;clientDefeatLoadSeen=false;clientDefeatActor=clientDefeatManager=0;clientDefeatPresentation=false;clientDefeatMissingFrames=0;clientDefeatWorldGeneration=0;
+        clientDefeatSeen=false;clientDefeatLoadSeen=false;clientDefeatActor=clientDefeatManager=0;clientDefeatPresentation=false;clientDefeatMissingFrames=0;clientDefeatRebuildSeen=false;
         {std::lock_guard poseLock(clientReturnLandingMutex);clientReturnPose=actual;}
         clientReturnMap=*map;clientReturnStatus=kUseTemporaryRoomSave
             ? "origem registrada; save temporário ativo" : "origem registrada; save pessoal ativo";
@@ -4604,7 +4608,7 @@ std::string NetworkStatus(){
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+
         " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+
         " · last ID "+std::to_string(combat::pvpLastReaction.load());
-    out+="\nInvasion · papel local "+std::string(invasion::Name(netLocalRole.load()))+" · "+invasion::LocalVisualStatus()+" · facção nativa não validada";
+    out+="\nInvasion · papel local "+std::string(invasion::Name(netLocalRole.load()))+" · "+invasion::LocalVisualStatus()+" · comandos gráficos "+std::to_string(invasion::phantomCommandHooks.load())+"/4 · interceptados "+std::to_string(invasion::phantomCommands.load())+" · transição de morte "+(clientDefeatLoadSeen.load()?"confirmada":clientDefeatSeen.load()?"aguardando":"inativa")+" · facção nativa não validada";
     out+="\nFogueira · "+std::string(InvasionRestBlocked()?"bloqueada por invasão":"liberada")+" · hook "+(bonfireRestHook.load()?"ON":"OFF")+" · tentativas negadas "+std::to_string(bonfireRestDenied.load())+" · resets remotos negados "+std::to_string(bonfireRemoteDenied.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
@@ -4675,7 +4679,7 @@ int32_t ClientReturn(int32_t action){
         clientAdmissionSamples=0;clientCaptureReadyManager=0;
         clientCaptureReadyCheckpoint=kUnknownCheckpoint;clientAdmissionLastLog={};
         clientPersonalCheckpoint=kUnknownCheckpoint;clientSessionCheckpoint=kUnknownCheckpoint;
-        clientDefeatSeen=false;clientDefeatLoadSeen=false;clientDefeatActor=clientDefeatManager=0;clientDefeatPresentation=false;clientDefeatMissingFrames=0;clientDefeatWorldGeneration=0;
+        clientDefeatSeen=false;clientDefeatLoadSeen=false;clientDefeatActor=clientDefeatManager=0;clientDefeatPresentation=false;clientDefeatMissingFrames=0;clientDefeatRebuildSeen=false;
         clientReturnMap=0;clientReturnSince={};clientReturnReadySince={};clientReturnReadyActor=0;clientCaptureReadyMap=0;
         clientReturnStatus="aguardando posição local anterior à entrada";
         clientReturnStage=1;
