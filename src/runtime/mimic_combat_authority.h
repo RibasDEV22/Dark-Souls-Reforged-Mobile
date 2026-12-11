@@ -9,6 +9,7 @@ inline constexpr uint64_t kHitProcess=0x2d6b88,kHitApply=0x2d7adc,kSetHp=0x2cf8c
 inline constexpr uint64_t kNpcVtable=0x1b02148,kPlayerVtable=0x1b02b20;
 inline std::atomic<bool> processHook{false},applyHook{false};
 inline std::atomic<bool> pairProcessApplyHook{false};
+inline std::atomic<unsigned> processDirectCandidates{0},processTailCandidates{0},processTailSites{0};
 inline std::atomic<unsigned> pairAdmissions{0},pairAdmitted{0},pairApplyVisual{0};
 // The nested direct Apply call must remain visual-only even if a native
 // callback changes the binding during Process. This scope cannot outlive
@@ -361,11 +362,11 @@ inline void ObserveHp(uintptr_t victim,int32_t value){
     }
     Call(rt,kSetHp,victim,value);
 }
-inline bool Patch(Runtime& rt,uint64_t site,uint64_t target,const void* hook){
+inline bool Patch(Runtime& rt,uint64_t site,uint64_t target,const void* hook,bool tail=false){
     if(!site||!TextTarget(rt,rt.main.Addr(target)))return false;
-    const uint32_t expected=0x94000000u|(uint32_t((int64_t(target)-int64_t(site))/4)&0x03ffffffu);
+    const uint32_t expected=(tail?0x14000000u:0x94000000u)|(uint32_t((int64_t(target)-int64_t(site))/4)&0x03ffffffu);
     std::string error;
-    const bool ok=rt.main.HookCall(site,expected,hook,&error);
+    const bool ok=rt.main.HookCall(site,expected,hook,&error,tail);
     if(!ok)LOGW("MimicCombat","authority hook at %llx: %s",static_cast<unsigned long long>(site),error.c_str());
     return ok;
 }
@@ -374,18 +375,29 @@ inline void Install(Runtime& rt){
     // functions throughout the executable text. Player-target dispatch can
     // originate outside the original NPC-focused caller window.
     // Preserve the same ABI and arguments; Eligible still restricts every
-    // change to validated actors. Never patch indirect calls or tail jumps.
+    // change to validated actors. The sole exception is the exact verified
+    // Process wrapper range below, where a tail B preserves the original LR.
     const uint64_t textBegin=rt.main_nso.text.mem_offset;
     const uint64_t textEnd=textBegin+rt.main_nso.text.size;
     for(uint64_t pc=textBegin;pc+4<=textEnd;pc+=4){
         if(!TextTarget(rt,rt.main.Addr(pc)))break;
         uint32_t op=0;std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
-        if((op&0xfc000000u)!=0x94000000u)continue;
+        const auto opcode=op&0xfc000000u;
+        const bool tail=opcode==0x14000000u;
+        if(opcode!=0x94000000u&&!(tail&&pc>=0x2d6aac&&pc<kHitProcess))continue;
         const auto branch=static_cast<int32_t>(op<<6)>>6;
         const int64_t target=int64_t(pc)+int64_t(branch)*4;
-        if(target==int64_t(kHitProcess)&&Patch(rt,pc,kHitProcess,reinterpret_cast<const void*>(&Process))){
-            processHook=true;++processSites;
-        }else if(target==int64_t(kHitApply)&&Patch(rt,pc,kHitApply,reinterpret_cast<const void*>(&Apply))){
+        if(target==int64_t(kHitProcess)){
+            if(tail)++processTailCandidates;else ++processDirectCandidates;
+            // No arbitrary B, indirect call, function-entry overwrite, or
+            // change to arguments. Match the original image instruction too.
+            if(pc+4>rt.main_nso.image.size())continue;
+            uint32_t pristine=0;std::memcpy(&pristine,rt.main_nso.image.data()+pc,4);
+            if(pristine!=op)continue;
+            if(Patch(rt,pc,kHitProcess,reinterpret_cast<const void*>(&Process),tail)){
+                processHook=true;++processSites;if(tail)++processTailSites;
+            }
+        }else if(!tail&&target==int64_t(kHitApply)&&Patch(rt,pc,kHitApply,reinterpret_cast<const void*>(&Apply))){
             applyHook=true;++applySites;
             // Exact function range verified in the 1.0.0 XML export.
             if(pc>=kHitProcess&&pc<0x2d6ea0)pairProcessApplyHook=true;
@@ -428,6 +440,9 @@ inline std::string StatusLine(){
         " · política nativa "+std::to_string(pvpPolicyNative.load())+
         " · recuperados "+std::to_string(pvpRecovery.load())+
         " · sem HP "+std::to_string(pvpNoHp.load())+
+        "\nProcess bridge · BL candidates "+std::to_string(processDirectCandidates.load())+
+        " · B candidates "+std::to_string(processTailCandidates.load())+
+        " · tail hooks "+std::to_string(processTailSites.load())+
         "\nNative incoming pair · apply hook "+std::string(pairProcessApplyHook.load()?"ON":"OFF")+
         " · attempts "+std::to_string(pairAdmissions.load())+" · admitted "+std::to_string(pairAdmitted.load())+
         " · visual apply "+std::to_string(pairApplyVisual.load())+

@@ -59,7 +59,9 @@ public:
 
     // Redirects one verified BL to an AAPCS64 host callback using a nearby RX veneer.
     // The callback is responsible for calling the original target. Install before guest execution.
-    bool HookCall(uint64_t image_offset, uint32_t expected, const void* host_fn, std::string* err);
+    // Explicit tail=true accepts only a verified B and preserves the caller's LR.
+    bool HookCall(uint64_t image_offset, uint32_t expected, const void* host_fn, std::string* err,
+                  bool tail = false);
 
     // Replaces one instruction in .text, only if it currently is `expected`. Before guest code runs.
     bool PatchInstruction(uint64_t image_offset, uint32_t expected, uint32_t replacement, std::string* err);

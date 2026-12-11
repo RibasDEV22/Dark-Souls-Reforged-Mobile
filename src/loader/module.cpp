@@ -68,8 +68,9 @@ bool Module::HookFunction(uint64_t off, void* host_fn, std::string* err) {
     return true;
 }
 
-bool Module::HookCall(uint64_t off, uint32_t expected, const void* host_fn, std::string* err) {
-    if (!base_ || !host_fn || (expected >> 26) != 0x25 ||
+bool Module::HookCall(uint64_t off, uint32_t expected, const void* host_fn, std::string* err, bool tail) {
+    const uint32_t branchOpcode=tail?0x14000000u:0x94000000u;
+    if (!base_ || !host_fn || (expected & 0xfc000000u) != branchOpcode ||
         off % 4 || off > nso_->text.size || nso_->text.size-off < 4 || Patched(off, 4)) {
         *err = "invalid call-site hook";
         return false;
@@ -99,7 +100,7 @@ bool Module::HookCall(uint64_t off, uint32_t expected, const void* host_fn, std:
     }
     const int64_t delta=static_cast<int64_t>(veneer)-static_cast<int64_t>(off);
     if(delta<-(1<<27)||delta>=(1<<27)){*err="call-site veneer outside BL range";return false;}
-    return PatchInstruction(off,expected,0x94000000u|(static_cast<uint32_t>(delta/4)&0x03ffffffu),err);
+    return PatchInstruction(off,expected,branchOpcode|(static_cast<uint32_t>(delta/4)&0x03ffffffu),err);
 }
 
 bool Module::ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t replacement,
