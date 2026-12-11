@@ -81,3 +81,9 @@ Record three identical cold and warm routes on the Galaxy A56 and a second GPU f
 - Android trim and native low-memory notifications request a renderer-owned LRU limit of 24 MiB for converted CPU texture levels; recover to 48 and 96 MiB in 90-second steps without new pressure. No live GPU resource eviction or texture quality changes. CI tests capacity shrink, recent-entry preservation, zero and recovery.
 - Encode immutable multiplayer word arrays directly into the same little-endian bytes, removing temporary ByteBuffer wrappers without changing protocol, sequence or authority.
 - Verify on Android; adaptive quality, GPU pass fusion, thread scheduling changes and deeper network deltas remain experimental until measured and tested.
+
+## Wave 11 — depth shader and diagnostic overhead
+- AO prepare skips native-disabled AO before depth-neighbor sampling. Composite shares the signed CoC computed in main and skips AO reconstruction when its result will not be applied. Preserve taps, weights, precision, quality and enabled effect selection; compare output on real GPUs.
+- Detailed FPS overlay computes exact slowest 1% from the three largest intervals instead of allocating and sorting a copy of the bounded 240-entry ring; fallback to exact sorting if history grows. Starting a benchmark clears stale previous results.
+- Android Game State API 33+ reports only verified native module startup/loading, clears on completion, failure or pause; no guess about in-game menu or loading states. API 29 remains supported.
+- Full Adaptive Performance Engine, custom presets, GPU-specific performance tuning beyond current feature gates, advanced pass fusion and protocol-level deltas are not completed by these changes. Require on-device captures and regression tests.

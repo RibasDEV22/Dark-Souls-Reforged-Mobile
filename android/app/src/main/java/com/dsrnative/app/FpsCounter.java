@@ -184,11 +184,22 @@ public final class FpsCounter {
                 int n = data.length - 2;
                 String low = "—";
                 if (n >= 100) {
-                    int[] sorted = java.util.Arrays.copyOfRange(data, 2, data.length);
-                    java.util.Arrays.sort(sorted);
                     int count = (n + 99) / 100;
-                    long sum = 0;
-                    for (int i = n - count; i < n; i++) sum += sorted[i];
+                    // Native history is bounded to 240 intervals, so at most three
+                    // maxima are needed; retain duplicates and keep graph order.
+                    int first=0,second=0,third=0;
+                    for(int i=2;i<data.length;i++){
+                        int v=data[i];
+                        if(v>=first){third=second;second=first;first=v;}
+                        else if(v>=second){third=second;second=v;}
+                        else if(v>third)third=v;
+                    }
+                    long sum=(long)first+(count>=2?second:0)+(count>=3?third:0);
+                    if(count>3){ // future larger native history: preserve exact statistic
+                        int[] sorted=java.util.Arrays.copyOfRange(data,2,data.length);
+                        java.util.Arrays.sort(sorted);sum=0;
+                        for(int i=n-count;i<n;i++)sum+=sorted[i];
+                    }
                     if (sum > 0) low = String.format(Locale.ROOT, "%.0f", count * 1e6 / sum);
                 }
                 String frame=n>0?time(data[data.length-1])+" ms":"—";

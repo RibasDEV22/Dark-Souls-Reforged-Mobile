@@ -1859,12 +1859,21 @@ std::string RememberedGameFolder(android_app* app) {
     if (cls) env->DeleteLocalRef(cls);
     return result;
 }
+void NotifyStartupLoading(JNIEnv* env, jobject activity, bool loading) {
+    if (!env || !activity) return;
+    jclass cls = env->GetObjectClass(activity);
+    jmethodID m = cls ? env->GetMethodID(cls, "nativeStartupLoading", "(Z)V") : nullptr;
+    if (m && !env->ExceptionCheck()) env->CallVoidMethod(activity, m, jboolean(loading));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (cls) env->DeleteLocalRef(cls);
+}
 // Called with a global reference owned by the startup worker; safe even if Activity has been destroyed.
 void CompleteStartup(JavaVM* vm, jobject activity, const std::string& error) {
     if (!activity) return;
     JNIEnv* env = nullptr;
     bool attached = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK;
     if (attached && vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+    NotifyStartupLoading(env, activity, false);
     if (!error.empty()) {
         jclass cls = env->GetObjectClass(activity);
         jmethodID m = cls ? env->GetMethodID(cls, "showStartupFailure", "(Ljava/lang/String;)V") : nullptr;
@@ -2142,6 +2151,7 @@ void StartGame(android_app* app) {
     JavaVM* vm = app->activity->vm;
     JNIEnv* env = GlueEnv(app);
     jobject activity = env ? env->NewGlobalRef(app->activity->clazz) : nullptr;
+    NotifyStartupLoading(env, activity, true);
     std::thread([run_cfg, vm, activity] {
         std::string err;
         if (!dsr::LoadGame(run_cfg, &err)) {

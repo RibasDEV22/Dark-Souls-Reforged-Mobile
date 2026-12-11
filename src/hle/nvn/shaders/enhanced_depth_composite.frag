@@ -10,7 +10,7 @@ layout(push_constant) uniform Params { uint effects; highp float invW; highp flo
     highp float aoRadius; highp float aoBias; highp float aoPower; } pc;
 layout(location=0) out vec4 outColor;
 #include "enhanced_depth_common.glsl"
-vec4 reconstruct(highp vec2 uv, highp float z, vec3 original) {
+vec4 reconstruct(highp vec2 uv, highp float z, vec3 original, float centerCoC, bool ao) {
     // Four half-resolution texel centers. Weight by both bilinear footprint
     // and relative depth; the nearest color alone can be on the wrong surface.
     highp vec2 t=vec2(pc.halfW,pc.halfH);
@@ -19,7 +19,7 @@ vec4 reconstruct(highp vec2 uv, highp float z, vec3 original) {
     highp vec2 frac=fract(f);
     vec3 blurSum=vec3(0.0);
     float aoSum=0.0, blurWeight=0.0, aoWeight=0.0;
-    float centerCoC=(pc.effects&2u)!=0u?signedCircleOfConfusion(z):0.0;
+    bool blur=abs(centerCoC)>=0.025;
     highp float centerQ=invDistance(z);
     for(int i=0;i<4;i++) {
         highp vec2 d=vec2(float(i&1),float(i>>1));
@@ -27,9 +27,9 @@ vec4 reconstruct(highp vec2 uv, highp float z, vec3 original) {
         highp vec2 b=mix(1.0-frac,frac,d);
         highp float other=depthAt(p);
         float footprint=float(b.x*b.y);
-        float aw=(pc.effects&1u)!=0u?footprint*(1.0-smoothstep(0.025,0.20,depthDifference(z,other))):0.0;
+        float aw=ao?footprint*(1.0-smoothstep(0.025,0.20,depthDifference(z,other))):0.0;
         float bw=0.0;
-        if((pc.effects&2u)!=0u&&abs(centerCoC)>=0.025) {
+        if(blur) {
             bw=footprint*(1.0-smoothstep(0.055,0.28,abs(centerCoC-signedCircleOfConfusion(other))));
             bw*=dofSampleWeight(centerQ,invDistance(other),centerCoC);
         }
@@ -50,10 +50,11 @@ void main() {
     highp vec2 uv=gl_FragCoord.xy*vec2(pc.invW,pc.invH);
     vec4 raw=textureLod(scene,uv,0.0);
     highp float z=depthAt(uv);
-    float c=(pc.effects&2u)!=0u?abs(signedCircleOfConfusion(z)):0.0;
+    float centerCoC=(pc.effects&2u)!=0u?signedCircleOfConfusion(z):0.0;
+    float c=abs(centerCoC);
     bool ao=(pc.effects&1u)!=0u&&!sky(z)&&aoDistanceWeight(invDistance(z))>0.001;
     if(!ao&&c<0.025) {outColor=raw;return;}
-    vec4 data=reconstruct(uv,z,raw.rgb);
+    vec4 data=reconstruct(uv,z,raw.rgb,centerCoC,ao);
     vec3 color=raw.rgb;
     if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.025,0.85,c));
     if(ao) {

@@ -332,6 +332,7 @@ int Benchmark(bool start, int* result) {
     std::lock_guard<std::mutex> lock(history_mutex);
     if (start) {
         bench_count = 0;
+        std::fill_n(bench_result, 3, 0);
         bench_previous = bench_us = 0;
         benchmark_active.store(true);
     }

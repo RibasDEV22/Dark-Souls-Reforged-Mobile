@@ -757,6 +757,7 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onPause() {
         resumed = false;
+        reportAndroidGameState();
         if(updater!=null)updater.onPause();
         if (pickupNotices != null) pickupNotices.stop();
         if (achievementNotices != null) achievementNotices.stop();
@@ -999,6 +1000,7 @@ public class GameActivity extends NativeActivity {
         super.onResume();
         resumed = true;
         if (Build.VERSION.SDK_INT >= 31) logAndroidGameMode();
+        reportAndroidGameState();
         if(destroyedWithRuntime){
             if(!reloadPersonalSave()){
                 android.widget.Toast.makeText(this,"Reopen Reforged to start a clean game session.",android.widget.Toast.LENGTH_LONG).show();
@@ -1033,6 +1035,29 @@ public class GameActivity extends NativeActivity {
     }
 
     // Observe the OEM/user-selected mode without opting out of OEM interventions.
+    private boolean nativeStartupLoading;
+    private Boolean lastReportedLoading;
+    // Called only for the native file/module loading phase, not the file picker.
+    public void nativeStartupLoading(boolean loading) {
+        runOnUiThread(() -> {
+            if(isDestroyed() || isFinishing()) return;
+            nativeStartupLoading=loading;
+            reportAndroidGameState();
+        });
+    }
+    private void reportAndroidGameState() {
+        if(Build.VERSION.SDK_INT<33) return;
+        boolean loading=resumed&&nativeStartupLoading;
+        if(lastReportedLoading!=null&&lastReportedLoading==loading)return;
+        try {
+            android.app.GameManager manager=getSystemService(android.app.GameManager.class);
+            if(manager!=null){
+                // The title/menu/online state is not inferred from Activity lifecycle.
+                manager.setGameState(new android.app.GameState(loading,android.app.GameState.MODE_UNKNOWN));
+                lastReportedLoading=loading;
+            }
+        } catch(RuntimeException|LinkageError ignored) { }
+    }
     private void logAndroidGameMode() {
         if (Build.VERSION.SDK_INT < 31) return;
         try {

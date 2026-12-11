@@ -12,6 +12,8 @@ layout(location=0) out vec4 outColor;
 const vec2 dirs[4]=vec2[](vec2(1,0),vec2(0,1),vec2(0.7071068,0.7071068),vec2(-0.7071068,0.7071068));
 float contactAO(highp vec2 uv, highp vec2 t, highp float z) {
     if(sky(z)) return 1.0;
+    // Disabled native AO contributes full visibility; avoid eight depth reads.
+    if((pc.nativeValid&1u)!=0u&&(pc.aoRadius<=0.0||pc.aoPower<=0.0)) return 1.0;
     highp float q=invDistance(z);
     highp float fade=aoDistanceWeight(q);
     if(fade<0.001) return 1.0;
@@ -68,6 +70,7 @@ void main() {
                 vec2(0.59,0.59),vec2(-0.59,0.59),vec2(-0.59,-0.59),vec2(0.59,-0.59));
             int count=c<0.24?4:12;
             highp float centerQ=invDistance(z);
+            float centerSign=sign(signedC);
             for(int i=0;i<count;i++) {
                 highp vec2 p=uv+disk[i]*r;
                 highp float other=depthAt(p);
@@ -75,7 +78,7 @@ void main() {
                 float neighborC=abs(neighborSigned);
                 float weight=(i<4?1.0:0.58)*
                     (1.0-smoothstep(0.035,0.23,max(c-neighborC,0.0)));
-                weight*=1.0-smoothstep(0.025,0.22,max(-sign(signedC)*neighborSigned,0.0));
+                weight*=1.0-smoothstep(0.025,0.22,max(-centerSign*neighborSigned,0.0));
                 weight*=dofSampleWeight(centerQ,invDistance(other),signedC);
                 if(weight>0.005) {
                     sum+=textureLod(scene,p,0.0).rgb*weight;
