@@ -75,3 +75,9 @@ Record three identical cold and warm routes on the Galaxy A56 and a second GPU f
 - The manifest already sets appCategory=game and isGame=true. Keep OEM interventions available; read the selected Game Mode on resume without claiming app-side mode support.
 - Load optional Android native ADPF symbols at runtime (API 33+); use the actual game render thread and its current FPS period. Report elapsed work before intentional pacing sleep; ignore movie, first-frame, paused and >250 ms discontinuity samples. Update target only when it changes; close on native pause. Unsupported devices retain normal pacing. Do not force CPU frequencies or disable thermal protections.
 - Android 31–32 Java hint fallback, Game State integration, UI presets, dynamic effect quality, deeper Vulkan and network changes remain pending targeted validation. Verify ADPF log on supported hardware, compare p95/p99 and thermal headroom with equivalent settings; no guaranteed FPS increase.
+
+## Wave 10 — compatibility and memory pressure
+- Fix minSdk 29 compilation of the optional ADPF symbols by declaring their documented function pointer signatures explicitly (no direct references to API 33 declarations). No hard link to new symbols.
+- Android trim and native low-memory notifications request a renderer-owned LRU limit of 24 MiB for converted CPU texture levels; recover to 48 and 96 MiB in 90-second steps without new pressure. No live GPU resource eviction or texture quality changes. CI tests capacity shrink, recent-entry preservation, zero and recovery.
+- Encode immutable multiplayer word arrays directly into the same little-endian bytes, removing temporary ByteBuffer wrappers without changing protocol, sequence or authority.
+- Verify on Android; adaptive quality, GPU pass fusion, thread scheduling changes and deeper network deltas remain experimental until measured and tested.

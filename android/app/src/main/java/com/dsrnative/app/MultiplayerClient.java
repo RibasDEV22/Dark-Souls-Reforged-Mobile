@@ -631,9 +631,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         private volatile String encodedState,encodedAttack;
         PlayerState(int seq,int[] data,long at){this.seq=seq;this.data=data;this.at=at;}
         private String encodeWords(int offset,int count){
-            java.nio.ByteBuffer b=java.nio.ByteBuffer.allocate(count*4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            for(int i=0;i<count;i++)b.putInt(data[offset+i]);
-            return android.util.Base64.encodeToString(b.array(),android.util.Base64.NO_WRAP);
+            byte[] bytes=new byte[count*4];
+            for(int i=0,p=0;i<count;i++,p+=4){
+                int v=data[offset+i];bytes[p]=(byte)v;bytes[p+1]=(byte)(v>>>8);
+                bytes[p+2]=(byte)(v>>>16);bytes[p+3]=(byte)(v>>>24);
+            }
+            return android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP);
         }
         String statePayload(){if(encodedState==null)encodedState=encodeWords(0,STATE_WORDS);return encodedState;}
         String attackPayload(){if(encodedAttack==null)encodedAttack=encodeWords(STATE_WORDS_WITH_HINTS,COMBAT_WORDS);return encodedAttack;}

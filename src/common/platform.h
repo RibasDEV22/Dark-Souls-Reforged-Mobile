@@ -41,6 +41,9 @@ void ReleaseInheritedPin();
 // the audio output and the game's sleeping threads wait in WaitWhilePaused until it comes back.
 // Frames shown on screen so far (counted at each present): read by the FPS counter overlay.
 void CountFrameShown();
+// Memory pressure is a monotonic generation, consumed on the renderer owner thread.
+void NotifyMemoryPressure();
+uint64_t MemoryPressureGeneration();
 void EnableFrameHistory(bool on);
 int Benchmark(bool start, int* result);
 void SetOutputSize(unsigned width, unsigned height);

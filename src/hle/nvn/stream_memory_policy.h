@@ -29,6 +29,16 @@ public:
     TextureLevelCache(const TextureLevelCache&) = delete;
     TextureLevelCache& operator=(const TextureLevelCache&) = delete;
     size_t Bytes() const { return bytes_; }
+    size_t Limit() const { return limit_; }
+    void SetLimit(size_t limit) {
+        limit_ = limit;
+        while (bytes_ > limit_ && !order_.empty()) {
+            auto victim = entries_.find(order_.front());
+            bytes_ -= victim->second.data.size();
+            entries_.erase(victim);
+            order_.pop_front();
+        }
+    }
     void Clear() {
         entries_.clear();
         entries_.rehash(0);

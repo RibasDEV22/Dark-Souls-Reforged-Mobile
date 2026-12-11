@@ -1747,6 +1747,7 @@ public:
         std::lock_guard<std::mutex> lk(m_);
         if (Lost() || !EnsureDevice()) return;
         FinishUploads();
+        ApplyMemoryPressure();
         ReportDraws();
         ProfCollect();
         occ_frame_++;
@@ -3930,6 +3931,21 @@ private:
     uint64_t bc_decoded_bytes_ = 0;
     static constexpr size_t kEtcCacheLimit = 96u << 20;
     stream_memory::TextureLevelCache etc_cache_{kEtcCacheLimit};
+    uint64_t memory_pressure_seen_ = 0;
+    std::chrono::steady_clock::time_point cache_restore_at_{};
+    void ApplyMemoryPressure() {
+        const auto generation = dsr::platform::MemoryPressureGeneration();
+        if (generation != memory_pressure_seen_) {
+            memory_pressure_seen_ = generation;
+            const size_t before = etc_cache_.Bytes();
+            etc_cache_.SetLimit(24u << 20);
+            cache_restore_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+            LOGI(kTag, "memory pressure: converted texture CPU cache %zu -> %zu MiB", before >> 20, etc_cache_.Bytes() >> 20);
+        } else if (etc_cache_.Limit() < kEtcCacheLimit && std::chrono::steady_clock::now() >= cache_restore_at_) {
+            etc_cache_.SetLimit(std::min(kEtcCacheLimit, etc_cache_.Limit() * 2));
+            cache_restore_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+        }
+    }
     double bc_convert_ms_ = 0;     // conversion time, for the stats line
     uint64_t bc_cache_hits_ = 0, bc_converted_levels_ = 0;
     uint64_t bc_disk_hits_ = 0;  // levels read back from the texture disk cache (tex_disk_cache.h)

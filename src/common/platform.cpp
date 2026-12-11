@@ -306,6 +306,7 @@ std::chrono::steady_clock::time_point g_paused_at;
 }  // namespace
 namespace {
 std::atomic<uint64_t> g_frames_shown{0};
+std::atomic<uint64_t> g_memory_pressure{0};
 }
 namespace {
 std::mutex history_mutex;
@@ -392,6 +393,8 @@ int ReadFrameHistory(int* out, int capacity) {
     return n + 2;
 }
 uint64_t FramesShown() { return g_frames_shown.load(std::memory_order_relaxed); }
+void NotifyMemoryPressure() { g_memory_pressure.fetch_add(1, std::memory_order_relaxed); }
+uint64_t MemoryPressureGeneration() { return g_memory_pressure.load(std::memory_order_relaxed); }
 
 void SetPaused(bool paused) {
     {

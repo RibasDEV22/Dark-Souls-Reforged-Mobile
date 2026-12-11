@@ -30,6 +30,13 @@ int main() {
     assert(cache.Bytes()==16 && !cache.Lookup(3,dst.data(),8));
     cache.Store(4,src.data(),17); assert(cache.Bytes()==16);
     cache.Clear(); assert(cache.Bytes()==0);
+    cache.Store(10,src.data(),8); cache.Store(11,src.data()+8,8);
+    assert(cache.Lookup(10,dst.data(),8));
+    cache.SetLimit(8); assert(cache.Bytes()==8 && cache.Limit()==8);
+    assert(cache.Lookup(10,dst.data(),8) && !cache.Lookup(11,dst.data(),8));
+    cache.SetLimit(0); cache.Store(12,src.data(),8); assert(cache.Bytes()==0);
+    cache.SetLimit(16); cache.Store(12,src.data(),8); assert(cache.Bytes()==8);
+    cache.Clear();
     char dir[]="/tmp/dsr-stream-test-XXXXXX";
     assert(mkdtemp(dir));
     {

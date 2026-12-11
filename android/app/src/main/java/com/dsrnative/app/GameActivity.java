@@ -744,6 +744,17 @@ public class GameActivity extends NativeActivity {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // UI_HIDDEN is a lifecycle notification, not memory pressure.
+        if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+            try { SettingsMenu.nativeMemoryPressure(); } catch (UnsatisfiedLinkError ignored) { }
+        }
+    }
+
+    @Override
     protected void onPause() {
         resumed = false;
         if(updater!=null)updater.onPause();

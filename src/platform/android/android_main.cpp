@@ -1351,6 +1351,7 @@ void JNICALL MenuState(JNIEnv*, jclass, jboolean open, jboolean hold) {
 
 // Frames shown so far, for the FPS counter (SettingsMenu polls it twice a second).
 jlong JNICALL MenuFrames(JNIEnv*, jclass) { return jlong(dsr::platform::FramesShown()); }
+void JNICALL MenuMemoryPressure(JNIEnv*, jclass) { dsr::platform::NotifyMemoryPressure(); }
 jint JNICALL MenuOutputSize(JNIEnv*, jclass) { return jint(dsr::platform::OutputSize()); }
 jintArray JNICALL MenuBenchmark(JNIEnv* env, jclass, jboolean start) {
     jint data[3];
@@ -1735,6 +1736,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeWorldProbe"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldProbe)},
         {const_cast<char*>("nativeNetworkSubmit"), const_cast<char*>("([I)V"), reinterpret_cast<void*>(&MenuNetworkSubmit)},
         {const_cast<char*>("nativeFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuFrames)},
+        {const_cast<char*>("nativeMemoryPressure"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuMemoryPressure)},
         {const_cast<char*>("nativeGpuHasBc"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuGpuHasBc)},
         {const_cast<char*>("nativeCheats"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&CheatList)},
         {const_cast<char*>("nativeCheatSet"), const_cast<char*>("(IZ)Z"), reinterpret_cast<void*>(&CheatSet)},
@@ -2350,6 +2352,9 @@ void OnCmd(android_app* app, int32_t cmd) {
                 g_activity_paused = true;
                 if (g_game_started) dsr::platform::SetPaused(true);
             }
+            break;
+        case APP_CMD_LOW_MEMORY:
+            dsr::platform::NotifyMemoryPressure();
             break;
         case APP_CMD_TERM_WINDOW:
             LOGI(kTag, "window lost");

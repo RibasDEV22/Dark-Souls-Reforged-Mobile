@@ -2,6 +2,7 @@
 // Android performance hints are advisory, never a clock or thermal override.
 // API 33+ native symbols are optional; older Android/host builds remain unchanged.
 #include <cstdint>
+#include <cstddef>
 #ifdef __ANDROID__
 #include <android/performance_hint.h>
 #include <dlfcn.h>
@@ -15,11 +16,16 @@ namespace dsr::performance {
 #ifdef __ANDROID__
 struct HintSession {
     void* library = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
-    decltype(&APerformanceHint_getManager) manager = symbol<decltype(manager)>("APerformanceHint_getManager");
-    decltype(&APerformanceHint_createSession) create = symbol<decltype(create)>("APerformanceHint_createSession");
-    decltype(&APerformanceHint_closeSession) close = symbol<decltype(close)>("APerformanceHint_closeSession");
-    decltype(&APerformanceHint_updateTargetWorkDuration) target = symbol<decltype(target)>("APerformanceHint_updateTargetWorkDuration");
-    decltype(&APerformanceHint_reportActualWorkDuration) report = symbol<decltype(report)>("APerformanceHint_reportActualWorkDuration");
+    using managerFn = APerformanceHintManager* (*)();
+    managerFn manager = symbol<managerFn>("APerformanceHint_getManager");
+    using createFn = APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
+    createFn create = symbol<createFn>("APerformanceHint_createSession");
+    using closeFn = void (*)(APerformanceHintSession*);
+    closeFn close = symbol<closeFn>("APerformanceHint_closeSession");
+    using targetFn = int (*)(APerformanceHintSession*, int64_t);
+    targetFn target = symbol<targetFn>("APerformanceHint_updateTargetWorkDuration");
+    using reportFn = int (*)(APerformanceHintSession*, int64_t);
+    reportFn report = symbol<reportFn>("APerformanceHint_reportActualWorkDuration");
     std::mutex mutex;
     APerformanceHintSession* session = nullptr;
     int32_t tid = 0;

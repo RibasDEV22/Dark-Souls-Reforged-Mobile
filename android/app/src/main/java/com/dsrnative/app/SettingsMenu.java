@@ -99,6 +99,7 @@ public final class SettingsMenu {
     }
     /** Frames shown on screen so far (the FPS counter). */
     static native long nativeFrames();
+    static native void nativeMemoryPressure();
     static native void nativeWorldDiagnostics(boolean enabled);
     static native void nativeHacTrial();
     static native byte[] nativePlayerSnapshot(boolean includeMimicDraft);
