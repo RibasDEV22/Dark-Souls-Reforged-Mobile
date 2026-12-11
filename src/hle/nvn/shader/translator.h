@@ -44,6 +44,7 @@ struct TranslateOptions {
     uint32_t unlit_slot = 0; // diagnostic: 0 off, otherwise material texture slot + 1
     uint32_t vesper_position_output = 0; // vertex-only: new local position varying location + 1
     bool vesper_vertex_waves = false; // only exact water surface draws with compatible depth
+    uint32_t phantom_quality = 0; // 0 native, 1 low, 2 medium, 3 high, 4 ultra
     uint32_t phantom_emission = 0; // 1 display-range, 2 floating-point scene target; exact native material only
     uint32_t reforged_water_slot = 0; // verified normal slot + 1; 0 disabled
     uint32_t reforged_water_quality = 0; // 0 disabled; 1 low, 2 medium, 3 high

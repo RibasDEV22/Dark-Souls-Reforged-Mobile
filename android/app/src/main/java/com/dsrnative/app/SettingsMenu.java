@@ -842,6 +842,9 @@ public final class SettingsMenu {
                 new String[]{"0","1","2"}, new String[]{Strings.t("enhanced_focus_near"),Strings.t("enhanced_focus_mid"),Strings.t("enhanced_focus_far")}, "1");
         choice("enhanced_motion_blur", Strings.t("enhanced_motion_blur_t"), Strings.t("enhanced_motion_blur_n") + " " + Strings.t("graphics_live_note"),
                 new String[]{"0","1","2","3"}, new String[]{Strings.t("off"),Strings.t("shq_low"),Strings.t("shq_med"),Strings.t("shq_high")}, "1");
+        section("Enhanced Phantom");
+        choice("enhanced_phantom_quality", Strings.t("enhanced_phantom_quality_t"), Strings.t("enhanced_phantom_quality_n") + " " + Strings.t("graphics_live_note"),
+                new String[]{"0","1","2","3","4"}, new String[]{Strings.t("off"),Strings.t("water_low"),Strings.t("water_medium"),Strings.t("water_high"),Strings.t("water_ultra")}, "2");
         section(Strings.t("enhanced_water_section"));
         toggle("enhanced_water", Strings.t("enhanced_water_t"), Strings.t("enhanced_water_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
         choice("enhanced_water_quality", Strings.t("enhanced_water_quality_t"), Strings.t("enhanced_water_quality_n") + " " + Strings.t("graphics_live_note"),
@@ -2154,6 +2157,7 @@ public final class SettingsMenu {
             case "native_frame_repeat":
             case "enhanced_water":
             case "enhanced_water_quality":
+            case "enhanced_phantom_quality":
             case "enhanced_motion_blur":
             case "fxaa":
             case "fsr":

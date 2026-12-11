@@ -20,3 +20,6 @@ Test normal/white/red/gold/blue, multiple gear types, camera distance, maps,
 Bloom on/off, body and face, no residual local effect, and repeat spawn/remove.
 Check PlayerMimic log and Enhanced Phantom selected VS/FS; render profiler
 enhanced_phantom=1 means selected variant, not proof of visible pixels.
+
+## Enhanced Phantom V2
+Graphics > Enhanced Phantom: enhanced_phantom_quality 0 original, 1 low (pale-red emission), 2 medium (procedural grain, default), 3 high (crossing wisps), 4 ultra (fine filaments). No new texture, descriptor, pass or draw; original alpha, discard, animation, depth and blending remain. Red dominance plus a green ratio gate isolates red fragments inside the verified shared ghost material, not actor identity. Neutral cores remain native; red accents on other ghosts might also be enhanced. Screen-space patterns can move relative to the model when the camera moves. HDR ceilings 2.1/2.65/3.15/3.5; normalized targets 0.99. Bloom depends on scene format and postprocessing. Cache key includes quality and version; native fallback remains. Persisted, live, and import/export settings. No save or gameplay change. Device and GPU validation pending.

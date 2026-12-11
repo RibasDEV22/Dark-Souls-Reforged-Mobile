@@ -6032,7 +6032,7 @@ private:
                                    opt.reforged_shadow_mask, opt.reforged_shadow_wide_mask, opt.reforged_shadow_quality,
                                    opt.reforged_shadow_size,
                                    dsr::reforged_shadows::kFilterVersion, opt.reforged_water_slot,
-                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion, opt.vesper_position_output, uint32_t(opt.vesper_vertex_waves), opt.phantom_emission}; // independent shader variants
+                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion, opt.vesper_position_output, uint32_t(opt.vesper_vertex_waves), (opt.phantom_emission ? (opt.phantom_emission | (opt.phantom_quality << 8) | (2u << 16)) : 0u)}; // independent shader variants; native key unchanged
         Key64 fk;
         fk.Add(parts, sizeof(parts));
         if (Shader* const* fast = shaders_fast_.Find(fk.h)) return *fast;
@@ -7042,7 +7042,8 @@ private:
         // Only replace a verified native pair on a scene-color draw. Keep
         // descriptors, vertex skinning, blend, stencil and depth state unchanged.
         Shader* legacy_phantom_fs=nullptr;
-        if(!debug_fx&&!unlit_frame_&&!water_identified&&!legacy_shadow_fs&&st_.program[1]&&
+        const uint32_t phantomQuality=uint32_t(std::clamp(dsr::GetRuntime().config.enhanced_phantom_quality,0,4));
+        if(phantomQuality&&!debug_fx&&!unlit_frame_&&!water_identified&&!legacy_shadow_fs&&st_.program[1]&&
            !dsr::IsGameMoviePlaying()&&depth&&!colors.empty()&&colors[0]&&
            p.index_type>=0&&(st_.depth.depth_test||shader_depth_test)&&
            (st_.color.blend_enable&1u)&&(st_.channel.mask&7u)==7u&&
@@ -7068,9 +7069,9 @@ private:
                         default:break;
                     }
                     if(mode){
-                        auto opt=fopt;opt.phantom_emission=mode;
+                        auto opt=fopt;opt.phantom_emission=mode;opt.phantom_quality=phantomQuality;
                         auto* candidate=GetShader(*st_.program[1],opt);
-                        if(candidate->ok&&candidate->info.phantom_emission_applied&&
+                        if(candidate&&candidate->ok&&candidate->info.phantom_emission_applied&&
                            candidate->info.cbuf_mask==fs->info.cbuf_mask&&candidate->info.texture_mask==fs->info.texture_mask&&
                            candidate->info.shadow_mask==fs->info.shadow_mask&&candidate->info.input_mask==fs->info.input_mask&&
                            candidate->info.output_mask==fs->info.output_mask){

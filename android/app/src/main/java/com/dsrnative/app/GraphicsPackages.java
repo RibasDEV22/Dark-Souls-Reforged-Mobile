@@ -41,6 +41,7 @@ final class GraphicsPackages {
         rule("astc_block","4","4|6|8");
         for (String k : "fxaa mali_bc skip_prepass skip_hidden fps_counter enhanced_dof_focus".split(" "))
             rule(k, k.equals("enhanced_dof_focus") ? "1" : "0","0|1|2");
+        rule("enhanced_phantom_quality","2","0|1|2|3|4");
         for (String k : "shadow_quality color_grade enhanced_water_quality enhanced_motion_blur".split(" "))
             rule(k, k.equals("shadow_quality") ? "3" : k.equals("color_grade") ? "0" : "1","0|1|2|3");
         for (String k : "enhanced_post_fx enhanced_grade enhanced_glow enhanced_detail enhanced_bloom enhanced_ao enhanced_dof fsr_half".split(" "))

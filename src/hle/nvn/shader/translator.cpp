@@ -752,18 +752,51 @@ private:
             const Id base = opt_.unlit_slot && unlit_tex_ && (omap & 7u) == 7u
                 ? b_.OpResult(SpvOpLoad, t_v4f_, {unlit_tex_}) : 0;
             if (base) info_.unlit_applied = true;
-            // Preserve the original spectral texture, animated edge colors, alpha and
-            // all resource bindings. The new fragment epilogue emits brighter RGB;
-            // an HDR target can preserve energy above 1, a normalized target cannot.
-            Id phantom_gain = 0;
-            if (opt_.phantom_emission && !base && omap == 0xFu && !(omap2 & 2u)) {
-                const auto cf = [&](float x){return b_.ConstFloat(x);};
-                auto mx = [&](Id a,Id b){return b_.Glsl(t_f32_,G::kFMax,{a,b});};
-                Id peak=mx(cf(0.f),mx(GetF(0),mx(GetF(1),GetF(2))));
-                Id knee=b_.OpResult(SpvOpFDiv,t_f32_,{peak,b_.OpResult(SpvOpFAdd,t_f32_,{peak,cf(.18f)})});
-                Id gain=b_.OpResult(SpvOpFAdd,t_f32_,{cf(1.f),b_.OpResult(SpvOpFMul,t_f32_,{knee,cf(2.2f)})});
-                Id limit=b_.OpResult(SpvOpFDiv,t_f32_,{cf(opt_.phantom_emission==2?3.5f:.99f),mx(peak,cf(.0001f))});
-                phantom_gain=b_.Glsl(t_f32_,G::kFMin,{gain,limit});
+            // Enhanced Phantom V2. Only the red portions of verified ghost
+            // materials are enhanced. Native opacity, discard and ABI survive.
+            Id phantom_rgb[3]={0,0,0};
+            if(opt_.phantom_emission && opt_.phantom_quality && !base && omap==0xFu && !(omap2&2u)){
+                const auto cf=[&](float x){return b_.ConstFloat(x);};
+                const auto add=[&](Id a,Id b){return b_.OpResult(SpvOpFAdd,t_f32_,{a,b});};
+                const auto subf=[&](Id a,Id b){return b_.OpResult(SpvOpFSub,t_f32_,{a,b});};
+                const auto mul=[&](Id a,Id b){return b_.OpResult(SpvOpFMul,t_f32_,{a,b});};
+                const auto div=[&](Id a,Id b){return b_.OpResult(SpvOpFDiv,t_f32_,{a,b});};
+                const auto mx=[&](Id a,Id b){return b_.Glsl(t_f32_,G::kFMax,{a,b});};
+                const auto clamp=[&](Id x,float lo,float hi){return b_.Glsl(t_f32_,G::kFClamp,{x,cf(lo),cf(hi)});};
+                const auto mix=[&](Id a,Id b,Id t){return b_.Glsl(t_f32_,G::kFMix,{a,b,t});};
+                const auto fract=[&](Id a){return b_.Glsl(t_f32_,G::kFract,{a});};
+                const auto smooth=[&](Id x){return mul(mul(x,x),subf(cf(3.f),mul(cf(2.f),x)));};
+                const uint32_t q=opt_.phantom_quality>4?4:opt_.phantom_quality;
+                const Id r=GetF(0),g=GetF(1),bl=GetF(2);
+                const Id peak=mx(cf(0.f),mx(r,mx(g,bl))),denom=mx(peak,cf(.001f));
+                const Id red=smooth(clamp(mul(div(subf(r,mx(g,bl)),denom),cf(4.f)),0.f,1.f));
+                const Id goldReject=smooth(clamp(mul(subf(cf(.75f),div(g,denom)),cf(4.f)),0.f,1.f));
+                const Id mask=mul(red,goldReject);
+                const Id energy=div(peak,add(peak,cf(.24f)));
+                const Id edge=smooth(clamp(energy,0.f,1.f));
+                Id variation=cf(1.f);
+                if(q>=2){
+                    const Id fc=BuiltinVar(&frag_coord_,SpvStorageClassInput,t_v4f_,SpvBuiltInFragCoord,"gl_FragCoord");
+                    const Id xy=b_.OpResult(SpvOpLoad,t_v4f_,{fc});
+                    const Id x=b_.OpResult(SpvOpCompositeExtract,t_f32_,{xy,0});
+                    const Id y=b_.OpResult(SpvOpCompositeExtract,t_f32_,{xy,1});
+                    const Id grain=fract(mul(cf(52.9829189f),fract(add(mul(x,cf(.06711056f)),mul(y,cf(.00583715f))))));
+                    variation=add(cf(1.f),mul(subf(grain,cf(.5f)),cf(q==2?.08f:q==3?.13f:.17f)));
+                    if(q>=3){
+                        const Id w=smooth(fract(add(add(mul(x,cf(.031f)),mul(y,cf(.018f))),mul(energy,cf(.42f)))));
+                        const Id v=smooth(fract(add(subf(mul(x,cf(.013f)),mul(y,cf(.024f))),mul(energy,cf(.31f)))));
+                        variation=mul(variation,add(cf(.90f),mul(mul(w,v),cf(.29f))));
+                    }
+                    if(q>=4){
+                        const Id fil=smooth(clamp(mul(fract(add(mul(x,cf(.072f)),mul(y,cf(.041f)))),cf(2.f)),0.f,1.f));
+                        variation=mul(variation,add(cf(.96f),mul(fil,cf(.12f))));
+                    }
+                }
+                const float ceiling=opt_.phantom_emission==2?(q==1?2.1f:q==2?2.65f:q==3?3.15f:3.5f):.99f;
+                const Id glow=clamp(mul(mul(energy,cf(ceiling)),variation),0.f,ceiling);
+                phantom_rgb[0]=mix(r,glow,mask);
+                phantom_rgb[1]=mix(g,mul(glow,mix(cf(.24f),cf(.58f),edge)),mask);
+                phantom_rgb[2]=mix(bl,mul(glow,mix(cf(.20f),cf(.48f),edge)),mask);
                 info_.phantom_emission_applied=true;
             }
             for (uint32_t t = 0; t < 8; t++) {
@@ -776,8 +809,7 @@ private:
                         const Id value = base && t == 0 && c < 3
                             ? b_.OpResult(SpvOpCompositeExtract, t_f32_, {base, c})
                             : GetF(src_reg);
-                        StoreComponent(var, c, phantom_gain && t == 0 && c < 3
-                            ? b_.OpResult(SpvOpFMul,t_f32_,{value,phantom_gain}) : value);
+                        StoreComponent(var, c, t==0 && c<3 && phantom_rgb[c] ? phantom_rgb[c] : value);
                     }
                     else
                         StoreComponent(var, c, b_.ConstFloat(c == 3 ? 1.0f : 0.0f));
