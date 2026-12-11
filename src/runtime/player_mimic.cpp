@@ -1070,7 +1070,15 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
     // Remember the live base clip so death observation cannot confuse it
     // with the subsequent native one-shot.
     active.death.priorId=death::CurrentBaseClip(heap,active.entity);
-    if(attacks&&heap.Read<int32_t>(world.local+0x388)>0)
+    const auto nativePair=animation::native_pair::Read(runtime,heap,world.local,active.entity);
+    const auto pairStamp=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+    animation::pair_clip::RepairLocalRecipient(runtime,heap,world.local,active.entity,
+        active.animation.localPairVisual,pairStamp);
+    if(nativePair){
+        // The engine owns both actors while their paired action runs.
+        // Drop queued mirror commands instead of interrupting its timeline.
+        animation::ClearAnimation();
+    }else if(attacks&&heap.Read<int32_t>(world.local+0x388)>0)
         animation::ReplayLocalAttacks(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
     else if(attacks)animation::ClearAnimation();
     // No pose, HP, equipment, effects or locomotion copying after spawn.
@@ -3200,15 +3208,14 @@ void TickNetwork(const Runtime& rt){
             }
         }
         // Independent paired-animation fallback. Only an actual local
-        // native contact, matching observed recipient clip, fresh sender
+        // native contact, reciprocal sender entry evidence, fresh initiator
         // timeline and a valid local ThrowParam can authorize submission.
+        // Recipient observation corroborates the plan when available.
         bool localPairBusy=false;
         for(const auto& peer:remote)if(peer.pairWatch.Busy(pairNow)){localPairBusy=true;break;}
         if(!pair&&!resetting&&!localPairBusy&&!n.receivedPairMatched&&now>=n.nextPairProbe&&
            animation::pair_clip::EntryFromInitiator(n.receivedPair)&&
-           n.receivedReactionAt!=Clock::time_point{}&&n.receivedReactionParam==n.receivedPair.param&&
            animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-n.receivedPairAt).count(),900)&&
-           animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-n.receivedReactionAt).count(),900)&&
            animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-in.at).count(),300)&&
            invasion::DecideHit(a.role,netLocalRole.load(),invasion::Target::Player,true,false)==invasion::HitDecision::Authorize){
             n.nextPairProbe=now+std::chrono::milliseconds(50);
@@ -3219,7 +3226,9 @@ void TickNetwork(const Runtime& rt){
             if(token>=0&&remoteTrack.token>=0&&
                std::abs(remoteTrack.time-source.elapsed/1000.f)<=.40f&&
                (token!=n.pairFallbackToken||n.receivedPair.param!=n.pairFallbackParam)&&
-               animation::pair_clip::Corroborates(plan,n.receivedPair,n.receivedReaction,n.receivedReactionSlot)){
+               animation::pair_clip::EntryEvidence(plan,n.receivedPair,n.receivedReaction,n.receivedReactionSlot,
+                   n.receivedReactionParam==n.receivedPair.param&&n.receivedReactionAt!=Clock::time_point{}&&
+                   animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-n.receivedReactionAt).count(),900))){
                 Pose localPose{},remotePose{};
                 if(ReadPose(heap,w.local,localPose)&&ReadPose(heap,a.entity,remotePose)){
                     float distance2=0.f;

@@ -34,6 +34,15 @@ constexpr bool VisualRepairTests(){
     return !r.Ready(1900,.10f,false,false,false);
 }
 static_assert(VisualRepairTests());
+static_assert(pc::KeepLiveOneShot(true,false,-1,false));
+static_assert(pc::KeepLiveOneShot(false,true,2,false));
+static_assert(!pc::KeepLiveOneShot(false,true,3,false));
+static_assert(!pc::KeepLiveOneShot(true,true,2,true));
+static_assert(pc::EntryEvidence({9000,9001},{1,0x201},-1,-1,false));
+static_assert(pc::EntryEvidence({9000,9001},{1,0x201},9001,28,true));
+static_assert(!pc::EntryEvidence({9000,9001},{1,0x201},9002,28,true));
+static_assert(!pc::EntryEvidence({9000,9001},{1,0x102},-1,-1,false));
+static_assert(!pc::EntryEvidence({9000,9001},{1,0x201},9001,28,false));
 static_assert(!pc::EntryFromInitiator({10,0x0102}));
 static_assert(pc::Corroborates({3201,9000},{10,0x0201},9000,28));
 static_assert(!pc::Corroborates({3201,9000},{10,0x0201},9001,28));

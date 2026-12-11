@@ -65,7 +65,9 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             reserved[slot]=true;
             if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l])reserved[n.layerSlot[l]]=true;
             if(fallback)loop=keepPersistentRequest||requestLoops(id,slot);
-            if(fallback&&!loop&&triggerIds.Contains(id)){++netTriggersIgnored;return;}
+            // Continuous arbitration has no action token. Never start a
+            // one-shot here, even if its ID has not reached the catalog yet.
+            if(!loop){++netTriggersIgnored;return;}
             // A resolved loop can change asset IDs while its native request
             // remains unchanged. Use the stable requested key if it is valid.
             // Do not alter trigger keys or any of their replay rules.

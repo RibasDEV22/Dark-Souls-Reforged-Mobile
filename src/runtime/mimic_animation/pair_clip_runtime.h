@@ -103,18 +103,20 @@ inline EntrySlots InspectEntrySlots(const Heap& heap,uintptr_t component,int id)
     }
     return out;
 }
-// Only repair the replica's recipient clip, after native ownership and
-// the independent local initiator timeline have been established.
+// Repair the missing recipient clip only after reciprocal native ownership
+// and an independent initiator timeline have been established.
 inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t remote,
-                                    int param,int id,uintptr_t dc,uintptr_t ds){
+                                    int param,int id,uintptr_t dc,uintptr_t ds,bool localRecipient=false){
+    const auto recipient=localRecipient?local:remote;
+    const auto initiator=localRecipient?remote:local;
     const auto verified=[&](){
         const auto pair=native_pair::Read(rt,heap,local,remote);
-        return pair&&pair.param==uint32_t(param)&&pair.localState==1&&pair.remoteState==2&&
-            IsolatedAnimation(rt,heap,local,remote)&&Component(heap,remote)==dc&&Slots(heap,dc)==ds&&
+        return pair&&pair.param==uint32_t(param)&&pair.localState==(localRecipient?2:1)&&pair.remoteState==(localRecipient?1:2)&&
+            IsolatedAnimation(rt,heap,local,remote)&&Component(heap,recipient)==dc&&Slots(heap,dc)==ds&&
             heap.Read<int32_t>(remote+0x388)>0&&heap.Read<int32_t>(local+0x388)>0;
     };
     if(!verified()||!ReadPlan(rt,heap,param).Valid()||ReadPlan(rt,heap,param).recipient!=id)return 0;
-    const auto sc=Component(heap,local),pool=heap.Read<uintptr_t>(dc+0x10);
+    const auto sc=Component(heap,initiator),pool=heap.Read<uintptr_t>(dc+0x10);
     if(!heap.Contains(pool,0x74)||pool==heap.Read<uintptr_t>(sc+0x10)||
        !heap.Contains(heap.Read<uintptr_t>(pool+0x10),0x10)||
        !TextTarget(rt,rt.main.Addr(kComponentPlay))||!TextTarget(rt,rt.main.Addr(kAnimationKeyValid)))return 0;
@@ -135,6 +137,37 @@ inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t
         ++accepted;
     }
     return accepted;
+}
+// Native pair is already established; no synthetic ThrowNode, HP write or
+// position change. Both online and offline can recover the local recipient.
+inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t local,
+                                 uintptr_t peer,VisualRepair& repair,int64_t now){
+    const auto pair=native_pair::Read(rt,heap,local,peer);
+    if(!pair||pair.localState!=2||pair.remoteState!=1||pair.param>0x7fffffffu){
+        repair={};return;
+    }
+    const auto plan=ReadPlan(rt,heap,int32_t(pair.param));
+    if(!plan.Valid())return;
+    const auto dc=Component(heap,local),ds=Slots(heap,dc);
+    if(!ds)return;
+    repair.Observe(int32_t(pair.param),now);
+    const auto slots=InspectEntrySlots(heap,dc,plan.recipient);
+    if(slots.active){repair.MarkObserved();return;}
+    const auto sc=Component(heap,peer),ss=Slots(heap,sc);
+    if(!ss)return;
+    for(int slot:{28,12}){
+        const auto t=ReadTimeline(heap,sc,slot);
+        if(t.token<0||!PairCaptureCandidate(plan,1,heap.Read<int32_t>(ss+size_t(slot)*0xa8),
+            t.id,slot,t.loop,heap.Read<uint8_t>(ss+size_t(slot)*0xa8+0xa1)!=0,
+            t.state,t.time,t.duration))continue;
+        if(!repair.Ready(now,t.time,slots.pending,slots.occupied,slots.matching))continue;
+        repair.attempted=true;
+        repair.submitted=RestoreReplicaEntry(rt,heap,local,peer,int32_t(pair.param),
+            plan.recipient,dc,ds,true)>0;
+        LOGI("NativePair","local recipient repair param=%u id=%d accepted=%d",
+             pair.param,plan.recipient,int(repair.submitted));
+        return;
+    }
 }
 inline bool LocalNodeIdle(const Heap& heap,uintptr_t actor){
     const auto node=heap.Read<uintptr_t>(actor+0x3e8);

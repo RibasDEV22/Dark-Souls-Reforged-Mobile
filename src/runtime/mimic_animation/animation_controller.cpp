@@ -42,7 +42,7 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
     std::array<Timeline,2> observed{ReadTimeline(heap,sc,0),ReadTimeline(heap,sc,14)};
     for(size_t layer=0;layer<observed.size();++layer){
         const auto& t=observed[layer];
-        if(t.id<0||!OfflineAttackKey(t.id)||t.loop||t.state<0||t.state>=3||t.time<0.f||t.time>.45f)continue;
+        if(t.id<0||t.token<0||!OfflineAttackKey(t.id)||t.loop||t.state<0||t.state>=3||t.time<0.f||t.time>.45f)continue;
         if(active.attackTrackToken[layer]==t.token&&active.attackTrackId[layer]==t.id)continue;
         const int slot=layer==0?0:14;
         const auto key=heap.Read<int32_t>(src+size_t(slot)*0xa8);
@@ -50,7 +50,9 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
         if(!Call<int>(rt,kAnimationKeyValid,dp,request))continue;
         if(active.lastEvents[slot]!=Clock::time_point{}&&now-active.lastEvents[slot]<std::chrono::milliseconds(200))continue;
         const auto current=ReadTimeline(heap,dc,slot);
-        if(heap.Read<int32_t>(dst+size_t(slot)*0xa8)==request&&current.id>=0&&current.state>=1&&current.state<3){
+        const auto record=dst+size_t(slot)*0xa8;
+        if(heap.Read<int32_t>(record)==request&&
+           pair_clip::KeepLiveOneShot(heap.Read<uint8_t>(record+0xa1)!=0,current.id>=0,current.state,current.loop)){
             active.attackTrackToken[layer]=t.token;active.attackTrackId[layer]=t.id;continue;
         }
         const auto handle=Call<uint64_t>(rt,kComponentPlay,dc,request,slot,0,0,.1f);
@@ -78,10 +80,18 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
             ++animationSkipped;continue;
         }
         const int slot=cmd.slot;
+        if(slot<0||slot>28){++animationSkipped;continue;}
         // 97388 sets dirty=1 and resets blend/time-related scalar fields every
         // time it is called. Repeating the same command can starve playback.
         const auto& last=active.lastCommands[slot];
         const auto record=dst+size_t(slot)*0xa8;
+        const auto playing=ReadTimeline(heap,dc,slot);
+        // The resolved-track sampler and request hook may observe the same
+        // action at different times. Never dirty an already live one-shot.
+        if(heap.Read<int32_t>(record)==cmd.key&&
+           pair_clip::KeepLiveOneShot(heap.Read<uint8_t>(record+0xa1)!=0,playing.id>=0,playing.state,playing.loop)){
+            ++suppressedRepeats;continue;
+        }
         if(active.lastEventIds[slot]==cmd.key&&active.lastEvents[slot]!=Clock::time_point{}&&
            now-active.lastEvents[slot]<std::chrono::milliseconds(200)){++suppressedRepeats;continue;}
         if(last && last->key==cmd.key && last->kind==cmd.kind &&
@@ -292,7 +302,7 @@ void ReconcileTimeline(const Heap& heap,uintptr_t local,uintptr_t dc,uintptr_t d
 } // namespace
 void ResetLocalHistory(LocalState& state,bool full){
     state.clips.clear();state.lastClip.fill(-1);
-    if(full){state.lastEvents.fill({});state.lastReplay={};state.lastCommands.fill(std::nullopt);state.attackTrackId.fill(-1);state.attackTrackToken.fill(-1);}
+    if(full){state.localPairVisual={};state.lastEvents.fill({});state.lastReplay={};state.lastCommands.fill(std::nullopt);state.attackTrackId.fill(-1);state.attackTrackToken.fill(-1);}
 }
 void ReplayLocalAttacks(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,Clock::time_point spawned,Clock::time_point now){
     ReplayAnimations(rt,heap,local,entity,state,false,now);
@@ -329,7 +339,7 @@ RemoteGraph BindRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,u
         n.clockToken.fill(-1);n.tokenRetry={};n.phase={};
         n.failedTrigger.fill(-1);n.triggerRetry={};n.playingTriggers={};n.suspendedLoops={};
         n.stableSlots={};n.layerCandidate={};n.lastAnimSample={};n.nextAnim={};n.lastManualSourceTick=0;
-        n.nativeVisual={};
+        n.nativeVisual={};n.localPairVisual={};
     }
     return {sc,dc,ss,ds,dp};
 }
@@ -369,8 +379,9 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     n.nextAnim={};n.lastAnimSample={};
     if(AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now))++passiveGraphTicks;
     const auto pair=native_pair::Read(rt,heap,local,entity);
-    if(!pair||pair.localState!=1||pair.remoteState!=2||pair.param>0x7fffffffu)return;
     const auto stamp=TickStamp();
+    pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,stamp);
+    if(!pair||pair.localState!=1||pair.remoteState!=2||pair.param>0x7fffffffu){n.nativeVisual={};return;}
     auto& repair=n.nativeVisual;
     const auto plan=pair_clip::ReadPlan(rt,heap,int32_t(pair.param));
     if(!plan.Valid())return;
@@ -402,6 +413,7 @@ std::string PassiveGraphStatus(){
 void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& snapshot,const NetHints& hints,Clock::time_point sampled,Clock::time_point now){
     const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
     if(!graph)return;
+    n.nativeVisual={};n.localPairVisual={};
     const auto sc=graph.sc,dc=graph.dc,ss=graph.ss,ds=graph.ds,dp=graph.dp;
     // Only the frame thread writes to the independently owned native slots.
     const auto submitClip=[&](int id,int slot,int layer,bool pair,bool loop,Clock::time_point deadline=Clock::time_point{}){

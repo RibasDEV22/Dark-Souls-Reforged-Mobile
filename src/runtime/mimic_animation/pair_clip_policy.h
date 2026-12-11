@@ -27,6 +27,16 @@ constexpr bool Corroborates(ClipPlan plan,PairEvidence pair,int reaction,int slo
     return plan.Valid()&&EntryFromInitiator(pair)&&reaction==plan.recipient&&
            SpecialSlot(slot);
 }
+// A pair-only entry receipt can precede or lack the replica recipient track.
+// The caller still requires a fresh initiator timeline and consumes a real
+// registered local contact; contradictory recipient evidence is rejected.
+constexpr bool EntryEvidence(ClipPlan plan,PairEvidence pair,int reaction,int slot,bool freshReaction){
+    return plan.Valid()&&EntryFromInitiator(pair)&&
+        (reaction<0||(freshReaction&&Corroborates(plan,pair,reaction,slot)));
+}
+constexpr bool KeepLiveOneShot(bool pending,bool resolved,int state,bool loop){
+    return !loop&&(pending||(resolved&&state>=0&&state<3));
+}
 constexpr bool Fresh(int64_t age,int64_t limit){return age>=0&&age<=limit;}
 // Native movement and visual playback are separate. Allow at most one
 // missing-entry repair per continuous verified native interaction.
