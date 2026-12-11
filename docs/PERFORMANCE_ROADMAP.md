@@ -70,3 +70,8 @@ Record three identical cold and warm routes on the Galaxy A56 and a second GPU f
 ## Wave 8 — world catalog sampling allocations
 - Preserve all five identity fields for object duplicate detection, but use a reusable exact-key table instead of building one string per object at every 120 ms sample. A hash collision probes and compares the complete tuple, so it never treats distinct objects as the same. Compare randomized 512-object catalogs against the prior string-key behavior in CI.
 - Keep the fresh JNI sample as the local snapshot; only copy when freezing a peer transfer. Do not change the sampling interval, world authority, event delivery, object count or registry protocol. Measure allocation and UI-tick p95/p99 during active co-op before making further world-sync changes.
+
+## Wave 9 — native Android performance hints
+- The manifest already sets appCategory=game and isGame=true. Keep OEM interventions available; read the selected Game Mode on resume without claiming app-side mode support.
+- Load optional Android native ADPF symbols at runtime (API 33+); use the actual game render thread and its current FPS period. Report elapsed work before intentional pacing sleep; ignore movie, first-frame, paused and >250 ms discontinuity samples. Update target only when it changes; close on native pause. Unsupported devices retain normal pacing. Do not force CPU frequencies or disable thermal protections.
+- Android 31–32 Java hint fallback, Game State integration, UI presets, dynamic effect quality, deeper Vulkan and network changes remain pending targeted validation. Verify ADPF log on supported hardware, compare p95/p99 and thermal headroom with equivalent settings; no guaranteed FPS increase.

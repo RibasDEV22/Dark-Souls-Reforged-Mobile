@@ -987,6 +987,7 @@ public class GameActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (Build.VERSION.SDK_INT >= 31) logAndroidGameMode();
         if(destroyedWithRuntime){
             if(!reloadPersonalSave()){
                 android.widget.Toast.makeText(this,"Reopen Reforged to start a clean game session.",android.widget.Toast.LENGTH_LONG).show();
@@ -1018,6 +1019,15 @@ public class GameActivity extends NativeActivity {
         }
         hideSystemBars();
         updater().onResume();
+    }
+
+    // Observe the OEM/user-selected mode without opting out of OEM interventions.
+    private void logAndroidGameMode() {
+        if (Build.VERSION.SDK_INT < 31) return;
+        try {
+            android.app.GameManager manager = getSystemService(android.app.GameManager.class);
+            if (manager != null) android.util.Log.i("DSRNative", "Android game mode=" + manager.getGameMode());
+        } catch (RuntimeException | LinkageError ignored) { }
     }
 
     @Override

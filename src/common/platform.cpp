@@ -1,4 +1,5 @@
 #include "common/platform.h"
+#include "common/android_performance.h"
 
 #include <algorithm>
 #include <array>
@@ -399,6 +400,7 @@ void SetPaused(bool paused) {
         g_paused.store(paused);
         if (paused) g_paused_at = std::chrono::steady_clock::now();
     }
+    if (paused) performance::suspend();
     if (benchmark_active.load()) {
         std::lock_guard<std::mutex> lock(history_mutex);
         bench_previous = 0;

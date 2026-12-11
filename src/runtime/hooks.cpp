@@ -22,6 +22,7 @@
 #include "hle/input.h"
 #include "common/log.h"
 #include "common/profiler.h"
+#include "common/android_performance.h"
 #include "hle/os/heap.h"
 #include "hle/os/os.h"
 #include <atomic>
@@ -814,6 +815,9 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
         DynamicStep(std::chrono::duration<double, std::milli>(now - last).count());
     const int fps = FrameRateNow();
     const auto period = std::chrono::nanoseconds(1'000'000'000 / fps);
+    if (last.time_since_epoch().count() != 0 && !MoviePlaying()) {
+        performance::frame(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count(), period.count());
+    }
     // Diagnostics: a game frame that took over 25 ms from its start to here (before any sleep) is logged, with
     // what the game's threads ran on the CPU meanwhile (profiler, within a second). At most 20 per 10 s.
     if (last.time_since_epoch().count() != 0 && !MoviePlaying()) {
