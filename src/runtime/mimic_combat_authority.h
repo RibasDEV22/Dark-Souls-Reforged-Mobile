@@ -6,6 +6,8 @@
 // in each local world. No forced HP writes or global protection overrides.
 namespace dsr::player_mimic::combat::authority {
 inline constexpr uint64_t kHitProcess=0x2d6b88,kHitApply=0x2d7adc,kSetHp=0x2cf8cc;
+inline constexpr uint64_t kHitEligibility=0x2d5eec,kHitEligibilityEnd=0x2d6020,kNativeFactionAllows=0x378884;
+inline std::atomic<unsigned> factionHooks{0},factionAllowed{0},factionBlocked{0},factionNativeRejected{0};
 inline constexpr uint64_t kNpcVtable=0x1b02148,kPlayerVtable=0x1b02b20;
 inline std::atomic<bool> processHook{false},applyHook{false};
 inline std::atomic<bool> pairProcessApplyHook{false};
@@ -155,6 +157,26 @@ inline bool PlayerContact(const Runtime& rt,const Heap& heap,uintptr_t victim,ui
     return victim&&attacker&&victim!=attacker&&heap.Contains(victim,0x510)&&heap.Contains(attacker,0x510)&&
         heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable)&&
         heap.Read<uintptr_t>(attacker)==rt.main.Addr(kPlayerVtable);
+}
+// 02d5eec checks the target's live collision state before consulting
+// 0378884, which indexes the native TeamType attack matrix. Body/ghost
+// rendering is unrelated to that matrix. Override only its single call
+// within hit eligibility, never the global faction getter or actor memory.
+inline uintptr_t FactionAllows(uintptr_t attacker,uintptr_t victim){
+    const auto& rt=GetRuntime();
+    const auto native=Call<uintptr_t>(rt,kNativeFactionAllows,attacker,victim);
+    if(!netEnabled.load()||!invasion::SessionRole(int32_t(invasion::localRole.load())))return native;
+    Heap heap;
+    if(!PlayerContact(rt,heap,victim,attacker))return native;
+    Binding b{};
+    const auto decision=Eligible(rt,heap,victim,attacker,&b);
+    if(decision==HitAuthority::Blocked){++factionBlocked;return 0;}
+    if((decision==HitAuthority::Host||decision==HitAuthority::Client)&&invasion::SessionRole(int32_t(b.role))){
+        ++factionAllowed;
+        if(!(native&1u))++factionNativeRejected;
+        return 1;
+    }
+    return native;
 }
 inline void Capture(const Runtime& rt,const Heap& heap,uintptr_t victim,const void* payload,uintptr_t flags){
     lastMode=uint32_t(flags);
@@ -371,6 +393,21 @@ inline bool Patch(Runtime& rt,uint64_t site,uint64_t target,const void* hook,boo
     return ok;
 }
 inline void Install(Runtime& rt){
+    // Ghidra Switch 1.0.0: the native faction check is called once in
+    // 02d5eec..02d601f, before the Process/Apply pipeline. Match the
+    // pristine BL and require a unique site, leaving every other caller
+    // of 0378884 and every other native collision gate untouched.
+    uint64_t factionSite=0;unsigned factionCandidates=0;
+    for(uint64_t pc=kHitEligibility;pc<kHitEligibilityEnd;pc+=4){
+        if(!TextTarget(rt,rt.main.Addr(pc))||pc+4>rt.main_nso.image.size())break;
+        uint32_t op=0,pristine=0;
+        std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+        std::memcpy(&pristine,rt.main_nso.image.data()+pc,4);
+        const uint32_t expected=0x94000000u|(uint32_t((int64_t(kNativeFactionAllows)-int64_t(pc))/4)&0x03ffffffu);
+        if(op==expected&&pristine==expected){factionSite=pc;++factionCandidates;}
+    }
+    if(factionCandidates==1&&Patch(rt,factionSite,kNativeFactionAllows,reinterpret_cast<const void*>(&FactionAllows)))++factionHooks;
+    LOGI("MimicCombat","native faction gate candidates=%u hooks=%u",factionCandidates,factionHooks.load());
     // Locate exact direct BL callers of the two verified native hit
     // functions throughout the executable text. Player-target dispatch can
     // originate outside the original NPC-focused caller window.
@@ -435,6 +472,9 @@ inline std::string StatusLine(){
         "\nMimic HP lógico · fatais diferidos "+std::to_string(deferredFatal.load())+
         "\nBot contatos brutos · atacante "+std::to_string(botRawIncoming.load())+
         " · alvo "+std::to_string(botRawOutgoing.load())+
+        "\nPvP facção · hook "+std::to_string(factionHooks.load())+"/1 · autorizados "+std::to_string(factionAllowed.load())+
+        " · rejeições nativas corrigidas "+std::to_string(factionNativeRejected.load())+
+        " · bloqueados "+std::to_string(factionBlocked.load())+
         "\nPvP diagnóstico · contatos "+std::to_string(pvpNativeEntries.load())+
         " · aplicação nativa "+std::to_string(pvpNativeApply.load())+
         " · política nativa "+std::to_string(pvpPolicyNative.load())+
