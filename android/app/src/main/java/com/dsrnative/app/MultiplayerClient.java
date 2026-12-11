@@ -320,13 +320,13 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         main.postDelayed(rewardPoll,500);
     }
     private long nextInvasionHealth;
-    private boolean invasionSeenAlive, invasionDead;
+    private boolean invasionSeenAlive, invasionDead,lastInvasionReturnReady;
     private int lastInvasionHp=-1,invasionMax;
     String invasionResultKey;
     private void setInvasionRound(String round){
         if(java.util.Objects.equals(invasionRound,round))return;
         invasionRound=round;nextInvasionHealth=0;lastInvasionHp=-1;
-        invasionSeenAlive=false;invasionDead=false;invasionMax=0;
+        invasionSeenAlive=false;invasionDead=false;lastInvasionReturnReady=false;invasionMax=0;
         if(round!=null){invasionResultKey=null;beginRewardRound();}
     }
     private void reportInvasionHealth(int[] own,long now){
@@ -359,9 +359,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         // Preserve terminal HP across respawn and reconnect, scoped to this round.
         if(!invasionDead&&!validState(own))return;
         int hp=invasionDead?0:own[1];
-        if(now<nextInvasionHealth&&!(hp==0&&lastInvasionHp!=0))return;
-        if(send("invasion_health",json("room",room.id,"round",invasionRound,"hp",hp,"max",invasionMax,"rewardReady",invasionRewardReady()))!=0){
-            lastInvasionHp=hp;nextInvasionHealth=now+750;
+        boolean returnReady=!invasionDead||!"invader".equals(requestedGuestRole)||clientReturn(-3)==2;
+        if(now<nextInvasionHealth&&!(hp==0&&lastInvasionHp!=0)&&returnReady==lastInvasionReturnReady)return;
+        if(send("invasion_health",json("room",room.id,"round",invasionRound,"hp",hp,"max",invasionMax,
+                "rewardReady",invasionRewardReady(),"returnReady",returnReady))!=0){
+            lastInvasionHp=hp;lastInvasionReturnReady=returnReady;nextInvasionHealth=now+750;
         }
     }
     private void receiveInvasionResult(JSONObject value){
@@ -819,6 +821,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         try{
             publishWorldOffer();
             if(!gameplayForeground||!healthActive()){if(networkNative||stateRoom!=null)resetPlayerState();return;}
+            // Terminal readiness must survive a host pause and absent local snapshot.
+            if(invasionDead)reportInvasionHealth(null,now);
             scopeHostGate();
             if(!host()&&hostGameplaySuspended){if(networkNative||stateRoom!=null)resetPlayerState();return;}
             if(!room.id.equals(stateRoom)){resetPlayerState();stateRoom=room.id;}
@@ -1966,6 +1970,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if("host".equals(member.role))finishClientReturn();
                 else {
                     clientReturnAdmitted=true;
+                    if("invader".equals(member.role))clientReturn(5);
                     SettingsMenu.roomAdmissionFrames(false);
                 }
             }
