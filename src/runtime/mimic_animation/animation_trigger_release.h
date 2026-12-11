@@ -1,6 +1,15 @@
 #pragma once
 namespace dsr::network_animation {
 enum class TriggerReleaseDecision { Keep, Forget, Stop };
+// Source completion is independent of the destination's live ownership.
+// A native source may hold its last frame without publishing state >= 3.
+constexpr bool SourceTriggerEnded(int elapsed,int duration,int state){
+    return state>=3||(elapsed>=0&&duration>35&&elapsed>=duration-35);
+}
+static_assert(SourceTriggerEnded(995,1000,2));
+static_assert(SourceTriggerEnded(100,1000,3));
+static_assert(!SourceTriggerEnded(500,1000,2));
+static_assert(!SourceTriggerEnded(0,0,2));
 // A completed matching one-shot may retain its final blend pose until an
 // explicit native stop. Never infer completion from a missing/pending track.
 constexpr TriggerReleaseDecision TriggerRelease(bool owned,bool sameRequest,bool pending,

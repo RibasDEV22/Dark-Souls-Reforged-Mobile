@@ -610,7 +610,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 continue; // a filtered stale action is not an explicit pose release
             }
             const bool sourceTrigger=isTrigger(base);
-            const bool ending=timed&&sourceTrigger&&v[base+3]/2>=3;
+            const bool ending=timed&&sourceTrigger&&network_animation::SourceTriggerEnded(v[base],v[base+1],v[base+3]/2);
             bool loop=timed&&!sourceTrigger;
             auto& ledger=n.triggers[l];
             const int previousSlot=n.layerSlot[l];
@@ -618,7 +618,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const int previousId=n.layerId[l];
             const bool oldPair=l==0&&previousSlot==0&&previousLoop&&
                 n.clips[0]>=0&&n.clips[14]==n.clips[0]&&n.clipLoop[14];
-            const bool newAction=sourceTrigger&&!ending&&v[base]<v[base+1]-35&&!ledger.Seen(v[base+4]);
+            const bool newAction=sourceTrigger&&!ending&&v[base+4]>=0&&v[base]<v[base+1]-35&&!ledger.Seen(v[base+4]);
             // Same-layer bools wait for actual destination completion. A
             // new genuine trigger token may still replace the previous action.
             const bool ownAction=actionActive(previousSlot)||(l==0&&previousSlot==0&&
@@ -783,7 +783,8 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             // A stale logical upper binding is not a live source action.
             // Retire it only on affirmative, fresh source evidence; preserve
             // uncertain, independent or still-playing upper layers.
-            const bool sourceUpperEnded=snapshot[118]>=0&&!(snapshot[121]&1)&&snapshot[121]/2>=3;
+            const bool sourceUpperEnded=snapshot[118]>=0&&!(snapshot[121]&1)&&
+                network_animation::SourceTriggerEnded(snapshot[118],snapshot[119],snapshot[121]/2);
             const bool sourceUpperAbsent=snapshot[111]<0&&snapshot[22]<0;
             const bool sourceIndependentRepeat=network_animation::IndependentUpperRepeat(snapshot[8],snapshot[22],hints[0]);
             const bool sourceUpperReplaced=freshAction&&snapshot[111]>=0&&

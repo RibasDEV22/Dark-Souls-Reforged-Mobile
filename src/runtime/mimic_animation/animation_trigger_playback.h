@@ -13,6 +13,9 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
     std::array<bool,29>& reserved,unsigned& budget,SubmitClip&& submitClip){
 
                 const int token=v[base+4];
+                // Missing tokens cannot be deduplicated. Leave the native
+                // track alone until the sender provides a real instance.
+                if(token<0){reserved[slot]=true;return true;}
                 const bool expired=ending||v[base]>=v[base+1]-35;
                 const bool duplicate=ledger.Seen(token)||(l==1&&sharedTrigger);
                 if(expired||duplicate){
