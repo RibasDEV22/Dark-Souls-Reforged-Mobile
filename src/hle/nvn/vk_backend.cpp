@@ -6032,7 +6032,7 @@ private:
                                    opt.reforged_shadow_mask, opt.reforged_shadow_wide_mask, opt.reforged_shadow_quality,
                                    opt.reforged_shadow_size,
                                    dsr::reforged_shadows::kFilterVersion, opt.reforged_water_slot,
-                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion, opt.vesper_position_output, uint32_t(opt.vesper_vertex_waves), (opt.phantom_emission ? (opt.phantom_emission | (opt.phantom_quality << 8) | (2u << 16)) : 0u)}; // independent shader variants; native key unchanged
+                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion, opt.vesper_position_output, uint32_t(opt.vesper_vertex_waves), (opt.phantom_emission ? (opt.phantom_emission | (opt.phantom_quality << 8) | (3u << 16)) : 0u)}; // independent shader variants; native key unchanged
         Key64 fk;
         fk.Add(parts, sizeof(parts));
         if (Shader* const* fast = shaders_fast_.Find(fk.h)) return *fast;
@@ -6771,11 +6771,18 @@ private:
     }
     dsr::enhanced_phantom::Programs phantom_programs_;
     uint64_t phantom_scan_frame_=UINT64_MAX;
-    unsigned phantom_selected_=0,phantom_fallback_=0;
-    void RefreshNativePhantoms(){
+    unsigned phantom_selected_=0,phantom_fallback_=0,phantom_matched_=0;
+    uint64_t phantom_urgent_frame_=UINT64_MAX;
+    bool phantom_registry_reported_=false;
+    std::set<std::pair<uint64_t,uint64_t>> phantom_applied_pairs_;
+    std::set<std::pair<uint64_t,uint64_t>> phantom_rejected_pairs_;
+    void RefreshNativePhantoms(bool urgent=false){
         const auto& rt=dsr::GetRuntime();
-        if(!dsr::reforged_water::NativeBuild(rt.main_nso.build_id_hex))return;
-        if(phantom_scan_frame_!=UINT64_MAX&&occ_frame_-phantom_scan_frame_<(phantom_programs_.pairs.empty()?60u:180u))return;
+        if(!dsr::reforged_water::NativeBuild(rt.main_nso.build_id_hex)){
+            if(!phantom_registry_reported_)LOGW(kTag,"Enhanced Phantom: unsupported build %s",rt.main_nso.build_id_hex.c_str());
+            phantom_registry_reported_=true;return;
+        }
+        if(!urgent&&phantom_scan_frame_!=UINT64_MAX&&occ_frame_-phantom_scan_frame_<(phantom_programs_.pairs.empty()?15u:90u))return;
         phantom_scan_frame_=occ_frame_;
         if(!rt.main.base()||rt.main.size()<0x2317588+8)return;
         uintptr_t heap=0;size_t heap_size=0;dsr::hle::os::GuestHeapRange(&heap,&heap_size);
@@ -6790,8 +6797,11 @@ private:
         });
         std::fclose(mem);
         dsr::enhanced_phantom::Merge(next,phantom_programs_);
-        if(next.pairs!=phantom_programs_.pairs||next.excluded!=phantom_programs_.excluded)
-            LOGI(kTag,"Enhanced Phantom: sets=%u pairs=%zu excluded=%zu",next.sets,next.pairs.size(),next.excluded.size());
+        if(!phantom_registry_reported_||next.discovery_stage!=phantom_programs_.discovery_stage||
+           next.sets!=phantom_programs_.sets||next.registered!=phantom_programs_.registered||
+           next.pairs!=phantom_programs_.pairs||next.excluded!=phantom_programs_.excluded)
+            LOGI(kTag,"Enhanced Phantom registry: stage=%u sets=%u handles=%u programs=%u pairs=%zu excluded=%zu",next.discovery_stage,next.sets,next.handles,next.registered,next.pairs.size(),next.excluded.size());
+        phantom_registry_reported_=true;
         phantom_programs_=std::move(next);
     }
     std::set<std::pair<uint64_t,uint64_t>> water_candidate_pairs_;
@@ -6973,6 +6983,7 @@ private:
         bool unlit_draw = false;
         const auto& config = dsr::GetRuntime().config;
         Shader* legacy_shadow_fs = nullptr;
+        auto selected_fopt=fopt;
         const char* shadow_reason = "not_receiver";
         const bool shadow_receiver = fs->info.shadow_mask != 0;
         if (shadow_receiver) {
@@ -7029,6 +7040,7 @@ private:
                                             candidate->info.reforged_shadow_candidates == fs->info.reforged_shadow_candidates) {
                                             legacy_shadow_fs = fs;
                                             fs = candidate;
+                                            selected_fopt=alt;
                                             shadow_reason = "selected";
                                         }
                                     }
@@ -7039,20 +7051,30 @@ private:
                 }
             }
         }
-        // Only replace a verified native pair on a scene-color draw. Keep
-        // descriptors, vertex skinning, blend, stencil and depth state unchanged.
+        // Exact ghost pair is the material identity. Bound-but-unwritten
+        // attachments and native opaque/alpha-tested passes are not evidence
+        // against a ghost material. Keep actual output, resources and state.
         Shader* legacy_phantom_fs=nullptr;
-        const uint32_t phantomQuality=uint32_t(std::clamp(dsr::GetRuntime().config.enhanced_phantom_quality,0,4));
-        if(phantomQuality&&!debug_fx&&!unlit_frame_&&!water_identified&&!legacy_shadow_fs&&st_.program[1]&&
-           !dsr::IsGameMoviePlaying()&&depth&&!colors.empty()&&colors[0]&&
-           p.index_type>=0&&(st_.depth.depth_test||shader_depth_test)&&
-           (st_.color.blend_enable&1u)&&(st_.channel.mask&7u)==7u&&
-           colors[0]->width==depth->width&&colors[0]->height==depth->height&&
-           fs->info.output_mask==1&&!fs->info.writes_depth&&!fs->info.image_mask){
-            bool only=true;for(size_t i=1;i<colors.size();++i)only&=colors[i]==nullptr;
-            if(only){
-                RefreshNativePhantoms();
-                if(phantom_programs_.Matches(st_.program[0]->hash,st_.program[1]->hash)){
+        const uint32_t phantomQuality=uint32_t(std::clamp(config.enhanced_phantom_quality,0,4));
+        if(phantomQuality&&!debug_fx&&!unlit_frame_&&!water_identified&&st_.program[1]&&!dsr::IsGameMoviePlaying()){
+            RefreshNativePhantoms();
+            const auto key=std::make_pair(st_.program[0]->hash,st_.program[1]->hash);
+            bool matched=phantom_programs_.Matches(key.first,key.second);
+            if(!matched&&phantom_scan_frame_!=occ_frame_&&
+               (phantom_urgent_frame_==UINT64_MAX||occ_frame_-phantom_urgent_frame_>=15)&&
+               phantom_programs_.Partial(key.first,key.second)){
+                phantom_urgent_frame_=occ_frame_;RefreshNativePhantoms(true);
+                matched=phantom_programs_.Matches(key.first,key.second);
+            }
+            if(matched){
+                ++phantom_matched_;
+                const char* reject=nullptr;
+                const bool color= !colors.empty()&&colors[0]&&(st_.channel.mask&7u)==7u;
+                const bool scene=color&&((depth&&colors[0]->width==depth->width&&colors[0]->height==depth->height)||
+                    (colors[0]->width==config.render_width&&colors[0]->height==config.render_height));
+                if(!color||!scene)reject="target";
+                else if(fs->info.output_mask!=1||fs->info.writes_depth||fs->info.image_mask)reject="output";
+                else{
                     auto fmt=colors[0]->vk_format;
                     if(!st_.rts.empty()&&st_.rts[0].view_format){
                         const auto view=ViewFormat(*colors[0],st_.rts[0].view_format);
@@ -7065,22 +7087,31 @@ private:
                         case VK_FORMAT_R32G32B32A32_SFLOAT:mode=2;break;
                         case VK_FORMAT_R8G8B8A8_UNORM:case VK_FORMAT_B8G8R8A8_UNORM:
                         case VK_FORMAT_R8G8B8A8_SRGB:case VK_FORMAT_B8G8R8A8_SRGB:
+                        case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
                         case VK_FORMAT_A2B10G10R10_UNORM_PACK32:case VK_FORMAT_R16G16B16A16_UNORM:mode=1;break;
                         default:break;
                     }
-                    if(mode){
-                        auto opt=fopt;opt.phantom_emission=mode;opt.phantom_quality=phantomQuality;
+                    if(!mode)reject="format";
+                    else{
+                        // Compose with the selected shadow variant instead of
+                        // suppressing ghosts whenever Enhanced Shadows is active.
+                        auto opt=selected_fopt;opt.phantom_emission=mode;opt.phantom_quality=phantomQuality;
                         auto* candidate=GetShader(*st_.program[1],opt);
-                        if(candidate&&candidate->ok&&candidate->info.phantom_emission_applied&&
-                           candidate->info.cbuf_mask==fs->info.cbuf_mask&&candidate->info.texture_mask==fs->info.texture_mask&&
-                           candidate->info.shadow_mask==fs->info.shadow_mask&&candidate->info.input_mask==fs->info.input_mask&&
-                           candidate->info.output_mask==fs->info.output_mask){
-                            legacy_phantom_fs=fs;fs=candidate;
-                            if(phantom_selected_++<8)LOGI(kTag,"Enhanced Phantom selected VS=%016llx FS=%016llx mode=%u",
-                                (unsigned long long)st_.program[0]->hash,(unsigned long long)st_.program[1]->hash,mode);
+                        if(!candidate||!candidate->ok)reject="translation/module";
+                        else if(!candidate->info.phantom_emission_applied)reject="epilogue";
+                        else if(candidate->info.cbuf_mask!=fs->info.cbuf_mask||candidate->info.texture_mask!=fs->info.texture_mask||
+                                candidate->info.shadow_mask!=fs->info.shadow_mask||candidate->info.input_mask!=fs->info.input_mask||
+                                candidate->info.output_mask!=fs->info.output_mask||candidate->info.image_mask!=fs->info.image_mask||
+                                candidate->info.writes_depth!=fs->info.writes_depth||
+                                candidate->info.reforged_shadow_applied!=fs->info.reforged_shadow_applied)reject="ABI";
+                        else{
+                            legacy_phantom_fs=fs;fs=candidate;++phantom_selected_;
                         }
                     }
                 }
+                if(reject&&phantom_rejected_pairs_.size()<64&&phantom_rejected_pairs_.insert(key).second)
+                    LOGW(kTag,"Enhanced Phantom rejected VS=%016llx FS=%016llx reason=%s output=%x channels=%x blend=%x",
+                        (unsigned long long)key.first,(unsigned long long)key.second,reject,fs->info.output_mask,st_.channel.mask,st_.color.blend_enable);
             }
         }
         Shader* legacy_water_fs = nullptr;
@@ -8011,8 +8042,18 @@ private:
             if(water_forced_depth){++water_resource_retry_;return Draw(p,false,force_procedural_water,true);}
             ++water_pipeline_fallback_;return Draw(p,true,false);
         }
+        // A pending asynchronous compile is not a failed shader. Wait
+        // once for this exact phantom pipeline as for Vesper water.
+        if(!pipeline&&legacy_phantom_fs&&pipeline_pending_){
+            auto job=compiling_.find(pending_key_);
+            if(job!=compiling_.end()){
+                job->second.second->Wait();
+                pipeline=FinishCompile(pending_key_,job->second);
+                pipeline_pending_=false;
+            }
+        }
         if(!pipeline&&legacy_phantom_fs){
-            ++phantom_fallback_;
+            if(phantom_fallback_++<8)LOGW(kTag,"Enhanced Phantom pipeline fallback");
             fs=legacy_phantom_fs;
             pipeline=GetPipeline(vs,fs,vin,topology,color_formats,depth ? depth->nvn_format : 0,depth_format,layout);
         }
@@ -8316,6 +8357,12 @@ private:
             }
             if(water_applied_logged_.size()<48 && water_applied_logged_.insert(pair).second)
                 LOGI(kTag,"VesperWater independent shader queued vs=%016llx fs=%016llx quality=%d",(unsigned long long)pair.first,(unsigned long long)pair.second,config.enhanced_water_quality);
+        }
+        if(fs->info.phantom_emission_applied&&st_.program[1]&&phantom_applied_pairs_.size()<64){
+            const auto key=std::make_pair(st_.program[0]->hash,st_.program[1]->hash);
+            if(phantom_applied_pairs_.insert(key).second)
+                LOGI(kTag,"Enhanced Phantom draw recorded VS=%016llx FS=%016llx quality=%u matched=%u selected=%u fallback=%u",
+                    (unsigned long long)key.first,(unsigned long long)key.second,phantomQuality,phantom_matched_,phantom_selected_,phantom_fallback_);
         }
         if (render_trace_.Active()) TraceDraw(p, *vs, *fs, colors, depth, extent, trace_inputs, shader_depth_test, shadow_reason);
         if (unlit_draw) ++unlit_draws_;

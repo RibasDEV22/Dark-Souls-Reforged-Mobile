@@ -755,7 +755,7 @@ private:
             // Enhanced Phantom V2. Only the red portions of verified ghost
             // materials are enhanced. Native opacity, discard and ABI survive.
             Id phantom_rgb[3]={0,0,0};
-            if(opt_.phantom_emission && opt_.phantom_quality && !base && omap==0xFu && !(omap2&2u)){
+            if(opt_.phantom_emission && opt_.phantom_quality && !base && (omap&7u)==7u && (omap&~0xfu)==0 && !(omap2&2u)){
                 const auto cf=[&](float x){return b_.ConstFloat(x);};
                 const auto add=[&](Id a,Id b){return b_.OpResult(SpvOpFAdd,t_f32_,{a,b});};
                 const auto subf=[&](Id a,Id b){return b_.OpResult(SpvOpFSub,t_f32_,{a,b});};
@@ -793,7 +793,10 @@ private:
                     }
                 }
                 const float ceiling=opt_.phantom_emission==2?(q==1?2.1f:q==2?2.65f:q==3?3.15f:3.5f):.99f;
-                const Id glow=clamp(mul(mul(energy,cf(ceiling)),variation),0.f,ceiling);
+                // Keep the red-channel energy at least as bright as native
+                // within the target's representable range. In SDR, increasing
+                // green/blue supplies visible pale-red luminance even at R=1.
+                const Id glow=clamp(mx(mul(peak,cf(1.12f)),mul(mul(energy,cf(ceiling)),variation)),0.f,ceiling);
                 phantom_rgb[0]=mix(r,glow,mask);
                 phantom_rgb[1]=mix(g,mul(glow,mix(cf(.24f),cf(.58f),edge)),mask);
                 phantom_rgb[2]=mix(bl,mul(glow,mix(cf(.20f),cf(.48f),edge)),mask);

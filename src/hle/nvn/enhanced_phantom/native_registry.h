@@ -2,13 +2,22 @@
 #include <array>
 #include <cstdint>
 #include <set>
+#include <map>
 #include <utility>
 
 namespace dsr::enhanced_phantom {
 using Pair=std::pair<uint64_t,uint64_t>;
 struct Programs {
     std::set<Pair> pairs, excluded;
-    unsigned sets=0;
+    std::set<uint64_t> vertices,fragments;
+    unsigned sets=0,discovery_stage=0,handles=0,registered=0;
+    void Index(){
+        vertices.clear();fragments.clear();
+        for(const auto& p:pairs){vertices.insert(p.first);fragments.insert(p.second);}
+    }
+    bool Partial(uint64_t v,uint64_t f)const{
+        return v&&f&&(vertices.count(v)||fragments.count(f));
+    }
     bool Matches(uint64_t v,uint64_t f)const{return v&&f&&pairs.count({v,f})&&!excluded.count({v,f});}
 };
 // Switch 1.0.0 only. IDs from FUN_71006e531c / FUN_7100654544.
@@ -23,19 +32,31 @@ Programs Discover(uint64_t main,Read read,Hash hash){
     if(!main||main>UINT64_MAX-0x2317588)return out;
     const auto materials=ptr(main+0x2316db0),graphics=ptr(main+0x2317588);
     if(!materials||!graphics)return out;
+    out.discovery_stage=1;
     const auto registry=ptr(graphics+0x10),context=ptr(registry?registry+8:0),system=ptr(context);
     const auto manager=ptr(system?system+0x30:0),table=ptr(manager?manager+8:0);
     const auto capacity=u32(manager?manager+0x18:0);
     if(!table||!capacity||capacity>0x1000000)return out;
+    out.discovery_stage=2;
     auto resolve=[&](uint32_t id)->uint64_t{
         const auto index=id&0xffffff;
         return (id&0x80000000u)&&index<capacity?ptr(table+uint64_t(index)*8):0;
     };
+    // A stage is shared by many material rows. Resolve each handle once
+    // per discovery scan (including unresolved handles), not once per pass.
+    std::map<std::pair<uint32_t,bool>,uint64_t> stage_cache;
     auto stage=[&](uint32_t handle,bool fragment)->uint64_t{
+        if(!(handle&0x80000000u)||handle==0xffffffffu)return 0;
+        const auto key=std::make_pair(handle,fragment);
+        auto entry=stage_cache.emplace(key,0);
+        if(!entry.second)return entry.first->second;
+        ++out.handles;
         const auto e=resolve(handle);if(!e)return 0;
-        for(const auto p:{e,ptr(e+0x18),ptr(e+0x10),ptr(e+8)})
+        // 088a9ac resolves the actual stage object from entity+0x18.
+        for(const auto p:{ptr(e+0x18),e,ptr(e+0x10),ptr(e+8)})
             if(p&&ptr(p)==main+(fragment?0x1b3fce8:0x1b3fca0)){
-                const auto h=hash(p+0x20,fragment);if(h)return h;
+                const auto h=hash(p+0x20,fragment);
+                if(h){++out.registered;entry.first->second=h;return h;}
             }
         return 0;
     };
@@ -63,11 +84,13 @@ Programs Discover(uint64_t main,Read read,Hash hash){
     collect(0x54,true);collect(0x55,true);
     for(uint32_t set=0x102;set<0x122;++set)collect(set,true);
     for(const auto& p:out.excluded)out.pairs.erase(p);
+    out.Index();
     return out;
 }
 inline void Merge(Programs& next,const Programs& previous){
     next.pairs.insert(previous.pairs.begin(),previous.pairs.end());
     next.excluded.insert(previous.excluded.begin(),previous.excluded.end());
     for(const auto& p:next.excluded)next.pairs.erase(p);
+    next.Index();
 }
 }
