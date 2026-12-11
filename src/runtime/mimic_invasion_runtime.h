@@ -31,8 +31,9 @@ inline constexpr std::array<RenderLayout,2> renderLayouts{{
 }};
 struct RenderModel {
     uintptr_t object=0;
-    int32_t id=-1;
+    uint32_t id=0;
     RenderOverride ghost{},palette{};
+    RenderWordOverride strength{};
 };
 struct PhantomRenderLease {
     uintptr_t manager=0,actor=0,profile=0;
@@ -44,7 +45,7 @@ inline uintptr_t ReadRenderModel(const Runtime& rt,const Heap& heap,const LivePl
     if(!heap.Contains(live.local,0x7f0))return 0;
     const auto object=heap.Read<uintptr_t>(live.local+layout.actorOffset);
     if(!heap.Contains(object,layout.objectSize)||heap.Read<uintptr_t>(object)!=rt.main.Addr(layout.vtable)||
-       heap.Read<int32_t>(object+8)<0)return 0;
+       !RenderHandleValid(heap.Read<uint32_t>(object+8)))return 0;
     // Reject any shared model pointer, including cross-layout aliases.
     for(size_t i=1;i<6;++i){
         const auto peer=heap.Read<uintptr_t>(live.entries+i*0x38);
@@ -55,14 +56,20 @@ inline uintptr_t ReadRenderModel(const Runtime& rt,const Heap& heap,const LivePl
     }
     return object;
 }
+// Body palette command 05ae844 carries a float intensity as well as
+// its palette. Equipment command 05a3c08 carries only the palette.
+inline bool HasRenderStrength(const RenderLayout& layout){return layout.actorOffset==0x40;}
 inline void RenderValues(const Heap& heap,uintptr_t model,const RenderLayout& layout,
-                         uint8_t ghost,uint8_t palette){
+                         uint8_t ghost,uint8_t palette,uint32_t strength=kFullPhantomStrength){
     const auto oldGhost=heap.Read<uint8_t>(model+layout.ghostOffset);
     const auto oldPalette=heap.Read<uint8_t>(model+layout.paletteOffset);
     uint32_t dirty=0;
     const auto g=GhostByte(oldGhost,ghost);
     if(g!=oldGhost){Write(model+layout.ghostOffset,g);dirty|=8u;}
     if(palette!=oldPalette){Write(model+layout.paletteOffset,palette);dirty|=0x10u;}
+    if(HasRenderStrength(layout)&&heap.Read<uint32_t>(model+0x88)!=strength){
+        Write(model+0x88,strength);dirty|=0x10u;
+    }
     if(dirty)Write(model+layout.dirtyOffset,heap.Read<uint32_t>(model+layout.dirtyOffset)|dirty);
 }
 inline void TickInvaderRender(const Runtime& rt,const Heap& heap,uintptr_t personalProfile,bool safe,bool requested){
@@ -72,7 +79,7 @@ inline void TickInvaderRender(const Runtime& rt,const Heap& heap,uintptr_t perso
         // A transient missing table is not proof of destruction. Preserve
         // metadata only; never dereference cached pointers. Restore if the
         // same live identity returns, discard on confirmed replacement.
-        phantomRenderStatus=phantomLease.actor?"black phantom · aguardando identidade segura":nullptr;
+        phantomRenderStatus=(requested||phantomLease.actor)?"black phantom · aguardando identidade segura":nullptr;
         return;
     }
     const auto key=heap.Read<int32_t>(live.local+0x500);
@@ -84,13 +91,15 @@ inline void TickInvaderRender(const Runtime& rt,const Heap& heap,uintptr_t perso
         return; // do not touch a model during native destruction/loading
     }
     if(key!=heap.Read<int32_t>(live.profile+0x10)||(key>=32760&&key<=32766)){
-        phantomLease={};phantomRenderStatus=nullptr;return;
+        phantomLease={};phantomRenderStatus=requested?"black phantom · identidade da ficha recusada":nullptr;return;
     }
     const bool active=requested&&SourceBodyValid(heap.Read<int32_t>(live.local+0xac))&&
         SourceBodyValid(heap.Read<int32_t>(live.profile+0xa4))&&
         (same||heap.Read<int32_t>(live.local+0x388)>0);
     if(active&&!same)phantomLease={live.manager,live.local,live.profile,key,{}};
-    if(!active&&!same){phantomRenderStatus=nullptr;return;}
+    if(!active&&!same){
+        phantomRenderStatus=requested?"black phantom · corpo ou HP não elegível":nullptr;return;
+    }
     const bool alternate=(heap.Read<uint8_t>(live.local+0x279)&0x20u)!=0;
     unsigned applied=0;
     for(size_t i=0;i<renderLayouts.size();++i){
@@ -102,25 +111,29 @@ inline void TickInvaderRender(const Runtime& rt,const Heap& heap,uintptr_t perso
             // write through the old pointer. Retry if it becomes live again.
             continue;
         }
-        const auto id=heap.Read<int32_t>(object+8);
-        if(model.object!=object||model.id!=id)model={object,id,{},{}};
+        const auto id=heap.Read<uint32_t>(object+8);
+        if(model.object!=object||model.id!=id)model={object,id,{},{},{}};
         const auto ghost=uint8_t(heap.Read<uint8_t>(object+layout.ghostOffset)&0x7f);
         const auto palette=heap.Read<uint8_t>(object+layout.paletteOffset);
+        const bool hasStrength=HasRenderStrength(layout);
+        const auto currentStrength=hasStrength?heap.Read<uint32_t>(object+0x88):0u;
         if(active){
             const auto g=model.ghost.Update(ghost,1);
             const auto p=model.palette.Update(palette,BlackPhantomPalette(alternate));
-            RenderValues(heap,object,layout,g,p);++applied;
+            const auto strength=hasStrength?model.strength.Update(currentStrength,kFullPhantomStrength):0u;
+            RenderValues(heap,object,layout,g,p,strength);++applied;
         }else{
             const auto g=model.ghost.Release(ghost);
             const auto p=model.palette.Release(palette);
-            RenderValues(heap,object,layout,g,p);
+            const auto strength=hasStrength?model.strength.Release(currentStrength):0u;
+            RenderValues(heap,object,layout,g,p,strength);
         }
     }
     if(!active){
         // An unavailable model may still be alive during a transient change.
         // Keep only its ownership record until it is validated or replaced.
         bool pending=false;
-        for(const auto& model:phantomLease.models)pending|=model.ghost.owned||model.palette.owned;
+        for(const auto& model:phantomLease.models)pending|=model.ghost.owned||model.palette.owned||model.strength.owned;
         if(!pending)phantomLease={};
         phantomRenderStatus=pending?"black phantom · aguardando restauração":nullptr;
     }else{

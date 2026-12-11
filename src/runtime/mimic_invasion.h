@@ -60,18 +60,26 @@ constexpr uint8_t BlackPhantomPalette(bool alternate){return alternate?8u:3u;}
 constexpr uint8_t GhostByte(uint8_t current,uint8_t value){
     return uint8_t((current&0x80u)|(value&0x7fu));
 }
-struct RenderOverride {
-    uint8_t baseline=0,applied=0;
+// HGEntityManager 0897144 returns a tagged unsigned handle, not an
+// ordinary nonnegative integer. Bit 31 is the valid/allocated bit.
+constexpr bool RenderHandleValid(uint32_t handle){
+    return (handle&0x80000000u)!=0&&handle!=0xffffffffu;
+}
+template<class T> struct RenderValueOverride {
+    T baseline=0,applied=0;
     bool owned=false;
-    constexpr uint8_t Update(uint8_t current,uint8_t desired){
+    constexpr T Update(T current,T desired){
         if(!owned||current!=applied)baseline=current;
         applied=desired;owned=true;return desired;
     }
-    constexpr uint8_t Release(uint8_t current){
+    constexpr T Release(T current){
         const auto restored=owned&&current==applied?baseline:current;
         *this={};return restored;
     }
 };
+using RenderOverride=RenderValueOverride<uint8_t>;
+using RenderWordOverride=RenderValueOverride<uint32_t>;
+inline constexpr uint32_t kFullPhantomStrength=0x3f800000u;
 // Only known phantom types can be restored from a verified normal profile.
 constexpr bool RecoverLocalBody(int32_t body,int32_t source){
     return (body==1||body==2)&&SourceBodyValid(source);

@@ -1161,7 +1161,7 @@ void Tick(const Runtime& runtime) {
                         for(const auto& layout:invasion::renderLayouts){
                             const auto model=heap.Read<uintptr_t>(active.entity+layout.actorOffset);
                             if(!heap.Contains(model,layout.objectSize)||heap.Read<uintptr_t>(model)!=runtime.main.Addr(layout.vtable)||
-                               heap.Read<int32_t>(model+8)<0)continue;
+                               !invasion::RenderHandleValid(heap.Read<uint32_t>(model+8)))continue;
                             bool unique=true;
                             for(size_t i=0;i<kSlotCount;++i){
                                 const auto other=world.Slot(heap,i);
@@ -4253,6 +4253,19 @@ void FrameCall(uintptr_t object, float step) {
         ~FrameScope(){rnmFrameActive=false;inside=false;}
     } scope(insideFrame);
     ++netFrameTicks;
+    // Update the render lease before the native command consumer runs.
+    // Reconcile again after network/return transitions and model rebuilds.
+    const auto tickPhantom=[&]{
+        const bool requested=invasion::LocalPhantomRequested(netEnabled.load(),netHosting.load(),
+            netLocalRole.load(),clientSaveRole.load(),clientReturnStage.load());
+        if(!requested&&!invasion::phantomLease.actor)return;
+        Heap heap;const auto w=ReadWorld(runtime,heap);
+        const bool safe=w.manager&&heap.Contains(w.manager,0x548)&&heap.Contains(w.dataManager,0x18)&&
+            heap.Read<int32_t>(w.manager+0x544)==0&&!joinWarpActive.load()&&
+            clientReturnStage.load()!=4;
+        invasion::TickInvaderRender(runtime,heap,safe?heap.Read<uintptr_t>(w.dataManager+0x10):0,safe,requested);
+    };
+    tickPhantom();
     PrepareRnmFrame(runtime);
     Call(runtime, kOriginalFrameCall, object, step);
     rnmFrameActive=false;
@@ -4273,17 +4286,8 @@ void FrameCall(uintptr_t object, float step) {
     // Do not run network/world writes before capturing the original position,
     // or against the world being reconstructed by a return warp.
     if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4)TickNetwork(runtime);
-    // Apply/restore only after return and network state transitions for this
-    // frame. The lease never survives process exit or enters save data.
-    {
-        Heap heap;const auto w=ReadWorld(runtime,heap);
-        const bool safe=w.manager&&heap.Contains(w.manager,0x548)&&heap.Contains(w.dataManager,0x18)&&
-            heap.Read<int32_t>(w.manager+0x544)==0&&!joinWarpActive.load()&&
-            clientReturnStage.load()!=4;
-        const bool requested=invasion::LocalPhantomRequested(netEnabled.load(),netHosting.load(),
-            netLocalRole.load(),clientSaveRole.load(),clientReturnStage.load());
-        invasion::TickInvaderRender(runtime,heap,safe?heap.Read<uintptr_t>(w.dataManager+0x10):0,safe,requested);
-    }
+    // Reconcile render state after this frame's session transitions.
+    tickPhantom();
     if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4&&ground_items::NeedsTick()){
         Heap heap;const auto w=ReadWorld(runtime,heap);
         const auto map=w.manager?ReadFrameMap(runtime,heap):std::optional<uint32_t>{};

@@ -86,6 +86,17 @@ static_assert(!LocalPhantomRequested(true,false,Role::Invader,Role::Invader,3));
 static_assert(!LocalPhantomRequested(true,false,Role::Invader,Role::Invader,4));
 static_assert(!LocalPhantomRequested(true,false,Role::Invader,Role::Invader,5));
 static_assert(BlackPhantomPalette(false)==3&&BlackPhantomPalette(true)==8);
+static_assert(RenderHandleValid(0x80000000u)&&RenderHandleValid(0x81000123u)&&RenderHandleValid(0xfe000001u));
+static_assert(!RenderHandleValid(0u)&&!RenderHandleValid(1u)&&!RenderHandleValid(0x7fffffffu)&&!RenderHandleValid(0xffffffffu));
+constexpr bool StrengthLeaseTests(){
+    RenderWordOverride r;
+    if(r.Update(0,kFullPhantomStrength)!=kFullPhantomStrength)return false;
+    if(r.Release(kFullPhantomStrength)!=0||r.owned)return false;
+    if(r.Update(0x3f000000u,kFullPhantomStrength)!=kFullPhantomStrength)return false;
+    if(r.Update(0x3e800000u,kFullPhantomStrength)!=kFullPhantomStrength)return false;
+    return r.Release(kFullPhantomStrength)==0x3e800000u&&!r.owned;
+}
+static_assert(StrengthLeaseTests());
 static_assert(GhostByte(0x80,1)==0x81&&GhostByte(0x81,0)==0x80);
 constexpr bool RenderLeaseTests(){
     RenderOverride r;
