@@ -249,6 +249,8 @@ Pose clientReturnPose{};
 std::atomic<bool> clientReturnLoadPlaced{false};
 Clock::time_point clientReturnSince{},clientReturnReadySince{};
 bool clientDefeatSeen=false,clientDefeatLoadSeen=false;
+// Read by the frame-owned visual lease; never serialized or applied to a new actor.
+std::atomic<bool> clientDefeatPresentation{false};
 uintptr_t clientDefeatActor=0,clientDefeatManager=0;
 unsigned clientReturnCorrections=0;
 uintptr_t clientReturnReadyActor=0;
@@ -2341,15 +2343,26 @@ void TickClientReturn(const Runtime& rt){
     // A defeated invader may be removed by the server before native fade/load.
     if(clientSaveRole.load()==invasion::Role::Invader&&(stage==2||stage==3)){
         Heap h;const auto live=ReadLivePlayerTable(rt,h);
-        if(live&&h.Read<int32_t>(live.local+0x388)<=0&&!clientDefeatSeen){
-            clientDefeatSeen=true;clientDefeatActor=live.local;clientDefeatManager=live.manager;
+        // Retain the last validated slot-zero identity even if the zero-HP
+        // network sample and the next guest frame straddle native unloading.
+        if(live&&!clientDefeatSeen){
+            clientDefeatActor=live.local;clientDefeatManager=live.manager;
+            if(h.Read<int32_t>(live.local+0x388)<=0){
+                clientDefeatSeen=true;clientDefeatPresentation=true;
+                LOGI("PlayerMimic","invader defeated: waiting for native death transition");
+            }
         }
         if(clientDefeatSeen){
             const auto gate=Root(rt,world_sync::kEventGate);
-            const bool transition= !live||live.local!=clientDefeatActor||live.manager!=clientDefeatManager||
+            const bool transition=!live||
+                (clientDefeatActor&&live.local!=clientDefeatActor)||
+                (clientDefeatManager&&live.manager!=clientDefeatManager)||
                 (h.Contains(live.manager,0x548)&&h.Read<int32_t>(live.manager+0x544)!=0)||
-                (h.Contains(gate,0xd2a)&&(h.Read<uint8_t>(gate+0xd20)||h.Read<uint8_t>(gate+0xd29)));
-            if(transition)clientDefeatLoadSeen=true;
+                (h.Contains(gate,0xd2a)&&(h.Read<uint8_t>(gate+9)||h.Read<uint8_t>(gate+0xd20)||h.Read<uint8_t>(gate+0xd29)));
+            if(transition&&!clientDefeatLoadSeen){
+                clientDefeatLoadSeen=true;clientDefeatPresentation=false;
+                LOGI("PlayerMimic","invader death: native transition observed");
+            }
             if(stage==3&&!clientDefeatLoadSeen){
                 clientReturnStatus="retorno: aguardando transição nativa da morte";
                 return;
@@ -2367,6 +2380,7 @@ void TickClientReturn(const Runtime& rt){
     const auto now=Clock::now();
     const auto finish=[&](const char* why){
         clientReturnStatus=why;clientReturnReadySince={};clientReturnReadyActor=0;
+        clientDefeatPresentation=false;
         clientReturnStage=hle::fs::TemporarySavePath().empty()?0:5;
         LOGI("PlayerMimic","client return map=%08x: %s; stage=%d",clientReturnMap.load(),why,clientReturnStage.load());
     };
@@ -2461,7 +2475,7 @@ void TickClientReturn(const Runtime& rt){
         }
         clientAdmissionFailure=0;
         clientPersonalCheckpoint=personalCheckpoint;clientSessionCheckpoint=kUnknownCheckpoint;
-        clientDefeatSeen=false;clientDefeatLoadSeen=false;clientDefeatActor=clientDefeatManager=0;
+        clientDefeatSeen=false;clientDefeatLoadSeen=false;clientDefeatActor=clientDefeatManager=0;clientDefeatPresentation=false;
         {std::lock_guard poseLock(clientReturnLandingMutex);clientReturnPose=actual;}
         clientReturnMap=*map;clientReturnStatus=kUseTemporaryRoomSave
             ? "origem registrada; save temporário ativo" : "origem registrada; save pessoal ativo";
@@ -4273,7 +4287,15 @@ void FrameCall(uintptr_t object, float step) {
         const bool safe=w.manager&&heap.Contains(w.manager,0x548)&&heap.Contains(w.dataManager,0x18)&&
             heap.Read<int32_t>(w.manager+0x544)==0&&!joinWarpActive.load()&&
             clientReturnStage.load()!=4;
-        invasion::TickInvaderRender(runtime,heap,safe?heap.Read<uintptr_t>(w.dataManager+0x10):0,safe,requested);
+        // A server verdict can close the transport before the local death
+        // presentation finishes. Keep only the existing dead actor's render
+        // lease, never grant a new phantom identity or retain gameplay authority.
+        const int stage=clientReturnStage.load();
+        const bool deathVisual=clientDefeatPresentation.load()&&(stage==2||stage==3)&&
+            clientSaveRole.load()==invasion::Role::Invader&&safe&&invasion::phantomLease.actor&&
+            w.local==invasion::phantomLease.actor&&w.manager==invasion::phantomLease.manager&&
+            heap.Contains(w.local,0x510)&&heap.Read<int32_t>(w.local+0x388)<=0;
+        invasion::TickInvaderRender(runtime,heap,safe?heap.Read<uintptr_t>(w.dataManager+0x10):0,safe,requested||deathVisual);
     };
     tickPhantom();
     PrepareRnmFrame(runtime);
@@ -4641,15 +4663,23 @@ int32_t ClientReturn(int32_t action){
         clientAdmissionSamples=0;clientCaptureReadyManager=0;
         clientCaptureReadyCheckpoint=kUnknownCheckpoint;clientAdmissionLastLog={};
         clientPersonalCheckpoint=kUnknownCheckpoint;clientSessionCheckpoint=kUnknownCheckpoint;
-        clientDefeatSeen=false;clientDefeatLoadSeen=false;clientDefeatActor=clientDefeatManager=0;
+        clientDefeatSeen=false;clientDefeatLoadSeen=false;clientDefeatActor=clientDefeatManager=0;clientDefeatPresentation=false;
         clientReturnMap=0;clientReturnSince={};clientReturnReadySince={};clientReturnReadyActor=0;clientCaptureReadyMap=0;
         clientReturnStatus="aguardando posição local anterior à entrada";
         clientReturnStage=1;
+    }else if(action==4&&(stage==2||stage==3)&&clientSaveRole.load()==invasion::Role::Invader){
+        // Java observed terminal HP before reporting the verdict. Latch it
+        // before the server can detach this guest; this action never warps.
+        if(!clientDefeatSeen){
+            clientDefeatSeen=true;clientDefeatPresentation=true;
+            LOGI("PlayerMimic","invader defeat latched from local health report");
+        }
     }else if(action==2&&stage==2){
         clientReturnSince={};clientReturnStatus="retorno solicitado";clientReturnStage=3;
     }else if(action==0&&(stage==1||stage==2)){
         // A modified in-memory checkpoint must never be rebound to the personal save.
         const bool restored=hle::fs::CancelTemporarySave();
+        clientDefeatPresentation=false;
         clientReturnStatus=restored?"entrada cancelada":"reinício necessário: save temporário protegido";
         clientReturnStage=restored?0:5;
     }else if(action==2&&stage==1){
