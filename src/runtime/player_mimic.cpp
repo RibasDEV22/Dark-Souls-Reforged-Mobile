@@ -248,7 +248,8 @@ std::atomic<const char*> clientReturnStatus{"inativo"};
 Pose clientReturnPose{};
 std::atomic<bool> clientReturnLoadPlaced{false};
 Clock::time_point clientReturnSince{},clientReturnReadySince{};
-bool clientDefeatSeen=false,clientDefeatLoadSeen=false;
+std::atomic<bool> clientDefeatSeen{false};
+bool clientDefeatLoadSeen=false;
 // Read by the frame-owned visual lease; never serialized or applied to a new actor.
 std::atomic<bool> clientDefeatPresentation{false};
 uintptr_t clientDefeatActor=0,clientDefeatManager=0;
@@ -4280,7 +4281,7 @@ void FrameCall(uintptr_t object, float step) {
     // Update the render lease before the native command consumer runs.
     // Reconcile again after network/return transitions and model rebuilds.
     const auto tickPhantom=[&]{
-        const bool requested=invasion::LocalPhantomRequested(netEnabled.load(),netHosting.load(),
+        const bool requested=!clientDefeatSeen.load()&&invasion::LocalPhantomRequested(netEnabled.load(),netHosting.load(),
             netLocalRole.load(),clientSaveRole.load(),clientReturnStage.load());
         if(!requested&&!invasion::phantomLease.actor)return;
         Heap heap;const auto w=ReadWorld(runtime,heap);
