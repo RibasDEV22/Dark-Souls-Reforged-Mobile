@@ -13,7 +13,10 @@ struct InstanceId {
             if(id!=loopId_){loopId_=id;loopToken_=NextToken();}
             return loopToken_;
         }
-        const bool restart=dsr::player_mimic::hybrid_animation::ActionRestart(state>=0&&state<3,
+        // A mirrored body/auxiliary slot may expose the same action at an
+        // earlier blend time. Switching slots alone is not a new action.
+        const bool restart=(slot==actionSlot_||actionState_>=3||leftAction_)&&
+            dsr::player_mimic::hybrid_animation::ActionRestart(state>=0&&state<3,
             actionState_>=3,slot==actionSlot_&&raw!=actionRaw_,leftAction_,actionTime_,time);
         leftAction_=false;
         const bool newAction=id!=actionId_||restart;

@@ -71,6 +71,7 @@ struct RemoteState {
     std::array<int,2> continuousRaw{-1,-1},continuousGrip{-1,-1};
     uint64_t lastManualSourceTick=0;
     pair_clip::VisualRepair nativeVisual{},localPairVisual{};
+    bool passiveOwnership=false;
     int lastUnpairedToken=-1;
     struct PhaseObservation {
         int sourceToken=-1, trackToken=-1;

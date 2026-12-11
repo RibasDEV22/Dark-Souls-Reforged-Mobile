@@ -217,6 +217,10 @@ int main(){
     const int again=repeated.Observe(300,0,43,2,.65f,false);
     CHECK(again==second);
     CHECK(repeated.Observe(300,0,43,2,.02f,false)!=second);
+    InstanceId mirrored;
+    const int mirroredToken=mirrored.Observe(300,0,40,2,.55f,false);
+    CHECK(mirrored.Observe(300,14,41,2,.03f,false)==mirroredToken);
+    CHECK(mirrored.Observe(300,0,40,2,.60f,false)==mirroredToken);
     using namespace dsr::player_mimic::hybrid_animation;
     CHECK(!ReuseNativeRequest(false,true)&&ReuseNativeRequest(true,false));
     CHECK(!CanAdoptAction(true,true)&&CanAdoptAction(false,true));

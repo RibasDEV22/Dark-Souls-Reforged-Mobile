@@ -347,7 +347,7 @@ RemoteGraph BindRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,u
         n.clockToken.fill(-1);n.tokenRetry={};n.phase={};
         n.failedTrigger.fill(-1);n.triggerRetry={};n.playingTriggers={};n.suspendedLoops={};
         n.stableSlots={};n.layerCandidate={};n.lastAnimSample={};n.nextAnim={};n.lastManualSourceTick=0;
-        n.nativeVisual={};n.localPairVisual={};n.lastUnpairedToken=-1;
+        n.nativeVisual={};n.localPairVisual={};n.lastUnpairedToken=-1;n.passiveOwnership=false;
     }
     return {sc,dc,ss,ds,dp};
 }
@@ -384,6 +384,15 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     SuspendRemote(index);
     const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
     if(!graph)return;
+    if(!n.passiveOwnership){
+        // Native paired playback may replace a request with the same ID.
+        // Discard stale writer ownership, but never reset source token ledgers.
+        n.passiveOwnership=true;
+        for(auto& wanted:remoteWanted[index])wanted=-1;
+        n.clips.fill(-1);n.clipLoop={};n.playingTriggers={};n.suspendedLoops={};
+        n.layerId.fill(-1);n.layerSlot.fill(-1);n.layerLoop={};
+        n.layerCandidate={};n.layerMissing={};n.loopWatch={};n.phase={};
+    }
     n.nextAnim={};n.lastAnimSample={};
     if(AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now))++passiveGraphTicks;
     const auto pair=native_pair::Read(rt,heap,local,entity);
@@ -421,7 +430,7 @@ std::string PassiveGraphStatus(){
 void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& snapshot,const NetHints& hints,Clock::time_point sampled,Clock::time_point now){
     const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
     if(!graph)return;
-    n.nativeVisual={};
+    n.passiveOwnership=false;n.nativeVisual={};
     pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,TickStamp(),n.lastUnpairedToken);
     const auto sc=graph.sc,dc=graph.dc,ss=graph.ss,ds=graph.ds,dp=graph.dp;
     // Only the frame thread writes to the independently owned native slots.

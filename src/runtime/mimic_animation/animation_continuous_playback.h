@@ -25,9 +25,9 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             // A verified repeating raw base request is usable even before
             // the source resolves a controller handle. Prefer it to a
             // transient, stale resolved one-shot or absent clip clock.
-            if(l==0&&!timed&&v[8]>=0&&
-               network_animation::ExplicitSlotRepeat(hints[0],0)){
-                id=v[8];slot=0;
+            if(l==0&&(!timed||ending)&&v[8]>=0&&
+               network_animation::ExplicitSlotRepeat(hints[0],0)&&(!ending||v[8]!=id)){
+                id=v[8];slot=0;timed=false;ending=false;sourceTrigger=false;fallback=true;loop=true;
             }
             const int sourceSlot=slot>=0?slot:(l==0?0:-1);
             const int raw=sourceSlot>=0?v[8+sourceSlot]:-1;
