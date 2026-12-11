@@ -8,6 +8,8 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #include <mutex>
+#include <atomic>
+#include "common/performance_policy.h"
 #include "common/log.h"
 #include "common/platform.h"
 #endif
@@ -30,7 +32,8 @@ struct HintSession {
     APerformanceHintSession* session = nullptr;
     int32_t tid = 0;
     int64_t budget = 0;
-    bool unavailable = false;
+    std::atomic<bool> unavailable{false};
+    bool symbolsMissing() const { return !manager || !create || !close || !target || !report; }
 
     template<class T> T symbol(const char* name) {
         return library ? reinterpret_cast<T>(dlsym(library, name)) : nullptr;
@@ -51,15 +54,16 @@ inline void suspend() {
     auto& h = hints();
     std::lock_guard<std::mutex> lock(h.mutex);
     h.reset();
-    h.unavailable = false;
+    h.unavailable.store(h.symbolsMissing(), std::memory_order_relaxed);
 }
 inline void frame(int64_t work_ns, int64_t target_ns) {
     // Skip first frames, movies, pauses and loading discontinuities; no fake samples.
-    if (target_ns <= 0 || work_ns <= 0 || work_ns > 250000000 || platform::IsPaused()) return;
+    if (target_ns <= 0 || !ValidWork(work_ns) || platform::IsPaused()) return;
     auto& h = hints();
+    if (h.unavailable.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> lock(h.mutex);
-    if (platform::IsPaused() || h.unavailable) return;
-    if (!h.manager || !h.create || !h.close || !h.target || !h.report) {
+    if (platform::IsPaused() || h.unavailable.load(std::memory_order_relaxed)) return;
+    if (h.symbolsMissing()) {
         h.unavailable = true;
         return;
     }

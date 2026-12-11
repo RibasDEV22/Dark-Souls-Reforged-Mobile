@@ -14,12 +14,18 @@ final class PosePacketCodec {
     private static String uuid(ByteBuffer b){return new UUID(b.getLong(),b.getLong()).toString();}
     static byte[] pack(byte[] json){
         try{
-            JSONObject root=new JSONObject(new String(json,java.nio.charset.StandardCharsets.UTF_8));
-            if(root.optInt("psv")!=3)return null;
+            return pack(new JSONObject(new String(json,java.nio.charset.StandardCharsets.UTF_8)));
+        }catch(Exception ex){return null;}
+    }
+    static byte[] pack(JSONObject root){
+        try{
+            if(root==null||root.optInt("psv")!=3)return null;
             JSONArray rows=root.optJSONArray("states");
             int n=rows==null?1:rows.length();
             if(n<1||n>6)return null;
-            ByteBuffer b=ByteBuffer.allocate(MAX);
+            // Upper bound for this row count, not a fixed 8 KiB allocation.
+            int rowMax=4+1+STATE+4+12+ATTACK+4+(rows==null?0:24);
+            ByteBuffer b=ByteBuffer.allocate(17+n*rowMax);
             b.put((byte)(rows==null?0:n));uuid(b,root.getString("room"));
             for(int i=0;i<n;i++){
                 JSONObject row=rows==null?root:rows.getJSONObject(i);

@@ -23,6 +23,7 @@
 #include "common/log.h"
 #include "common/profiler.h"
 #include "common/android_performance.h"
+#include "common/performance_policy.h"
 #include "hle/os/heap.h"
 #include "hle/os/os.h"
 #include <atomic>
@@ -716,6 +717,7 @@ void SkipIntroLogos(Runtime& rt, const GameBuild& b) {
 std::atomic<int> g_movies{0};
 std::atomic<int> g_cap_fps{60};  // the rate the limiter paces to with fps = auto
 std::atomic<float> g_gpu_frame_ms{0.0f};
+std::atomic<int64_t> g_gpu_sample_at{0};
 std::atomic<float> g_present_slack_ms{0.0f};  // ReportPresentSlack: smoothed, ms
 // Where a paced frame aims to finish against its aim point (ms; ReportPresentSlack: positive = earlier): 1.5 ms
 // early on average; early ones are held back to the aim (at most 3 ms, MailboxHold), late ones get the room.
@@ -761,7 +763,7 @@ void DynamicStep(double work_ms) {
     const double period = 1000.0 / cap;
     // A frame's cost: what the game thread took, or the GPU's time if that is longer (with the cap leaving the GPU
     // idle, the game thread alone looks cheap). A loading stall is not the cost of a frame.
-    const double gpu = g_gpu_frame_ms.load(std::memory_order_relaxed);
+    const double gpu = GpuFrameMs();
     const double cost = std::min(std::max(work_ms, gpu * 1.03), period * 3.0);
     if (s.fast == 0) s.fast = s.slow = cost;
     s.fast += 0.15 * (cost - s.fast);
@@ -799,11 +801,14 @@ void DynamicStep(double work_ms) {
 void FrameLimiter(uint8_t* self, int /*fps*/) {
     const Runtime& rt = GetRuntime();
     const GameBuild& b = *g_build;
-    if (b.limiter_global ? *reinterpret_cast<const int32_t*>(rt.main.base() + b.limiter_global) != 0
-                         : self[b.limiter_enabled] == 0)
-        return;
     using clock = std::chrono::steady_clock;
     static clock::time_point last;
+    if (b.limiter_global ? *reinterpret_cast<const int32_t*>(rt.main.base() + b.limiter_global) != 0
+                         : self[b.limiter_enabled] == 0) {
+        last = {};
+        g_dyn = {};
+        return;
+    }
     // The frame deadlines: one period after the previous deadline, not after the moment the previous sleep ended.
     // Measured from the wake-up, every frame came out a little late (the sleep overshoots by up to a few tenths of
     // a ms), 16.8 ms instead of 16.67 at 60 fps: on a 120 Hz screen the frames slid against the refreshes and every
@@ -811,13 +816,15 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
     static clock::time_point deadline;
     auto now = clock::now();
     // fps = auto: what this frame cost before any sleeping (videos are paced at their own rate).
-    if (rt.config.dynamic_fps && !NativeFrameRepeatRequested(rt.config) && last.time_since_epoch().count() != 0 && !MoviePlaying())
-        DynamicStep(std::chrono::duration<double, std::milli>(now - last).count());
+    const auto work_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count();
+    const bool valid_work = last.time_since_epoch().count() != 0 && performance::ValidWork(work_ns) && !MoviePlaying();
+    if (rt.config.dynamic_fps && !NativeFrameRepeatRequested(rt.config) && valid_work)
+        DynamicStep(double(work_ns) / 1e6);
+    else if (!valid_work || !rt.config.dynamic_fps)
+        g_dyn = {};
     const int fps = FrameRateNow();
     const auto period = std::chrono::nanoseconds(1'000'000'000 / fps);
-    if (last.time_since_epoch().count() != 0 && !MoviePlaying()) {
-        performance::frame(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count(), period.count());
-    }
+    if (valid_work) performance::frame(work_ns, period.count());
     // Diagnostics: a game frame that took over 25 ms from its start to here (before any sleep) is logged, with
     // what the game's threads ran on the CPU meanwhile (profiler, within a second). At most 20 per 10 s.
     if (last.time_since_epoch().count() != 0 && !MoviePlaying()) {
@@ -1086,11 +1093,18 @@ static std::atomic<int> thermal_cap{144};
 void SetThermalStatus(int status) {
     thermal_cap.store(status >= 3 ? 30 : status >= 2 ? 45 : 144, std::memory_order_relaxed);
 }
-float GpuFrameMs() { return g_gpu_frame_ms.load(std::memory_order_relaxed); }
+float GpuFrameMs() {
+    const auto sampled = g_gpu_sample_at.load(std::memory_order_acquire);
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    return performance::FreshGpu(now, sampled) ? g_gpu_frame_ms.load(std::memory_order_relaxed) : 0.0f;
+}
 void ReportGpuFrameTime(double ms) {
-    if (!(ms > 0.0)) return;
-    const float prev = g_gpu_frame_ms.load(std::memory_order_relaxed);
+    if (!performance::ValidGpu(ms)) return;
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto sampled = g_gpu_sample_at.load(std::memory_order_relaxed);
+    const float prev = performance::FreshGpu(now, sampled) ? g_gpu_frame_ms.load(std::memory_order_relaxed) : 0.0f;
     g_gpu_frame_ms.store(prev > 0.0f ? prev + 0.1f * (float(ms) - prev) : float(ms), std::memory_order_relaxed);
+    g_gpu_sample_at.store(now, std::memory_order_release);
 }
 bool IsGameMoviePlaying() { return MoviePlaying(); }
 void SetMoviePlaying(bool playing) {

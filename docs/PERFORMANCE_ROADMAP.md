@@ -87,3 +87,8 @@ Record three identical cold and warm routes on the Galaxy A56 and a second GPU f
 - Detailed FPS overlay computes exact slowest 1% from the three largest intervals instead of allocating and sorting a copy of the bounded 240-entry ring; fallback to exact sorting if history grows. Starting a benchmark clears stale previous results.
 - Android Game State API 33+ reports only verified native module startup/loading, clears on completion, failure or pause; no guess about in-game menu or loading states. API 29 remains supported.
 - Full Adaptive Performance Engine, custom presets, GPU-specific performance tuning beyond current feature gates, advanced pass fusion and protocol-level deltas are not completed by these changes. Require on-device captures and regression tests.
+
+## Wave 12 — adaptive samples and network serialization
+- Do not train dynamic FPS with disabled-limiter, movie or >250 ms discontinuities. Expire GPU timings after 500 ms and restart smoothing when fresh samples return. Invalid/nonfinite GPU samples are rejected. CI covers sample boundaries. Existing fixed FPS, thermal caps, resolution options and gameplay time-step policy remain unchanged.
+- ADPF unsupported/unavailable fast path avoids acquiring a mutex every frame; retry transient session failures on resume, never force clocks.
+- Pass immutable worker-owned pose JSON directly into the existing packed codec instead of re-parsing the UTF-8 representation. Retain JSON size validation, wire layout, Base64 payload, fallback and snapshot coalescing. Allocate packed scratch by upper-bound row count instead of 8 KiB every call. Device round-trip and network benchmark still required.

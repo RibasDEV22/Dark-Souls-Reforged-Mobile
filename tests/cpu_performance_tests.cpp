@@ -1,4 +1,5 @@
 #include "hle/os/os.h"
+#include "common/performance_policy.h"
 #include <atomic>
 #include <chrono>
 #include <climits>
@@ -13,6 +14,10 @@ static void check(bool ok, const char* message) {
     if (!ok) { std::fprintf(stderr, "%s\n", message); std::exit(1); }
 }
 int main() {
+    using namespace dsr::performance;
+    check(!ValidWork(0) && !ValidWork(-1) && ValidWork(kMaxWorkNs) && !ValidWork(kMaxWorkNs+1), "adaptive work bounds");
+    check(!FreshGpu(10,0) && !FreshGpu(9,10) && FreshGpu(kGpuFreshNs+1,1) && !FreshGpu(kGpuFreshNs+2,1), "GPU freshness bounds");
+    check(!ValidGpu(0) && !ValidGpu(-1) && !ValidGpu(1001) && !ValidGpu(NAN) && ValidGpu(16.67), "GPU sample validation");
     const int64_t edges[] = {INT64_MIN, INT64_MIN/12-1, INT64_MIN/12, INT64_MIN/625-1,
         INT64_MIN/625, -625, -12, -1, 0, 1, 12, 625, INT64_MAX/625,
         INT64_MAX/625+1, INT64_MAX/12, INT64_MAX/12+1, INT64_MAX};

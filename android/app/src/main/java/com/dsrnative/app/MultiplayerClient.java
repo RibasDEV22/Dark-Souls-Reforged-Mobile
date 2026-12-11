@@ -662,13 +662,13 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             this.id=id;this.state=state;this.age=age;this.hostLanding=hostLanding;
         }
     }
-    private static String encodeStatePacket(String room,PlayerState local,List<StateRow> rows){
-        if(rows==null)return encodeState(json("psv",3,"room",room,"seq",local.seq),local,false).toString();
+    private static JSONObject encodeStatePacket(String room,PlayerState local,List<StateRow> rows){
+        if(rows==null)return encodeState(json("psv",3,"room",room,"seq",local.seq),local,false);
         JSONArray payload=new JSONArray();
         for(StateRow row:rows)
             payload.put(encodeState(json("id",row.id,"seq",row.state.seq,"age",row.age),
                 row.state,row.hostLanding));
-        return json("psv",3,"room",room,"states",payload).toString();
+        return json("psv",3,"room",room,"states",payload);
     }
     private static int[] decodeState(JSONObject envelope,boolean hostLanding){
         String encoded=envelope.optString("s");

@@ -147,14 +147,14 @@ final class MultiplayerPeers {
     }
     private static final class StateSend {
         final Map<String,String> recipients;
-        final java.util.function.Supplier<String> encode;
-        StateSend(Map<String,String> recipients,java.util.function.Supplier<String> encode){
+        final java.util.function.Supplier<org.json.JSONObject> encode;
+        StateSend(Map<String,String> recipients,java.util.function.Supplier<org.json.JSONObject> encode){
             this.recipients=recipients;this.encode=encode;
         }
     }
     private final java.util.concurrent.atomic.AtomicReference<StateSend> latestState=new java.util.concurrent.atomic.AtomicReference<>();
     private final java.util.concurrent.atomic.AtomicBoolean stateQueued=new java.util.concurrent.atomic.AtomicBoolean();
-    void sendState(Map<String,String> recipients,java.util.function.Supplier<String> encode){
+    void sendState(Map<String,String> recipients,java.util.function.Supplier<org.json.JSONObject> encode){
         Handler target=worker;
         if(communication||target==null||recipients.isEmpty())return;
         // Only the newest pose survives worker backlog. Encode after coalescing,
@@ -168,6 +168,7 @@ final class MultiplayerPeers {
         StateSend state=latestState.getAndSet(null);
         byte[] packed=null;boolean attempted=false;
         byte[] bytes=null;
+        org.json.JSONObject envelope=null;
         boolean hasRecipient=false;
         if(state!=null)for(Map.Entry<String,String> entry:state.recipients.entrySet()){
             Peer peer=peers.get(entry.getKey());
@@ -175,9 +176,9 @@ final class MultiplayerPeers {
         }
         if(hasRecipient){
             try{
-                String encoded=state.encode.get();
-                if(encoded!=null){
-                    byte[] candidate=encoded.getBytes(StandardCharsets.UTF_8);
+                envelope=state.encode.get();
+                if(envelope!=null){
+                    byte[] candidate=envelope.toString().getBytes(StandardCharsets.UTF_8);
                     if(candidate.length<=8192)bytes=candidate;
                 }
             }catch(RuntimeException failure){
@@ -187,7 +188,7 @@ final class MultiplayerPeers {
         if(state!=null&&bytes!=null)for(Map.Entry<String,String> entry:state.recipients.entrySet()){
             Peer peer=peers.get(entry.getKey());
             if(peer!=null&&entry.getValue().equals(peer.link)){
-                if(peer.adaptive!=null&&!attempted){attempted=true;packed=PosePacketCodec.pack(bytes);}
+                if(peer.adaptive!=null&&!attempted){attempted=true;packed=PosePacketCodec.pack(envelope);}
                 peer.sendState(bytes,packed);
             }
         }
