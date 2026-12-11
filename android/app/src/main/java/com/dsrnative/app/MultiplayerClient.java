@@ -737,6 +737,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(visible){nextStateAt=0;stateFraction=0;main.post(statePoll);}else resetPlayerState();
     }
     private void resetPlayerState(){
+        if(activity!=null)activity.clearAndroidMultiplayer();
         if(room==null)groundItems.leave();
         hostReadySince=-1;
         playerStates.clear();stateRoom=null;worldReset.suspend();worldEvents.suspend();worldRegistry.suspend();worldSync.reset();combatReceipts.suspend();enemyHealth.suspend();worldRequests.clear();nextWorldProbe=0;
@@ -820,7 +821,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         final long tickStartNs=android.os.SystemClock.elapsedRealtimeNanos();
         long bridgeNs=0,prepareNs=0,worldNs=0;
         if(nextStateAt>0)statePerfLateMs=Math.max(statePerfLateMs,Math.max(0,now-nextStateAt));
-        boolean bridgeSubmitted=false;
+        boolean bridgeSubmitted=false, androidOnlineVerified=false;
         try{
             publishWorldOffer();
             if(!gameplayForeground||!healthActive()){if(networkNative||stateRoom!=null)resetPlayerState();return;}
@@ -852,6 +853,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             });
             Map<String,String> targets=new HashMap<>();
             for(Member m:members)if(m.online&&!m.id.equals(self)&&linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
+            androidOnlineVerified=ownValid&&peers!=null&&!targets.isEmpty();
             if(peers!=null&&!targets.isEmpty()){
                 final String stateRoomId=room.id;
                 if(host()){
@@ -1026,6 +1028,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(!bridgeSubmitted)resetPlayerState();
         }
         finally{
+            if(activity!=null)activity.reportAndroidMultiplayer(androidOnlineVerified&&bridgeSubmitted);
             final long totalNs=android.os.SystemClock.elapsedRealtimeNanos()-tickStartNs;
             if(statePerfWindowAt==0)statePerfWindowAt=now;
             statePerfTotalNs+=totalNs;statePerfBridgeNs+=bridgeNs;

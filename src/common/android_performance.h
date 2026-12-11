@@ -9,6 +9,11 @@
 #include <unistd.h>
 #include <mutex>
 #include <atomic>
+#include <android/api-level.h>
+#include <jni.h>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
 #include "common/performance_policy.h"
 #include "common/log.h"
 #include "common/platform.h"
@@ -50,7 +55,117 @@ inline HintSession& hints() {
     static auto* state = new HintSession;
     return *state;
 }
+// API 31-32 expose the Java hint API, not the NDK entry points.
+// JNI/Binder work stays on an ordinary host thread, never a guest thread.
+// One latest-sample slot prevents unbounded queues when the service is slow.
+struct JavaHints {
+    using Clock = std::chrono::steady_clock;
+    struct Sample { int32_t tid = 0; int64_t work = 0, target = 0; Clock::time_point at{}; };
+    std::atomic<bool> active{false};
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::thread worker;
+    bool stopping = false, pending = false, reset_pending = false;
+    Sample latest;
+    JavaVM* vm = nullptr;
+    jobject bridge = nullptr;
+    jmethodID report_method = nullptr, reset_method = nullptr;
+
+    void start(JNIEnv* env, jobject activity) {
+        if (!env || !activity || android_get_device_api_level() < 31 ||
+            !hints().symbolsMissing() || worker.joinable()) return;
+        jclass cls = env->GetObjectClass(activity);
+        jmethodID factory = cls ? env->GetMethodID(cls, "createAndroidHintFallback", "()Ljava/lang/Object;") : nullptr;
+        jobject local = nullptr;
+        if (factory && !env->ExceptionCheck()) local = env->CallObjectMethod(activity, factory);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (cls) env->DeleteLocalRef(cls);
+        if (!local) return;
+        cls = env->GetObjectClass(local);
+        report_method = cls ? env->GetMethodID(cls, "report", "(IJJ)V") : nullptr;
+        if (!env->ExceptionCheck() && cls) reset_method = env->GetMethodID(cls, "reset", "()V");
+        if (!env->ExceptionCheck() && report_method && reset_method &&
+            env->GetJavaVM(&vm) == JNI_OK) bridge = env->NewGlobalRef(local);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (cls) env->DeleteLocalRef(cls);
+        env->DeleteLocalRef(local);
+        if (!bridge) return;
+        stopping = pending = reset_pending = false;
+        active.store(true, std::memory_order_release);
+        worker = std::thread([this] {
+            JNIEnv* e = nullptr;
+            if (vm->AttachCurrentThread(&e, nullptr) != JNI_OK) {
+                active.store(false, std::memory_order_release);
+                return;
+            }
+            for (;;) {
+                Sample sample;
+                bool reset = false, send = false;
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    cv.wait(lock, [this]{ return stopping || pending || reset_pending; });
+                    if (stopping) break;
+                    reset = reset_pending;
+                    send = pending;
+                    sample = latest;
+                    reset_pending = pending = false;
+                }
+                if (reset) {
+                    e->CallVoidMethod(bridge, reset_method);
+                    if (e->ExceptionCheck()) e->ExceptionClear();
+                }
+                if (send && !platform::IsPaused() &&
+                    Clock::now() - sample.at <= std::chrono::milliseconds(250)) {
+                    e->CallVoidMethod(bridge, report_method, jint(sample.tid),
+                                      jlong(sample.work), jlong(sample.target));
+                    if (e->ExceptionCheck()) e->ExceptionClear();
+                }
+            }
+            e->CallVoidMethod(bridge, reset_method);
+            if (e->ExceptionCheck()) e->ExceptionClear();
+            vm->DetachCurrentThread();
+        });
+    }
+    void submit(int64_t work, int64_t target) {
+        if (!active.load(std::memory_order_acquire)) return;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (stopping || platform::IsPaused()) return;
+            latest = {static_cast<int32_t>(gettid()), work, target, Clock::now()};
+            pending = true;
+        }
+        cv.notify_one();
+    }
+    void reset() {
+        if (!active.load(std::memory_order_acquire)) return;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            pending = false;
+            reset_pending = true;
+        }
+        cv.notify_one();
+    }
+    void stop(JNIEnv* env) {
+        active.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+            pending = false;
+        }
+        cv.notify_one();
+        if (worker.joinable()) worker.join();
+        if (bridge && env) env->DeleteGlobalRef(bridge);
+        bridge = nullptr;
+    }
+};
+inline JavaHints& javaHints() {
+    static auto* state = new JavaHints;
+    return *state;
+}
+inline void initializeJavaFallback(JNIEnv* env, jobject activity) { javaHints().start(env, activity); }
+inline void shutdownJavaFallback(JNIEnv* env) { javaHints().stop(env); }
 inline void suspend() {
+    javaHints().reset();
     auto& h = hints();
     std::lock_guard<std::mutex> lock(h.mutex);
     h.reset();
@@ -59,6 +174,11 @@ inline void suspend() {
 inline void frame(int64_t work_ns, int64_t target_ns) {
     // Skip first frames, movies, pauses and loading discontinuities; no fake samples.
     if (target_ns <= 0 || !ValidWork(work_ns) || platform::IsPaused()) return;
+    auto& fallback = javaHints();
+    if (fallback.active.load(std::memory_order_acquire)) {
+        fallback.submit(work_ns, target_ns);
+        return;
+    }
     auto& h = hints();
     if (h.unavailable.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> lock(h.mutex);

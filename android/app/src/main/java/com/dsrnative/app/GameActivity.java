@@ -757,7 +757,7 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onPause() {
         resumed = false;
-        reportAndroidGameState();
+        clearAndroidMultiplayer();
         if(updater!=null)updater.onPause();
         if (pickupNotices != null) pickupNotices.stop();
         if (achievementNotices != null) achievementNotices.stop();
@@ -1037,6 +1037,75 @@ public class GameActivity extends NativeActivity {
     // Observe the OEM/user-selected mode without opting out of OEM interventions.
     private boolean nativeStartupLoading;
     private Boolean lastReportedLoading;
+    private int lastReportedGameState = -1;
+    private boolean verifiedMultiplayer;
+    private long lastOnlineGameStateSample;
+    // Called from the existing main-looper state tick. Brief missing samples
+    // during streaming should not repeatedly toggle the system game state.
+    void reportAndroidMultiplayer(boolean verified) {
+        if(Build.VERSION.SDK_INT < 33) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if(verified) lastOnlineGameStateSample = now;
+        else if(verifiedMultiplayer && now-lastOnlineGameStateSample < 500) return;
+        if(verifiedMultiplayer == verified) return;
+        verifiedMultiplayer = verified;
+        reportAndroidGameState();
+    }
+    void clearAndroidMultiplayer() {
+        verifiedMultiplayer = false;
+        lastOnlineGameStateSample = 0;
+        reportAndroidGameState();
+    }
+
+    // Native glue creates this helper; the dedicated host worker owns it.
+    // It retains the application context, not the Activity.
+    public Object createAndroidHintFallback() {
+        if(Build.VERSION.SDK_INT < 31) return null;
+        return new AndroidHintFallback(getApplicationContext());
+    }
+    private static final class AndroidHintFallback {
+        private final android.content.Context context;
+        private android.os.PerformanceHintManager.Session session;
+        private int tid;
+        private long target;
+        private boolean unavailable;
+        AndroidHintFallback(android.content.Context context) { this.context = context; }
+        public void reset() {
+            closeSession();
+            unavailable = false;
+        }
+        private void closeSession() {
+            if(session != null) {
+                try { session.close(); } catch(RuntimeException | LinkageError ignored) { }
+            }
+            session = null;
+            tid = 0;
+            target = 0;
+        }
+        public void report(int threadId, long workNs, long targetNs) {
+            if(unavailable || threadId <= 0 || workNs <= 0 || targetNs <= 0) return;
+            try {
+                if(session != null && tid != threadId) closeSession();
+                if(session == null) {
+                    android.os.PerformanceHintManager manager =
+                        context.getSystemService(android.os.PerformanceHintManager.class);
+                    session = manager == null ? null : manager.createHintSession(new int[]{threadId}, targetNs);
+                    if(session == null) { unavailable = true; return; }
+                    tid = threadId;
+                    target = targetNs;
+                    android.util.Log.i("DSRNative", "ADPF Java fallback active on render thread " + tid);
+                }
+                if(target != targetNs) {
+                    session.updateTargetWorkDuration(targetNs);
+                    target = targetNs;
+                }
+                session.reportActualWorkDuration(workNs);
+            } catch(RuntimeException | LinkageError ignored) {
+                closeSession();
+                unavailable = true;
+            }
+        }
+    }
     // Called only for the native file/module loading phase, not the file picker.
     public void nativeStartupLoading(boolean loading) {
         runOnUiThread(() -> {
@@ -1048,13 +1117,18 @@ public class GameActivity extends NativeActivity {
     private void reportAndroidGameState() {
         if(Build.VERSION.SDK_INT<33) return;
         boolean loading=resumed&&nativeStartupLoading;
-        if(lastReportedLoading!=null&&lastReportedLoading==loading)return;
+        int mode=resumed && !loading && verifiedMultiplayer
+            ? android.app.GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE
+            : android.app.GameState.MODE_UNKNOWN;
+        if(lastReportedLoading!=null&&lastReportedLoading==loading&&lastReportedGameState==mode)return;
         try {
             android.app.GameManager manager=getSystemService(android.app.GameManager.class);
             if(manager!=null){
-                // The title/menu/online state is not inferred from Activity lifecycle.
-                manager.setGameState(new android.app.GameState(loading,android.app.GameState.MODE_UNKNOWN));
+                // Only confirmed connected gameplay is marked uninterruptible.
+                // Offline/title/loading transitions without evidence stay unknown.
+                manager.setGameState(new android.app.GameState(loading,mode));
                 lastReportedLoading=loading;
+                lastReportedGameState=mode;
             }
         } catch(RuntimeException|LinkageError ignored) { }
     }

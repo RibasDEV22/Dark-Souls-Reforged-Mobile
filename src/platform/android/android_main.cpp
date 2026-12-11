@@ -42,6 +42,7 @@
 #include "common/crash.h"
 #include "common/log.h"
 #include "common/platform.h"
+#include "common/android_performance.h"
 #include "common/profiler.h"
 #include "hle/input.h"
 #include "hle/fs.h"
@@ -2386,6 +2387,7 @@ void android_main(android_app* app) {
     LogDeviceInfo();
     app->onAppCmd = OnCmd;
     app->onInputEvent = OnInput;
+    dsr::performance::initializeJavaFallback(GlueEnv(app), app->activity->clazz);
     while (!app->destroyRequested) {
         int events;
         android_poll_source* source;
@@ -2402,6 +2404,8 @@ void android_main(android_app* app) {
             StartGame(app);
         }
     }
+    dsr::performance::suspend();
+    dsr::performance::shutdownJavaFallback(g_glue_env);
     if (g_glue_env) app->activity->vm->DetachCurrentThread();  // attached for the touch controls
     LOGI(kTag, "activity destroyed (android_main returning)");
 }
