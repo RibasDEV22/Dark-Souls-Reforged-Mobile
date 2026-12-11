@@ -101,3 +101,7 @@ Record three identical cold and warm routes on the Galaxy A56 and a second GPU f
 ## Wave 14 — Android Game Mode and thermal-aware automatic FPS
 - Read Game Mode after JNI registration and on resume/focus. Battery mode caps only explicitly automatic FPS at 30; manual and unlocked FPS, movies, and frame generation keep existing behavior. Unknown and older Android versions retain current policy. No OEM opt-out or forced clocks.
 - Dynamic FPS uses its actual thermal/Game Mode ceiling when evaluating workload, clears stale streaks when effective FPS changes, and does not climb to a rate forbidden by that ceiling. Existing thermal caps and graphics preferences remain intact. CI tests the ceiling policy. Device tests remain required.
+
+## Wave 15 — pipeline persistence and adaptive hysteresis
+- Increment pipeline-cache revisions when a successful graphics pipeline completes, before publishing its completion, rather than when requests are queued. A background compile finishing after a snapshot now leaves the cache dirty for the next save. Existing device UUID checks and Vulkan synchronization remain unchanged.
+- Preserve adaptive FPS recovery holds across ordinary rate transitions; reset only measurement streaks on external ceiling changes. Skip downgrade candidates which would leave effective FPS unchanged under a thermal or battery cap. CI covers effective-rate selection. No new speculative pipeline or draw skipping policy.

@@ -737,6 +737,7 @@ int MinFps() { return std::clamp(GetRuntime().config.min_fps, 15, 30); }
 struct DynamicFps {
     double fast = 0, slow = 0;  // smoothed cost of a frame in ms (fast: ~7 frames, slow: ~90 frames)
     int over = 0, under = 0, hold = 0;
+    int ceiling = 0;
 };
 DynamicFps g_dyn;
 
@@ -756,10 +757,13 @@ void DynamicStep(double work_ms) {
     const int n = DynamicRates(rates);
     const int requested = g_cap_fps.load(std::memory_order_relaxed);
     const int ceiling = performance::AutoCeiling(thermal_cap.load(std::memory_order_relaxed), android_battery_game_mode.load(std::memory_order_relaxed));
-    const int effective = std::min(requested, ceiling);
-    // If an external cap changes, do not carry a streak trained at another rate.
-    static int previous_effective = 0;
-    if (previous_effective != effective) { s = {}; previous_effective = effective; }
+    // External ceiling changes invalidate measurements, not the recovery hold.
+    // Ordinary adaptive transitions retain their original 300/900-frame holds.
+    if (s.ceiling != ceiling) {
+        s.fast = s.slow = 0;
+        s.over = s.under = 0;
+        s.ceiling = ceiling;
+    }
     int cap = requested;
     int idx = n - 1;
     for (int i = 0; i < n; i++)
@@ -778,10 +782,11 @@ void DynamicStep(double work_ms) {
     s.slow += (1.0 / 90.0) * (cost - s.slow);
     if (s.hold > 0) s.hold--;
     s.over = s.fast > period * 0.98 ? s.over + 1 : 0;
-    if (s.over >= 10 && idx + 1 < n) {
-        int next = idx + 1;
+    const int lower = performance::NextEffectiveLower(rates, n, idx, ceiling);
+    if (s.over >= 10 && lower < n) {
+        int next = lower;
         while (next + 1 < n && 1000.0 / std::min(rates[next], ceiling) < s.fast * 1.06) next++;
-        LOGI("hooks", "fps auto: %d -> %d fps (frame cost %.1f ms, GPU %.1f ms)", cap, rates[next], s.fast, gpu);
+        LOGI("hooks", "fps auto: %d -> %d fps (frame cost %.1f ms, GPU %.1f ms)", std::min(cap, ceiling), rates[next], s.fast, gpu);
         g_cap_fps.store(rates[next], std::memory_order_relaxed);
         s.over = s.under = 0;
         s.slow = s.fast;

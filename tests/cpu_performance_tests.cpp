@@ -16,6 +16,8 @@ static void check(bool ok, const char* message) {
 int main() {
     using namespace dsr::performance;
     check(AutoCeiling(144,false)==60 && AutoCeiling(45,false)==45 && AutoCeiling(144,true)==30, "auto ceiling");
+    constexpr int rates[] = {60,30,20,15};
+    check(NextEffectiveLower(rates,4,0,60)==1 && NextEffectiveLower(rates,4,0,45)==1 && NextEffectiveLower(rates,4,0,30)==2 && NextEffectiveLower(rates,4,3,30)==4, "effective downgrade");
     check(EffectiveAutoRate(60,30,false)==30 && EffectiveAutoRate(20,144,true)==20 && EffectiveAutoRate(60,144,false)==60, "effective auto rate");
     check(!ValidWork(0) && !ValidWork(-1) && ValidWork(kMaxWorkNs) && !ValidWork(kMaxWorkNs+1), "adaptive work bounds");
     check(!FreshGpu(10,0) && !FreshGpu(9,10) && FreshGpu(kGpuFreshNs+1,1) && !FreshGpu(kGpuFreshNs+2,1), "GPU freshness bounds");

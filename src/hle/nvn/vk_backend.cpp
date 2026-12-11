@@ -8873,7 +8873,7 @@ private:
         VkResult result = VK_SUCCESS;
         double ms = 0;
     };
-    static void BuildPipeline(PipelineJob& j) {
+    void BuildPipeline(PipelineJob& j) {
         const auto t0 = std::chrono::steady_clock::now();
         VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
                                                      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
@@ -8935,6 +8935,9 @@ private:
             j.pipeline = VK_NULL_HANDLE;
         }
         j.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        // The cache changes on actual compilation completion, not on enqueue.
+        // Publish the revision before done, while this worker still owns the job.
+        if (j.pipeline && j.cache) cache_revision_.fetch_add(1);
         j.Publish();
     }
 
@@ -10127,7 +10130,6 @@ private:
         pipeline_waits_ = 0;
         one_shot_waits_ = 0;
         desc_reused_ = 0;
-        if (new_pipelines_) cache_revision_.fetch_add(1);
         SavePipelineCache();
         new_pipelines_ = 0;
         compile_ms_ = 0;

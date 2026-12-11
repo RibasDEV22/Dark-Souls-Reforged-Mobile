@@ -17,4 +17,11 @@ constexpr int AutoCeiling(int thermal, bool batteryGameMode) { return std::min(t
 constexpr int EffectiveAutoRate(int cap, int thermal, bool batteryGameMode) {
     return std::min(cap, AutoCeiling(thermal, batteryGameMode));
 }
+// Skip candidate rates which would leave the externally limited rate unchanged.
+constexpr int NextEffectiveLower(const int* rates, int count, int index, int ceiling) {
+    const int current = std::min(rates[index], ceiling);
+    for (int next = index + 1; next < count; ++next)
+        if (std::min(rates[next], ceiling) < current) return next;
+    return count;
+}
 }
