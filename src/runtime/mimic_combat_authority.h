@@ -14,11 +14,11 @@ inline std::atomic<unsigned> pairAdmissions{0},pairAdmitted{0},pairApplyVisual{0
 // callback changes the binding during Process. This scope cannot outlive
 // the synchronous guest call and does not affect other actors.
 struct IncomingPairScope {
-    uintptr_t victim=0,attacker=0;
+    uintptr_t victim=0,attacker=0,previousReplica=0;
     IncomingPairScope* previous=nullptr;
     static inline thread_local IncomingPairScope* current=nullptr;
-    IncomingPairScope(uintptr_t v,uintptr_t a,bool enabled):victim(enabled?v:0),attacker(enabled?a:0),previous(current){current=this;}
-    ~IncomingPairScope(){current=previous;}
+    IncomingPairScope(uintptr_t v,uintptr_t a,bool enabled):victim(enabled?v:0),attacker(enabled?a:0),previousReplica(nativePairAdmissionReplica),previous(current){current=this;if(enabled)nativePairAdmissionReplica=a;}
+    ~IncomingPairScope(){nativePairAdmissionReplica=previousReplica;current=previous;}
     IncomingPairScope(const IncomingPairScope&)=delete;
     IncomingPairScope& operator=(const IncomingPairScope&)=delete;
     static bool Matches(uintptr_t v,uintptr_t a){

@@ -228,11 +228,15 @@ void EnsureAnimationUpdate(const Runtime& rt,const Heap& heap,uintptr_t local,ui
     const float step=nativeStep.load();
     if(lt<=0||stamp-lt>100||!std::isfinite(step)||step<=0||step>2.f||
        now-spawned<std::chrono::seconds(2))return;
-    // Once native target updates are observed, never run a parallel updater.
-    // Manual updates are only for a target with no native consumer observed.
-    if(mimicTicks.load()!=0 || (mt>0 && stamp-mt<250))return;
-    const auto record=ds;
-    if(heap.Read<int32_t>(record)<0 && heap.Read<int32_t>(ds+14*0xa8)<0)return;
+    // A previously observed native consumer can stall after a graph transition.
+    // Use the same per-source-tick watchdog as online, including special slots.
+    const auto sourceTick=localTicks.load();
+    if(!network_animation::NeedsManualTick(stamp,mt,localTickIntervalMs.load(),
+        sourceTick,active.lastManualSourceTick))return;
+    bool requested=false;
+    for(int slot:{0,14,12,28})requested|=heap.Read<int32_t>(ds+size_t(slot)*0xa8)>=0;
+    if(!requested)return;
+    active.lastManualSourceTick=sourceTick;
     active.nextManual=now+std::chrono::milliseconds(16);
     if(manualTicks.load()==0)LOGI("PlayerMimic","animation component fallback begin step=%f",step);
     // Prevent the callsite probe from classifying our explicit tick as native.
@@ -302,10 +306,14 @@ void ReconcileTimeline(const Heap& heap,uintptr_t local,uintptr_t dc,uintptr_t d
 } // namespace
 void ResetLocalHistory(LocalState& state,bool full){
     state.clips.clear();state.lastClip.fill(-1);
-    if(full){state.localPairVisual={};state.lastEvents.fill({});state.lastReplay={};state.lastCommands.fill(std::nullopt);state.attackTrackId.fill(-1);state.attackTrackToken.fill(-1);}
+    if(full){state.localPairVisual={};state.lastUnpairedToken=-1;state.lastManualSourceTick=0;state.lastEvents.fill({});state.lastReplay={};state.lastCommands.fill(std::nullopt);state.attackTrackId.fill(-1);state.attackTrackToken.fill(-1);}
 }
 void ReplayLocalAttacks(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,Clock::time_point spawned,Clock::time_point now){
     ReplayAnimations(rt,heap,local,entity,state,false,now);
+    EnsureAnimationUpdate(rt,heap,local,entity,state,spawned,now);
+}
+void TickLocalPassive(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,Clock::time_point spawned,Clock::time_point now){
+    if(IsolatedAnimation(rt,heap,local,entity))updateMimicSlots.store(Slots(heap,Component(heap,entity)));
     EnsureAnimationUpdate(rt,heap,local,entity,state,spawned,now);
 }
 void TickLocalClips(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,bool following,Clock::time_point now){
@@ -339,7 +347,7 @@ RemoteGraph BindRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,u
         n.clockToken.fill(-1);n.tokenRetry={};n.phase={};
         n.failedTrigger.fill(-1);n.triggerRetry={};n.playingTriggers={};n.suspendedLoops={};
         n.stableSlots={};n.layerCandidate={};n.lastAnimSample={};n.nextAnim={};n.lastManualSourceTick=0;
-        n.nativeVisual={};n.localPairVisual={};
+        n.nativeVisual={};n.localPairVisual={};n.lastUnpairedToken=-1;
     }
     return {sc,dc,ss,ds,dp};
 }
@@ -380,7 +388,7 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     if(AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now))++passiveGraphTicks;
     const auto pair=native_pair::Read(rt,heap,local,entity);
     const auto stamp=TickStamp();
-    pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,stamp);
+    pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,stamp,n.lastUnpairedToken);
     if(!pair||pair.localState!=1||pair.remoteState!=2||pair.param>0x7fffffffu){n.nativeVisual={};return;}
     auto& repair=n.nativeVisual;
     const auto plan=pair_clip::ReadPlan(rt,heap,int32_t(pair.param));
@@ -413,7 +421,8 @@ std::string PassiveGraphStatus(){
 void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& snapshot,const NetHints& hints,Clock::time_point sampled,Clock::time_point now){
     const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
     if(!graph)return;
-    n.nativeVisual={};n.localPairVisual={};
+    n.nativeVisual={};
+    pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,TickStamp(),n.lastUnpairedToken);
     const auto sc=graph.sc,dc=graph.dc,ss=graph.ss,ds=graph.ds,dp=graph.dp;
     // Only the frame thread writes to the independently owned native slots.
     const auto submitClip=[&](int id,int slot,int layer,bool pair,bool loop,Clock::time_point deadline=Clock::time_point{}){

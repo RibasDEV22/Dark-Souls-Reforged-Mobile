@@ -1073,11 +1073,12 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
     const auto nativePair=animation::native_pair::Read(runtime,heap,world.local,active.entity);
     const auto pairStamp=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
     animation::pair_clip::RepairLocalRecipient(runtime,heap,world.local,active.entity,
-        active.animation.localPairVisual,pairStamp);
+        active.animation.localPairVisual,pairStamp,active.animation.lastUnpairedToken);
     if(nativePair){
         // The engine owns both actors while their paired action runs.
         // Drop queued mirror commands instead of interrupting its timeline.
         animation::ClearAnimation();
+        animation::TickLocalPassive(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
     }else if(attacks&&heap.Read<int32_t>(world.local+0x388)>0)
         animation::ReplayLocalAttacks(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
     else if(attacks)animation::ClearAnimation();
@@ -4566,7 +4567,7 @@ std::string NetworkStatus(){
         " · authorized "+std::to_string(combat::authority::invaderAuthorized.load())+
         " · native HP reductions "+std::to_string(combat::authority::invaderOutgoingApplied.load())+
         " · receipts "+std::to_string(combat::authority::invaderReceipts.load());
-    out+=animation::PassiveGraphStatus();
+    out+=animation::PassiveGraphStatus()+animation::pair_clip::LocalPairStatus();
     out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+
         " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+
@@ -4786,6 +4787,6 @@ void NetworkSubmit(const int32_t* words,size_t count){
 }
 const char* Status() { return status.load(); }
 std::string AnimationStatus() {
-    return animation::LocalStatus()+"\n"+combat::StatusLine()+"\nPlayers P2P nativos: "+std::to_string(netCount.load())+" · estados inválidos: "+std::to_string(netRejected.load());
+    return animation::LocalStatus()+animation::pair_clip::LocalPairStatus()+"\n"+combat::StatusLine()+"\nPlayers P2P nativos: "+std::to_string(netCount.load())+" · estados inválidos: "+std::to_string(netRejected.load());
 }
 } // namespace dsr::player_mimic

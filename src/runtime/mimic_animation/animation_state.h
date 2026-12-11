@@ -40,6 +40,8 @@ struct LocalState {
     std::array<int32_t,29> lastEventIds{};
     std::array<int32_t,2> attackTrackToken{-1,-1},attackTrackId{-1,-1};
     pair_clip::VisualRepair localPairVisual{};
+    int lastUnpairedToken=-1;
+    uint64_t lastManualSourceTick=0;
     std::array<Clock::time_point,29> lastEvents{};
     Clock::time_point lastReplay{};
     std::array<std::optional<AnimationCommand>,29> lastCommands{};
@@ -69,6 +71,7 @@ struct RemoteState {
     std::array<int,2> continuousRaw{-1,-1},continuousGrip{-1,-1};
     uint64_t lastManualSourceTick=0;
     pair_clip::VisualRepair nativeVisual{},localPairVisual{};
+    int lastUnpairedToken=-1;
     struct PhaseObservation {
         int sourceToken=-1, trackToken=-1;
         float time=-1.f;

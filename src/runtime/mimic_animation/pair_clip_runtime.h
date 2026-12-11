@@ -103,6 +103,32 @@ inline EntrySlots InspectEntrySlots(const Heap& heap,uintptr_t component,int id)
     }
     return out;
 }
+enum class PlayResult { Rejected, Partial, Submitted };
+inline PlayResult DispatchRecipient(const Runtime& rt,const Heap& heap,uintptr_t actor,int id,uintptr_t component){
+    // Ghidra 02de528 is the native actor-level paired clip dispatcher.
+    // Unlike two bare component requests it records the special handles
+    // and current action state. Do not create a ThrowNode or replay damage.
+    const auto action=heap.Read<uintptr_t>(actor+0x20);
+    const auto context=heap.Read<uintptr_t>(component+0x40);
+    const auto managerAddress=rt.main.Addr(0x22cf200);
+    if(!InRange(rt.main.base(),rt.main.size(),managerAddress,8)||
+       !TextTarget(rt,rt.main.Addr(0x2de528))||!heap.Contains(actor,0x3f0)||
+       !heap.Contains(action,4,4)||!heap.Contains(heap.Read<uintptr_t>(actor+0x3e8),0xb0)||
+       (context&&!heap.Contains(context,0x80)))return PlayResult::Rejected;
+    uintptr_t manager=0;std::memcpy(&manager,reinterpret_cast<const void*>(managerAddress),8);
+    if(!heap.Contains(manager,0x98))return PlayResult::Rejected;
+    // An independent presentation may be overridden by the native state
+    // machine; the watcher must still observe both real tracks.
+    const auto result=Call<uint64_t>(rt,0x2de528,actor,id);
+    if(!(result&1))return PlayResult::Rejected;
+    if(Component(heap,actor)!=component)return PlayResult::Partial;
+    // These two handles are only four-byte aligned.
+    const auto a=heap.Read<std::array<uint32_t,2>>(actor+0x14c);
+    const auto b=heap.Read<std::array<uint32_t,2>>(actor+0x154);
+    const bool first=int32_t(a[0])==id&&a[1]==28;
+    const bool second=int32_t(b[0])==id&&b[1]==12;
+    return first&&second?PlayResult::Submitted:PlayResult::Partial;
+}
 // Repair the missing recipient clip only after reciprocal native ownership
 // and an independent initiator timeline have been established.
 inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t remote,
@@ -126,33 +152,37 @@ inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t
     if(wrapper!=rt.main.Addr(kComponentPlay)||!(Call<int>(rt,kAnimationKeyValid,pool,id)&1))return 0;
     const auto slots=InspectEntrySlots(heap,dc,id);
     if(slots.pending||slots.occupied||slots.matching||!verified())return 0;
-    unsigned accepted=0;
-    for(int slot:{28,12}){
-        if(!verified()||heap.Read<uintptr_t>(dc+0x10)!=pool)break;
-        const auto record=ds+size_t(slot)*0xa8;
-        const auto t=ReadTimeline(heap,dc,slot);
-        if(heap.Read<uint8_t>(record+0xa1)||(t.id>=0&&!t.loop&&t.state>=1&&t.state<3))break;
-        const auto h=Call<uint64_t>(rt,kComponentPlay,dc,id,slot,0,0,.10f);
-        if(uint32_t(h>>32)!=uint32_t(slot)||int32_t(h)!=id)break;
-        ++accepted;
-    }
-    return accepted;
+    const auto result=DispatchRecipient(rt,heap,recipient,id,dc);
+    return result==PlayResult::Submitted?2u:result==PlayResult::Partial?1u:0u;
 }
 // Native pair is already established; no synthetic ThrowNode, HP write or
 // position change. Both online and offline can recover the local recipient.
+inline std::atomic<unsigned> localPairFrames{0},localPairMissing{0},localPairSubmitted{0},localPairObserved{0},localPairNoNodes{0};
+inline std::atomic<int> localPairLastClip{-1};
+inline std::string LocalPairStatus(){return "\nLocal pair · frames "+std::to_string(localPairFrames.load())+" · missing "+std::to_string(localPairMissing.load())+" · submitted "+std::to_string(localPairSubmitted.load())+" · observed "+std::to_string(localPairObserved.load())+" · critical without pair "+std::to_string(localPairNoNodes.load())+" · last clip "+std::to_string(localPairLastClip.load());}
 inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t local,
-                                 uintptr_t peer,VisualRepair& repair,int64_t now){
+                                 uintptr_t peer,VisualRepair& repair,int64_t now,int& lastUnpairedToken){
     const auto pair=native_pair::Read(rt,heap,local,peer);
     if(!pair||pair.localState!=2||pair.remoteState!=1||pair.param>0x7fffffffu){
-        repair={};return;
+        repair={};
+        if(!pair){
+            const auto t=ReadActiveCritical(heap,peer);
+            if(t.Valid()&&t.token!=lastUnpairedToken){
+                lastUnpairedToken=t.token;++localPairNoNodes;localPairLastClip=t.id;
+                const auto a=native_pair::ReadNode(heap,local),b=native_pair::ReadNode(heap,peer);
+                LOGI("NativePair","critical without reciprocal nodes id=%d slot=%d localState=%u peerState=%u",t.id,t.slot,unsigned(a.state),unsigned(b.state));
+            }else if(!t.Valid())lastUnpairedToken=-1;
+        }
+        return;
     }
+    ++localPairFrames;lastUnpairedToken=-1;
     const auto plan=ReadPlan(rt,heap,int32_t(pair.param));
     if(!plan.Valid())return;
     const auto dc=Component(heap,local),ds=Slots(heap,dc);
     if(!ds)return;
     repair.Observe(int32_t(pair.param),now);
     const auto slots=InspectEntrySlots(heap,dc,plan.recipient);
-    if(slots.active){repair.MarkObserved();return;}
+    if(slots.active){if(repair.MarkObserved())++localPairObserved;return;}
     const auto sc=Component(heap,peer),ss=Slots(heap,sc);
     if(!ss)return;
     for(int slot:{28,12}){
@@ -161,9 +191,10 @@ inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t lo
             t.id,slot,t.loop,heap.Read<uint8_t>(ss+size_t(slot)*0xa8+0xa1)!=0,
             t.state,t.time,t.duration))continue;
         if(!repair.Ready(now,t.time,slots.pending,slots.occupied,slots.matching))continue;
-        repair.attempted=true;
+        repair.attempted=true;++localPairMissing;localPairLastClip=plan.recipient;
         repair.submitted=RestoreReplicaEntry(rt,heap,local,peer,int32_t(pair.param),
             plan.recipient,dc,ds,true)>0;
+        if(repair.submitted)++localPairSubmitted;
         LOGI("NativePair","local recipient repair param=%u id=%d accepted=%d",
              pair.param,plan.recipient,int(repair.submitted));
         return;
@@ -199,7 +230,6 @@ inline LocalGraph ReadyGraph(const Runtime& rt,const Heap& heap,uintptr_t local,
     if(!(Call<int>(rt,kAnimationKeyValid,pool,id)&1))return {};
     return {component,slots,pool};
 }
-enum class PlayResult { Rejected, Partial, Submitted };
 // Only submit the original recipient clip to the two documented slots.
 // No ThrowNode initialization, transform, HP, controller flags or native
 // hit calls. The game may override these ordinary animation requests.
@@ -208,28 +238,6 @@ inline PlayResult SubmitLocal(const Runtime& rt,const Heap& heap,uintptr_t local
     const auto checked=ReadyGraph(rt,heap,local,peer,id);
     if(!checked.component||checked.component!=graph.component||
        checked.slots!=graph.slots||checked.pool!=graph.pool)return PlayResult::Rejected;
-    // Ghidra 02de528 is the native actor-level paired clip dispatcher.
-    // Unlike two bare component requests it records the special handles
-    // and current action state. Do not create a ThrowNode or replay damage.
-    const auto action=heap.Read<uintptr_t>(local+0x20);
-    const auto context=heap.Read<uintptr_t>(graph.component+0x40);
-    const auto managerAddress=rt.main.Addr(0x22cf200);
-    if(!InRange(rt.main.base(),rt.main.size(),managerAddress,8)||
-       !TextTarget(rt,rt.main.Addr(0x2de528))||!heap.Contains(local,0x3f0)||
-       !heap.Contains(action,4,4)||!heap.Contains(heap.Read<uintptr_t>(local+0x3e8),0xb0)||
-       (context&&!heap.Contains(context,0x80)))return PlayResult::Rejected;
-    uintptr_t manager=0;std::memcpy(&manager,reinterpret_cast<const void*>(managerAddress),8);
-    if(!heap.Contains(manager,0x98))return PlayResult::Rejected;
-    // An independent presentation may be overridden by the native state
-    // machine; the watcher must still observe both real tracks.
-    const auto result=Call<uint64_t>(rt,0x2de528,local,id);
-    if(!(result&1))return PlayResult::Rejected;
-    if(Component(heap,local)!=graph.component)return PlayResult::Partial;
-    // These two handles are only four-byte aligned.
-    const auto a=heap.Read<std::array<uint32_t,2>>(local+0x14c);
-    const auto b=heap.Read<std::array<uint32_t,2>>(local+0x154);
-    const bool first=int32_t(a[0])==id&&a[1]==28;
-    const bool second=int32_t(b[0])==id&&b[1]==12;
-    return first&&second?PlayResult::Submitted:PlayResult::Partial;
+    return DispatchRecipient(rt,heap,local,id,graph.component);
 }
 }
