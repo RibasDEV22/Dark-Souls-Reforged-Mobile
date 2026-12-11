@@ -823,6 +823,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(!gameplayForeground||!healthActive()){if(networkNative||stateRoom!=null)resetPlayerState();return;}
             // Terminal readiness must survive a host pause and absent local snapshot.
             if(invasionDead)reportInvasionHealth(null,now);
+            // A respawn in the old room must not revive an already defeated invader.
+            if(invasionDead&&"invader".equals(requestedGuestRole)&&clientReturn(-3)==2){
+                if(networkNative||stateRoom!=null)resetPlayerState();
+                return;
+            }
             scopeHostGate();
             if(!host()&&hostGameplaySuspended){if(networkNative||stateRoom!=null)resetPlayerState();return;}
             if(!room.id.equals(stateRoom)){resetPlayerState();stateRoom=room.id;}
