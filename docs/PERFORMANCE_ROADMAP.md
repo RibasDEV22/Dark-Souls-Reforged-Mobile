@@ -97,3 +97,7 @@ Record three identical cold and warm routes on the Galaxy A56 and a second GPU f
 - Reuse dirty-texture notification scratch capacity across command lists. Preserve every notification, original order, locking and reupload policy; discard oversized idle scratch (>4096 entries).
 - Cache raw physical-device format properties for repeated ASTC fallback and Enhanced auxiliary image queries. Existing BC overrides, texture selection, feature requirements and driver fallback remain intact; clear the new cache on driver fallback.
 - Avoid constructing a pipeline-cache path when its revision is unchanged or a write is active. The existing writer runs with ordinary CPU affinity and best-effort lower priority; no cache format or synchronization change. Android measurement and visual regression tests remain required.
+
+## Wave 14 — Android Game Mode and thermal-aware automatic FPS
+- Read Game Mode after JNI registration and on resume/focus. Battery mode caps only explicitly automatic FPS at 30; manual and unlocked FPS, movies, and frame generation keep existing behavior. Unknown and older Android versions retain current policy. No OEM opt-out or forced clocks.
+- Dynamic FPS uses its actual thermal/Game Mode ceiling when evaluating workload, clears stale streaks when effective FPS changes, and does not climb to a rate forbidden by that ceiling. Existing thermal caps and graphics preferences remain intact. CI tests the ceiling policy. Device tests remain required.

@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <algorithm>
 #include <cstdint>
 namespace dsr::performance {
 // A gap is not representative of sustained rendering. Do not train adaptive
@@ -11,4 +12,9 @@ constexpr bool FreshGpu(int64_t now, int64_t sampled) {
     return sampled > 0 && now >= sampled && now - sampled <= kGpuFreshNs;
 }
 inline bool ValidGpu(double ms) { return std::isfinite(ms) && ms > 0.0 && ms <= 1000.0; }
+// The OS-selected battery game mode only changes the explicitly automatic FPS policy.
+constexpr int AutoCeiling(int thermal, bool batteryGameMode) { return std::min(thermal, batteryGameMode ? 30 : 60); }
+constexpr int EffectiveAutoRate(int cap, int thermal, bool batteryGameMode) {
+    return std::min(cap, AutoCeiling(thermal, batteryGameMode));
+}
 }

@@ -1362,6 +1362,7 @@ jintArray JNICALL MenuBenchmark(JNIEnv* env, jclass, jboolean start) {
 }
 void JNICALL MenuOverlay(JNIEnv*, jclass, jboolean on) { dsr::platform::EnableFrameHistory(on); }
 void JNICALL MenuThermal(JNIEnv*, jclass, jint status) { dsr::SetThermalStatus(status); }
+void JNICALL MenuAndroidBatteryMode(JNIEnv*, jclass, jboolean enabled) { dsr::SetAndroidBatteryGameMode(enabled == JNI_TRUE); }
 jintArray JNICALL MenuFrameSamples(JNIEnv* env, jclass) {
     jint data[242];
     const int n = dsr::platform::ReadFrameHistory(data, 242);
@@ -1698,6 +1699,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeOutputSize"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuOutputSize)},
         {const_cast<char*>("nativeOverlay"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOverlay)},
         {const_cast<char*>("nativeThermal"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuThermal)},
+        {const_cast<char*>("nativeAndroidBatteryMode"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuAndroidBatteryMode)},
         {const_cast<char*>("nativeFrameSamples"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuFrameSamples)},
         {const_cast<char*>("nativeWorldDiagnostics"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuWorldDiagnostics)},
         {const_cast<char*>("nativeHacTrial"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuHacTrial)},

@@ -999,7 +999,7 @@ public class GameActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
-        if (Build.VERSION.SDK_INT >= 31) logAndroidGameMode();
+        refreshAndroidGameMode();
         reportAndroidGameState();
         if(destroyedWithRuntime){
             if(!reloadPersonalSave()){
@@ -1058,18 +1058,26 @@ public class GameActivity extends NativeActivity {
             }
         } catch(RuntimeException|LinkageError ignored) { }
     }
-    private void logAndroidGameMode() {
-        if (Build.VERSION.SDK_INT < 31) return;
+    private int lastGameMode = -1;
+    void refreshAndroidGameMode() {
+        int mode = 0;
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                android.app.GameManager manager = getSystemService(android.app.GameManager.class);
+                if (manager != null) mode = manager.getGameMode();
+            } catch (RuntimeException | LinkageError ignored) { }
+        }
         try {
-            android.app.GameManager manager = getSystemService(android.app.GameManager.class);
-            if (manager != null) android.util.Log.i("DSRNative", "Android game mode=" + manager.getGameMode());
-        } catch (RuntimeException | LinkageError ignored) { }
+            SettingsMenu.nativeAndroidBatteryMode(mode == 3); // GAME_MODE_BATTERY
+            if (mode != lastGameMode) android.util.Log.i("DSRNative", "Android game mode=" + mode);
+            lastGameMode = mode;
+        } catch (UnsatisfiedLinkError ignored) { /* native settings are not registered yet */ }
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {hideSystemBars();if(updater!=null)updater.maybePrompt();}
+        if (hasFocus) {refreshAndroidGameMode();hideSystemBars();if(updater!=null)updater.maybePrompt();}
         if (communicationOverlay != null) communicationOverlay.render();
     }
 

@@ -716,6 +716,8 @@ void SkipIntroLogos(Runtime& rt, const GameBuild& b) {
 // only with clear headroom. Not while a video plays: videos are paced at the game version's movie rate.
 std::atomic<int> g_movies{0};
 std::atomic<int> g_cap_fps{60};  // the rate the limiter paces to with fps = auto
+std::atomic<int> thermal_cap{144};
+std::atomic<bool> android_battery_game_mode{false};
 std::atomic<float> g_gpu_frame_ms{0.0f};
 std::atomic<int64_t> g_gpu_sample_at{0};
 std::atomic<float> g_present_slack_ms{0.0f};  // ReportPresentSlack: smoothed, ms
@@ -752,7 +754,13 @@ void DynamicStep(double work_ms) {
     DynamicFps& s = g_dyn;
     int rates[6];
     const int n = DynamicRates(rates);
-    int cap = g_cap_fps.load(std::memory_order_relaxed);
+    const int requested = g_cap_fps.load(std::memory_order_relaxed);
+    const int ceiling = performance::AutoCeiling(thermal_cap.load(std::memory_order_relaxed), android_battery_game_mode.load(std::memory_order_relaxed));
+    const int effective = std::min(requested, ceiling);
+    // If an external cap changes, do not carry a streak trained at another rate.
+    static int previous_effective = 0;
+    if (previous_effective != effective) { s = {}; previous_effective = effective; }
+    int cap = requested;
     int idx = n - 1;
     for (int i = 0; i < n; i++)
         if (rates[i] <= cap) {
@@ -760,7 +768,7 @@ void DynamicStep(double work_ms) {
             break;
         }
     cap = rates[idx];
-    const double period = 1000.0 / cap;
+    const double period = 1000.0 / std::min(cap, ceiling);
     // A frame's cost: what the game thread took, or the GPU's time if that is longer (with the cap leaving the GPU
     // idle, the game thread alone looks cheap). A loading stall is not the cost of a frame.
     const double gpu = GpuFrameMs();
@@ -772,7 +780,7 @@ void DynamicStep(double work_ms) {
     s.over = s.fast > period * 0.98 ? s.over + 1 : 0;
     if (s.over >= 10 && idx + 1 < n) {
         int next = idx + 1;
-        while (next + 1 < n && 1000.0 / rates[next] < s.fast * 1.06) next++;
+        while (next + 1 < n && 1000.0 / std::min(rates[next], ceiling) < s.fast * 1.06) next++;
         LOGI("hooks", "fps auto: %d -> %d fps (frame cost %.1f ms, GPU %.1f ms)", cap, rates[next], s.fast, gpu);
         g_cap_fps.store(rates[next], std::memory_order_relaxed);
         s.over = s.under = 0;
@@ -780,7 +788,7 @@ void DynamicStep(double work_ms) {
         s.hold = 900;  // ~30-45 s before trying a higher rate again
         return;
     }
-    if (idx > 0 && s.hold == 0) {
+    if (idx > 0 && s.hold == 0 && rates[idx - 1] <= ceiling) {
         s.under = s.slow * 1.15 < 1000.0 / rates[idx - 1] ? s.under + 1 : 0;
         if (s.under >= 240) {
             LOGI("hooks", "fps auto: %d -> %d fps (frame cost %.1f ms, GPU %.1f ms)", cap, rates[idx - 1], s.slow, gpu);
@@ -1089,10 +1097,10 @@ void ReportPresentSlack(double ms) {
     g_present_slack_ms.store(fresh ? prev + 0.2f * (float(ms) - prev) : float(ms), std::memory_order_relaxed);
     g_present_slack_at.store(now, std::memory_order_relaxed);
 }
-static std::atomic<int> thermal_cap{144};
 void SetThermalStatus(int status) {
     thermal_cap.store(status >= 3 ? 30 : status >= 2 ? 45 : 144, std::memory_order_relaxed);
 }
+void SetAndroidBatteryGameMode(bool enabled) { android_battery_game_mode.store(enabled, std::memory_order_relaxed); }
 float GpuFrameMs() {
     const auto sampled = g_gpu_sample_at.load(std::memory_order_acquire);
     const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1122,7 +1130,7 @@ int FrameRateNow() {
     const RuntimeConfig& c = GetRuntime().config;
     return std::min(thermal_cap.load(std::memory_order_relaxed),
                     NativeFrameRepeatRequested(c) && FrameRateAdjustable() ? 30 :
-                    c.dynamic_fps ? g_cap_fps.load(std::memory_order_relaxed) : FixedFps(c));
+                    c.dynamic_fps ? performance::EffectiveAutoRate(g_cap_fps.load(std::memory_order_relaxed), thermal_cap.load(std::memory_order_relaxed), android_battery_game_mode.load(std::memory_order_relaxed)) : FixedFps(c));
 }
 
 const char* GameVersion() { return g_build ? g_build->version : nullptr; }

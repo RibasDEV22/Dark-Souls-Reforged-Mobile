@@ -143,6 +143,7 @@ public final class SettingsMenu {
     static native int[] nativeBenchmark(boolean start);
     static native int nativeOutputSize();
     static native void nativeThermal(int status);
+    static native void nativeAndroidBatteryMode(boolean enabled);
 
     /** 1: the GPU samples BC textures itself, 0: it does not (converted on the CPU), -1: not known yet. */
     static native int nativeGpuHasBc();
@@ -193,6 +194,7 @@ public final class SettingsMenu {
         TouchControls.setSkin(activity, v.get("touch_skin"), settingsPath);
         FpsCounter.apply(activity, v.get("fps_counter"));
         ((GameActivity) activity).setThermalControl("1".equals(v.get("thermal_control")));
+        ((GameActivity) activity).refreshAndroidGameMode();
         if (!"0".equals(v.get("keep_alive"))) {  // on unless turned off
             KeepAliveService.apply(activity, true);
             KeepAliveService.askNotificationPermission(activity);
