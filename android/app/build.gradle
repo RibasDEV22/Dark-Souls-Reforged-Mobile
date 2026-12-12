@@ -97,7 +97,8 @@ android {
         buildConfigField 'String', 'MULTIPLAYER_URL', '"' + lobbyUri.toASCIIString() + '"'
         buildConfigField 'long', 'UPDATER_BUILT_AT', "${System.currentTimeMillis()}L"
         versionCode 1000
-        def ciRun = System.getenv('GITHUB_RUN_NUMBER')
+        def rawCiRun = System.getenv('GITHUB_RUN_NUMBER')
+        def ciRun = rawCiRun == null ? null : (providers.gradleProperty('dsrmReleaseRunOffset').get().toLong() + rawCiRun.toLong())
         def ciAttempt = System.getenv('GITHUB_RUN_ATTEMPT') ?: '1'
         def ciCommit = (System.getenv('GITHUB_SHA') ?: 'local').take(12)
         def localBuild = providers.gradleProperty('dsrLocalBuildId').getOrElse('local')
@@ -163,7 +164,7 @@ androidComponents {
             def attempt = System.getenv('GITHUB_RUN_ATTEMPT') ?: '1'
             def localCode = providers.gradleProperty('dsrmReleaseVersionCode').orNull
             if (run != null || localCode != null) {
-                long code = run != null ? 1000L + Long.parseLong(run) * 1000L + Long.parseLong(attempt) : Long.parseLong(localCode)
+                long code = run != null ? 1000L + (providers.gradleProperty('dsrmReleaseRunOffset').get().toLong() + Long.parseLong(run)) * 1000L + Long.parseLong(attempt) : Long.parseLong(localCode)
                 if (code <= 1000L || code > 2100000000L || (run != null && (Long.parseLong(attempt) < 1L || Long.parseLong(attempt) >= 1000L))) {
                     throw new GradleException('Invalid production versionCode')
                 }
