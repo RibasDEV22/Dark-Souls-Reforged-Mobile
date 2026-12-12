@@ -8248,9 +8248,8 @@ private:
                 osl.occ_water.push_back({water_probe,shader_depth_test,occ_frame_});
                 if (water_probe) water_queries_this_frame_ |= water_query_bit;
                 else {
-                    auto it = occ_state_.find(occ_key);
-                    if (it != occ_state_.end())
-                        dsr::hle::nvn::enhanced_occlusion::Submitted(it->second, occ_frame_);
+                    if (auto* history = occ_state_.Find(occ_key))
+                        dsr::hle::nvn::enhanced_occlusion::Submitted(*history, occ_frame_);
                     ++occ_frame_queries_;
                     if (occ_hot) ++occ_hot_queries_;
                     ++occ_window_probes_;
@@ -10044,18 +10043,19 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
-                 (unsigned long long)occ_unknown_, occ_budget_, occ_state_.size(),
+                 (unsigned long long)occ_unknown_, occ_budget_, occ_state_.Size(),
                  double(occ_total_key_ns_)/1e6, (unsigned long long)occ_budget_hits_,
                  (unsigned long long)occ_suspensions_, occ_pause_frames_,
                  (unsigned long long)occ_reused_hashes_, (unsigned long long)occ_reused_bytes_,
-                 (unsigned long long)occ_route_bypass_, (unsigned long long)occ_hot_keys_);
+                 (unsigned long long)occ_route_bypass_, (unsigned long long)occ_hot_keys_,
+                 (unsigned long long)occ_watch_hits_);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
-        occ_reused_hashes_ = occ_reused_bytes_ = occ_route_bypass_ = occ_hot_keys_ = 0;
+        occ_reused_hashes_ = occ_reused_bytes_ = occ_route_bypass_ = occ_hot_keys_ = occ_watch_hits_ = 0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -11467,7 +11467,7 @@ private:
     // This pool is separate from frame-capture queries. Reserve room for Vesper diagnostics.
     static constexpr uint32_t kOccQueries = 32;
     using OccState = dsr::hle::nvn::enhanced_occlusion::History;
-    std::unordered_map<uint64_t, OccState> occ_state_;
+    dsr::hle::nvn::enhanced_occlusion::HistoryCache<> occ_state_;
     uint32_t occ_frame_=0, occ_draw_ordinal_=0, occ_frame_queries_=0, occ_budget_=4;
     uint32_t occ_feedback_total_=0, occ_feedback_empty_=0;
     uint32_t occ_attempts_=0, occ_window_frames_=0, occ_window_attempts_=0;
@@ -11480,7 +11480,7 @@ private:
     uint64_t occ_route_bypass_=0, occ_hot_keys_=0;
     size_t occ_hash_bytes_=0;
     uint64_t occ_key_ns_=0, occ_total_key_ns_=0, occ_budget_hits_=0, occ_suspensions_=0;
-    uint64_t occ_reused_hashes_=0, occ_reused_bytes_=0;
+    uint64_t occ_reused_hashes_=0, occ_reused_bytes_=0, occ_watch_hits_=0;
     uint64_t occ_skipped_=0, occ_queried_=0, occ_judged_=0, occ_indices_saved_=0, occ_unknown_=0;
     std::vector<uint64_t> occ_results_;
     // Also used by the independent coarse shading policy.
@@ -11495,7 +11495,7 @@ private:
                      const Shader& vs,const Shader& fs,bool shader_depth_test) {
         if (!OccCandidate(p,colors,depth,shader_depth_test) || !st_.program[1] ||
             p.mode!=4 || p.index_type<1 || p.index_type>2 || p.instances!=1 ||
-            p.count<384 || p.count>8192 || p.base_instance!=0) return false;
+            p.count<384 || p.count>32768 || p.base_instance!=0) return false;
         if (st_.depth.depth_write || st_.color.alpha_func!=8 || st_.color.logic_op!=3 ||
             st_.polygon.mode!=2 || st_.polygon.offset_enables || st_.multisample.enable ||
             st_.depth.depth_func<2 || st_.depth.depth_func>4 || fs.info.uses_discard ||
@@ -11521,7 +11521,7 @@ private:
         occ_key_ns_ = 0;
         if (mode != occ_mode_) {
             occ_mode_ = mode;
-            occ_state_.clear();
+            occ_state_.Clear();
             occ_routes_.fill(OccRoute{});
             occ_poor_windows_ = occ_prev_hot_ = 0;
             occ_pause_frames_ = occ_window_frames_ = 0;
@@ -11536,7 +11536,7 @@ private:
                 occ_pause_frames_ = eo::RetryPause(occ_poor_windows_);
                 if (occ_poor_windows_ < 3u) ++occ_poor_windows_;
                 ++occ_suspensions_;
-                occ_state_.clear();
+                occ_state_.Clear();
                 occ_routes_.fill(OccRoute{});
                 occ_prev_hot_ = 0;
             } else {
@@ -11548,11 +11548,7 @@ private:
             occ_budget_ = eo::QueryBudget(mode == 2, occ_feedback_total_, occ_feedback_empty_);
             occ_feedback_total_ = occ_feedback_empty_ = 0;
         }
-        if ((occ_frame_ & 63u) == 0u)
-            for (auto it = occ_state_.begin(); it != occ_state_.end();) {
-                if (occ_frame_ - it->second.last_seen > 16u) it = occ_state_.erase(it);
-                else ++it;
-            }
+        // Expired histories are reclaimed locally on insertion; no periodic table sweep.
     }
     bool OccCanWork(bool performance) const {
         namespace eo = dsr::hle::nvn::enhanced_occlusion;
@@ -11591,9 +11587,8 @@ private:
                 ++occ_route_bypass_;
                 return false;
             }
-            auto it=occ_state_.find(route.exact);
-            if(it!=occ_state_.end()) {
-                const auto& h=it->second;
+            if(const auto* history=occ_state_.Find(route.exact)) {
+                const auto& h=*history;
                 if(eo::VisibleCooldown(h,occ_frame_)) {
                     ++occ_route_bypass_;
                     return false;
@@ -11623,15 +11618,15 @@ private:
             return false;
         }
         route={tag,*out,0,true,false};
-        auto it=occ_state_.find(*out);
-        *hot=it!=occ_state_.end() && eo::HotCandidate(it->second,occ_frame_);
+        const auto* history=occ_state_.Find(*out);
+        *hot=history && eo::HotCandidate(*history,occ_frame_);
         if(*hot) ++occ_hot_keys_;
         return true;
     }
     // The normal renderer already checks index and vertex ranges, often in its depth pass.
     // A current-token hit or a completed prehash can be reused without another scan.
     // Never trust a sparse hash or an address alone; do not wait for a worker or allocate GPU memory.
-    bool OccCachedHash(uint64_t address,size_t n,uint64_t* hash) {
+    bool OccCachedHash(uint64_t address,size_t n,bool performance,uint64_t* hash) {
         if (!address || !n || n > (512u << 10) || !GuestRangeValid(address,n)) return false;
         const auto* src = reinterpret_cast<const uint8_t*>(address);
         const uint64_t key = (uint64_t(reinterpret_cast<uintptr_t>(src)) * 0x9E3779B97F4A7C15ull) ^ uint64_t(n);
@@ -11641,11 +11636,32 @@ private:
             *hash = entry->hash;
         } else {
             const size_t* pre = prehash_index_.Find(key);
-            if (!pre || geo_token_ != geo_token_list_) return false;
-            const auto& job = prehash_jobs_[*pre];
-            if (!job.done.load(std::memory_order_acquire) || job.src != src || job.size != n ||
-                job.hash != entry->hash) return false;
-            *hash = job.hash;
+            bool verified = false;
+            if (pre && geo_token_ == geo_token_list_) {
+                const auto& job = prehash_jobs_[*pre];
+                verified = job.done.load(std::memory_order_acquire) &&
+                           job.src == src && job.size == n && job.hash == entry->hash;
+            }
+            // Write-watched ranges intentionally are not queued for prehashing.
+            // Reuse only the renderer's existing write-watch guarantee plus
+            // the exact edge checksum, never the address or the epoch alone.
+            if (!verified && entry->watch && GeoLive(*entry)) {
+                namespace eo = dsr::hle::nvn::enhanced_occlusion;
+                os::WatchEdge edges[2];
+                int count=0;
+                os::WatchEdges(src,n,edges,&count);
+                size_t edge_bytes=0;
+                for(int i=0;i<count;++i) edge_bytes+=edges[i].len;
+                if (occ_hash_bytes_ <= eo::ByteLimit(performance) &&
+                    edge_bytes <= eo::ByteLimit(performance)-occ_hash_bytes_ &&
+                    os::WatchClean(src,n,entry->watch)) {
+                    occ_hash_bytes_+=edge_bytes;
+                    verified=EdgeHash(src,n)==entry->edge_hash;
+                    if(verified) ++occ_watch_hits_;
+                }
+            }
+            if (!verified) return false;
+            *hash = entry->hash;
         }
         ++occ_reused_hashes_;
         occ_reused_bytes_ += n;
@@ -11714,7 +11730,7 @@ private:
         for(float f:st_.depth_range) mix(FloatBits(f));
         const size_t isz=p.index_type==1?2u:4u;
         uint64_t index_hash=0;
-        if(!OccCachedHash(p.index_address,size_t(p.count)*isz,&index_hash)) return false;
+        if(!OccCachedHash(p.index_address,size_t(p.count)*isz,performance,&index_hash)) return false;
         mix(index_hash);
         uint32_t lo=0,hi=0;
         if(!OccIndexBounds(p,isz,index_hash,performance,&lo,&hi)) return false;
@@ -11729,7 +11745,7 @@ private:
             const uint64_t size=uint64_t(hi-lo)*b.stride+vin.extent[b.binding];
             uint64_t vertex_hash=0;
             if(offset>r.size || size>r.size-offset || size>(512u<<10) ||
-               r.address>UINT64_MAX-offset || !OccCachedHash(r.address+offset,size_t(size),&vertex_hash)) return false;
+               r.address>UINT64_MAX-offset || !OccCachedHash(r.address+offset,size_t(size),performance,&vertex_hash)) return false;
             mix(vertex_hash);mix(b.binding);mix(b.stride);mix(r.address);mix(offset);mix(size);
         }
         if(vs.info.cbuf_mask & ~((1u<<18)-1u)) return false;
@@ -11747,16 +11763,13 @@ private:
     }
     dsr::hle::nvn::enhanced_occlusion::Action OccDecide(uint64_t key,bool hot) {
         namespace eo=dsr::hle::nvn::enhanced_occlusion;
-        auto it=occ_state_.find(key);
-        if(it==occ_state_.end()) {
-            if(occ_state_.size()>=eo::kMaxEntries) return eo::Action::Draw;
-            it=occ_state_.emplace(key,OccState{}).first;
-        }
+        auto* history=occ_state_.FindOrInsert(key,occ_frame_);
+        if(!history) return eo::Action::Draw;
         const bool performance=dsr::GetRuntime().config.skip_hidden==2;
         const uint32_t cap=std::min(occ_budget_,eo::MaxQueries(performance));
         const bool budget=occ_frame_queries_<cap &&
             (hot || eo::ColdAllowed(occ_frame_queries_-occ_hot_queries_,cap,occ_prev_hot_));
-        return eo::Decide(it->second,occ_frame_,performance,budget);
+        return eo::Decide(*history,occ_frame_,performance,budget);
     }
     void CollectOcclusion(Slot& sl) {
         const uint32_t n=std::min<uint32_t>(sl.occ_used,uint32_t(sl.occ_keys.size()));
@@ -11783,11 +11796,11 @@ private:
                     continue; // Diagnostic only: never feed the skip_hidden learning state.
                 }
 
-            auto it=occ_state_.find(sl.occ_keys[i]);
-            if(it==occ_state_.end() || i>=sl.occ_water.size()) continue;
+            auto* history=occ_state_.Find(sl.occ_keys[i]);
+            if(!history || i>=sl.occ_water.size()) continue;
             const bool available=readable && res[size_t(i)*2+1]!=0;
             const bool visible=res[size_t(i)*2]!=0;
-            dsr::hle::nvn::enhanced_occlusion::Observe(it->second,uint32_t(sl.occ_water[i].frame),
+            dsr::hle::nvn::enhanced_occlusion::Observe(*history,uint32_t(sl.occ_water[i].frame),
                                                        occ_frame_,available,visible);
             if(available){++occ_feedback_total_;if(!visible)++occ_feedback_empty_;}
             else ++occ_unknown_;

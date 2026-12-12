@@ -72,5 +72,28 @@ int main() {
     assert(eo::Decide(hot,2,true,true)==A::Probe); // priority does not itself authorize skip
     eo::Submitted(hot,2);eo::Observe(hot,2,2,true,true);
     assert(!eo::HotCandidate(hot,3) && eo::VisibleCooldown(hot,3));
+        eo::HistoryCache<4,4> table; // force all keys into one bucket
+    for(uint64_t key=0;key<4;++key) {
+        auto* e=table.FindOrInsert(key,1);
+        assert(e && eo::Decide(*e,1,true,true)==A::Probe);
+        eo::Submitted(*e,1);
+    }
+    assert(table.Size()==4 && !table.FindOrInsert(4,2));
+    assert(table.Find(0) && table.Find(3));
+    auto* replacement=table.FindOrInsert(4,42);
+    assert(replacement && !replacement->seen && !replacement->pending);
+    assert(!table.Find(0) && table.Find(4) && table.Size()==4);
+    eo::Observe(*replacement,1,42,true,false);
+    assert(!replacement->ready); // old GPU result cannot seed a replacement
+    table.Clear();
+    assert(table.Size()==0 && !table.Find(4));
+    assert(table.FindOrInsert(0,43) && table.Size()==1);
+    eo::HistoryCache<4,4> wrap;
+    for(uint64_t key=0;key<4;++key) {
+        auto* e=wrap.FindOrInsert(key,UINT32_MAX-2u);
+        assert(e && eo::Decide(*e,UINT32_MAX-2u,true,true)==A::Probe);
+    }
+    assert(!wrap.FindOrInsert(5,2));
+    assert(wrap.FindOrInsert(5,50));
         std::puts("Enhanced Occlusion temporal policy: PASS");
 }
