@@ -175,7 +175,7 @@ final class GlobalAnnouncements {
                     Notice newest=null;
                     if(obj.has("latest")){
                         JSONObject row=obj.optJSONObject("latest");if(row!=null)newest=new Notice(row,lang);
-                    }else for(Notice n:result.values())if(newest==null||n.sendAt>=newest.sendAt)newest=n;
+                    }else for(Notice candidate:result.values())if(newest==null||candidate.sendAt>=newest.sendAt)newest=candidate;
                     complete(g,c,result,withdrawn,newest,r.header("ETag"),true,started);
                 }catch(Exception e){complete(g,c,null,null,null,null,false,started);}
             }
