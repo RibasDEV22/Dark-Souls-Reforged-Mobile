@@ -11548,8 +11548,9 @@ private:
         if(first<0) return false;
         for(const auto& a:vin.attributes){mix(a.location);mix(a.binding);mix(a.format);mix(a.offset);}
         for(const auto& b:vin.bindings) {
-            if(b.binding>=16 || !b.stride || b.inputRate!=VK_VERTEX_INPUT_RATE_VERTEX) return false;
+            if(b.binding>=16 || !b.stride || b.stride>4096u || b.inputRate!=VK_VERTEX_INPUT_RATE_VERTEX) return false;
             const auto& r=st_.vertex_buffers[b.binding];
+            if(!r.address || !vin.extent[b.binding] || vin.extent[b.binding]>b.stride) return false;
             const uint64_t offset=uint64_t(first)*b.stride;
             const uint64_t size=uint64_t(hi-lo)*b.stride+vin.extent[b.binding];
             if(offset>r.size || size>r.size-offset || size>(64u<<10) ||
