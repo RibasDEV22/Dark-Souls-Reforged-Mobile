@@ -768,7 +768,6 @@ public class GameActivity extends NativeActivity {
         nativeWorldActivity=0;
         clearAndroidMultiplayer();
         if(announcements!=null)announcements.onPause();
-        if(updater!=null)updater.onPause();
         if (pickupNotices != null) pickupNotices.stop();
         if (achievementNotices != null) achievementNotices.stop();
         thermalHandler.removeCallbacks(thermalPoll);
@@ -894,13 +893,10 @@ public class GameActivity extends NativeActivity {
     private MultiplayerClient multiplayer;
     private CommunicationOverlay communicationOverlay;
     private boolean resumed, microphoneGranted, personalReloadRequested;
-    private ReforgedUpdater updater;
     private GlobalAnnouncements announcements;
-    int updateBannerOffset(){return updater==null?0:updater.bannerOffset();}
-    void announcementBannerChanged(){if(announcements!=null)announcements.reposition();}
-    ReforgedUpdater updater(){
-        if(updater==null)updater=new ReforgedUpdater(this);
-        return updater;
+    GlobalAnnouncements announcements(){
+        if(announcements==null)announcements=new GlobalAnnouncements(this);
+        return announcements;
     }
     boolean updateVisible(){return resumed&&!isFinishing()&&!isDestroyed();}
     boolean updateSafe(){
@@ -995,7 +991,6 @@ public class GameActivity extends NativeActivity {
         mCancel = true;
         if (mImportDialog != null) mImportDialog.dismiss();
         if(announcements!=null)announcements.close();
-        if(updater!=null)updater.close();
         if (pickupNotices != null) pickupNotices.close();
         if (achievementNotices != null) achievementNotices.close();
         if (runtimePanel != null) runtimePanel.close();
@@ -1049,9 +1044,7 @@ public class GameActivity extends NativeActivity {
             else if (sStorage == 0) showStorageDialog();
         }
         hideSystemBars();
-        updater().onResume();
-        if(announcements==null)announcements=new GlobalAnnouncements(this);
-        announcements.onResume();
+        announcements().onResume();
     }
 
     // Observe the OEM/user-selected mode without opting out of OEM interventions.
@@ -1216,7 +1209,7 @@ public class GameActivity extends NativeActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {refreshAndroidGameMode();hideSystemBars();if(updater!=null)updater.maybePrompt();}
+        if (hasFocus) {refreshAndroidGameMode();hideSystemBars();}
         if (communicationOverlay != null) communicationOverlay.render();
         if(announcements!=null)announcements.focusChanged();
     }
@@ -1225,7 +1218,6 @@ public class GameActivity extends NativeActivity {
         super.onConfigurationChanged(configuration);
         if (communicationOverlay != null) communicationOverlay.reposition();
         if (playerHealthOverlay != null) playerHealthOverlay.reposition();
-        if(updater!=null)updater.reposition();
         if(announcements!=null)announcements.reposition();
     }
 
