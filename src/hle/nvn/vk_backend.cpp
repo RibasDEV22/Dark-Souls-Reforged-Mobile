@@ -61,6 +61,7 @@
 #include "hle/nvn/enhanced_rendering/policy.h"
 #include "hle/nvn/enhanced_rendering/camera_motion.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
+#include "hle/nvn/enhanced_occlusion/policy.h"
 #include "hle/nvn/enhanced_rendering/live_settings.h"
 #include "hle/nvn/reforged_shadows/policy.h"
 #include "hle/nvn/reforged_water/policy.h"
@@ -1757,11 +1758,16 @@ public:
         ProfCollect();
         occ_frame_++;
         ReportWaterStatus();
-        if (occ_still_ < 1000000) occ_still_++;  // OccCamera sets it back to 0 when the camera moves
-        // skip_hidden: keys of draws the game no longer issues (streamed geometry gets new addresses) go.
-        if (occ_state_.size() > 12000 && (occ_frame_ & 127) == 0)
+        occ_frame_queries_ = occ_draw_ordinal_ = 0;
+        occ_hash_bytes_ = 0;
+        if ((occ_frame_ % 30u) == 0u) {
+            occ_budget_ = dsr::hle::nvn::enhanced_occlusion::QueryBudget(
+                dsr::GetRuntime().config.skip_hidden == 2, occ_feedback_total_, occ_feedback_empty_);
+            occ_feedback_total_ = occ_feedback_empty_ = 0;
+        }
+        if ((occ_frame_ & 63u) == 0u)
             for (auto it = occ_state_.begin(); it != occ_state_.end();) {
-                if (it->second.last_seen + 600 < occ_frame_) it = occ_state_.erase(it);
+                if (occ_frame_ - it->second.last_seen > 64u) it = occ_state_.erase(it);
                 else ++it;
             }
         // The frame rate cap changed while the game runs (settings menu): tell the display.
@@ -7429,20 +7435,23 @@ private:
                 }
             }
         }
-        // ---- skip_hidden (experimental; from PR #47): world draws that covered no pixel lately are left out ----------
+        // Enhanced Occlusion: depth producers and special materials are preserved.
         uint64_t occ_key = 0;
         bool occ_query = false;
-        if (!water_identified && dsr::GetRuntime().config.skip_hidden && !capture_active_ && OccCandidate(p, colors, depth, shader_depth_test) &&
-            OccKey(p, vin, uint32_t(depth->width), &occ_key)) {
-            occ_judged_++;
-            if (!colors.empty() && colors[0] && occ_cam_frame_ != occ_frame_) OccCamera();
-            const int act = OccDecide(occ_key);
-            if (act == 2) {
-                occ_skipped_++;
+        if (config.skip_hidden && !config.skip_prepass && !config.hole_test && !capture_active_ &&
+            !debug_fx && !unlit_frame_ && !water_identified && !legacy_phantom_fs &&
+            !dsr::IsGameMoviePlaying() && OccEligible(p, colors, depth, *vs, *fs, shader_depth_test) &&
+            OccKey(p, vin, *vs, colors, *depth, ++occ_draw_ordinal_, &occ_key)) {
+            ++occ_judged_;
+            const auto act = OccDecide(occ_key);
+            using dsr::hle::nvn::enhanced_occlusion::Action;
+            if (act == Action::Skip) {
+                ++occ_skipped_;
+                occ_indices_saved_ += uint64_t(p.count);
                 if (shadow_receiver) ++reforged_occluded_;
                 return;
             }
-            occ_query = act == 1;
+            occ_query = act == Action::Probe;
         }
 
         Begin();
@@ -8242,10 +8251,17 @@ private:
                 d.occ_q = osl.occ_used++;
                 osl.occ_keys.push_back(occ_key);
                 osl.occ_water.push_back({water_probe,shader_depth_test,occ_frame_});
-                if(water_probe)water_queries_this_frame_|=water_query_bit;else ++occ_queried_;
+                if (water_probe) water_queries_this_frame_ |= water_query_bit;
+                else {
+                    auto it = occ_state_.find(occ_key);
+                    if (it != occ_state_.end())
+                        dsr::hle::nvn::enhanced_occlusion::Submitted(it->second, occ_frame_);
+                    ++occ_frame_queries_;
+                    ++occ_queried_;
+                }
             }
         }
-        if (occ_query && d.occ_pool == VK_NULL_HANDLE) occ_state_[occ_key].veto = true;  // drawn without a query
+        // A missing query never produces hidden evidence.
         if (capture_active_ && query_pool_ && query_pass_.size() < kMaxQueries) {
             d.query = uint32_t(query_pass_.size());
             query_pass_.push_back(capture_pass_);
@@ -10031,13 +10047,12 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "skip_hidden %s: %llu draws judged, %llu left out, %llu drawn with a visibility query (%llu of them "
-                 "hidden ones while the camera moved), %llu kept until their retest's result, %llu came back into view, "
-                 "%zu draws tracked (last 10 s)", dsr::GetRuntime().config.skip_hidden == 1 ? "gentle" : "aggressive",
-                 (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_, (unsigned long long)occ_queried_,
-                 (unsigned long long)occ_moving_frames_, (unsigned long long)occ_kept_, (unsigned long long)occ_woke_,
-                 occ_state_.size());
-        occ_judged_ = occ_skipped_ = occ_queried_ = occ_woke_ = occ_moving_frames_ = occ_kept_ = 0;
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu",
+                 dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
+                 (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
+                 (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
+                 (unsigned long long)occ_unknown_, occ_budget_, occ_state_.size());
+        occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -11445,129 +11460,126 @@ private:
         return h;
     }
 
-    // ---- skip_hidden (experimental; from PR #47, its level 1) ------------------------------------------------------
-    // Frame captures (Mali-G57): most draws of the big world passes cover no pixel at all yet are still vertex-shaded
-    // and tiled. Draws of the world passes get an occlusion query; its result (read when the submission has finished)
-    // says whether the draw produced any sample. A draw that produced none twice running is left out, and is drawn
-    // again (with a query) every kOccRetest frames (staggered by key), so something that comes into view shows up a few
-    // frames late at most. A draw is recognised by its shaders, index data, vertex buffer and target width (not the
-    // object's constants, which change every frame while the camera moves: draws sharing a mesh share a key, and the
-    // key counts as hidden only when none of them produced a sample).
-    struct OccState {
-        uint32_t last_test = 0;  // frame of the last draw that had a query
-        uint32_t last_seen = 0;
-        uint8_t hidden = 0;      // consecutive tests with no samples
-        bool veto = false;       // a draw of this key was drawn without a query: its visibility is unknown
-        uint64_t test_seq = 0;   // gentle: the submission whose query result settles the last retest
-    };
+    // Enhanced Occlusion: bounded temporal evidence; no synchronous GPU readback.
     static constexpr uint32_t kOccQueries = 2048;
-    static constexpr uint8_t kOccHiddenTests = 2;
-    static constexpr uint32_t kOccRetest = 3;
+    using OccState = dsr::hle::nvn::enhanced_occlusion::History;
     std::unordered_map<uint64_t, OccState> occ_state_;
-    uint32_t occ_frame_ = 0;
-    uint64_t occ_skipped_ = 0, occ_queried_ = 0, occ_judged_ = 0, occ_woke_ = 0;
+    uint32_t occ_frame_=0, occ_draw_ordinal_=0, occ_frame_queries_=0, occ_budget_=128;
+    uint32_t occ_feedback_total_=0, occ_feedback_empty_=0;
+    size_t occ_hash_bytes_=0;
+    uint64_t occ_skipped_=0, occ_queried_=0, occ_judged_=0, occ_indices_saved_=0, occ_unknown_=0;
     std::vector<uint64_t> occ_results_;
-    std::unordered_map<uint64_t, bool> occ_agg_;
-    // Only opaque world geometry: indexed triangles (lists or strips), depth tested, into a depth target at least 256
-    // wide, no stencil, no blending, writing colour or depth. Everything else (the game's own visibility tests, effects)
-    // is always drawn.
+    // Also used by the independent coarse shading policy.
     bool OccCandidate(const DrawParams& p, const std::vector<Image*>& colors, const Image* depth, bool shader_depth_test) {
         if (shader_depth_test || p.index_type < 0 || (p.mode != 4 && p.mode != 5) || p.count < 3) return false;
         if (!depth || depth->width < 256 || !st_.depth.depth_test || st_.depth.stencil_test) return false;
         if (st_.color.blend_enable != 0) return false;
         return st_.depth.depth_write || (!colors.empty() && colors[0] && (st_.channel.mask & 0xF) != 0);
     }
-    bool OccKey(const DrawParams& p, const VertexInput& vin, uint32_t target_w, uint64_t* out) {
-        if (!st_.program[0] || vin.bindings.empty()) return false;
-        uint64_t h = 1469598103934665603ull;
-        const auto mix = [&h](uint64_t v) {
-            h ^= v;
-            h *= 1099511628211ull;
-            h ^= h >> 29;
+
+    bool OccEligible(const DrawParams& p,const std::vector<Image*>& colors,const Image* depth,
+                     const Shader& vs,const Shader& fs,bool shader_depth_test) {
+        if (!OccCandidate(p,colors,depth,shader_depth_test) || !st_.program[1] ||
+            p.mode!=4 || p.index_type<1 || p.index_type>2 || p.instances!=1 ||
+            p.count<192 || p.count>8192 || p.base_instance!=0) return false;
+        if (st_.depth.depth_write || st_.color.alpha_func!=8 || st_.color.logic_op!=3 ||
+            st_.polygon.mode!=2 || st_.polygon.offset_enables || st_.multisample.enable ||
+            st_.depth.depth_func<2 || st_.depth.depth_func>4 || fs.info.uses_discard ||
+            fs.info.writes_depth || fs.info.image_mask || vs.info.image_mask ||
+            vs.info.texture_mask || vs.info.shadow_mask || fs.info.phantom_emission_applied ||
+            fs.info.reforged_water_applied || vs.info.vesper_vertex_waves_applied ||
+            fs.info.unlit_applied) return false;
+        if (colors.empty() || !colors[0] || fs.info.output_mask!=1u || (st_.channel.mask&15u)!=15u ||
+            colors[0]->width!=depth->width || colors[0]->height!=depth->height ||
+            depth->width!=dsr::GetRuntime().config.render_width ||
+            depth->height!=dsr::GetRuntime().config.render_height) return false;
+        for(size_t i=1;i<colors.size();++i) if(colors[i]) return false;
+        float sx,sy;
+        return !Projection2D(&sx,&sy);
+    }
+    bool OccKey(const DrawParams& p,const VertexInput& vin,const Shader& vs,
+                const std::vector<Image*>& colors,const Image& depth,uint32_t ordinal,uint64_t* out) {
+        if(vin.bindings.empty()) return false;
+        uint64_t h=0xcbf29ce484222325ull;
+        const auto mix=[&h](uint64_t v){ h=(h^v)*0x100000001b3ull; };
+        size_t bytes=0;
+        const auto hash_range=[&](uint64_t address,size_t n) {
+            if(!address || !n || n>(64u<<10)-bytes || n>(4u<<20)-occ_hash_bytes_ ||
+               !GuestRangeValid(address,n)) return false;
+            bytes+=n; occ_hash_bytes_+=n;
+            mix(GeoHash(reinterpret_cast<const uint8_t*>(address),n));
+            return true;
         };
-        mix(st_.program[0]->hash);
-        mix(st_.program[1] ? st_.program[1]->hash : 0);
-        mix(uint64_t(p.count) | (uint64_t(p.index_type) << 40) | (uint64_t(st_.depth.depth_write) << 48));
-        mix(p.index_address);
-        mix(uint64_t(int64_t(p.base_vertex)));
-        mix(uint64_t(uint32_t(p.mode)));
-        mix(st_.vertex_buffers[vin.bindings[0].binding].address);
-        mix(uint64_t(target_w));
-        *out = h;
-        return true;
-    }
-    // skip_hidden 1 (gentle, the default): what popped in while the camera turns was geometry at the screen's edges,
-    // hidden only because it was off screen, whose retest came 3 frames later and its result 2 more. Now:
-    // - while the camera moves (its matrix, the first 64 bytes of a world draw's vertex constants, changed this
-    //   frame or in the last kOccStillFrames frames) nothing is left out: every draw is drawn, with a query;
-    // - a draw needs kOccGentleTests empty results in a row (not 2) before it is left out;
-    // - a retested draw stays drawn (without a query) until its result is in, so it never blinks in for a frame.
-    // skip_hidden 2 (aggressive) is the first version: more saving, more pop-in.
-    static constexpr uint8_t kOccGentleTests = 4;
-    static constexpr uint32_t kOccGentleRetest = 4;
-    static constexpr uint32_t kOccStillFrames = 8;
-    float occ_cam_[16] = {};
-    uint32_t occ_cam_frame_ = ~0u;  // frame of the last camera sample
-    uint32_t occ_still_ = 0;        // frames the camera has not moved
-    uint64_t occ_moving_frames_ = 0, occ_kept_ = 0;
-    // The camera of this frame's first world draw with a colour target: moved since the last sample?
-    void OccCamera() {
-        occ_cam_frame_ = occ_frame_;
-        const BufferRange& c3 = st_.uniforms[0][0];
-        if (!c3.address || c3.size < 64 || !GuestRangeValid(c3.address, 64)) return;
-        float m[16];
-        memcpy(m, reinterpret_cast<const void*>(c3.address), sizeof(m));
-        bool moved = false;
-        for (int i = 0; i < 16 && !moved; i++) {
-            const float d = std::fabs(m[i] - occ_cam_[i]);
-            moved = !(d <= 1e-4f * std::max(1.0f, std::fabs(m[i])));  // (NaN counts as moved)
+        mix(st_.program[0]->hash); mix(st_.program[1]->hash);
+        mix(generation_); mix(depth.serial); mix(colors[0]->serial);
+        mix(uint64_t(depth.width)); mix(uint64_t(depth.height)); mix(ordinal);
+        for(size_t i : {size_t(0),size_t(st_.num_rt)}) {
+            const auto sub=RtSub(i); mix(uint64_t(sub.first)); mix(uint64_t(sub.second));
         }
-        memcpy(occ_cam_, m, sizeof(m));
-        if (moved) occ_still_ = 0;
-    }
-    // 0: draw, 1: draw with a query, 2: leave out.
-    int OccDecide(uint64_t key) {
-        if (occ_state_.size() > 40000) occ_state_.clear();  // keys that never repeat: start over
-        OccState& s = occ_state_[key];
-        s.last_seen = occ_frame_;
-        const bool gentle = dsr::GetRuntime().config.skip_hidden == 1;
-        if (s.hidden >= (gentle ? kOccGentleTests : kOccHiddenTests)) {
-            if (s.last_test == occ_frame_) return 1;  // every draw of this key on its retest frame
-            if (gentle && occ_still_ < kOccStillFrames) {  // the camera moves: drawn, and tested again
-                s.last_test = occ_frame_;
-                s.test_seq = submit_seq_ + 1;
-                occ_moving_frames_++;
-                return 1;
-            }
-            if (gentle && s.test_seq > completed_seq_) {  // its retest's result is not in yet: stays drawn
-                occ_kept_++;
-                return 0;
-            }
-            // Retests staggered by key, so the hidden geometry does not all come back on the same frame.
-            const uint32_t retest = gentle ? kOccGentleRetest : kOccRetest;
-            const uint32_t since = occ_frame_ - s.last_test;
-            if (since < retest || (occ_frame_ + uint32_t(key >> 7)) % retest != 0) return 2;
-            s.test_seq = submit_seq_ + 1;
+        mix(p.index_type); mix(p.count); mix(p.index_address); mix(p.base_vertex); mix(p.first);
+        mix(st_.depth.depth_func); mix(st_.polygon.cull); mix(st_.polygon.front_face);
+        mix(st_.viewport_set); mix(st_.scissor_set);
+        for(float f:st_.viewport) mix(FloatBits(f));
+        for(float f:st_.scissor) mix(FloatBits(f));
+        for(float f:st_.depth_range) mix(FloatBits(f));
+        if(vs.info.cbuf_mask & ~((1u<<18)-1u)) return false;
+        if(vs.info.cbuf_mask & ((1u<<0)|(1u<<2))) return false;
+        bool transform=false;
+        for(uint32_t n=kCbufBase;n<18;++n) {
+            if(!(vs.info.cbuf_mask&(1u<<n))) continue;
+            const auto& r=st_.uniforms[0][n-kCbufBase];
+            const size_t used=vs.info.cbuf_bytes[n];
+            if(!used || used>2048u || used>r.size || !hash_range(r.address,used)) return false;
+            mix(n); mix(used); transform=true;
         }
-        s.last_test = occ_frame_;
-        return 1;
+        if(!transform) return false;
+        const size_t isz=p.index_type==1?2u:4u;
+        if(!hash_range(p.index_address,size_t(p.count)*isz)) return false;
+        const auto* indices=reinterpret_cast<const uint8_t*>(p.index_address);
+        uint32_t lo=UINT32_MAX,hi=0;
+        for(int i=0;i<p.count;++i) {
+            uint32_t v=0;
+            if(isz==2u){uint16_t u;memcpy(&u,indices+size_t(i)*isz,2);v=u;}
+            else memcpy(&v,indices+size_t(i)*isz,4);
+            if(v==(isz==2u?0xffffu:UINT32_MAX)) return false;
+            lo=std::min(lo,v); hi=std::max(hi,v);
+        }
+        const int64_t first=int64_t(lo)+p.base_vertex;
+        if(first<0) return false;
+        for(const auto& a:vin.attributes){mix(a.location);mix(a.binding);mix(a.format);mix(a.offset);}
+        for(const auto& b:vin.bindings) {
+            if(b.binding>=16 || !b.stride || b.inputRate!=VK_VERTEX_INPUT_RATE_VERTEX) return false;
+            const auto& r=st_.vertex_buffers[b.binding];
+            const uint64_t offset=uint64_t(first)*b.stride;
+            const uint64_t size=uint64_t(hi-lo)*b.stride+vin.extent[b.binding];
+            if(offset>r.size || size>r.size-offset || size>(64u<<10) ||
+               r.address>UINT64_MAX-offset || !hash_range(r.address+offset,size_t(size))) return false;
+            mix(b.binding);mix(b.stride);mix(r.address);mix(offset);mix(size);
+        }
+        *out=h; return true;
     }
-    // The results of a finished submission's queries (its fence has signalled): render thread.
+    dsr::hle::nvn::enhanced_occlusion::Action OccDecide(uint64_t key) {
+        namespace eo=dsr::hle::nvn::enhanced_occlusion;
+        auto it=occ_state_.find(key);
+        if(it==occ_state_.end()) {
+            if(occ_state_.size()>=eo::kMaxEntries) return eo::Action::Draw;
+            it=occ_state_.emplace(key,OccState{}).first;
+        }
+        const bool performance=dsr::GetRuntime().config.skip_hidden==2;
+        return eo::Decide(it->second,occ_frame_,performance,
+                          occ_frame_queries_<std::min(occ_budget_,performance?256u:128u));
+    }
     void CollectOcclusion(Slot& sl) {
-        const uint32_t n = std::min<uint32_t>(sl.occ_used, uint32_t(sl.occ_keys.size()));
-        sl.occ_used = 0;
-        if (!sl.occ || !n) {
-            sl.occ_water.clear();
-            sl.occ_keys.clear();
-            return;
-        }
-        std::vector<uint64_t>& res = occ_results_;
-        res.assign(size_t(n) * 2, 0);
-        const VkResult r = vkGetQueryPoolResults(device_, sl.occ, 0, n, res.size() * 8, res.data(), 16,
-                                                 VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
-        if (r == VK_SUCCESS || r == VK_NOT_READY) {
-            occ_agg_.clear();
-            for (uint32_t i = 0; i < n; i++) {
+        const uint32_t n=std::min<uint32_t>(sl.occ_used,uint32_t(sl.occ_keys.size()));
+        sl.occ_used=0;
+        if(!sl.occ || !n){sl.occ_water.clear();sl.occ_keys.clear();return;}
+        auto& res=occ_results_;
+        res.assign(size_t(n)*2,0);
+        const VkResult r=vkGetQueryPoolResults(device_,sl.occ,0,n,res.size()*8,res.data(),16,
+                         VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        const bool readable=r==VK_SUCCESS || r==VK_NOT_READY;
+        if(!readable) std::fill(res.begin(),res.end(),uint64_t(0));
+        for(uint32_t i=0;i<n;++i){
                 if(i<sl.occ_water.size()&&sl.occ_water[i].water){
                     const auto& probe=sl.occ_water[i];
                     // Avoid resurrecting expired ring entries when a submission is delayed.
@@ -11581,24 +11593,17 @@ private:
                     else {if(visible)++water_hw_visible_;else ++water_hw_empty_;}
                     continue; // Diagnostic only: never feed the skip_hidden learning state.
                 }
-                if (!res[size_t(i) * 2 + 1]) continue;  // never ran (the draw was dropped later)
-                bool& vis = occ_agg_[sl.occ_keys[i]];
-                vis = vis || res[size_t(i) * 2] != 0;
-            }
-            for (const auto& kv : occ_agg_) {
-                auto it = occ_state_.find(kv.first);
-                if (it == occ_state_.end()) continue;
-                if (kv.second || it->second.veto) {
-                    if (kv.second && it->second.hidden >= kOccHiddenTests) occ_woke_++;
-                    it->second.hidden = 0;
-                    it->second.veto = false;
-                } else if (it->second.hidden < 255) {
-                    it->second.hidden++;
-                }
-            }
+
+            auto it=occ_state_.find(sl.occ_keys[i]);
+            if(it==occ_state_.end() || i>=sl.occ_water.size()) continue;
+            const bool available=readable && res[size_t(i)*2+1]!=0;
+            const bool visible=res[size_t(i)*2]!=0;
+            dsr::hle::nvn::enhanced_occlusion::Observe(it->second,uint32_t(sl.occ_water[i].frame),
+                                                       occ_frame_,available,visible);
+            if(available){++occ_feedback_total_;if(!visible)++occ_feedback_empty_;}
+            else ++occ_unknown_;
         }
-        sl.occ_water.clear();
-        sl.occ_keys.clear();
+        sl.occ_water.clear();sl.occ_keys.clear();
     }
 
     // A new frame: no sharp image in use.

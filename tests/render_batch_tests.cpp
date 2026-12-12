@@ -1,4 +1,5 @@
 #include "hle/nvn/render_batch_policy.h"
+#include "hle/nvn/enhanced_occlusion/policy.h"
 #include <cassert>
 #include <cstdio>
 using namespace dsr::hle::nvn::render_batch;
@@ -27,4 +28,26 @@ int main() {
     auto b=MakeFramebufferKey(15,1280,720,views,1);
     assert(UsesView(b,1) && !UsesView(b,2));
     std::puts("Vulkan batching and framebuffer keys: PASS (65536 masks)");
+    namespace eo=dsr::hle::nvn::enhanced_occlusion;
+    using A=eo::Action;
+    eo::History h{};
+    for(uint32_t f=1;f<=3;++f){
+        assert(eo::Decide(h,f,false,true)==A::Probe);
+        eo::Submitted(h,f);eo::Observe(h,f,f,true,false);
+    }
+    assert(eo::Decide(h,4,false,true)==A::Skip);
+    assert(eo::Decide(h,4,false,true)==A::Draw);
+    assert(eo::Decide(h,5,false,true)==A::Probe);
+    eo::Submitted(h,5);
+    assert(eo::Decide(h,6,false,true)==A::Draw);
+    eo::Observe(h,5,6,false,false);
+    assert(!h.ready && !h.zeros);
+    assert(eo::Decide(h,7,false,false)==A::Draw);
+    assert(eo::Decide(h,9,true,true)==A::Probe);
+    eo::Submitted(h,9);eo::Observe(h,8,9,true,false);assert(h.pending);
+    eo::Observe(h,9,9,true,true);
+    assert(eo::Decide(h,10,true,true)==A::Draw);
+    assert(eo::QueryBudget(true,100,0)==64);
+    assert(eo::QueryBudget(false,100,80)==128);
+    std::puts("Enhanced Occlusion temporal policy: PASS");
 }

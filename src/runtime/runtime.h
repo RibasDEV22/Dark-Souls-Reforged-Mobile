@@ -114,9 +114,7 @@ struct RuntimeConfig {
     // fences: in the depth-only pass they still run the texture fetch and discard, the expensive part of it), the
     // plain opaque ones stay and keep hiding what is behind them.
     int skip_prepass = 0;
-    // skip_hidden (experimental): world draws that covered no pixel in recent frames (occlusion queries) are left
-    // out, retested every few frames (vk_backend.cpp, OccDecide). 1 = gentle (nothing left out while the camera moves),
-    // 2 = aggressive.
+    // Enhanced Occlusion: 0 off, 1 adaptive, 2 performance. Existing values remain compatible.
     int skip_hidden = 0;
     int render_width = 1280;  // the game's render size once aspect_ratio and render_scale are applied
     int render_height = 720;
