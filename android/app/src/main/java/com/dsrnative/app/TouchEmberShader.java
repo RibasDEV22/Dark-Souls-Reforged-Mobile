@@ -14,30 +14,36 @@ final class TouchEmberShader {
     private final RectF dest=new RectF();
     private Bitmap ring,flare,core;
     private static final int SIZE=192;
+    /** A light-only overlay, masked by the source alpha, not a second opaque skin. */
     Bitmap pressed(Bitmap normal){
         Bitmap out=pressed.get(normal);if(out!=null)return out;
         try{
             int w=normal.getWidth(),h=normal.getHeight();
-            if((long)w*h>1024*1024)return normal;
+            if((long)w*h>1024*1024)return null;
             out=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
             Canvas c=new Canvas(out);Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+            p.setShader(new LinearGradient(w*.1f,0,w*.85f,h,
+                    new int[]{0xADFFF0CF,0x35FFBB65,0x10E37A38,0x69D27734},
+                    new float[]{0,.29f,.64f,1},Shader.TileMode.CLAMP));
+            c.drawRect(0,0,w,h,p);
+            p.setShader(new RadialGradient(w*.46f,h*.42f,Math.max(w,h)*.68f,
+                    new int[]{0x30FFF2CB,0x00FFC46A,0x70F4B669,0x00E5883B},
+                    new float[]{0,.54f,.82f,1},Shader.TileMode.CLAMP));
+            c.drawRect(0,0,w,h,p);
+            p.setShader(null);
+            p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
             c.drawBitmap(normal,0,0,p);
-            p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP));
-            p.setShader(new LinearGradient(0,0,w*.7f,h,new int[]{0x78FFDE96,0x22FFC06B,0x44C45B1F},new float[]{0,.48f,1},Shader.TileMode.CLAMP));
-            c.drawRect(0,0,w,h,p);
-            p.setShader(new RadialGradient(w*.5f,h*.46f,Math.max(w,h)*.57f,new int[]{0x35FFE2A0,0x00FFBC65,0x66FF9C3B},new float[]{0,.58f,1},Shader.TileMode.CLAMP));
-            c.drawRect(0,0,w,h,p);
             pressed.put(normal,out);return out;
-        }catch(RuntimeException|OutOfMemoryError e){return normal;}
+        }catch(RuntimeException|OutOfMemoryError e){return null;}
     }
     void clear(){pressed.evictAll();}
     void warm(){layer(0);layer(1);layer(2);}
     private final Paint plainPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Matrix plainMatrix=new Matrix();
-    private final Shader plainGradient=new RadialGradient(.42f,.28f,.9f,new int[]{0xC0FFF0C0,0x55E8AC62,0x80B76526},new float[]{0,.52f,1},Shader.TileMode.CLAMP);
-    void plain(Canvas c,float x,float y,float w,float h,boolean round,float radius){
+    private final Shader plainGradient=new RadialGradient(.42f,.28f,.9f,new int[]{0x80FFD899,0x42BF702D,0x80A04A20},new float[]{0,.52f,1},Shader.TileMode.CLAMP);
+    void plain(Canvas c,float x,float y,float w,float h,boolean round,float radius,float lit){
         dest.set(x-w/2,y-h/2,x+w/2,y+h/2);
-        plainMatrix.setScale(w,h);plainMatrix.postTranslate(dest.left,dest.top);plainGradient.setLocalMatrix(plainMatrix);plainPaint.setShader(plainGradient);
+        plainMatrix.setScale(w,h);plainMatrix.postTranslate(dest.left,dest.top);plainGradient.setLocalMatrix(plainMatrix);plainPaint.setShader(plainGradient);plainPaint.setAlpha(Math.round(255*lit));
         if(round)c.drawCircle(x,y,w/2,plainPaint);else c.drawRoundRect(dest,radius,radius,plainPaint);
     }
     private Bitmap layer(int type){
@@ -45,10 +51,11 @@ final class TouchEmberShader {
         b=Bitmap.createBitmap(SIZE,SIZE,Bitmap.Config.ARGB_8888);Canvas c=new Canvas(b);c.scale(SIZE/200f,SIZE/200f);
         Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
         if(type==0){
-            p.setShader(new RadialGradient(100,100,100,new int[]{0x00000000,0x00C45A20,0x24B45B22,0xB4F3AE54,0x45FFCE8C,0x00FFB34D},new float[]{0,.62f,.78f,.87f,.93f,1},Shader.TileMode.CLAMP));
+            p.setShader(new RadialGradient(100,100,100,new int[]{0x00000000,0x00C45A20,0x35B45B22,0xD0F3AE54,0x65FFE2B3,0x00FFB34D},new float[]{0,.62f,.78f,.87f,.93f,1},Shader.TileMode.CLAMP));
             c.drawCircle(100,100,100,p);
             p.setShader(null);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.5f);p.setColor(0xA0D7A260);
             c.drawCircle(100,100,72,p);
+            p.setStrokeWidth(.8f);p.setColor(0x55FFE6B8);c.drawCircle(100,100,67,p);
             for(int i=0;i<16;i++){
                 c.save();c.rotate(i*22.5f,100,100);p.setColor(i%4==0?0xC0FFDB9C:0x65D89448);p.setStrokeWidth(i%4==0?2.5f:1.2f);
                 c.drawLine(100,15,100,i%4==0?23:19,p);c.restore();
@@ -60,9 +67,11 @@ final class TouchEmberShader {
             p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(5);c.drawCircle(100,100,92,p);
             p.setStrokeWidth(2);c.drawCircle(100,100,79,p);
         }else{
-            p.setShader(new RadialGradient(84,76,107,new int[]{0x54FFF0CB,0x18FFAD4A,0x00F6AE61,0xC0FFBD67,0x00E17A27},new float[]{0,.43f,.66f,.84f,1},Shader.TileMode.CLAMP));
+            p.setShader(new RadialGradient(84,76,107,new int[]{0x85FFF2D2,0x2BFFAD4A,0x05F6AE61,0xD0FFBD67,0x00E17A27},new float[]{0,.43f,.66f,.84f,1},Shader.TileMode.CLAMP));
             c.drawCircle(100,100,97,p);
             p.setShader(null);p.setColor(0xC0FFE1A1);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);c.drawCircle(100,100,86,p);
+            p.setColor(0x80FFF4D8);p.setStrokeWidth(1.4f);c.drawArc(23,23,177,177,205,112,false,p);
+            p.setColor(0x55F2A651);p.setStrokeWidth(1f);c.drawCircle(100,100,75,p);
         }
         if(type==0)ring=b;else if(type==1)flare=b;else core=b;
         return b;

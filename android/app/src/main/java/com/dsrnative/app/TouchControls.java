@@ -381,6 +381,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
         final String group;  // moved together in the layout editor
         float cx, cy, w, h;  // centre and size (px)
         int pressCount;
+        float visualPress;
+        boolean visualTarget;
+        long visualHoldUntilMs;
         Button(String label, int bit, boolean round, String group) {
             this.label = label;
             this.bit = bit;
@@ -721,6 +724,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mSwipeAccX = mSwipeAccY = mSwipeVelX = mSwipeVelY = mSwipeRX = mSwipeRY = 0;
         mSwipeDebtX = mSwipeDebtY = 0;
         sendState();
+        if (mShown && !mEditing) requestVisualFrame();
+        else resetVisuals();
     }
 
     // ---- layout ---------------------------------------------------------------------------------------------
@@ -895,6 +900,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mToolbarHigh = false;
         releaseAll();
         mEditing = true;
+        resetVisuals();
         mSavedShown = mShown;
         mShown = true;
         mSavedAlpha = mOpacity;
@@ -1442,11 +1448,136 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private final Paint mBitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final TouchEmberShader mEmber = new TouchEmberShader();
 
+    // Presentation only: none of these values are read by sendState(), hit testing
+    // or the camera input callbacks. Offsets are normalized to survive layout scaling.
+    private float mVisualX, mVisualY, mVisualStick, mVisualRDX, mVisualRDY, mVisualR;
+    private float mVisualRBX, mVisualRBY;
+    private boolean mVisualPending, mVisualRActive;
+    private long mVisualLastNs;
+    private static final long VISUAL_MIN_PRESS_MS = 55;
+    private static final float VISUAL_ATTACK_S = .070f, VISUAL_RELEASE_S = .155f;
+    private static float visualStep(float value, float target, float amount) {
+        return value < target ? Math.min(target, value + amount) : Math.max(target, value - amount);
+    }
+    private static float visualEase(float value) {
+        return value * value * (3f - 2f * value);
+    }
+    private static float visualLerp(float value, float target, float k) {
+        float next = value + (target - value) * k;
+        return Math.abs(next - target) < .003f ? target : next;
+    }
+    private final android.view.Choreographer.FrameCallback mVisualFrame = this::advanceVisuals;
+
+    private void requestVisualFrame() {
+        if (!mShown || mEditing || !isAttachedToWindow()) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        for (Button b : mButtons) {
+            boolean target = pressed(b);
+            if (target && !b.visualTarget) b.visualHoldUntilMs = now + VISUAL_MIN_PRESS_MS;
+            b.visualTarget = target;
+        }
+        if (mVisualPending) return;
+        mVisualPending = true;
+        mVisualLastNs = System.nanoTime();
+        android.view.Choreographer.getInstance().postFrameCallback(mVisualFrame);
+    }
+
+    private void resetVisuals() {
+        if (mVisualPending) android.view.Choreographer.getInstance().removeFrameCallback(mVisualFrame);
+        mVisualPending = false;
+        mVisualLastNs = 0;
+        mVisualX = mVisualY = mVisualStick = mVisualRDX = mVisualRDY = mVisualR = 0;
+        mVisualRActive = false;
+        for (Button b : mButtons) {
+            b.visualPress = 0;
+            b.visualTarget = false;
+            b.visualHoldUntilMs = 0;
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        resetVisuals();
+        super.onDetachedFromWindow();
+    }
+
+    private void advanceVisuals(long frameNs) {
+        mVisualPending = false;
+        if (!mShown || mEditing || !isAttachedToWindow()) {
+            resetVisuals();
+            return;
+        }
+        float dt = Math.max(0f, Math.min(.05f, (frameNs - mVisualLastNs) * 1e-9f));
+        mVisualLastNs = frameNs;
+        long now = android.os.SystemClock.uptimeMillis();
+        boolean again = false;
+        mDirty.setEmpty();
+
+        boolean active = mStickPointer >= 0;
+        float x = 0, y = 0;
+        if (active && mStickRadius > 0) {
+            x = (mStickX - mStickBaseX) / mStickRadius;
+            y = (mStickY - mStickBaseY) / mStickRadius;
+            float len = (float) Math.sqrt(x*x + y*y);
+            if (len > 1f) { x /= len; y /= len; }
+        }
+        float k = 1f - (float) Math.exp(-dt / (active ? .035f : .048f));
+        float nx = visualLerp(mVisualX, x, k), ny = visualLerp(mVisualY, y, k);
+        float n = visualStep(mVisualStick, active ? 1f : 0f,
+                dt / (active ? VISUAL_ATTACK_S : VISUAL_RELEASE_S));
+        if (nx != mVisualX || ny != mVisualY || n != mVisualStick)
+            addDirty(mStickBaseX, mStickBaseY, 1.5f*mStickRadius, 1.5f*mStickRadius);
+        mVisualX = nx; mVisualY = ny; mVisualStick = n;
+        again |= nx != x || ny != y || n != (active ? 1f : 0f);
+
+        // Camera ring keeps its last anchor until the fade-out finishes.
+        boolean camera = mRStickPointer >= 0 && !sSwipe;
+        float rx = 0, ry = 0;
+        float oldBX = mVisualRBX, oldBY = mVisualRBY;
+        float oldR = mVisualR, oldDX = mVisualRDX, oldDY = mVisualRDY;
+        if (camera && mRRadius > 0) {
+            mVisualRBX = mRBaseX; mVisualRBY = mRBaseY;
+            rx = (mRX - mRBaseX) / mRRadius;
+            ry = (mRY - mRBaseY) / mRRadius;
+            float len = (float) Math.sqrt(rx*rx + ry*ry);
+            if (len > 1f) { rx /= len; ry /= len; }
+            if (!mVisualRActive) { mVisualRDX = 0; mVisualRDY = 0; }
+        }
+        mVisualRActive = camera;
+        mVisualRDX = visualLerp(mVisualRDX, rx, k);
+        mVisualRDY = visualLerp(mVisualRDY, ry, k);
+        mVisualR = sSwipe ? 0f : visualStep(mVisualR, camera ? 1f : 0f,
+                dt / (camera ? VISUAL_ATTACK_S : VISUAL_RELEASE_S));
+        if (oldR != mVisualR || oldDX != mVisualRDX || oldDY != mVisualRDY
+                || oldBX != mVisualRBX || oldBY != mVisualRBY) {
+            if (oldR > 0) addDirty(oldBX, oldBY, 1.5f*mRRadius, 1.5f*mRRadius);
+            if (mVisualR > 0) addDirty(mVisualRBX, mVisualRBY, 1.5f*mRRadius, 1.5f*mRRadius);
+        }
+        again |= mVisualRDX != rx || mVisualRDY != ry || mVisualR != (camera ? 1f : 0f);
+
+        for (Button b : mButtons) {
+            boolean on = b.visualTarget || now < b.visualHoldUntilMs;
+            float target = on ? 1f : 0f;
+            float next = visualStep(b.visualPress, target, dt / (on ? VISUAL_ATTACK_S : VISUAL_RELEASE_S));
+            if (next != b.visualPress)
+                addDirty(b.cx, b.cy, b.w/2, (b.round ? b.w : b.h)/2);
+            b.visualPress = next;
+            again |= next != target || (!b.visualTarget && on);
+        }
+        if (!mDirty.isEmpty()) invalidate(mDirty.left, mDirty.top, mDirty.right, mDirty.bottom);
+        if (again) {
+            mVisualPending = true;
+            android.view.Choreographer.getInstance().postFrameCallback(mVisualFrame);
+        } else {
+            mVisualLastNs = 0;
+        }
+    }
+
     /**
      * Draws a cached skin image with optional shader-generated pressed feedback.
      * False if the skin has no such image (the plain shape is drawn instead).
      */
-    private boolean drawSkin(Canvas c, Map<String, Bitmap> skin, String name, boolean on, float cx, float cy, float w,
+    private boolean drawSkin(Canvas c, Map<String, Bitmap> skin, String name, float lit, float cx, float cy, float w,
             float h, int alpha) {
         Bitmap bm = skin.get(name);
         if (bm == null) return false;
@@ -1454,8 +1585,15 @@ public final class TouchControls extends View implements InputManager.InputDevic
         int dw = Math.max(1, Math.round(bm.getWidth() * s)), dh = Math.max(1, Math.round(bm.getHeight() * s));
         mBitmapPaint.setAlpha(alpha);
         Bitmap image=scaled(skin,bm,dw,dh);
-        if(on&&!name.equals("stick_base")&&!name.equals("stick_nub"))image=mEmber.pressed(image);
-        c.drawBitmap(image, Math.round(cx - dw / 2f), Math.round(cy - dh / 2f), mBitmapPaint);
+        int left = Math.round(cx - dw / 2f), top = Math.round(cy - dh / 2f);
+        c.drawBitmap(image, left, top, mBitmapPaint);
+        if (lit > 0f && !name.equals("stick_base") && !name.equals("stick_nub")) {
+            Bitmap glow = mEmber.pressed(image);
+            if (glow != null) {
+                mBitmapPaint.setAlpha(Math.round(alpha * lit));
+                c.drawBitmap(glow, left, top, mBitmapPaint);
+            }
+        }
         return true;
     }
 
@@ -1518,6 +1656,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     /** Redraws what changed since snapshot(): the stick, the camera stick and buttons pressed or let go. */
     private void invalidateChanges() {
         if (!mShown) return;
+        requestVisualFrame();
         mDirty.setEmpty();
         if (mStickPointer != mSnapStick || (mStickPointer >= 0 && (mStickX != mSnapSX || mStickY != mSnapSY)))
             addDirty(mStickBaseX, mStickBaseY, 1.5f * mStickRadius, 1.5f * mStickRadius);  // base and knob travel
@@ -1552,58 +1691,50 @@ public final class TouchControls extends View implements InputManager.InputDevic
         // Stick (the knob stays inside the ring).
         final float bx = mStickBaseX, by = mStickBaseY;
         final boolean stickSel = mEditing && ("stick".equals(mDragGroup) || "stick".equals(mSelGroup));
-        if (stickSel || !drawSkin(c, skin, "stick_base", mStickPointer >= 0, bx, by, 2 * mStickRadius,
+        if (stickSel || !drawSkin(c, skin, "stick_base", 0f, bx, by, 2 * mStickRadius,
                 2 * mStickRadius, 255)) {
             mFill.setColor(stickSel ? 0xA0C9A55C : 0x40000000);
             c.drawCircle(bx, by, mStickRadius, mFill);
             c.drawCircle(bx, by, mStickRadius, mStroke);
         }
-        float kx = bx, ky = by;
-        if (mStickPointer >= 0) {
-            float dx = mStickX - bx, dy = mStickY - by, len = (float) Math.sqrt(dx * dx + dy * dy);
-            if (len > mStickRadius) {
-                dx = dx / len * mStickRadius;
-                dy = dy / len * mStickRadius;
-            }
-            kx = bx + dx;
-            ky = by + dy;
-        }
-        if(mStickPointer>=0)mEmber.joystick(c,bx,by,mStickRadius,kx-bx,ky-by,255);
-        if (!drawSkin(c, skin, "stick_nub", mStickPointer >= 0, kx, ky, mStickRadius, mStickRadius, 255)) {
-            mFill.setColor(mStickPointer >= 0 ? 0xA0FFFFFF : 0x60FFFFFF);
+        float kx = bx + mVisualX * mStickRadius, ky = by + mVisualY * mStickRadius;
+        float stickLit = visualEase(mVisualStick);
+        int stickAlpha = Math.round(255 * stickLit);
+        if (stickAlpha > 0) mEmber.joystick(c,bx,by,mStickRadius,kx-bx,ky-by,stickAlpha);
+        if (!drawSkin(c, skin, "stick_nub", 0f, kx, ky, mStickRadius, mStickRadius, 255)) {
+            mFill.setColor((Math.round(96 + 64 * stickLit) << 24) | 0xFFFFFF);
             c.drawCircle(kx, ky, mStickRadius * 0.45f, mFill);
         }
-        if(mStickPointer>=0)mEmber.knob(c,kx,ky,mStickRadius*.5f,255);
-        // Camera stick, only while touched, faint: 10% opaque on screen (whatever touch_opacity is). Nothing is
-        // drawn for the swipe camera.
-        if (mRStickPointer >= 0 && !sSwipe) {
-            final int a = Math.max(1, Math.min(255, Math.round(255 * 0.10f / Math.max(0.1f, mOpacity))));
-            // A skin's camera ring is an image of its own: shown at 40% (the plain one, a faint outline, at 10%).
-            final int sa = Math.max(1, Math.min(255, Math.round(255 * 0.40f / Math.max(0.1f, mOpacity))));
-            if (!drawSkin(c, skin, "ring", false, mRBaseX, mRBaseY, 2 * mRRadius, 2 * mRRadius, sa)) {
+        if (stickAlpha > 0) mEmber.knob(c,kx,ky,mStickRadius*.5f,stickAlpha);
+
+        // The camera ring follows its existing input anchor, but the handle and
+        // opacity are interpolated independently. Swipe mode stays invisible.
+        if (mVisualR > 0f && !sSwipe) {
+            float fade = visualEase(mVisualR);
+            final int a = Math.min(255, Math.round(255 * 0.10f * fade / Math.max(0.1f, mOpacity)));
+            final int sa = Math.min(255, Math.round(255 * 0.40f * fade / Math.max(0.1f, mOpacity)));
+            float rbx = mVisualRBX, rby = mVisualRBY;
+            if (!drawSkin(c, skin, "ring", 0f, rbx, rby, 2 * mRRadius, 2 * mRRadius, sa)) {
                 mFill.setColor(a << 24);
-                c.drawCircle(mRBaseX, mRBaseY, mRRadius, mFill);
+                c.drawCircle(rbx, rby, mRRadius, mFill);
+                int oldColor = mStroke.getColor();
                 mStroke.setAlpha(a);
-                c.drawCircle(mRBaseX, mRBaseY, mRRadius, mStroke);
-                mStroke.setAlpha(0xFF);
+                c.drawCircle(rbx, rby, mRRadius, mStroke);
+                mStroke.setColor(oldColor);
             }
-            float dx = mRX - mRBaseX, dy = mRY - mRBaseY, len = (float) Math.sqrt(dx * dx + dy * dy);
-            if (len > mRRadius) {
-                dx = dx / len * mRRadius;
-                dy = dy / len * mRRadius;
-            }
-            mEmber.joystick(c,mRBaseX,mRBaseY,mRRadius,dx,dy,sa);
-            if (!drawSkin(c, skin, "stick_nub", true, mRBaseX + dx, mRBaseY + dy, mRRadius, mRRadius, sa)) {
+            float dx = mVisualRDX * mRRadius, dy = mVisualRDY * mRRadius;
+            mEmber.joystick(c,rbx,rby,mRRadius,dx,dy,sa);
+            if (!drawSkin(c, skin, "stick_nub", 0f, rbx + dx, rby + dy, mRRadius, mRRadius, sa)) {
                 mFill.setColor((a << 24) | 0xFFFFFF);
-                c.drawCircle(mRBaseX + dx, mRBaseY + dy, mRRadius * 0.45f, mFill);
+                c.drawCircle(rbx + dx, rby + dy, mRRadius * 0.45f, mFill);
             }
-            mEmber.knob(c,mRBaseX+dx,mRBaseY+dy,mRRadius*.5f,sa);
+            mEmber.knob(c,rbx+dx,rby+dy,mRRadius*.5f,sa);
         }
         // Buttons.
         for (Button b : mButtons) {
-            boolean on = pressed(b);
+            float lit = visualEase(b.visualPress);
             boolean sel = mEditing && (b.group.equals(mDragGroup) || b.group.equals(mSelGroup));
-            if (drawSkin(c, skin, skinName(b.bit), on, b.cx, b.cy, b.w, b.round ? b.w : b.h, 255)) {
+            if (drawSkin(c, skin, skinName(b.bit), lit, b.cx, b.cy, b.w, b.round ? b.w : b.h, 255)) {
                 if (sel) {
                     int outlineColor = mStroke.getColor();
                     mStroke.setColor(0xFFC9A55C);
@@ -1616,19 +1747,19 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 }
                 continue;
             }
-            mFill.setColor(sel ? 0xC0C9A55C : on ? 0xA0E8AC62 : 0x50000000);
+            mFill.setColor(sel ? 0xC0C9A55C : 0x50000000);
             if (b.round) {
                 c.drawCircle(b.cx, b.cy, b.w / 2, mFill);
-                if(on&&!sel)mEmber.plain(c,b.cx,b.cy,b.w,b.w,true,0);
+                if (lit > 0 && !sel) mEmber.plain(c,b.cx,b.cy,b.w,b.w,true,0,lit);
                 c.drawCircle(b.cx, b.cy, b.w / 2, mStroke);
             } else {
                 mRect.set(b.cx - b.w / 2, b.cy - b.h / 2, b.cx + b.w / 2, b.cy + b.h / 2);
                 float r = Math.min(b.w, b.h) * 0.3f;
                 c.drawRoundRect(mRect, r, r, mFill);
-                if(on&&!sel)mEmber.plain(c,b.cx,b.cy,b.w,b.h,false,r);
+                if (lit > 0 && !sel) mEmber.plain(c,b.cx,b.cy,b.w,b.h,false,r,lit);
                 c.drawRoundRect(mRect, r, r, mStroke);
             }
-            mText.setColor(on ? 0xFF000000 : 0xFFFFFFFF);
+            mText.setColor(0xFFFFFFFF);
             float size = mText.getTextSize();
             if (b.label.length() > 2) mText.setTextSize(size * 0.7f);
             c.drawText(b.label, b.cx, b.cy - (mText.descent() + mText.ascent()) / 2, mText);
