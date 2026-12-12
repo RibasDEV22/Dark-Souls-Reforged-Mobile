@@ -58,5 +58,19 @@ int main() {
     assert(eo::PoorYield(64,32,3));
     assert(!eo::PoorYield(64,32,16));
     assert(!eo::PoorYield(8,2,0));
-    std::puts("Enhanced Occlusion temporal policy: PASS");
+    assert(eo::RetryPause(0)==60 && eo::RetryPause(1)==120 && eo::RetryPause(2)==300);
+    assert(eo::ColdAllowed(3,4,0) && !eo::ColdAllowed(4,4,0));
+    assert(eo::ColdAllowed(1,4,20) && !eo::ColdAllowed(2,4,20));
+    assert(eo::ColdAllowed(0,1,20) && !eo::ColdAllowed(1,1,20));
+    assert(eo::VisibleCooldown(h,10) && !eo::VisibleCooldown(h,41));
+    eo::History hot{};
+    assert(eo::Decide(hot,1,true,true)==A::Probe);
+    eo::Submitted(hot,1);
+    assert(eo::HotCandidate(hot,2) && !eo::HotCandidate(hot,3));
+    eo::Observe(hot,1,2,true,false);
+    assert(eo::HotCandidate(hot,2));
+    assert(eo::Decide(hot,2,true,true)==A::Probe); // priority does not itself authorize skip
+    eo::Submitted(hot,2);eo::Observe(hot,2,2,true,true);
+    assert(!eo::HotCandidate(hot,3) && eo::VisibleCooldown(hot,3));
+        std::puts("Enhanced Occlusion temporal policy: PASS");
 }

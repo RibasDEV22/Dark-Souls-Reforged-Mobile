@@ -10,6 +10,23 @@ struct History {
 inline constexpr uint32_t kMaxAge=4, kMaxEntries=1024;
 inline constexpr uint32_t kWindowFrames=60, kPauseFrames=300;
 inline constexpr uint32_t kDrawBytes=64u<<10;
+inline constexpr uint32_t kMissCooldown=4, kVisibleCooldown=32;
+inline constexpr uint32_t RetryPause(uint32_t poor) {
+    return poor==0u?60u:poor==1u?120u:kPauseFrames;
+}
+// Reserve at most half for recently hidden candidates; always leave a cold
+// discovery slot, even when the adaptive GPU query budget drops to one.
+inline constexpr bool ColdAllowed(uint32_t used,uint32_t cap,uint32_t hot) {
+    const uint32_t reserve=hot<cap/2u?hot:cap/2u;
+    return used<cap-reserve;
+}
+inline constexpr bool VisibleCooldown(const History& h,uint32_t frame) {
+    return h.ready && !h.pending && !h.zeros && frame-h.result_frame<kVisibleCooldown;
+}
+inline constexpr bool HotCandidate(const History& h,uint32_t frame) {
+    return h.seen && frame-h.last_seen<=1u &&
+           (h.pending || (h.ready && h.zeros && frame-h.result_frame<=kMaxAge));
+}
 inline constexpr uint32_t MaxQueries(bool performance) { return performance?8u:4u; }
 inline constexpr uint32_t AttemptLimit(bool performance) { return performance?48u:24u; }
 inline constexpr uint32_t ByteLimit(bool performance) { return (performance?256u:128u)<<10; }
