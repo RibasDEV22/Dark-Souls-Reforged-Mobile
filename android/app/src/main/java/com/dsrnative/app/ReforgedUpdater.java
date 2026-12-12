@@ -65,6 +65,7 @@ final class ReforgedUpdater {
         detach();
     }
     void reposition(){detach();maybePrompt();}
+    int bannerOffset(){return panel==null?0:Math.max(dp(76),panel.getHeight()+dp(8));}
     private void poll(){
         main.removeCallbacks(poll);
         if(closed||!resumed||BuildConfig.DEBUG)return;
