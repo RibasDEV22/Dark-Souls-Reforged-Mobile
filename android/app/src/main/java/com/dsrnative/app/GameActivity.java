@@ -744,6 +744,12 @@ public class GameActivity extends NativeActivity {
     }
 
     @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        try {SettingsMenu.nativeMemoryPressure();} catch(UnsatisfiedLinkError ignored){}
+    }
+
+    @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         // UI_HIDDEN is a lifecycle notification, not memory pressure.
@@ -1113,7 +1119,7 @@ public class GameActivity extends NativeActivity {
     private static final class AndroidHintFallback {
         private final android.content.Context context;
         private android.os.PerformanceHintManager.Session session;
-        private int tid;
+        private int tid, recorder, copy;
         private long target;
         private boolean unavailable;
         AndroidHintFallback(android.content.Context context) { this.context = context; }
@@ -1126,21 +1132,30 @@ public class GameActivity extends NativeActivity {
                 try { session.close(); } catch(RuntimeException | LinkageError ignored) { }
             }
             session = null;
-            tid = 0;
+            tid = recorder = copy = 0;
             target = 0;
         }
-        public void report(int threadId, long workNs, long targetNs) {
+        public void report(int threadId, int recordId, int copyId, long workNs, long targetNs) {
             if(unavailable || threadId <= 0 || workNs <= 0 || targetNs <= 0) return;
             try {
-                if(session != null && tid != threadId) closeSession();
+                if(session != null && (tid != threadId || recorder != recordId || copy != copyId)) closeSession();
                 if(session == null) {
                     android.os.PerformanceHintManager manager =
                         context.getSystemService(android.os.PerformanceHintManager.class);
-                    session = manager == null ? null : manager.createHintSession(new int[]{threadId}, targetNs);
+                    if(manager==null){unavailable=true;return;}
+                    int[] group=new int[3];int count=0;
+                    group[count++]=threadId;
+                    if(recordId>0&&recordId!=threadId)group[count++]=recordId;
+                    if(copyId>0&&copyId!=threadId&&copyId!=recordId)group[count++]=copyId;
+                    if(count>1){
+                        try{session=manager.createHintSession(java.util.Arrays.copyOf(group,count),targetNs);}
+                        catch(RuntimeException|LinkageError ignored){}
+                    }
+                    if(session==null){count=1;session=manager.createHintSession(new int[]{threadId},targetNs);}
                     if(session == null) { unavailable = true; return; }
-                    tid = threadId;
+                    tid = threadId;recorder=recordId;copy=copyId;
                     target = targetNs;
-                    android.util.Log.i("DSRNative", "ADPF Java fallback active on render thread " + tid);
+                    android.util.Log.i("DSRNative", "ADPF Java fallback active on render thread " + tid + " (group=" + count + ")");
                 }
                 if(target != targetNs) {
                     session.updateTargetWorkDuration(targetNs);
@@ -1178,6 +1193,7 @@ public class GameActivity extends NativeActivity {
                 manager.setGameState(new android.app.GameState(loading,mode));
                 lastReportedLoading=loading;
                 lastReportedGameState=mode;
+                android.util.Log.i("DSRNative","Android game state: loading="+loading+" mode="+mode);
             }
         } catch(RuntimeException|LinkageError ignored) { }
     }

@@ -27,6 +27,15 @@ int main() {
     check(CacheBudgetMiB(800*MiB,200*MiB,8192*MiB,false)==48,"medium headroom");
     check(CacheBudgetMiB(2000*MiB,200*MiB,4096*MiB,false)==48,"small RAM tier");
     check(CacheBudgetMiB(2000*MiB,200*MiB,8192*MiB,false)==96,"normal headroom");
+    check(GeometryCeilingMiB(192,24)==64 && GeometryCeilingMiB(192,48)==128 &&
+          GeometryCeilingMiB(192,96)==192 && GeometryCeilingMiB(32,24)==32,"geometry allocation limits");
+    TransitionFilter filter;
+    check(filter.Observe(WorldActivity::Transition,100)==WorldActivity::Transition,"transition entry");
+    check(filter.Observe(WorldActivity::Unknown,500)==WorldActivity::Transition,"transient unknown");
+    check(filter.Observe(WorldActivity::Gameplay,600)==WorldActivity::Transition,"first stable sample");
+    check(filter.Observe(WorldActivity::Gameplay,700)==WorldActivity::Gameplay,"second stable sample");
+    check(filter.Observe(WorldActivity::Transition,800)==WorldActivity::Transition &&
+          filter.Observe(WorldActivity::Unknown,1801)==WorldActivity::Unknown,"transition expires");
     check(RecoverCacheMiB(24,96)==48 && RecoverCacheMiB(48,96)==96 && RecoverCacheMiB(48,48)==48,"bounded recovery");
     check(AutoCeiling(144,false)==60 && AutoCeiling(45,false)==45 && AutoCeiling(144,true)==30, "auto ceiling");
     constexpr int rates[] = {60,30,20,15};

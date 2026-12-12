@@ -1358,7 +1358,7 @@ void JNICALL MenuMemoryBudget(JNIEnv*,jclass,jlong avail,jlong threshold,jlong t
     dsr::performance::SetMemoryBudget(avail,threshold,total,low==JNI_TRUE);
 }
 jint JNICALL MenuWorldActivity(JNIEnv*,jclass) {
-    return jint(dsr::performance::CurrentWorldActivity());
+    return jint(dsr::performance::EffectiveWorldActivity());
 }
 jint JNICALL MenuOutputSize(JNIEnv*, jclass) { return jint(dsr::platform::OutputSize()); }
 jintArray JNICALL MenuBenchmark(JNIEnv* env, jclass, jboolean start) {

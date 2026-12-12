@@ -9464,8 +9464,10 @@ private:
         VkPhysicalDeviceMemoryProperties2 info{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
         info.pNext = &budget;
         query(phys_, &info);
-        uint32_t heap = mem_props_.memoryTypes[StagingMemory(~0u)].heapIndex;
-        if (!budget.heapBudget[heap]) return requested;
+        const uint32_t type=StagingMemory(~0u);
+        if(type>=mem_props_.memoryTypeCount)return requested;
+        uint32_t heap = mem_props_.memoryTypes[type].heapIndex;
+        if(heap>=mem_props_.memoryHeapCount||!budget.heapBudget[heap]) return requested;
         VkDeviceSize available = budget.heapBudget[heap] - std::min(budget.heapUsage[heap], budget.heapBudget[heap]);
         return std::min(requested, std::max<VkDeviceSize>(32ull << 20, (available / 4) & ~VkDeviceSize((1 << 20) - 1)));
     }
@@ -9473,7 +9475,8 @@ private:
         if (geo_buf_) return true;
         if (geo_failed_) return false;
         const VkDeviceSize requested = GeometryBudget(
-            VkDeviceSize(std::clamp(dsr::GetRuntime().config.geo_cache_mb, 32, 512)) << 20);
+            VkDeviceSize(dsr::performance::GeometryCeilingMiB(dsr::GetRuntime().config.geo_cache_mb,
+                dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed))) << 20);
         // A cache is optional. If the driver cannot commit the requested contiguous allocation,
         // retain a smaller cache instead of permanently streaming every static mesh each frame.
         // Do not retry a failed bind: that can indicate a lost device, not memory pressure.

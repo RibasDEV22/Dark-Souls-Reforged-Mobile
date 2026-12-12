@@ -820,7 +820,8 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
     if (b.limiter_global ? *reinterpret_cast<const int32_t*>(rt.main.base() + b.limiter_global) != 0
                          : self[b.limiter_enabled] == 0) {
         last = {};
-        g_dyn = {};
+        g_dyn.fast=g_dyn.slow=0;
+        g_dyn.over=g_dyn.under=0;
         return;
     }
     // The frame deadlines: one period after the previous deadline, not after the moment the previous sleep ended.
@@ -831,11 +832,21 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
     auto now = clock::now();
     // fps = auto: what this frame cost before any sleeping (videos are paced at their own rate).
     const auto work_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count();
-    const bool valid_work = last.time_since_epoch().count() != 0 && performance::ValidWork(work_ns) && !MoviePlaying() && !performance::WorldTransition();
+    static bool was_transition=false;
+    const bool transition=performance::WorldTransition();
+    if(transition&&!was_transition)performance::suspend();
+    const bool transition_edge=transition||was_transition;
+    was_transition=transition;
+    const bool valid_work = last.time_since_epoch().count() != 0 && performance::ValidWork(work_ns) && !MoviePlaying() && !transition_edge;
     if (rt.config.dynamic_fps && !NativeFrameRepeatRequested(rt.config) && valid_work)
         DynamicStep(double(work_ns) / 1e6);
-    else if (!valid_work || !rt.config.dynamic_fps)
+    else if (!rt.config.dynamic_fps)
         g_dyn = {};
+    else if (!valid_work) {
+        // Reset stale measurements without discarding the adaptive recovery hold.
+        g_dyn.fast=g_dyn.slow=0;
+        g_dyn.over=g_dyn.under=0;
+    }
     const int fps = FrameRateNow();
     const auto period = std::chrono::nanoseconds(1'000'000'000 / fps);
     if (valid_work) performance::frame(work_ns, period.count());

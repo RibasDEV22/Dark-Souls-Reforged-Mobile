@@ -73,7 +73,7 @@ inline HintSession& hints() {
 // One latest-sample slot prevents unbounded queues when the service is slow.
 struct JavaHints {
     using Clock = std::chrono::steady_clock;
-    struct Sample { int32_t tid = 0; int64_t work = 0, target = 0; Clock::time_point at{}; };
+    struct Sample { int32_t tid = 0, recorder = 0, copy = 0; int64_t work = 0, target = 0; Clock::time_point at{}; };
     std::atomic<bool> active{false};
     std::mutex mutex;
     std::condition_variable cv;
@@ -95,7 +95,7 @@ struct JavaHints {
         if (cls) env->DeleteLocalRef(cls);
         if (!local) return;
         cls = env->GetObjectClass(local);
-        report_method = cls ? env->GetMethodID(cls, "report", "(IJJ)V") : nullptr;
+        report_method = cls ? env->GetMethodID(cls, "report", "(IIIJJ)V") : nullptr;
         if (!env->ExceptionCheck() && cls) reset_method = env->GetMethodID(cls, "reset", "()V");
         if (!env->ExceptionCheck() && report_method && reset_method &&
             env->GetJavaVM(&vm) == JNI_OK) bridge = env->NewGlobalRef(local);
@@ -129,7 +129,7 @@ struct JavaHints {
                 }
                 if (send && !platform::IsPaused() &&
                     Clock::now() - sample.at <= std::chrono::milliseconds(250)) {
-                    e->CallVoidMethod(bridge, report_method, jint(sample.tid),
+                    e->CallVoidMethod(bridge, report_method, jint(sample.tid), jint(sample.recorder), jint(sample.copy),
                                       jlong(sample.work), jlong(sample.target));
                     if (e->ExceptionCheck()) e->ExceptionClear();
                 }
@@ -144,7 +144,8 @@ struct JavaHints {
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (stopping || platform::IsPaused()) return;
-            latest = {static_cast<int32_t>(gettid()), work, target, Clock::now()};
+            latest = {static_cast<int32_t>(gettid()), recorder_tid.load(std::memory_order_acquire),
+                      copy_tid.load(std::memory_order_acquire), work, target, Clock::now()};
             pending = true;
         }
         cv.notify_one();

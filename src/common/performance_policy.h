@@ -29,6 +29,32 @@ constexpr int CacheBudgetMiB(int64_t avail, int64_t threshold, int64_t total, bo
     if (headroom<768*MiB || total<5*1024*MiB) return 48;
     return 96;
 }
+// Geometry is reconstructible, but its buffer may still be used by the GPU.
+ // Apply this ceiling only before allocating a new buffer, never resize in flight.
+constexpr int GeometryCeilingMiB(int requested,int cpuBudget) {
+    return std::min(std::clamp(requested,32,512),cpuBudget<=24?64:cpuBudget<=48?128:512);
+}
+// Require two consecutive stable gameplay samples to leave a native transition.
+// Unknown evidence is held for at most 1 second; expired observations still fail closed.
+struct TransitionFilter {
+    WorldActivity state=WorldActivity::Unknown;
+    int stable=0;
+    int64_t lastPositive=-1;
+    constexpr WorldActivity Observe(WorldActivity sample,int64_t now) {
+        if(sample==WorldActivity::Transition) {
+            lastPositive=now;stable=0;return state=sample;
+        }
+        if(state==WorldActivity::Transition) {
+            if(sample==WorldActivity::Gameplay) {
+                if(++stable>=2) {stable=0;return state=sample;}
+                return state;
+            }
+            stable=0;
+            if(lastPositive>=0&&now>=lastPositive&&now-lastPositive<=1000)return state;
+        }
+        stable=0;return state=sample;
+    }
+};
 constexpr int RecoverCacheMiB(int current,int ceiling) {
     return std::min(ceiling,std::max(24,current*2));
 }

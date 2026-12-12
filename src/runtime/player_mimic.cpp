@@ -2223,6 +2223,7 @@ bool JoinResolveDestination(uintptr_t manager,void* position,void* rotation,
 void JoinLoadPlacement(uintptr_t load){
     const auto& rt=GetRuntime();
     Heap heap;
+    if(heap.Contains(load,0x68))performance::NoteNativeLoader();
     if(heap.Contains(load,0x68)&&
        TextTarget(rt,rt.main.Addr(0x35db6c))&&TextTarget(rt,rt.main.Addr(0x35db98))){
         Pose landing{};bool returning=false;int32_t token=0;
@@ -4298,6 +4299,7 @@ void FrameCall(uintptr_t object, float step) {
     // No writes, no additional guest calls, no inference from HP or frame rate.
     {
         static Clock::time_point nextActivity{};
+        static performance::TransitionFilter transitionFilter;
         const auto now=Clock::now();
         if(now>=nextActivity){
             nextActivity=now+std::chrono::milliseconds(100);
@@ -4307,11 +4309,14 @@ void FrameCall(uintptr_t object, float step) {
             const bool valid=heap.Contains(ctx,0xd2a);
             const int stage=heap.Contains(manager,0x548)?heap.Read<int32_t>(manager+0x544):-1;
             const auto live=ReadLivePlayerTable(runtime,heap);
-            performance::PublishWorldActivity(performance::ClassifyWorld(valid,
-                valid&&heap.Read<uint8_t>(ctx+9),
-                valid&&heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu,
-                valid&&heap.Read<uint8_t>(ctx+0xd20),
-                valid&&heap.Read<uint8_t>(ctx+0xd29),stage,bool(live)));
+            const auto sample=performance::RecentNativeLoader(performance::NowMs())
+                ? performance::WorldActivity::Transition
+                : performance::ClassifyWorld(valid,
+                    valid&&heap.Read<uint8_t>(ctx+9),
+                    valid&&heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu,
+                    valid&&heap.Read<uint8_t>(ctx+0xd20),
+                    valid&&heap.Read<uint8_t>(ctx+0xd29),stage,bool(live));
+            performance::PublishWorldActivity(transitionFilter.Observe(sample,performance::NowMs()));
         }
     }
     // Update the render lease before the native command consumer runs.
