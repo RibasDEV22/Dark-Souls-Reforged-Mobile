@@ -35,11 +35,15 @@ final class GlobalAnnouncements {
     private int generation, failures;
     private String etag, locale, showing;
     private LinearLayout panel;
+    private Notice latest;
+    private boolean loadedLatest, latestFailed, tabTranslated;
+    private java.lang.ref.WeakReference<LinearLayout> latestView=new java.lang.ref.WeakReference<>(null);
     private WindowManager.LayoutParams panelParams;
     private static final class Notice {
         final String id, kind, title, message, translatedTitle, translatedMessage;
+        final long sendAt;
         Notice(JSONObject o,String lang) throws JSONException {
-            id=o.getString("id"); kind=o.getString("kind"); title=o.getString("title"); message=o.getString("message");
+            id=o.getString("id"); kind=o.getString("kind"); title=o.getString("title"); message=o.getString("message");sendAt=o.optLong("sendAt",0);
             JSONObject all=o.optJSONObject("translations"), tr=all==null?null:all.optJSONObject(lang);
             translatedTitle=tr==null?"":tr.optString("title","");
             translatedMessage=tr==null?"":tr.optString("message","");
@@ -71,16 +75,7 @@ final class GlobalAnnouncements {
     void onResume(){if(closed)return;foreground=true;failures=0;ackFailures=0;render();main.removeCallbacks(poll);poll();sendNextAck();}
     void onPause(){foreground=false;generation++;main.removeCallbacks(poll);main.removeCallbacks(retryBanner);main.removeCallbacks(retryAck);if(call!=null){call.cancel();call=null;}detach();}
     void close(){closed=true;onPause();main.removeCallbacksAndMessages(null);http.dispatcher().cancelAll();http.connectionPool().evictAll();notices.clear();}
-    void reposition(){
-        if(panel!=null&&panelParams!=null&&foreground){
-            View decor=activity.getWindow().getDecorView();
-            WindowInsets in=decor.getRootWindowInsets();DisplayCutout cut=in==null?null:in.getDisplayCutout();
-            int top=cut==null?0:cut.getSafeInsetTop();
-            int y=top+dp(8)+activity.updateBannerOffset();
-            if(y==panelParams.y&&panel.getWidth()==panelParams.width)return;
-        }
-        detach();render();
-    }
+    void reposition(){detach();render();}
     void focusChanged(){if(foreground){if(activity.hasWindowFocus())render();else detach();}}
     private void saveAcks(){prefs.edit().putString("pending_receipts",new JSONArray(pendingAcks).toString()).apply();}
     private void sendNextAck(){
@@ -112,6 +107,42 @@ final class GlobalAnnouncements {
             if(foreground)main.postDelayed(retryAck,done?100:Math.min(60000,1000L<<ackFailures));
         });
     }
+    void bindLatest(LinearLayout container){
+        latestView=new java.lang.ref.WeakReference<>(container);tabTranslated=false;renderLatest();
+    }
+    void refreshLatest(){
+        if(closed||!foreground)return;
+        if(call!=null){call.cancel();call=null;}generation++;
+        etag=null;latestFailed=false;main.removeCallbacks(poll);poll();
+    }
+    private void renderLatest(){
+        LinearLayout container=latestView.get();
+        if(container==null)return;
+        container.removeAllViews();
+        Notice n=latest;
+        if(n==null){
+            container.addView(EnhancedDialog.text(activity,Strings.t(latestFailed?"notice_unavailable":loadedLatest?"notice_empty":"notice_loading"),14,SettingsMenu.TEXT));return;
+        }
+        container.addView(EnhancedDialog.text(activity,category(n),12,0xffc7a9ef));
+        TextView heading=EnhancedDialog.text(activity,tabTranslated&&n.canTranslate()?n.translatedTitle:n.title,18,0xffe0caff);
+        heading.setPadding(0,dp(6),0,dp(6));container.addView(heading);
+        TextView content=EnhancedDialog.text(activity,tabTranslated&&n.canTranslate()?n.translatedMessage:n.message,14,SettingsMenu.TEXT);
+        content.setTextIsSelectable(true);container.addView(content);
+        if(n.sendAt>0){TextView date=EnhancedDialog.text(activity,java.text.DateFormat.getDateTimeInstance().format(new Date(n.sendAt)),11,0xffa99bbd);date.setPadding(0,dp(8),0,dp(4));container.addView(date);}
+        LinearLayout actions=new LinearLayout(activity);
+        if(n.canTranslate()){
+            TextView translate=button(tabTranslated?Strings.t("notice_original"):Strings.t("notice_translate"),false,()->{tabTranslated=!tabTranslated;renderLatest();});
+            actions.addView(translate,new LinearLayout.LayoutParams(0,-2,1));
+        }
+        if(!dismissed.contains(n.id)){
+            TextView ok=button("OK",true,()->dismiss(n,true));
+            actions.addView(ok,new LinearLayout.LayoutParams(0,-2,1));
+        }else{
+            TextView read=EnhancedDialog.text(activity,Strings.t("notice_seen"),12,0xffa99bbd);read.setGravity(Gravity.CENTER_VERTICAL);
+            actions.addView(read,new LinearLayout.LayoutParams(0,-2,1));
+        }
+        container.addView(actions);
+    }
     private void poll(){
         if(!foreground||closed||call!=null)return;
         String lang=Strings.itemLanguage().split("-")[0].toLowerCase(Locale.ROOT);
@@ -123,10 +154,10 @@ final class GlobalAnnouncements {
         if(etag!=null)req.header("If-None-Match",etag);
         call=http.newCall(req.build());
         call.enqueue(new Callback(){
-            @Override public void onFailure(Call c,IOException e){complete(g,c,null,null,null,false,started);}
+            @Override public void onFailure(Call c,IOException e){complete(g,c,null,null,null,null,false,started);}
             @Override public void onResponse(Call c,Response response){
                 try(Response r=response){
-                    if(r.code()==304){complete(g,c,null,null,r.header("ETag"),true,started);return;}
+                    if(r.code()==304){complete(g,c,null,null,null,r.header("ETag"),true,started);return;}
                     if(!r.isSuccessful()||r.body()==null)throw new IOException("notice HTTP");
                     if(r.body().contentLength()>512*1024||!r.body().source().request(1))throw new IOException("notice body");
                     java.io.InputStream stream=r.body().byteStream();java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
@@ -141,18 +172,26 @@ final class GlobalAnnouncements {
                     JSONArray removed=obj.optJSONArray("withdrawn");
                     if(removed!=null){if(removed.length()>100)throw new JSONException("withdrawal count");
                         for(int i=0;i<removed.length();i++){String id=removed.getString(i);if(id.matches("[A-Za-z0-9_-]{43}"))withdrawn.add(id);}}
-                    complete(g,c,result,withdrawn,r.header("ETag"),true,started);
-                }catch(Exception e){complete(g,c,null,null,null,false,started);}
+                    Notice newest=null;
+                    if(obj.has("latest")){
+                        JSONObject row=obj.optJSONObject("latest");if(row!=null)newest=new Notice(row,lang);
+                    }else for(Notice n:result.values())if(newest==null||n.sendAt>=newest.sendAt)newest=n;
+                    complete(g,c,result,withdrawn,newest,r.header("ETag"),true,started);
+                }catch(Exception e){complete(g,c,null,null,null,null,false,started);}
             }
         });
     }
-    private void complete(int g,Call c,LinkedHashMap<String,Notice> result,Set<String> withdrawn,String tag,boolean ok,long started){
+    private void complete(int g,Call c,LinkedHashMap<String,Notice> result,Set<String> withdrawn,Notice newest,String tag,boolean ok,long started){
         main.post(()->{
             if(g!=generation||closed||c!=call)return;call=null;
             if(!foreground)return;
             if(ok){
                 failures=0;if(tag!=null)etag=tag;
                 if(result!=null){
+                    boolean changed=!loadedLatest||latestFailed||(latest==null?newest!=null:newest==null||!latest.id.equals(newest.id)||!latest.same(newest));
+                    if(latest==null||newest==null||!latest.id.equals(newest.id))tabTranslated=false;
+                    latest=newest;loadedLatest=true;latestFailed=false;
+                    if(changed)renderLatest();
                     Notice old=showing==null?null:notices.get(showing);
                     int previous=notices.size();
                     if(withdrawn!=null)for(String id:withdrawn)notices.remove(id);
@@ -161,7 +200,7 @@ final class GlobalAnnouncements {
                     if(previous!=notices.size()||(old!=null&&!old.same(next)))detach();
                     render();
                 }
-            }else failures=Math.min(6,failures+1);
+            }else{failures=Math.min(6,failures+1);if(!loadedLatest&&!latestFailed){latestFailed=true;renderLatest();}}
             long delay=ok?Math.max(250,3000-(SystemClock.elapsedRealtime()-started)):Math.min(60000,1000L<<failures);
             main.removeCallbacks(poll);main.postDelayed(poll,delay);
         });
@@ -171,7 +210,8 @@ final class GlobalAnnouncements {
         if(confirm){pendingAcks.add(n.id);while(pendingAcks.size()>128)pendingAcks.remove(pendingAcks.iterator().next());saveAcks();sendNextAck();}
         notices.remove(n.id);dismissed.add(n.id);while(dismissed.size()>128)dismissed.remove(dismissed.iterator().next());
         prefs.edit().putString("dismissed",new JSONArray(dismissed).toString()).apply();
-        showing=null;expanded=false;translated=false;detach();main.post(retryBanner);
+        if(n.id.equals(showing)){showing=null;expanded=false;translated=false;detach();main.post(retryBanner);}
+        renderLatest();
     }
     private String category(Notice n){
         switch(n.kind){case "maintenance":return Strings.t("notice_maintenance");case "update":return Strings.t("notice_update");case "important":return Strings.t("notice_important");default:return Strings.t("notice_info");}
@@ -198,11 +238,7 @@ final class GlobalAnnouncements {
         int left=cut==null?0:cut.getSafeInsetLeft(),right=cut==null?0:cut.getSafeInsetRight(),top=cut==null?0:cut.getSafeInsetTop();
         int available=decor.getWidth()-left-right;
         int bottom=cut==null?0:cut.getSafeInsetBottom();
-        int offset=activity.updateBannerOffset();
-        int usableHeight=decor.getHeight()-top-bottom-dp(16)-offset;
-        // If the updater consumes the right-hand vertical space, use the other edge rather than clipping.
-        boolean otherSide=usableHeight<dp(160)&&offset>0;
-        if(otherSide){offset=0;usableHeight=decor.getHeight()-top-bottom-dp(16);}
+        int usableHeight=decor.getHeight()-top-bottom-dp(16);
         if(available<dp(130)||usableHeight<dp(100)){main.postDelayed(retryBanner,1000);return;}
         int width=Math.min(dp(expanded?400:320),Math.max(dp(220),available*(expanded?55:40)/100));
         width=Math.min(width,available-dp(16));
@@ -240,9 +276,9 @@ final class GlobalAnnouncements {
         WindowManager.LayoutParams lp=new WindowManager.LayoutParams(width,-2,WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL|
                 WindowManager.LayoutParams.FLAG_SPLIT_TOUCH|WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT);
-        lp.token=decor.getWindowToken();lp.gravity=Gravity.TOP|(otherSide?Gravity.LEFT:Gravity.RIGHT);
+        lp.token=decor.getWindowToken();lp.gravity=Gravity.TOP|Gravity.RIGHT;
         lp.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        lp.x=(otherSide?left:right)+dp(8);lp.y=top+dp(8)+offset;
+        lp.x=right+dp(8);lp.y=top+dp(8);
         try{activity.getWindowManager().addView(root,lp);panel=root;panelParams=lp;}
         catch(RuntimeException e){main.postDelayed(retryBanner,1000);}
     }
