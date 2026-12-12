@@ -762,6 +762,7 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        TouchControls.releaseForMenu();
         resumed = false;
         ++androidPerformanceGeneration;
         thermalHandler.removeCallbacks(androidPerformancePoll);
