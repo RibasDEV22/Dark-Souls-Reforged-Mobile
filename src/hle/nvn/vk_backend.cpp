@@ -6074,7 +6074,7 @@ private:
                                    opt.reforged_shadow_mask, opt.reforged_shadow_wide_mask, opt.reforged_shadow_quality,
                                    opt.reforged_shadow_size,
                                    dsr::reforged_shadows::kFilterVersion, opt.reforged_water_slot,
-                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion, opt.vesper_position_output, uint32_t(opt.vesper_vertex_waves), (opt.phantom_emission ? (opt.phantom_emission | (opt.phantom_quality << 8) | (3u << 16)) : 0u)}; // independent shader variants; native key unchanged
+                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion, opt.vesper_position_output, uint32_t(opt.vesper_vertex_waves), (opt.phantom_emission ? (opt.phantom_emission | (opt.phantom_quality << 8) | (4u << 16)) : 0u)}; // independent shader variants; native key unchanged
         Key64 fk;
         fk.Add(parts, sizeof(parts));
         if (Shader* const* fast = shaders_fast_.Find(fk.h)) return *fast;
@@ -6818,6 +6818,7 @@ private:
     bool phantom_registry_reported_=false;
     std::set<std::pair<uint64_t,uint64_t>> phantom_applied_pairs_;
     std::set<std::pair<uint64_t,uint64_t>> phantom_rejected_pairs_;
+    std::set<std::pair<uint64_t,uint64_t>> phantom_partial_pairs_;
     void RefreshNativePhantoms(bool urgent=false){
         const auto& rt=dsr::GetRuntime();
         if(!dsr::reforged_water::NativeBuild(rt.main_nso.build_id_hex)){
@@ -7109,6 +7110,13 @@ private:
                 phantom_urgent_frame_=occ_frame_;RefreshNativePhantoms(true);
                 matched=phantom_programs_.Matches(key.first,key.second);
             }
+            if(!matched&&phantom_programs_.Partial(key.first,key.second)&&
+               phantom_partial_pairs_.size()<32&&phantom_partial_pairs_.insert(key).second){
+                LOGI(kTag,"Enhanced Phantom partial VS=%016llx FS=%016llx vertex=%u fragment=%u excluded=%u",
+                     (unsigned long long)key.first,(unsigned long long)key.second,
+                     unsigned(phantom_programs_.vertices.count(key.first)),unsigned(phantom_programs_.fragments.count(key.second)),
+                     unsigned(phantom_programs_.excluded.count(key)));
+            }
             if(matched){
                 ++phantom_matched_;
                 const char* reject=nullptr;
@@ -7116,7 +7124,8 @@ private:
                 const bool scene=color&&((depth&&colors[0]->width==depth->width&&colors[0]->height==depth->height)||
                     (colors[0]->width==config.render_width&&colors[0]->height==config.render_height));
                 if(!color||!scene)reject="target";
-                else if(fs->info.output_mask!=1||fs->info.writes_depth||fs->info.image_mask)reject="output";
+                else if(!(fs->info.output_mask&1u)||fs->info.image_mask||
+                         ((fs->info.output_mask!=1||fs->info.writes_depth)&&!(st_.color.blend_enable&1u)))reject="output";
                 else{
                     auto fmt=colors[0]->vk_format;
                     if(!st_.rts.empty()&&st_.rts[0].view_format){

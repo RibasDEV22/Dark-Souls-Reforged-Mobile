@@ -755,7 +755,7 @@ private:
             // Enhanced Phantom V2. Only the red portions of verified ghost
             // materials are enhanced. Native opacity, discard and ABI survive.
             Id phantom_rgb[3]={0,0,0};
-            if(opt_.phantom_emission && opt_.phantom_quality && !base && (omap&7u)==7u && (omap&~0xfu)==0 && !(omap2&2u)){
+            if(opt_.phantom_emission && opt_.phantom_quality && !base && (omap&7u)==7u){
                 const auto cf=[&](float x){return b_.ConstFloat(x);};
                 const auto add=[&](Id a,Id b){return b_.OpResult(SpvOpFAdd,t_f32_,{a,b});};
                 const auto subf=[&](Id a,Id b){return b_.OpResult(SpvOpFSub,t_f32_,{a,b});};
@@ -769,7 +769,8 @@ private:
                 const uint32_t q=opt_.phantom_quality>4?4:opt_.phantom_quality;
                 const Id r=GetF(0),g=GetF(1),bl=GetF(2);
                 const Id peak=mx(cf(0.f),mx(r,mx(g,bl))),denom=mx(peak,cf(.001f));
-                const Id red=smooth(clamp(mul(div(subf(r,mx(g,bl)),denom),cf(4.f)),0.f,1.f));
+                // Preserve neutral/other ghost colors, but recognize weaker red dominance.
+                const Id red=smooth(clamp(mul(div(subf(r,mx(g,bl)),denom),cf(8.f)),0.f,1.f));
                 const Id goldReject=smooth(clamp(mul(subf(cf(.75f),div(g,denom)),cf(4.f)),0.f,1.f));
                 const Id mask=mul(red,goldReject);
                 const Id energy=div(peak,add(peak,cf(.24f)));
