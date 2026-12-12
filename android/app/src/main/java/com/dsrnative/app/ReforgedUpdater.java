@@ -163,12 +163,15 @@ final class ReforgedUpdater {
         lp.x=right+dp(8);lp.y=top+dp(8);
         try{
             activity.getWindowManager().addView(root,lp);
-            panel=root;displayed=release.digest;return true;
+            panel=root;displayed=release.digest;
+            activity.announcementBannerChanged();
+            root.post(()->{if(panel==root)activity.announcementBannerChanged();});return true;
         }catch(RuntimeException e){return false;}
     }
     private void detach(){
         LinearLayout old=panel;panel=null;displayed=null;
-        if(old!=null)try{activity.getWindowManager().removeViewImmediate(old);}catch(RuntimeException ignored){}
+        if(old!=null){try{activity.getWindowManager().removeViewImmediate(old);}catch(RuntimeException ignored){}
+            activity.announcementBannerChanged();}
     }
     void close(){
         closed=true;onPause();
