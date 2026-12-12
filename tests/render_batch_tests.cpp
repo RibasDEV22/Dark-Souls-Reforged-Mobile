@@ -47,7 +47,16 @@ int main() {
     eo::Submitted(h,9);eo::Observe(h,8,9,true,false);assert(h.pending);
     eo::Observe(h,9,9,true,true);
     assert(eo::Decide(h,10,true,true)==A::Draw);
-    assert(eo::QueryBudget(true,100,0)==64);
-    assert(eo::QueryBudget(false,100,80)==128);
+    assert(eo::QueryBudget(true,100,0)==2);
+    assert(eo::QueryBudget(false,100,80)==4);
+    assert(eo::QueryBudget(false,100,0)==1);
+    assert(eo::MaxQueries(true)==8 && eo::MaxQueries(false)==4);
+    assert(eo::AttemptLimit(true)==16 && eo::AttemptLimit(false)==8);
+    assert(eo::ByteLimit(true)==256u*1024 && eo::ByteLimit(false)==128u*1024);
+    assert(eo::TimeLimitNs(true)==180000 && eo::TimeLimitNs(false)==100000);
+    assert(eo::PoorYield(64,0,0));
+    assert(eo::PoorYield(64,32,3));
+    assert(!eo::PoorYield(64,32,16));
+    assert(!eo::PoorYield(8,2,0));
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }

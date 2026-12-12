@@ -1758,18 +1758,7 @@ public:
         ProfCollect();
         occ_frame_++;
         ReportWaterStatus();
-        occ_frame_queries_ = occ_draw_ordinal_ = 0;
-        occ_hash_bytes_ = 0;
-        if ((occ_frame_ % 30u) == 0u) {
-            occ_budget_ = dsr::hle::nvn::enhanced_occlusion::QueryBudget(
-                dsr::GetRuntime().config.skip_hidden == 2, occ_feedback_total_, occ_feedback_empty_);
-            occ_feedback_total_ = occ_feedback_empty_ = 0;
-        }
-        if ((occ_frame_ & 63u) == 0u)
-            for (auto it = occ_state_.begin(); it != occ_state_.end();) {
-                if (occ_frame_ - it->second.last_seen > 64u) it = occ_state_.erase(it);
-                else ++it;
-            }
+        OccFrameEnd();
         // The frame rate cap changed while the game runs (settings menu): tell the display.
         if (window_ && swapchain_ && window_fps_ && window_fps_ != WindowPresentationFps())
             SetWindowFrameRate();
@@ -7438,15 +7427,17 @@ private:
         // Enhanced Occlusion: depth producers and special materials are preserved.
         uint64_t occ_key = 0;
         bool occ_query = false;
-        if (config.skip_hidden && !config.skip_prepass && !config.hole_test && !capture_active_ &&
+        if (config.skip_hidden && OccCanWork(config.skip_hidden == 2) &&
+            !config.skip_prepass && !config.hole_test && !capture_active_ &&
             !debug_fx && !unlit_frame_ && !water_identified && !legacy_phantom_fs &&
             !dsr::IsGameMoviePlaying() && OccEligible(p, colors, depth, *vs, *fs, shader_depth_test) &&
-            OccKey(p, vin, *vs, colors, *depth, ++occ_draw_ordinal_, &occ_key)) {
+            OccTryKey(p, vin, *vs, colors, *depth, config.skip_hidden == 2, &occ_key)) {
             ++occ_judged_;
             const auto act = OccDecide(occ_key);
             using dsr::hle::nvn::enhanced_occlusion::Action;
             if (act == Action::Skip) {
                 ++occ_skipped_;
+                ++occ_window_skips_;
                 occ_indices_saved_ += uint64_t(p.count);
                 if (shadow_receiver) ++reforged_occluded_;
                 return;
@@ -8257,6 +8248,7 @@ private:
                     if (it != occ_state_.end())
                         dsr::hle::nvn::enhanced_occlusion::Submitted(it->second, occ_frame_);
                     ++occ_frame_queries_;
+                    ++occ_window_probes_;
                     ++occ_queried_;
                 }
             }
@@ -10047,12 +10039,15 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
-                 (unsigned long long)occ_unknown_, occ_budget_, occ_state_.size());
+                 (unsigned long long)occ_unknown_, occ_budget_, occ_state_.size(),
+                 double(occ_total_key_ns_)/1e6, (unsigned long long)occ_budget_hits_,
+                 (unsigned long long)occ_suspensions_, occ_pause_frames_);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
+        occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -11461,12 +11456,17 @@ private:
     }
 
     // Enhanced Occlusion: bounded temporal evidence; no synchronous GPU readback.
-    static constexpr uint32_t kOccQueries = 2048;
+    // This pool is separate from frame-capture queries. Reserve room for Vesper diagnostics.
+    static constexpr uint32_t kOccQueries = 32;
     using OccState = dsr::hle::nvn::enhanced_occlusion::History;
     std::unordered_map<uint64_t, OccState> occ_state_;
-    uint32_t occ_frame_=0, occ_draw_ordinal_=0, occ_frame_queries_=0, occ_budget_=128;
+    uint32_t occ_frame_=0, occ_draw_ordinal_=0, occ_frame_queries_=0, occ_budget_=4;
     uint32_t occ_feedback_total_=0, occ_feedback_empty_=0;
+    uint32_t occ_attempts_=0, occ_window_frames_=0, occ_window_attempts_=0;
+    uint32_t occ_window_probes_=0, occ_window_skips_=0, occ_pause_frames_=0;
+    uint32_t occ_mode_=0;
     size_t occ_hash_bytes_=0;
+    uint64_t occ_key_ns_=0, occ_total_key_ns_=0, occ_budget_hits_=0, occ_suspensions_=0;
     uint64_t occ_skipped_=0, occ_queried_=0, occ_judged_=0, occ_indices_saved_=0, occ_unknown_=0;
     std::vector<uint64_t> occ_results_;
     // Also used by the independent coarse shading policy.
@@ -11481,7 +11481,7 @@ private:
                      const Shader& vs,const Shader& fs,bool shader_depth_test) {
         if (!OccCandidate(p,colors,depth,shader_depth_test) || !st_.program[1] ||
             p.mode!=4 || p.index_type<1 || p.index_type>2 || p.instances!=1 ||
-            p.count<192 || p.count>8192 || p.base_instance!=0) return false;
+            p.count<384 || p.count>8192 || p.base_instance!=0) return false;
         if (st_.depth.depth_write || st_.color.alpha_func!=8 || st_.color.logic_op!=3 ||
             st_.polygon.mode!=2 || st_.polygon.offset_enables || st_.multisample.enable ||
             st_.depth.depth_func<2 || st_.depth.depth_func>4 || fs.info.uses_discard ||
@@ -11497,14 +11497,70 @@ private:
         float sx,sy;
         return !Projection2D(&sx,&sy);
     }
+    void OccFrameEnd() {
+        namespace eo = dsr::hle::nvn::enhanced_occlusion;
+        const auto mode = uint32_t(dsr::GetRuntime().config.skip_hidden);
+        occ_frame_queries_ = occ_draw_ordinal_ = occ_attempts_ = 0;
+        occ_hash_bytes_ = 0;
+        occ_key_ns_ = 0;
+        if (mode != occ_mode_) {
+            occ_mode_ = mode;
+            occ_state_.clear();
+            occ_pause_frames_ = occ_window_frames_ = 0;
+            occ_window_attempts_ = occ_window_probes_ = occ_window_skips_ = 0;
+            occ_feedback_total_ = occ_feedback_empty_ = 0;
+            occ_budget_ = eo::QueryBudget(mode == 2, 0, 0);
+        }
+        if (!mode) return;
+        if (occ_pause_frames_) { --occ_pause_frames_; return; }
+        if (++occ_window_frames_ >= eo::kWindowFrames) {
+            if (eo::PoorYield(occ_window_attempts_, occ_window_probes_, occ_window_skips_)) {
+                occ_pause_frames_ = eo::kPauseFrames;
+                ++occ_suspensions_;
+                occ_state_.clear();
+            }
+            occ_window_frames_ = occ_window_attempts_ = occ_window_probes_ = occ_window_skips_ = 0;
+        }
+        if ((occ_frame_ % 30u) == 0u) {
+            occ_budget_ = eo::QueryBudget(mode == 2, occ_feedback_total_, occ_feedback_empty_);
+            occ_feedback_total_ = occ_feedback_empty_ = 0;
+        }
+        if ((occ_frame_ & 63u) == 0u)
+            for (auto it = occ_state_.begin(); it != occ_state_.end();) {
+                if (occ_frame_ - it->second.last_seen > 16u) it = occ_state_.erase(it);
+                else ++it;
+            }
+    }
+    bool OccCanWork(bool performance) const {
+        namespace eo = dsr::hle::nvn::enhanced_occlusion;
+        return !occ_pause_frames_ && occ_mode_ != 0 &&
+               occ_attempts_ < eo::AttemptLimit(performance) &&
+               occ_hash_bytes_ < eo::ByteLimit(performance) &&
+               occ_key_ns_ < eo::TimeLimitNs(performance);
+    }
+    bool OccTryKey(const DrawParams& p,const VertexInput& vin,const Shader& vs,
+                   const std::vector<Image*>& colors,const Image& depth,bool performance,uint64_t* out) {
+        using Clock = std::chrono::steady_clock;
+        ++occ_attempts_;
+        ++occ_window_attempts_;
+        const auto start = Clock::now();
+        const bool ok = OccKey(p,vin,vs,colors,depth,++occ_draw_ordinal_,performance,out);
+        const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count());
+        occ_key_ns_ += ns;
+        occ_total_key_ns_ += ns;
+        if (!OccCanWork(performance)) ++occ_budget_hits_;
+        return ok;
+    }
     bool OccKey(const DrawParams& p,const VertexInput& vin,const Shader& vs,
-                const std::vector<Image*>& colors,const Image& depth,uint32_t ordinal,uint64_t* out) {
+                const std::vector<Image*>& colors,const Image& depth,uint32_t ordinal,bool performance,uint64_t* out) {
         if(vin.bindings.empty()) return false;
         uint64_t h=0xcbf29ce484222325ull;
         const auto mix=[&h](uint64_t v){ h=(h^v)*0x100000001b3ull; };
         size_t bytes=0;
         const auto hash_range=[&](uint64_t address,size_t n) {
-            if(!address || !n || n>(64u<<10)-bytes || n>(4u<<20)-occ_hash_bytes_ ||
+            namespace eo = dsr::hle::nvn::enhanced_occlusion;
+            if(!address || !n || n>eo::kDrawBytes-bytes ||
+               n>eo::ByteLimit(performance)-occ_hash_bytes_ ||
                !GuestRangeValid(address,n)) return false;
             bytes+=n; occ_hash_bytes_+=n;
             mix(GeoHash(reinterpret_cast<const uint8_t*>(address),n));
@@ -11568,7 +11624,7 @@ private:
         }
         const bool performance=dsr::GetRuntime().config.skip_hidden==2;
         return eo::Decide(it->second,occ_frame_,performance,
-                          occ_frame_queries_<std::min(occ_budget_,performance?256u:128u));
+                          occ_frame_queries_<std::min(occ_budget_,eo::MaxQueries(performance)));
     }
     void CollectOcclusion(Slot& sl) {
         const uint32_t n=std::min<uint32_t>(sl.occ_used,uint32_t(sl.occ_keys.size()));

@@ -7,7 +7,19 @@ struct History {
     uint8_t zeros=0;
     bool seen=false, probed=false, pending=false, ready=false, consumed=true;
 };
-inline constexpr uint32_t kMaxAge=4, kMaxEntries=16384;
+inline constexpr uint32_t kMaxAge=4, kMaxEntries=1024;
+inline constexpr uint32_t kWindowFrames=60, kPauseFrames=300;
+inline constexpr uint32_t kDrawBytes=64u<<10;
+inline constexpr uint32_t MaxQueries(bool performance) { return performance?8u:4u; }
+inline constexpr uint32_t AttemptLimit(bool performance) { return performance?16u:8u; }
+inline constexpr uint32_t ByteLimit(bool performance) { return (performance?256u:128u)<<10; }
+inline constexpr uint64_t TimeLimitNs(bool performance) { return performance?180000u:100000u; }
+// Yield is an inexpensive proxy, not a GPU benchmark. Suspend work when even
+// the bounded trial does not omit a meaningful number of draws.
+inline constexpr bool PoorYield(uint32_t attempts,uint32_t probes,uint32_t skips) {
+    return (attempts>=64u && skips<4u) ||
+           (probes>=16u && uint64_t(skips)*2u<probes);
+}
 inline Action Decide(History& h,uint32_t frame,bool performance,bool budget) {
     if(h.seen && frame==h.last_seen) return Action::Draw;
     if(!h.seen || frame-h.last_seen!=1u) h={};
@@ -38,7 +50,7 @@ inline void Observe(History& h,uint32_t source,uint32_t now,bool available,bool 
     h.ready=true; h.result_frame=source; h.consumed=visible;
 }
 inline uint32_t QueryBudget(bool performance,uint32_t total,uint32_t empty) {
-    const uint32_t max=performance?256u:128u;
+    const uint32_t max=MaxQueries(performance);
     if(total<32u) return max;
     if(uint64_t(empty)*8u<total) return max/4u;
     if(uint64_t(empty)*3u<total) return max/2u;
