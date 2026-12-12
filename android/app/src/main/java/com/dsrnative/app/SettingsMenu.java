@@ -1399,10 +1399,16 @@ public final class SettingsMenu {
         note(Strings.t("up_installed",BuildConfig.VERSION_NAME));
         note(Strings.t("up_mp_warning"));
         note(Strings.t("up_install_note"));
-        TextView update=chip(Strings.t("up_check"),false);
-        MenuIcons.apply(update,"download");
-        update.setOnClickListener(v->{if(mA instanceof GameActivity)((GameActivity)mA).updater().manual();});
-        mBody.addView(update);
+        section(Strings.t("notice_latest"));
+        if(mA instanceof GameActivity){
+            GlobalAnnouncements announcements=((GameActivity)mA).announcements();
+            LinearLayout notice=panel();
+            mBody.addView(notice);
+            announcements.bindLatest(notice);
+            TextView refresh=chip(Strings.t("notice_refresh"),false);
+            refresh.setOnClickListener(v->announcements.refreshLatest());
+            mBody.addView(refresh);
+        }
     }
 
     private void buildSettingsTab() {
