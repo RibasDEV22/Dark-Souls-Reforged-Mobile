@@ -51,7 +51,7 @@ int main() {
     assert(eo::QueryBudget(false,100,80)==4);
     assert(eo::QueryBudget(false,100,0)==1);
     assert(eo::MaxQueries(true)==8 && eo::MaxQueries(false)==4);
-    assert(eo::AttemptLimit(true)==16 && eo::AttemptLimit(false)==8);
+    assert(eo::AttemptLimit(true)==48 && eo::AttemptLimit(false)==24);
     assert(eo::ByteLimit(true)==256u*1024 && eo::ByteLimit(false)==128u*1024);
     assert(eo::TimeLimitNs(true)==180000 && eo::TimeLimitNs(false)==100000);
     assert(eo::PoorYield(64,0,0));

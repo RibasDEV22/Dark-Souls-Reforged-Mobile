@@ -11,7 +11,7 @@ inline constexpr uint32_t kMaxAge=4, kMaxEntries=1024;
 inline constexpr uint32_t kWindowFrames=60, kPauseFrames=300;
 inline constexpr uint32_t kDrawBytes=64u<<10;
 inline constexpr uint32_t MaxQueries(bool performance) { return performance?8u:4u; }
-inline constexpr uint32_t AttemptLimit(bool performance) { return performance?16u:8u; }
+inline constexpr uint32_t AttemptLimit(bool performance) { return performance?48u:24u; }
 inline constexpr uint32_t ByteLimit(bool performance) { return (performance?256u:128u)<<10; }
 inline constexpr uint64_t TimeLimitNs(bool performance) { return performance?180000u:100000u; }
 // Yield is an inexpensive proxy, not a GPU benchmark. Suspend work when even

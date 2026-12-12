@@ -10039,15 +10039,17 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
                  (unsigned long long)occ_unknown_, occ_budget_, occ_state_.size(),
                  double(occ_total_key_ns_)/1e6, (unsigned long long)occ_budget_hits_,
-                 (unsigned long long)occ_suspensions_, occ_pause_frames_);
+                 (unsigned long long)occ_suspensions_, occ_pause_frames_,
+                 (unsigned long long)occ_reused_hashes_, (unsigned long long)occ_reused_bytes_);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
+        occ_reused_hashes_ = occ_reused_bytes_ = 0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -11467,6 +11469,7 @@ private:
     uint32_t occ_mode_=0;
     size_t occ_hash_bytes_=0;
     uint64_t occ_key_ns_=0, occ_total_key_ns_=0, occ_budget_hits_=0, occ_suspensions_=0;
+    uint64_t occ_reused_hashes_=0, occ_reused_bytes_=0;
     uint64_t occ_skipped_=0, occ_queried_=0, occ_judged_=0, occ_indices_saved_=0, occ_unknown_=0;
     std::vector<uint64_t> occ_results_;
     // Also used by the independent coarse shading policy.
@@ -11551,6 +11554,63 @@ private:
         if (!OccCanWork(performance)) ++occ_budget_hits_;
         return ok;
     }
+    // The normal renderer already checks index and vertex ranges, often in its depth pass.
+    // A current-token hit or a completed prehash can be reused without another scan.
+    // Never trust a sparse hash or an address alone; do not wait for a worker or allocate GPU memory.
+    bool OccCachedHash(uint64_t address,size_t n,uint64_t* hash) {
+        if (!address || !n || n > (512u << 10) || !GuestRangeValid(address,n)) return false;
+        const auto* src = reinterpret_cast<const uint8_t*>(address);
+        const uint64_t key = (uint64_t(reinterpret_cast<uintptr_t>(src)) * 0x9E3779B97F4A7C15ull) ^ uint64_t(n);
+        const GeoEntry* entry = geo_.Find(key);
+        if (!entry || entry->src != src || entry->size != n || entry->changes >= 2) return false;
+        if (entry->checked_list == geo_token_ && GeoLive(*entry)) {
+            *hash = entry->hash;
+        } else {
+            const size_t* pre = prehash_index_.Find(key);
+            if (!pre || geo_token_ != geo_token_list_) return false;
+            const auto& job = prehash_jobs_[*pre];
+            if (!job.done.load(std::memory_order_acquire) || job.src != src || job.size != n ||
+                job.hash != entry->hash) return false;
+            *hash = job.hash;
+        }
+        ++occ_reused_hashes_;
+        occ_reused_bytes_ += n;
+        // Register reuse so a guest buffer write during this list also invalidates the token.
+        geo_lo_ = std::min(geo_lo_, reinterpret_cast<uintptr_t>(src));
+        geo_hi_ = std::max(geo_hi_, reinterpret_cast<uintptr_t>(src) + n);
+        return true;
+    }
+    struct OccIndexMemo {
+        uint64_t address=0, hash=0;
+        uint32_t count=0, isz=0, lo=0, hi=0;
+        bool valid=false;
+    };
+    std::array<OccIndexMemo,512> occ_index_memo_{};
+    bool OccIndexBounds(const DrawParams& p,size_t isz,uint64_t hash,bool performance,
+                        uint32_t* lo,uint32_t* hi) {
+        namespace eo = dsr::hle::nvn::enhanced_occlusion;
+        auto& m = occ_index_memo_[size_t((hash ^ p.index_address ^ uint64_t(p.count)) & 511u)];
+        if (m.valid && m.address==p.index_address && m.hash==hash &&
+            m.count==uint32_t(p.count) && m.isz==isz) {
+            *lo=m.lo; *hi=m.hi; return true;
+        }
+        const size_t n=size_t(p.count)*isz;
+        if (occ_hash_bytes_ >= eo::ByteLimit(performance) ||
+            n > eo::ByteLimit(performance)-occ_hash_bytes_) return false;
+        // Count even unsuccessful scans against the same CPU-work byte budget.
+        occ_hash_bytes_+=n;
+        const auto* indices=reinterpret_cast<const uint8_t*>(p.index_address);
+        uint32_t mn=UINT32_MAX,mx=0;
+        for(int i=0;i<p.count;++i) {
+            uint32_t v=0;
+            if(isz==2u){uint16_t u;memcpy(&u,indices+size_t(i)*isz,2);v=u;}
+            else memcpy(&v,indices+size_t(i)*isz,4);
+            if(v==(isz==2u?0xffffu:UINT32_MAX)) return false;
+            mn=std::min(mn,v);mx=std::max(mx,v);
+        }
+        m={p.index_address,hash,uint32_t(p.count),uint32_t(isz),mn,mx,true};
+        *lo=mn;*hi=mx;return true;
+    }
     bool OccKey(const DrawParams& p,const VertexInput& vin,const Shader& vs,
                 const std::vector<Image*>& colors,const Image& depth,uint32_t ordinal,bool performance,uint64_t* out) {
         if(vin.bindings.empty()) return false;
@@ -11590,16 +11650,11 @@ private:
         }
         if(!transform) return false;
         const size_t isz=p.index_type==1?2u:4u;
-        if(!hash_range(p.index_address,size_t(p.count)*isz)) return false;
-        const auto* indices=reinterpret_cast<const uint8_t*>(p.index_address);
-        uint32_t lo=UINT32_MAX,hi=0;
-        for(int i=0;i<p.count;++i) {
-            uint32_t v=0;
-            if(isz==2u){uint16_t u;memcpy(&u,indices+size_t(i)*isz,2);v=u;}
-            else memcpy(&v,indices+size_t(i)*isz,4);
-            if(v==(isz==2u?0xffffu:UINT32_MAX)) return false;
-            lo=std::min(lo,v); hi=std::max(hi,v);
-        }
+        uint64_t index_hash=0;
+        if(!OccCachedHash(p.index_address,size_t(p.count)*isz,&index_hash)) return false;
+        mix(index_hash);
+        uint32_t lo=0,hi=0;
+        if(!OccIndexBounds(p,isz,index_hash,performance,&lo,&hi)) return false;
         const int64_t first=int64_t(lo)+p.base_vertex;
         if(first<0) return false;
         for(const auto& a:vin.attributes){mix(a.location);mix(a.binding);mix(a.format);mix(a.offset);}
@@ -11609,9 +11664,10 @@ private:
             if(!r.address || !vin.extent[b.binding] || vin.extent[b.binding]>b.stride) return false;
             const uint64_t offset=uint64_t(first)*b.stride;
             const uint64_t size=uint64_t(hi-lo)*b.stride+vin.extent[b.binding];
-            if(offset>r.size || size>r.size-offset || size>(64u<<10) ||
-               r.address>UINT64_MAX-offset || !hash_range(r.address+offset,size_t(size))) return false;
-            mix(b.binding);mix(b.stride);mix(r.address);mix(offset);mix(size);
+            uint64_t vertex_hash=0;
+            if(offset>r.size || size>r.size-offset || size>(512u<<10) ||
+               r.address>UINT64_MAX-offset || !OccCachedHash(r.address+offset,size_t(size),&vertex_hash)) return false;
+            mix(vertex_hash);mix(b.binding);mix(b.stride);mix(r.address);mix(offset);mix(size);
         }
         *out=h; return true;
     }
