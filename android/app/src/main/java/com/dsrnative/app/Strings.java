@@ -258,6 +258,12 @@ final class Strings {
         put("up_game_compat","Enhanced features are primarily validated with the Dark Souls Remastered Nintendo Switch 1.0.0 game executable. Other game builds may affect multiplayer, ReShade, graphics and other runtime features.",null,null,null,null,"Os recursos Enhanced são validados principalmente com o executável Dark Souls Remastered Nintendo Switch 1.0.0. Outras builds do jogo podem afetar multiplayer, ReShade, gráficos e outras funções do runtime.");
         put("up_install_note","Download the APK from the official GitHub release. Android handles installation.",null,null,null,null,"Baixe o APK na release oficial do GitHub. A instalação é feita pelo Android.");
         put("up_none","No newer release found.",null,null,null,null,"Nenhuma release mais recente encontrada.");
+        put("notice_latest","Latest official announcement","Dernière annonce officielle","Neueste offizielle Mitteilung","Ultimo avviso ufficiale","Último aviso oficial","Último comunicado oficial","Последнее объявление","最新のお知らせ","최신 공지","最新官方公告","最新官方公告");
+        put("notice_refresh","Refresh announcement","Actualiser","Aktualisieren","Aggiorna","Actualizar aviso","Atualizar comunicado","Обновить","更新","새로고침","刷新公告","重新整理公告");
+        put("notice_empty","No official announcement available.","Aucune annonce disponible.","Keine Mitteilung verfügbar.","Nessun avviso disponibile.","No hay avisos disponibles.","Nenhum comunicado disponível.","Нет объявлений.","お知らせはありません。","공지 없음","暂无公告。","暫無公告。");
+        put("notice_loading","Checking official announcements…",null,null,null,null,"Consultando comunicados oficiais…");
+        put("notice_unavailable","Could not reach the announcement server. Try again.",null,null,null,null,"Não foi possível acessar o servidor de avisos. Tente novamente.");
+        put("notice_seen","Already dismissed",null,null,null,null,"Aviso já fechado");
         put("notice_info","Announcement","Annonce","Mitteilung","Avviso","Aviso","Aviso","Объявление","お知らせ","공지","公告","公告");
         put("notice_maintenance","Maintenance","Maintenance","Wartung","Manutenzione","Mantenimiento","Manutenção","Обслуживание","メンテナンス","점검","维护","維護");
         put("notice_update","Update","Mise à jour","Update","Aggiornamento","Actualización","Atualização","Обновление","更新","업데이트","更新","更新");
