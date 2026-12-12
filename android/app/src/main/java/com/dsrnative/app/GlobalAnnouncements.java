@@ -21,6 +21,10 @@ final class GlobalAnnouncements {
     private final SharedPreferences prefs;
     private final LinkedHashSet<String> dismissed = new LinkedHashSet<>();
     private final LinkedHashSet<String> pendingAcks = new LinkedHashSet<>();
+    private static final long MIN_CONFIRM_MS=5000L;
+    // Uptime is monotonic and cannot be shortened by changing the system clock.
+    // Both the banner and the Updates tab share the same gate for a notice ID.
+    private final Map<String,Long> confirmAfter=new HashMap<>();
     private final String installationId;
     private final Runnable retryAck = this::sendNextAck;
     private Call ackCall;
@@ -72,11 +76,15 @@ final class GlobalAnnouncements {
             for(int i=Math.max(0,saved.length()-128);i<saved.length();i++){String id=saved.optString(i);if(id.matches("[A-Za-z0-9_-]{43}"))dismissed.add(id);}
         }catch(JSONException ignored){}
     }
-    void onResume(){if(closed)return;foreground=true;failures=0;ackFailures=0;etag=null;render();main.removeCallbacks(poll);poll();sendNextAck();}
-    void onPause(){foreground=false;generation++;main.removeCallbacks(poll);main.removeCallbacks(retryBanner);main.removeCallbacks(retryAck);if(call!=null){call.cancel();call=null;}detach();}
+    void onResume(){if(closed)return;foreground=true;failures=0;ackFailures=0;etag=null;render();renderLatest();main.removeCallbacks(poll);poll();sendNextAck();}
+    void onPause(){foreground=false;confirmAfter.clear();generation++;main.removeCallbacks(poll);main.removeCallbacks(retryBanner);main.removeCallbacks(retryAck);if(call!=null){call.cancel();call=null;}detach();}
     void close(){closed=true;onPause();main.removeCallbacksAndMessages(null);http.dispatcher().cancelAll();http.connectionPool().evictAll();notices.clear();}
     void reposition(){detach();render();}
-    void focusChanged(){if(foreground){if(activity.hasWindowFocus())render();else detach();}}
+    void focusChanged(){
+        if(!foreground)return;
+        if(activity.hasWindowFocus()){render();renderLatest();}
+        else{confirmAfter.clear();detach();}
+    }
     private void saveAcks(){prefs.edit().putString("pending_receipts",new JSONArray(pendingAcks).toString()).apply();}
     private void sendNextAck(){
         main.removeCallbacks(retryAck);
@@ -135,7 +143,7 @@ final class GlobalAnnouncements {
             actions.addView(translate,new LinearLayout.LayoutParams(0,-2,1));
         }
         if(!dismissed.contains(n.id)){
-            TextView ok=button("OK",true,()->dismiss(n,true));
+            TextView ok=confirmationButton(n);
             actions.addView(ok,new LinearLayout.LayoutParams(0,-2,1));
         }else{
             TextView read=EnhancedDialog.text(activity,Strings.t("notice_seen"),12,0xffa99bbd);read.setGravity(Gravity.CENTER_VERTICAL);
@@ -194,7 +202,7 @@ final class GlobalAnnouncements {
                     if(changed)renderLatest();
                     Notice old=showing==null?null:notices.get(showing);
                     int previous=notices.size();
-                    if(withdrawn!=null)for(String id:withdrawn)notices.remove(id);
+                    if(withdrawn!=null)for(String id:withdrawn){notices.remove(id);confirmAfter.remove(id);}
                     for(Notice n:result.values())if(!dismissed.contains(n.id))notices.put(n.id,n);
                     Notice next=showing==null?null:notices.get(showing);
                     if(previous!=notices.size()||(old!=null&&!old.same(next)))detach();
@@ -206,10 +214,22 @@ final class GlobalAnnouncements {
         });
     }
     private int dp(float n){return Math.round(n*activity.getResources().getDisplayMetrics().density);}
-    private void dismiss(Notice n,boolean confirm){
-        if(confirm){pendingAcks.add(n.id);while(pendingAcks.size()>128)pendingAcks.remove(pendingAcks.iterator().next());saveAcks();sendNextAck();}
+    private boolean canConfirm(Notice n){
+        Long deadline=confirmAfter.get(n.id);
+        return !closed&&foreground&&activity.hasWindowFocus()&&activity.updateVisible()&&
+                !dismissed.contains(n.id)&&(notices.containsKey(n.id)||(latest!=null&&n.id.equals(latest.id)))&&
+                deadline!=null&&SystemClock.uptimeMillis()>=deadline;
+    }
+    private void confirm(Notice n){
+        // Guard the operation itself, not only the appearance of the button.
+        if(!canConfirm(n))return;
+        confirmAfter.remove(n.id);
+        pendingAcks.add(n.id);while(pendingAcks.size()>128)pendingAcks.remove(pendingAcks.iterator().next());
         notices.remove(n.id);dismissed.add(n.id);while(dismissed.size()>128)dismissed.remove(dismissed.iterator().next());
-        prefs.edit().putString("dismissed",new JSONArray(dismissed).toString()).apply();
+        // Persist receipt and dismissal together so a process restart cannot drop just one.
+        prefs.edit().putString("dismissed",new JSONArray(dismissed).toString())
+                .putString("pending_receipts",new JSONArray(pendingAcks).toString()).apply();
+        sendNextAck();
         if(n.id.equals(showing)){showing=null;expanded=false;translated=false;detach();main.post(retryBanner);}
         else if(panel!=null){detach();main.post(retryBanner);}
         renderLatest();
@@ -222,6 +242,36 @@ final class GlobalAnnouncements {
         v.setPadding(dp(6),dp(4),dp(6),dp(4));v.setTextSize(12);v.setMaxLines(1);
         v.setEllipsize(TextUtils.TruncateAt.END);v.setFocusable(false);
         v.setOnClickListener(x->action.run());return v;
+    }
+    private TextView confirmationButton(Notice n){
+        TextView ok=button("OK · 5s",true,()->confirm(n));
+        ok.setMinHeight(dp(40));ok.setMinWidth(dp(80));ok.setGravity(Gravity.CENTER);
+        ok.setEnabled(false);ok.setAlpha(0.55f);
+        final Runnable tick=new Runnable(){
+            @Override public void run(){
+                if(closed||!ok.isAttachedToWindow()||dismissed.contains(n.id))return;
+                if(!foreground||!activity.hasWindowFocus()||!activity.updateVisible()){
+                    ok.setEnabled(false);ok.setAlpha(0.55f);ok.setText("OK · 5s");
+                    return;
+                }
+                if(!ok.isShown()||ok.getWidth()<=0||ok.getHeight()<=0){
+                    main.postDelayed(this,100);return;
+                }
+                long now=SystemClock.uptimeMillis();
+                Long deadline=confirmAfter.get(n.id);
+                if(deadline==null){deadline=now+MIN_CONFIRM_MS;confirmAfter.put(n.id,deadline);}
+                long remaining=Math.max(0L,deadline-now);
+                boolean ready=remaining==0&&canConfirm(n);
+                ok.setText(ready?"OK":"OK · "+Math.max(1L,(remaining+999L)/1000L)+"s");
+                ok.setAlpha(ready?1f:0.55f);ok.setEnabled(ready);
+                if(remaining>0)main.postDelayed(this,Math.max(1L,remaining%1000L==0?1000L:remaining%1000L));
+            }
+        };
+        ok.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+            @Override public void onViewAttachedToWindow(View v){main.removeCallbacks(tick);main.post(tick);}
+            @Override public void onViewDetachedFromWindow(View v){main.removeCallbacks(tick);}
+        });
+        return ok;
     }
     private void refreshContent(){detach();main.post(retryBanner);}
     private void render(){
@@ -251,8 +301,12 @@ final class GlobalAnnouncements {
         TextView label=EnhancedDialog.text(activity,"DSRM · "+category(n)+(count>1?" · "+count:""),12,0xffe0caff);
         label.setMaxLines(1);label.setEllipsize(TextUtils.TruncateAt.END);
         head.addView(label,new LinearLayout.LayoutParams(0,-2,1));
-        TextView close=button("×",false,()->dismiss(n,false));close.setMinWidth(dp(36));close.setTextSize(22);close.setContentDescription(Strings.t("notice_close"));
-        head.addView(close,new LinearLayout.LayoutParams(-2,-2));root.addView(head);
+        // Keep confirmation above the scrollable message, so it cannot be clipped
+        // by long announcements or translated action labels on smaller screens.
+        TextView ok=confirmationButton(n);
+        LinearLayout.LayoutParams confirmParams=new LinearLayout.LayoutParams(dp(86),dp(40));
+        confirmParams.leftMargin=dp(6);head.addView(ok,confirmParams);
+        root.addView(head);
         TextView title=EnhancedDialog.text(activity,translated&&n.canTranslate()?n.translatedTitle:n.title,14,0xffe0caff);
         title.setMaxLines(expanded?4:2);title.setEllipsize(TextUtils.TruncateAt.END);
         TextView text=EnhancedDialog.text(activity,translated&&n.canTranslate()?n.translatedMessage:n.message,12,SettingsMenu.TEXT);
@@ -261,7 +315,7 @@ final class GlobalAnnouncements {
         if(!expanded){text.setMaxLines(2);text.setEllipsize(TextUtils.TruncateAt.END);}
         body.addView(text);
         ScrollView scroll=new ScrollView(activity);scroll.setFillViewport(false);scroll.addView(body);
-        int max=Math.max(dp(24),Math.min(dp(expanded?220:100),usableHeight-dp(94)));
+        int max=Math.max(dp(12),Math.min(dp(expanded?220:100),usableHeight-dp(100)));
         body.measure(View.MeasureSpec.makeMeasureSpec(Math.max(1,width-dp(20)),View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
         root.addView(scroll,new LinearLayout.LayoutParams(-1,Math.min(max,Math.max(dp(20),body.getMeasuredHeight()))));
         LinearLayout actions=new LinearLayout(activity);actions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
@@ -271,8 +325,6 @@ final class GlobalAnnouncements {
             TextView translate=button(translated?Strings.t("notice_original"):Strings.t("notice_translate"),false,()->{translated=!translated;refreshContent();});
             actions.addView(translate,new LinearLayout.LayoutParams(0,-2,1));
         }
-        TextView ok=button("OK",true,()->dismiss(n,true));ok.setContentDescription("OK");
-        LinearLayout.LayoutParams okParams=new LinearLayout.LayoutParams(dp(46),-2);okParams.leftMargin=dp(4);actions.addView(ok,okParams);
         root.addView(actions);
         WindowManager.LayoutParams lp=new WindowManager.LayoutParams(width,-2,WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL|
