@@ -258,6 +258,15 @@ final class Strings {
         put("up_game_compat","Enhanced features are primarily validated with the Dark Souls Remastered Nintendo Switch 1.0.0 game executable. Other game builds may affect multiplayer, ReShade, graphics and other runtime features.",null,null,null,null,"Os recursos Enhanced são validados principalmente com o executável Dark Souls Remastered Nintendo Switch 1.0.0. Outras builds do jogo podem afetar multiplayer, ReShade, gráficos e outras funções do runtime.");
         put("up_install_note","Download the APK from the official GitHub release. Android handles installation.",null,null,null,null,"Baixe o APK na release oficial do GitHub. A instalação é feita pelo Android.");
         put("up_none","No newer release found.",null,null,null,null,"Nenhuma release mais recente encontrada.");
+        put("notice_info","Announcement","Annonce","Mitteilung","Avviso","Aviso","Aviso","Объявление","お知らせ","공지","公告","公告");
+        put("notice_maintenance","Maintenance","Maintenance","Wartung","Manutenzione","Mantenimiento","Manutenção","Обслуживание","メンテナンス","점검","维护","維護");
+        put("notice_update","Update","Mise à jour","Update","Aggiornamento","Actualización","Atualização","Обновление","更新","업데이트","更新","更新");
+        put("notice_important","Important","Important","Wichtig","Importante","Importante","Importante","Важно","重要","중요","重要","重要");
+        put("notice_expand","Expand","Développer","Erweitern","Espandi","Expandir","Expandir","Развернуть","展開","펼치기","展开","展開");
+        put("notice_collapse","Collapse","Réduire","Einklappen","Riduci","Contraer","Recolher","Свернуть","折りたたむ","접기","收起","收合");
+        put("notice_translate","Translate","Traduire","Übersetzen","Traduci","Traducir","Traduzir","Перевести","翻訳","번역","翻译","翻譯");
+        put("notice_original","Original","Original","Original","Originale","Original","Original","Оригинал","原文","원문","原文","原文");
+        put("notice_close","Dismiss notice","Fermer l'annonce","Mitteilung schließen","Chiudi avviso","Cerrar aviso","Fechar aviso","Закрыть","閉じる","닫기","关闭公告","關閉公告");
         put("up_release_notice","New update available",null,null,null,null,"Nova atualização disponível");
         put("up_beta_notice","New beta available",null,null,null,null,"Nova beta disponível");
         put("up_close_notice","Close update notice",null,null,null,null,"Fechar aviso de atualização");
