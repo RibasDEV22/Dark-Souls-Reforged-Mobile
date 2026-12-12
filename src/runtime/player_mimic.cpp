@@ -22,6 +22,7 @@
 
 #include "arch/arch.h"
 #include "common/log.h"
+#include "common/adaptive_runtime.h"
 #include "hle/os/heap.h"
 #include "hle/fs.h"
 #include "runtime/player_reader.h"
@@ -4292,6 +4293,27 @@ void FrameCall(uintptr_t object, float step) {
         ~FrameScope(){rnmFrameActive=false;inside=false;}
     } scope(insideFrame);
     ++netFrameTicks;
+    // Exact 1.0.0 hook, installed independently of network membership.
+    // Read the same validated native event gate used by the join controller.
+    // No writes, no additional guest calls, no inference from HP or frame rate.
+    {
+        static Clock::time_point nextActivity{};
+        const auto now=Clock::now();
+        if(now>=nextActivity){
+            nextActivity=now+std::chrono::milliseconds(100);
+            Heap heap;
+            const auto ctx=Root(runtime,world_sync::kEventGate);
+            const auto manager=Root(runtime,kCharacterManager);
+            const bool valid=heap.Contains(ctx,0xd2a);
+            const int stage=heap.Contains(manager,0x548)?heap.Read<int32_t>(manager+0x544):-1;
+            const auto live=ReadLivePlayerTable(runtime,heap);
+            performance::PublishWorldActivity(performance::ClassifyWorld(valid,
+                valid&&heap.Read<uint8_t>(ctx+9),
+                valid&&heap.Read<uint32_t>(ctx+0xc)!=0xffffffffu,
+                valid&&heap.Read<uint8_t>(ctx+0xd20),
+                valid&&heap.Read<uint8_t>(ctx+0xd29),stage,bool(live)));
+        }
+    }
     // Update the render lease before the native command consumer runs.
     // Reconcile again after network/return transitions and model rebuilds.
     const auto tickPhantom=[&]{

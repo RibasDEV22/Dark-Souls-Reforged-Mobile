@@ -757,6 +757,9 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onPause() {
         resumed = false;
+        ++androidPerformanceGeneration;
+        thermalHandler.removeCallbacks(androidPerformancePoll);
+        nativeWorldActivity=0;
         clearAndroidMultiplayer();
         if(updater!=null)updater.onPause();
         if (pickupNotices != null) pickupNotices.stop();
@@ -999,6 +1002,10 @@ public class GameActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        ++androidPerformanceGeneration;
+        performancePollCount=0;
+        thermalHandler.removeCallbacks(androidPerformancePoll);
+        thermalHandler.post(androidPerformancePoll);
         refreshAndroidGameMode();
         reportAndroidGameState();
         if(destroyedWithRuntime){
@@ -1037,6 +1044,39 @@ public class GameActivity extends NativeActivity {
     // Observe the OEM/user-selected mode without opting out of OEM interventions.
     private boolean nativeStartupLoading;
     private Boolean lastReportedLoading;
+    private int nativeWorldActivity;
+    private int androidPerformanceGeneration;
+    private int performancePollCount;
+    // State poll is cheap JNI (one atomic read); memory/service queries are
+    // infrequent and run on the existing background worker.
+    private final Runnable androidPerformancePoll = new Runnable() {
+        @Override public void run() {
+            if(!resumed || isDestroyed() || isFinishing())return;
+            try{
+                nativeWorldActivity=SettingsMenu.nativeWorldActivity();
+                reportAndroidGameState();
+            }catch(UnsatisfiedLinkError ignored){}
+            if(performancePollCount++%40==0){
+                final int generation=androidPerformanceGeneration;
+                thermalWorker.execute(()->{
+                    android.app.ActivityManager.MemoryInfo info=new android.app.ActivityManager.MemoryInfo();
+                    try {
+                        android.app.ActivityManager manager=getSystemService(android.app.ActivityManager.class);
+                        if(manager!=null){
+                            manager.getMemoryInfo(info);
+                            thermalHandler.post(()->{
+                                if(!resumed||generation!=androidPerformanceGeneration||isDestroyed())return;
+                                try{SettingsMenu.nativeMemoryBudget(info.availMem,info.threshold,info.totalMem,info.lowMemory);}
+                                catch(UnsatisfiedLinkError ignored){}
+                            });
+                        }
+                    } catch(RuntimeException ignored){}
+                });
+                refreshAndroidGameMode();
+            }
+            thermalHandler.postDelayed(this,250);
+        }
+    };
     private int lastReportedGameState = -1;
     private boolean verifiedMultiplayer;
     private long lastOnlineGameStateSample;
@@ -1116,16 +1156,18 @@ public class GameActivity extends NativeActivity {
     }
     private void reportAndroidGameState() {
         if(Build.VERSION.SDK_INT<33) return;
-        boolean loading=resumed&&nativeStartupLoading;
-        int mode=resumed && !loading && verifiedMultiplayer
-            ? android.app.GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE
-            : android.app.GameState.MODE_UNKNOWN;
+        boolean loading=resumed&&(nativeStartupLoading||nativeWorldActivity==1);
+        int mode=android.app.GameState.MODE_UNKNOWN;
+        if(resumed&&!loading){
+            if(verifiedMultiplayer)mode=android.app.GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE;
+            else if(nativeWorldActivity==2&&(multiplayer==null||multiplayer.room==null))
+                mode=android.app.GameState.MODE_GAMEPLAY_INTERRUPTIBLE;
+        }
         if(lastReportedLoading!=null&&lastReportedLoading==loading&&lastReportedGameState==mode)return;
         try {
             android.app.GameManager manager=getSystemService(android.app.GameManager.class);
             if(manager!=null){
-                // Only confirmed connected gameplay is marked uninterruptible.
-                // Offline/title/loading transitions without evidence stay unknown.
+                // Report only observed native transitions/gameplay; unknown builds and menus retain fallback.
                 manager.setGameState(new android.app.GameState(loading,mode));
                 lastReportedLoading=loading;
                 lastReportedGameState=mode;

@@ -23,6 +23,7 @@
 #include "common/log.h"
 #include "common/profiler.h"
 #include "common/android_performance.h"
+#include "common/adaptive_runtime.h"
 #include "common/performance_policy.h"
 #include "hle/os/heap.h"
 #include "hle/os/os.h"
@@ -830,7 +831,7 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
     auto now = clock::now();
     // fps = auto: what this frame cost before any sleeping (videos are paced at their own rate).
     const auto work_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count();
-    const bool valid_work = last.time_since_epoch().count() != 0 && performance::ValidWork(work_ns) && !MoviePlaying();
+    const bool valid_work = last.time_since_epoch().count() != 0 && performance::ValidWork(work_ns) && !MoviePlaying() && !performance::WorldTransition();
     if (rt.config.dynamic_fps && !NativeFrameRepeatRequested(rt.config) && valid_work)
         DynamicStep(double(work_ns) / 1e6);
     else if (!valid_work || !rt.config.dynamic_fps)

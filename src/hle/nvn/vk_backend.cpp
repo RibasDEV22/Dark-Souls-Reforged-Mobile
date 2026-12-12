@@ -49,6 +49,8 @@
 #include "common/log.h"
 #include "common/profiler.h"
 #include "common/platform.h"
+#include "common/adaptive_runtime.h"
+#include "common/android_performance.h"
 #include "hle/nvn/backend.h"
 #include "hle/nvn/render_batch_policy.h"
 #include "hle/nvn/stream_memory_policy.h"
@@ -2968,6 +2970,7 @@ private:
     std::atomic<uint64_t> cache_revision_{0}, cache_saved_revision_{0};
     void SavePipelineCache() {
         const auto revision = cache_revision_.load();
+        if (dsr::performance::WorldTransition()) return; // keep dirty revision for the next normal save
         if (!pipeline_cache_ || revision == cache_saved_revision_.load() ||
             cache_saving_.load() || PipelineCachePath().empty() || cache_saving_.exchange(true)) return;
         std::thread([this, revision] {
@@ -3952,16 +3955,21 @@ private:
     std::chrono::steady_clock::time_point cache_restore_at_{};
     void ApplyMemoryPressure() {
         const auto generation = dsr::platform::MemoryPressureGeneration();
-        if (generation != memory_pressure_seen_) {
-            memory_pressure_seen_ = generation;
-            const size_t before = etc_cache_.Bytes();
-            etc_cache_.SetLimit(24u << 20);
-            cache_restore_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(90);
-            LOGI(kTag, "memory pressure: converted texture CPU cache %zu -> %zu MiB", before >> 20, etc_cache_.Bytes() >> 20);
-        } else if (etc_cache_.Limit() < kEtcCacheLimit && std::chrono::steady_clock::now() >= cache_restore_at_) {
-            etc_cache_.SetLimit(std::min(kEtcCacheLimit, etc_cache_.Limit() * 2));
-            cache_restore_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+        const auto now=std::chrono::steady_clock::now();
+        const int ceiling=dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed);
+        const size_t cap=size_t(ceiling)<<20;
+        const size_t before=etc_cache_.Limit();
+        if (generation != memory_pressure_seen_ || before>cap) {
+            const bool trim=generation!=memory_pressure_seen_;
+            memory_pressure_seen_=generation;
+            etc_cache_.SetLimit(trim?std::min(cap,size_t(24u<<20)):cap);
+            cache_restore_at_=now+std::chrono::seconds(90);
+        } else if(before<cap && now>=cache_restore_at_ && !dsr::performance::WorldTransition()) {
+            etc_cache_.SetLimit(size_t(dsr::performance::RecoverCacheMiB(int(before>>20),ceiling))<<20);
+            cache_restore_at_=now+std::chrono::seconds(90);
         }
+        if(before!=etc_cache_.Limit())
+            LOGI(kTag,"adaptive CPU texture cache budget %zu -> %zu MiB",before>>20,etc_cache_.Limit()>>20);
     }
     double bc_convert_ms_ = 0;     // conversion time, for the stats line
     uint64_t bc_cache_hits_ = 0, bc_converted_levels_ = 0;
@@ -4666,6 +4674,7 @@ private:
         rec_started_ = true;
         std::thread([this] {
             pthread_setname_np(pthread_self(), "dsr-record");
+            dsr::performance::FrameWorkerRegistration hintWorker(true);
             profiler::RegisterCurrentThread("dsr-record");
             if (dsr::GetRuntime().config.fast_cores)
                 dsr::platform::PreferFastCores("recorder thread");  // also restored if the system resets it
@@ -9717,6 +9726,7 @@ private:
     bool copy_started_ = false;
     void CopyWorker() {
         pthread_setname_np(pthread_self(), "dsr-copy");
+        dsr::performance::FrameWorkerRegistration hintWorker(false);
         dsr::platform::PreferFastCores("copy thread");
         for (;;) {
             std::vector<PendingCopy> batch;

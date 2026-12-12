@@ -43,6 +43,7 @@
 #include "common/log.h"
 #include "common/platform.h"
 #include "common/android_performance.h"
+#include "common/adaptive_runtime.h"
 #include "common/profiler.h"
 #include "hle/input.h"
 #include "hle/fs.h"
@@ -1353,6 +1354,12 @@ void JNICALL MenuState(JNIEnv*, jclass, jboolean open, jboolean hold) {
 // Frames shown so far, for the FPS counter (SettingsMenu polls it twice a second).
 jlong JNICALL MenuFrames(JNIEnv*, jclass) { return jlong(dsr::platform::FramesShown()); }
 void JNICALL MenuMemoryPressure(JNIEnv*, jclass) { dsr::platform::NotifyMemoryPressure(); }
+void JNICALL MenuMemoryBudget(JNIEnv*,jclass,jlong avail,jlong threshold,jlong total,jboolean low) {
+    dsr::performance::SetMemoryBudget(avail,threshold,total,low==JNI_TRUE);
+}
+jint JNICALL MenuWorldActivity(JNIEnv*,jclass) {
+    return jint(dsr::performance::CurrentWorldActivity());
+}
 jint JNICALL MenuOutputSize(JNIEnv*, jclass) { return jint(dsr::platform::OutputSize()); }
 jintArray JNICALL MenuBenchmark(JNIEnv* env, jclass, jboolean start) {
     jint data[3];
@@ -1740,6 +1747,8 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeNetworkSubmit"), const_cast<char*>("([I)V"), reinterpret_cast<void*>(&MenuNetworkSubmit)},
         {const_cast<char*>("nativeFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuFrames)},
         {const_cast<char*>("nativeMemoryPressure"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuMemoryPressure)},
+        {const_cast<char*>("nativeMemoryBudget"), const_cast<char*>("(JJJZ)V"), reinterpret_cast<void*>(&MenuMemoryBudget)},
+        {const_cast<char*>("nativeWorldActivity"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuWorldActivity)},
         {const_cast<char*>("nativeGpuHasBc"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuGpuHasBc)},
         {const_cast<char*>("nativeCheats"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&CheatList)},
         {const_cast<char*>("nativeCheatSet"), const_cast<char*>("(IZ)Z"), reinterpret_cast<void*>(&CheatSet)},

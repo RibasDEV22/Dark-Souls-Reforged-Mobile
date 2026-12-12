@@ -7,6 +7,31 @@ namespace dsr::performance {
 // decisions with resume, loading, or disabled limiter discontinuities.
 constexpr int64_t kMaxWorkNs = 250'000'000;
 constexpr int64_t kGpuFreshNs = 500'000'000;
+enum class WorldActivity : int { Unknown=0, Transition=1, Gameplay=2 };
+// Read only validated event-gate fields on the exact native build.
+// A pending request alone or a missing actor is not a loading screen.
+constexpr WorldActivity ClassifyWorld(bool gateValid, bool warp, bool pending,
+                                     bool loaderA, bool loaderB, int stage, bool live) {
+    if (!gateValid) return WorldActivity::Unknown;
+    if ((pending && (warp || loaderA || loaderB)) ||
+        (stage >= 3 && stage <= 5 && (warp || loaderA || loaderB)))
+        return WorldActivity::Transition;
+    if (!warp && !pending && !loaderA && !loaderB && stage == 0 && live)
+        return WorldActivity::Gameplay;
+    return WorldActivity::Unknown;
+}
+constexpr int CacheBudgetMiB(int64_t avail, int64_t threshold, int64_t total, bool low) {
+    constexpr int64_t MiB=1024*1024;
+    if (low) return 24;
+    if (avail<=0 || threshold<=0 || total<=0 || avail>total) return 0;
+    const auto headroom=avail-threshold;
+    if (headroom<256*MiB) return 24;
+    if (headroom<768*MiB || total<5*1024*MiB) return 48;
+    return 96;
+}
+constexpr int RecoverCacheMiB(int current,int ceiling) {
+    return std::min(ceiling,std::max(24,current*2));
+}
 constexpr bool ValidWork(int64_t ns) { return ns > 0 && ns <= kMaxWorkNs; }
 constexpr bool FreshGpu(int64_t now, int64_t sampled) {
     return sampled > 0 && now >= sampled && now - sampled <= kGpuFreshNs;

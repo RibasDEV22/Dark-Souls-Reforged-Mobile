@@ -15,6 +15,19 @@ static void check(bool ok, const char* message) {
 }
 int main() {
     using namespace dsr::performance;
+    check(ClassifyWorld(false,true,true,true,true,3,true)==WorldActivity::Unknown,"invalid gate");
+    check(ClassifyWorld(true,false,true,false,false,0,true)==WorldActivity::Unknown,"pending alone");
+    check(ClassifyWorld(true,true,true,false,false,0,false)==WorldActivity::Transition,"warp transition");
+    check(ClassifyWorld(true,false,false,true,false,4,false)==WorldActivity::Transition,"native rebuild");
+    check(ClassifyWorld(true,false,false,false,false,0,true)==WorldActivity::Gameplay,"stable native gameplay");
+    check(ClassifyWorld(true,false,false,false,false,0,false)==WorldActivity::Unknown,"no local actor");
+    constexpr int64_t MiB=1024*1024;
+    check(CacheBudgetMiB(0,0,0,false)==0 && CacheBudgetMiB(0,0,0,true)==24,"invalid and low memory");
+    check(CacheBudgetMiB(300*MiB,200*MiB,8192*MiB,false)==24,"small headroom");
+    check(CacheBudgetMiB(800*MiB,200*MiB,8192*MiB,false)==48,"medium headroom");
+    check(CacheBudgetMiB(2000*MiB,200*MiB,4096*MiB,false)==48,"small RAM tier");
+    check(CacheBudgetMiB(2000*MiB,200*MiB,8192*MiB,false)==96,"normal headroom");
+    check(RecoverCacheMiB(24,96)==48 && RecoverCacheMiB(48,96)==96 && RecoverCacheMiB(48,48)==48,"bounded recovery");
     check(AutoCeiling(144,false)==60 && AutoCeiling(45,false)==45 && AutoCeiling(144,true)==30, "auto ceiling");
     constexpr int rates[] = {60,30,20,15};
     check(NextEffectiveLower(rates,4,0,60)==1 && NextEffectiveLower(rates,4,0,45)==1 && NextEffectiveLower(rates,4,0,30)==2 && NextEffectiveLower(rates,4,3,30)==4, "effective downgrade");

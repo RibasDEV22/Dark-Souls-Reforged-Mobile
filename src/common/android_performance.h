@@ -14,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <thread>
+#include <array>
 #include "common/performance_policy.h"
 #include "common/log.h"
 #include "common/platform.h"
@@ -21,6 +22,18 @@
 
 namespace dsr::performance {
 #ifdef __ANDROID__
+// Only long-lived workers which directly participate in frame completion.
+// Their IDs are removed on exit; the session is recreated when the group changes.
+inline std::atomic<int32_t> recorder_tid{0}, copy_tid{0};
+struct FrameWorkerRegistration {
+    std::atomic<int32_t>& slot;
+    int32_t tid;
+    explicit FrameWorkerRegistration(bool recorder)
+        : slot(recorder?recorder_tid:copy_tid),tid(static_cast<int32_t>(gettid())) {
+        slot.store(tid,std::memory_order_release);
+    }
+    ~FrameWorkerRegistration(){int32_t expected=tid;slot.compare_exchange_strong(expected,0);}
+};
 struct HintSession {
     void* library = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
     using managerFn = APerformanceHintManager* (*)();
@@ -35,7 +48,7 @@ struct HintSession {
     reportFn report = symbol<reportFn>("APerformanceHint_reportActualWorkDuration");
     std::mutex mutex;
     APerformanceHintSession* session = nullptr;
-    int32_t tid = 0;
+    int32_t tid = 0, recorder = 0, copy = 0;
     int64_t budget = 0;
     std::atomic<bool> unavailable{false};
     bool symbolsMissing() const { return !manager || !create || !close || !target || !report; }
@@ -46,7 +59,7 @@ struct HintSession {
     void reset() {
         if (session) close(session);
         session = nullptr;
-        tid = 0;
+        tid = recorder = copy = 0;
         budget = 0;
     }
 };
@@ -188,14 +201,26 @@ inline void frame(int64_t work_ns, int64_t target_ns) {
         return;
     }
     const int32_t tid = static_cast<int32_t>(gettid());
-    if (h.session && h.tid != tid) h.reset();
+    const int32_t recorder=recorder_tid.load(std::memory_order_acquire);
+    const int32_t copy=copy_tid.load(std::memory_order_acquire);
+    if (h.session && (h.tid != tid || h.recorder != recorder || h.copy != copy)) h.reset();
     if (!h.session) {
         auto* manager = h.manager();
-        h.session = manager ? h.create(manager, &tid, 1, target_ns) : nullptr;
+        std::array<int32_t,3> threads{tid,0,0};
+        size_t count=1;
+        if(recorder>0 && recorder!=tid)threads[count++]=recorder;
+        if(copy>0 && copy!=tid && copy!=recorder)threads[count++]=copy;
+        h.session = manager ? h.create(manager, threads.data(), count, target_ns) : nullptr;
+        // A vendor may reject a multi-thread session. Keep the proven single-thread path.
+        if(!h.session && manager && count>1) {
+            h.session=h.create(manager,&tid,1,target_ns);
+            count=1;
+        }
         if (!h.session) { h.unavailable = true; return; }
         h.tid = tid;
+        h.recorder=recorder; h.copy=copy;
         h.budget = target_ns;
-        LOGI("adpf", "performance hint session active on render thread %d", int(tid));
+        LOGI("adpf", "performance hint session active on render thread %d (group=%zu)", int(tid),count);
     }
     if (h.budget != target_ns) {
         if (h.target(h.session, target_ns) != 0) {
@@ -208,6 +233,7 @@ inline void frame(int64_t work_ns, int64_t target_ns) {
     }
 }
 #else
+struct FrameWorkerRegistration { explicit FrameWorkerRegistration(bool) {} };
 inline void suspend() {}
 inline void frame(int64_t, int64_t) {}
 #endif
