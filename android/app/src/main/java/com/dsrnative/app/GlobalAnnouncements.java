@@ -38,7 +38,7 @@ final class GlobalAnnouncements {
     private Notice latest;
     private boolean loadedLatest, latestFailed, tabTranslated;
     private java.lang.ref.WeakReference<LinearLayout> latestView=new java.lang.ref.WeakReference<>(null);
-    private WindowManager.LayoutParams panelParams;
+    
     private static final class Notice {
         final String id, kind, title, message, translatedTitle, translatedMessage;
         final long sendAt;
@@ -72,7 +72,7 @@ final class GlobalAnnouncements {
             for(int i=Math.max(0,saved.length()-128);i<saved.length();i++){String id=saved.optString(i);if(id.matches("[A-Za-z0-9_-]{43}"))dismissed.add(id);}
         }catch(JSONException ignored){}
     }
-    void onResume(){if(closed)return;foreground=true;failures=0;ackFailures=0;render();main.removeCallbacks(poll);poll();sendNextAck();}
+    void onResume(){if(closed)return;foreground=true;failures=0;ackFailures=0;etag=null;render();main.removeCallbacks(poll);poll();sendNextAck();}
     void onPause(){foreground=false;generation++;main.removeCallbacks(poll);main.removeCallbacks(retryBanner);main.removeCallbacks(retryAck);if(call!=null){call.cancel();call=null;}detach();}
     void close(){closed=true;onPause();main.removeCallbacksAndMessages(null);http.dispatcher().cancelAll();http.connectionPool().evictAll();notices.clear();}
     void reposition(){detach();render();}
@@ -211,6 +211,7 @@ final class GlobalAnnouncements {
         notices.remove(n.id);dismissed.add(n.id);while(dismissed.size()>128)dismissed.remove(dismissed.iterator().next());
         prefs.edit().putString("dismissed",new JSONArray(dismissed).toString()).apply();
         if(n.id.equals(showing)){showing=null;expanded=false;translated=false;detach();main.post(retryBanner);}
+        else if(panel!=null){detach();main.post(retryBanner);}
         renderLatest();
     }
     private String category(Notice n){
@@ -279,8 +280,8 @@ final class GlobalAnnouncements {
         lp.token=decor.getWindowToken();lp.gravity=Gravity.TOP|Gravity.RIGHT;
         lp.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         lp.x=right+dp(8);lp.y=top+dp(8);
-        try{activity.getWindowManager().addView(root,lp);panel=root;panelParams=lp;}
+        try{activity.getWindowManager().addView(root,lp);panel=root;}
         catch(RuntimeException e){main.postDelayed(retryBanner,1000);}
     }
-    private void detach(){LinearLayout old=panel;panel=null;panelParams=null;if(old!=null)try{activity.getWindowManager().removeViewImmediate(old);}catch(RuntimeException ignored){}}
+    private void detach(){LinearLayout old=panel;panel=null;if(old!=null)try{activity.getWindowManager().removeViewImmediate(old);}catch(RuntimeException ignored){}}
 }
