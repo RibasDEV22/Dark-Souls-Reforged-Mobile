@@ -1101,6 +1101,7 @@ void Tick(const Runtime& runtime) {
     if (!pending.load(std::memory_order_acquire) && !hasInstance.load(std::memory_order_acquire)) return;
     std::unique_lock lock(mutex, std::try_to_lock);
     if (!lock) return;
+    invasion::ClearOfflinePalette();
     if (!pending && !active.entity) return;
     Heap heap;
     const World world = ReadWorld(runtime, heap);
@@ -1173,7 +1174,8 @@ void Tick(const Runtime& runtime) {
                 if(wantedPalette>=0&&active.spawned!=Clock::time_point{}){
                     const auto live=ReadLivePlayerTable(runtime,heap);
                     if(RegisteredMimic(runtime,heap,live,active.entity,active.profile,active.key)){
-                        for(const auto& layout:invasion::renderLayouts){
+                        for(size_t modelIndex=0;modelIndex<invasion::renderLayouts.size();++modelIndex){
+                            const auto& layout=invasion::renderLayouts[modelIndex];
                             const auto model=heap.Read<uintptr_t>(active.entity+layout.actorOffset);
                             if(!heap.Contains(model,layout.objectSize)||heap.Read<uintptr_t>(model)!=runtime.main.Addr(layout.vtable)||
                                !invasion::RenderHandleValid(heap.Read<uint32_t>(model+8)))continue;
@@ -1185,7 +1187,20 @@ void Tick(const Runtime& runtime) {
                                 for(const auto& l:invasion::renderLayouts)
                                     if(heap.Read<uintptr_t>(other+l.actorOffset)==model)unique=false;
                             }
-                            if(unique)invasion::RenderValues(heap,model,layout,1,uint8_t(wantedPalette));
+                            const auto handle=heap.Read<uint32_t>(model+8);
+                            // Reject shared handles as well as shared object pointers.
+                            for(size_t i=0;unique&&i<kSlotCount;++i){
+                                const auto other=world.Slot(heap,i);
+                                if(!other||other==active.entity)continue;
+                                for(const auto& l:invasion::renderLayouts){
+                                    const auto peer=heap.Read<uintptr_t>(other+l.actorOffset);
+                                    if(heap.Contains(peer,l.objectSize)&&heap.Read<uint32_t>(peer+8)==handle)unique=false;
+                                }
+                            }
+                            if(unique){
+                                invasion::PublishOfflinePalette(modelIndex,handle,uint8_t(wantedPalette));
+                                invasion::RenderValues(heap,model,layout,1,uint8_t(wantedPalette));
+                            }
                         }
                     }
                 }
@@ -4496,7 +4511,7 @@ bool SetWanted(bool enabled,bool invader,int palette) {
     wantedInvader=enabled&&invader;
     wantedPalette=enabled?palette:-1;
     offlineRetry={};offlineDeadline=Clock::now()+std::chrono::seconds(15);
-    if(!enabled){combat::SuspendOffline();animation::ClearAnimation();}
+    if(!enabled){invasion::ClearOfflinePalette();combat::SuspendOffline();animation::ClearAnimation();}
     request.reset();
     pending=enabled||hasInstance;
     status=enabled?"aguardando frame estável do jogo":(hasInstance?"retirada solicitada":"desativado");

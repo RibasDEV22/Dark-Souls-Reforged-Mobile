@@ -45,6 +45,16 @@ struct PhantomRenderLease {
 inline PhantomRenderLease phantomLease{};
 inline std::array<std::atomic<uint32_t>,2> phantomHandles{};
 inline std::atomic<uint32_t> phantomPalette{3};
+// Independent offline visual ownership: publish handle and palette together.
+inline std::array<std::atomic<uint64_t>,2> offlinePaletteModels{};
+inline void ClearOfflinePalette(){for(auto& slot:offlinePaletteModels)slot.store(0);}
+inline void PublishOfflinePalette(size_t model,uint32_t handle,uint8_t palette){
+    offlinePaletteModels[model].store((uint64_t(handle)<<8)|palette);
+}
+inline int OfflinePalette(size_t model,uint32_t handle){
+    const auto value=offlinePaletteModels[model].load();
+    return RenderHandleValid(handle)&&(value>>8)==handle?int(value&0xff):-1;
+}
 inline std::atomic<unsigned> phantomCommandHooks{0},phantomCommands{0};
 inline void ClearPhantomHandles(){for(auto& h:phantomHandles)h=0;}
 inline bool OwnsPhantomHandle(size_t model,uint32_t handle){
@@ -54,19 +64,23 @@ inline bool OwnsPhantomHandle(size_t model,uint32_t handle){
 // (equipment). Override only the exact tagged local model handle, never
 // the global material selector or actor/profile/body type.
 inline void BodyGhostCommand(uintptr_t writer,uint32_t handle,uint32_t ghost){
-    if(OwnsPhantomHandle(0,handle)){ghost=1;++phantomCommands;}
+    if(OwnsPhantomHandle(0,handle)||OfflinePalette(0,handle)>=0){ghost=1;++phantomCommands;}
     Call(GetRuntime(),0x5ae7a4,writer,handle,ghost);
 }
 inline void BodyPaletteCommand(float strength,uintptr_t writer,uint32_t handle,uint32_t palette){
+    const int offline=OfflinePalette(0,handle);
     if(OwnsPhantomHandle(0,handle)){strength=1.f;palette=phantomPalette.load();++phantomCommands;}
+    else if(offline>=0){strength=1.f;palette=uint32_t(offline);++phantomCommands;}
     Call(GetRuntime(),0x5ae844,strength,writer,handle,palette);
 }
 inline void EquipmentGhostCommand(uintptr_t writer,uint32_t handle,uint32_t ghost){
-    if(OwnsPhantomHandle(1,handle)){ghost=1;++phantomCommands;}
+    if(OwnsPhantomHandle(1,handle)||OfflinePalette(1,handle)>=0){ghost=1;++phantomCommands;}
     Call(GetRuntime(),0x5a3b68,writer,handle,ghost);
 }
 inline void EquipmentPaletteCommand(uintptr_t writer,uint32_t handle,uint32_t palette){
+    const int offline=OfflinePalette(1,handle);
     if(OwnsPhantomHandle(1,handle)){palette=phantomPalette.load();++phantomCommands;}
+    else if(offline>=0){palette=uint32_t(offline);++phantomCommands;}
     Call(GetRuntime(),0x5a3c08,writer,handle,palette);
 }
 inline void InstallPhantomCommands(Runtime& rt){
