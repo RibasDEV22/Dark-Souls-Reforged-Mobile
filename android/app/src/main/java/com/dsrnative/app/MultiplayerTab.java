@@ -401,7 +401,7 @@ final class MultiplayerTab {
 
         void update(MultiplayerClient.Room room, boolean ready) {
             this.room = room;
-            title.setText(room.worldInvasion?Strings.t("mp_world_target",room.name,room.worldLevel):room.name);
+            title.setText(room.worldInvasion&&room.worldLevel>0?Strings.t("mp_world_target",room.name,room.worldLevel):room.name);
             detail.setText(room.worldInvasion?Strings.t("mp_world_target_hint"):summary(room));
             ally.setVisibility(room.worldInvasion?View.GONE:View.VISIBLE);
             enabled(ally, !room.worldInvasion && ready && room.count < room.limit);

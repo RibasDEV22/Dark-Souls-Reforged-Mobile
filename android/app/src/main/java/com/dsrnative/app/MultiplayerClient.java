@@ -128,7 +128,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private String joinSpawnRoom;
     private int joinSpawnToken;
     private boolean gameplayForeground, networkNative;
-    private boolean worldInvasionSupported, worldOfferSent, worldProfilePending;
+    private boolean worldInvasionSupported, worldIdentityOptional, worldOfferSent, worldProfilePending;
+    private int worldOfferRequest, compatibleWorlds, incompatibleWorlds;
+    private long nextWorldCheck;
+    private String worldOfferDiagnostic="waiting", worldOfferAck="none";
     private SaveReader.Profile worldProfile;
     private long nextWorldOffer, nextWorldProfile;
     private int worldProfileGeneration;
@@ -144,36 +147,62 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         SettingsMenu.readActiveMultiplayerProfile(profile->{
             if(closed||generation!=worldProfileGeneration)return;
             worldProfilePending=false;
-            if(!canUse(profile)){worldProfile=null;withdrawWorldOffer();return;}
+            if(!canUse(profile)||!validText(profile.characterName,48)){
+                worldProfile=null;
+                if(!worldIdentityOptional)withdrawWorldOffer();
+                return;
+            }
             worldProfile=profile;
+            nextWorldOffer=0;
         });
     }
     private void withdrawWorldOffer(){
         if(worldOfferSent&&worldInvasionSupported()&&status==Status.ONLINE)
             send("world_availability",json("enabled",false));
-        worldOfferSent=false;nextWorldOffer=0;
+        worldOfferSent=false;worldOfferRequest=0;nextWorldOffer=0;worldOfferAck="none";
+    }
+    private void blockWorldOffer(String reason){
+        worldOfferDiagnostic=reason;
+        if(worldOfferSent)withdrawWorldOffer();
     }
     private void publishWorldOffer(){
-        if(!worldInvasionSupported()||!gameplayForeground||!foreground||
-                room!=null||request!=0||clientReturnArmed||!ready()||
-                !SettingsMenu.worldInvasionMayAdvertise()){
-            if(worldOfferSent)withdrawWorldOffer();return;
+        if(!worldInvasionSupported()){blockWorldOffer("unsupported");return;}
+        if(!gameplayForeground||!foreground){blockWorldOffer("background");return;}
+        if(room!=null||request!=0||clientReturnArmed||!ready()){
+            blockWorldOffer("session or lobby not ready");return;
         }
+        if(!SettingsMenu.worldInvasionMayAdvertise()){blockWorldOffer("menu paused");return;}
         long now=android.os.SystemClock.elapsedRealtime();
+        if(now<nextWorldCheck)return;
+        nextWorldCheck=now+250;
         try{
             int slot=SettingsMenu.nativeObservedCharacterSlot();
             long[] hp=SettingsMenu.nativePlayerHealth();
             Health health=hp!=null&&hp.length==3?Health.from(hp[0]):null;
-            if(slot<0||health==null||health.current<=0||clientReturn(-1)!=0){
-                if(worldOfferSent)withdrawWorldOffer();return;
-            }
+            if(health==null||health.current<=0){blockWorldOffer("no live health");return;}
+            if(clientReturn(-1)!=0){blockWorldOffer("personal world return pending");return;}
+            int activity=SettingsMenu.nativeWorldActivity();
+            if(activity==1){blockWorldOffer("world transition");return;}
             if(worldProfile!=null&&slot!=worldProfile.slot)invalidateWorldProfile();
-            refreshWorldProfile(now);
-            if(!canUse(worldProfile)||slot!=worldProfile.slot||now<nextWorldOffer)return;
-            worldOfferSent=send("world_availability",json("enabled",true,"character",identity(worldProfile)))!=0;
+            if(slot>=1)refreshWorldProfile(now);
+            boolean identified=canUse(worldProfile)&&slot==worldProfile.slot&&validText(worldProfile.characterName,48);
+            // Slot detection depends on an unambiguous save checksum change.
+            // Before that, advertise only a confirmed loaded native gameplay world,
+            // without claiming the name/level of any other saved character.
+            if(!identified&&(!worldIdentityOptional||activity!=2)){
+                blockWorldOffer(slot<1?"save slot not observed":"profile or native gameplay pending");
+                return;
+            }
+            worldOfferDiagnostic=identified?"ready (verified profile)":"ready (profile pending)";
+            if(now<nextWorldOffer)return;
+            JSONObject payload=identified?json("enabled",true,"character",identity(worldProfile)):
+                json("enabled",true,"profilePending",true);
+            worldOfferRequest=send("world_availability",payload);
+            worldOfferSent=worldOfferRequest!=0;
+            worldOfferAck=worldOfferSent?"awaiting ack":"send failed";
             nextWorldOffer=now+3000;
         }catch(RuntimeException|UnsatisfiedLinkError unavailable){
-            withdrawWorldOffer();nextWorldOffer=now+3000;
+            blockWorldOffer("native/profile unavailable");nextWorldOffer=now+3000;
         }
     }
     // This is a gameplay gate, not a lobby departure. Keep room, roster and ICE links.
@@ -1105,6 +1134,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             .append(" · inválidos ").append(stateInvalid).append(" · JNI ").append(bridgeFrames)
             .append(" · erro ").append(stateError);
         b.append("\nSinalização: ").append(status).append(" · ").append(iceReport);
+        b.append("\nMatchmaking global: ").append(worldOfferDiagnostic).append(" · ACK ").append(worldOfferAck)
+            .append(" · mundos compatíveis ").append(compatibleWorlds).append(" · outras builds ").append(incompatibleWorlds);
         if(room!=null)b.append("\nMundo do host: ").append(hostGameplaySuspended?"suspenso · aguardando personagem":"disponível");
         for(Member m:members){
             PlayerState v=playerStates.get(m.id);
@@ -1352,7 +1383,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     boolean countryDetected(){return !detectedCountry.isEmpty();}
     void setLanMode(boolean enabled){
         if(closed||enabled==lanMode||room!=null||request!=0||lanConnecting)return;
-        invalidateWorldProfile();worldInvasionSupported=false;
+        invalidateWorldProfile();worldInvasionSupported=false;worldIdentityOptional=false;
         main.removeCallbacks(reconnect);main.removeCallbacks(handshakeTimeout);main.removeCallbacks(requestTimeout);main.removeCallbacks(heartbeat);main.removeCallbacks(networkTick);
         WebSocket old=socket;socket=null;if(old!=null)old.cancel();
         resume=null;self=null;lastDirectory="";failures=0;clearPresence();developer.lock();
@@ -1796,7 +1827,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if(lanMode)lanChallenge=value.optString("challenge");else resume = value.getString("resume");
                 self = value.getString("id");
                 worldInvasionSupported=!lanMode&&value.optInt("worldInvasions")==1;
-                worldOfferSent=false;nextWorldOffer=0;nextWorldProfile=0;
+                worldIdentityOptional=worldInvasionSupported&&value.optInt("worldProfileOptional")==1;
+                worldOfferSent=false;worldOfferRequest=0;worldOfferAck="none";
+                nextWorldOffer=0;nextWorldProfile=0;nextWorldCheck=0;
+                lastDirectory="";
                 communication.welcome(value);
                 if(!lanMode){relayDirectory.reset(value.optJSONArray("relayNodes"));if(listener!=null)probeRelays(false);notifyMenu();}
                 if (!value.getBoolean("resumed") && (room != null || request != 0)) report("session_expired");
@@ -1829,6 +1863,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 case "ok":
                 case "error":
                     int ack=value.optInt("req");
+                    if(worldOfferRequest!=0&&ack==worldOfferRequest){
+                        worldOfferRequest=0;
+                        worldOfferAck="ok".equals(type)?"accepted":"rejected: "+value.optString("code","invalid");
+                        if(!"ok".equals(type))worldOfferSent=false;
+                    }
                     if("error".equals(type)&&"invalid".equals(value.optString("code"))&&developer.unsupported(ack))developerResumeUnsupported=true;
                     String[] signal=pendingPeerSignals.remove(ack);
                     if(signal!=null&&match(signal[0],signal[1])&&"error".equals(type)){
@@ -1885,6 +1924,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     private void clearPresence() {
         onlinePlayers = normalPlayers = invaderPlayers = -1;
+        compatibleWorlds=incompatibleWorlds=0;
     }
 
     private void updatePresence(JSONObject value) {
@@ -1903,8 +1943,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void updateRooms(String raw, JSONArray values) throws JSONException {
         if (raw.equals(lastDirectory)) return;
         List<Room> fresh = new ArrayList<>();
+        compatibleWorlds=0;incompatibleWorlds=0;
         for (int i = 0; i < values.length(); i++){
             Room candidate=new Room(values.getJSONObject(i));
+            if(candidate.worldInvasion&&!candidate.id.equals("world:"+self)){
+                if(candidate.compatible())compatibleWorlds++;else incompatibleWorlds++;
+            }
             if(!candidate.worldInvasion||(worldInvasionSupported()&&candidate.compatible()&&!candidate.id.equals("world:"+self)))
                 fresh.add(candidate);
         }
@@ -1957,7 +2001,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(entered){clearNetwork();resetWorldNotices();worldReset.enter(nextRoom.id);}
         room = nextRoom;
         members = fresh;
-        worldOfferSent=false;nextWorldOffer=0;
+        worldOfferSent=false;worldOfferRequest=0;worldOfferAck="none";nextWorldOffer=0;
         scopeHostGate();
         // Publish the authoritative roster before resuming the game or
         // invoking the room-entered UI callback, regardless of P2P readiness.
