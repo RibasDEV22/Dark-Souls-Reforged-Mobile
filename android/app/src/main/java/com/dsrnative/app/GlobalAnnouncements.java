@@ -67,10 +67,10 @@ final class GlobalAnnouncements {
         if(etag!=null)req.header("If-None-Match",etag);
         call=http.newCall(req.build());
         call.enqueue(new Callback(){
-            @Override public void onFailure(Call c,IOException e){complete(g,c,null,null,false,started);}
+            @Override public void onFailure(Call c,IOException e){complete(g,c,null,null,null,false,started);}
             @Override public void onResponse(Call c,Response response){
                 try(Response r=response){
-                    if(r.code()==304){complete(g,c,null,r.header("ETag"),true,started);return;}
+                    if(r.code()==304){complete(g,c,null,null,r.header("ETag"),true,started);return;}
                     if(!r.isSuccessful()||r.body()==null)throw new IOException("notice HTTP");
                     if(r.body().contentLength()>512*1024||!r.body().source().request(1))throw new IOException("notice body");
                     java.io.InputStream stream=r.body().byteStream();java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
@@ -81,21 +81,28 @@ final class GlobalAnnouncements {
                     JSONArray rows=obj.getJSONArray("notices");if(rows.length()>20)throw new JSONException("notice count");
                     LinkedHashMap<String,Notice> result=new LinkedHashMap<>();
                     for(int i=0;i<rows.length();i++){Notice notice=new Notice(rows.getJSONObject(i),lang);result.put(notice.id,notice);}
-                    complete(g,c,result,r.header("ETag"),true,started);
-                }catch(Exception e){complete(g,c,null,null,false,started);}
+                    HashSet<String> withdrawn=new HashSet<>();
+                    JSONArray removed=obj.optJSONArray("withdrawn");
+                    if(removed!=null){if(removed.length()>100)throw new JSONException("withdrawal count");
+                        for(int i=0;i<removed.length();i++){String id=removed.getString(i);if(id.matches("[A-Za-z0-9_-]{43}"))withdrawn.add(id);}}
+                    complete(g,c,result,withdrawn,r.header("ETag"),true,started);
+                }catch(Exception e){complete(g,c,null,null,null,false,started);}
             }
         });
     }
-    private void complete(int g,Call c,LinkedHashMap<String,Notice> result,String tag,boolean ok,long started){
+    private void complete(int g,Call c,LinkedHashMap<String,Notice> result,Set<String> withdrawn,String tag,boolean ok,long started){
         main.post(()->{
             if(g!=generation||closed||c!=call)return;call=null;
             if(!foreground)return;
             if(ok){
                 failures=0;if(tag!=null)etag=tag;
                 if(result!=null){
-                    Notice old=showing==null?null:notices.get(showing),next=showing==null?null:result.get(showing);
-                    notices.clear();notices.putAll(result);
-                    if(old!=null&&!old.same(next))detach();
+                    Notice old=showing==null?null:notices.get(showing);
+                    int previous=notices.size();
+                    if(withdrawn!=null)for(String id:withdrawn)notices.remove(id);
+                    for(Notice n:result.values())if(!dismissed.contains(n.id))notices.put(n.id,n);
+                    Notice next=showing==null?null:notices.get(showing);
+                    if(previous!=notices.size()||(old!=null&&!old.same(next)))detach();
                     render();
                 }
             }else failures=Math.min(6,failures+1);
@@ -105,7 +112,7 @@ final class GlobalAnnouncements {
     }
     private int dp(float n){return Math.round(n*activity.getResources().getDisplayMetrics().density);}
     private void dismiss(Notice n){
-        dismissed.add(n.id);while(dismissed.size()>128)dismissed.remove(dismissed.iterator().next());
+        notices.remove(n.id);dismissed.add(n.id);while(dismissed.size()>128)dismissed.remove(dismissed.iterator().next());
         prefs.edit().putString("dismissed",new JSONArray(dismissed).toString()).apply();
         showing=null;expanded=false;translated=false;detach();render();
     }
