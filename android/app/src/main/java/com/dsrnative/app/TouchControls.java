@@ -734,6 +734,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
+        if (mMenuMode) { setMenuNavigation(false); }
         layout(w, h);
     }
 
@@ -1128,18 +1129,22 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     // Explicit guest-menu input ownership. The guest does not expose a reliable
     // menu/focus hit-test API yet, so never infer a menu from camera gestures.
-    private static final float MENU_STEP_DP = 40f, MENU_SLOP_DP = 11f;
-    private static final long MENU_PULSE_MS = 80, MENU_GAP_MS = 50;
+    private static final float MENU_STEP_DP = 30f, MENU_SLOP_DP = 12f;
+    private static final long MENU_PULSE_MS = 100, MENU_GAP_MS = 65;
+    private static final int MENU_QUEUE_LIMIT = 5;
+    private final java.util.ArrayDeque<Integer> mMenuQueue = new java.util.ArrayDeque<>(MENU_QUEUE_LIMIT);
     private boolean mMenuMode, mMenuFramePending, mMenuToggleValid, mMenuFinger;
     private int mMenuTogglePointer = -1, mMenuPointer = -1, mMenuAxis, mMenuAction;
-    private int mMenuPulse, mMenuTap;
+    private int mMenuPulse, mMenuDirection;
     private long mMenuToggleAt, mMenuDownAt, mMenuPulseUntil, mMenuNextAt, mMenuFrameNs;
+    private int mOpenMenuPointer=-1;
+    private long mOpenMenuAt;
     private float mMenuStartX, mMenuStartY, mMenuLastX, mMenuLastY;
     private float mMenuTarget, mMenuSmooth, mMenuVisualX, mMenuVisualY, mMenuAlpha;
     private final Paint mMenuPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF mMenuRect = new RectF();
-    private static final int[] MENU_ACTIONS = {L, R, X, Y, B, A};
-    private static final String[] MENU_LABELS = {"L", "R", "X", "Y", "B  Back", "A  OK"};
+    private static final int[] MENU_ACTIONS = {L, R, X, Y, PLUS, B, A};
+    private static final String[] MENU_LABELS = {"L", "R", "X", "Y", "+", "B  Back", "A  OK"};
 
     private boolean menuToggleHit(float x, float y) {
         return Math.abs(x - getWidth() * .5f) <= 64 * mDensity
@@ -1161,8 +1166,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
             android.view.Choreographer.getInstance().removeFrameCallback(mMenuFrame);
         mMenuFramePending = false;
         mMenuMode = mMenuFinger = mMenuToggleValid = false;
-        mMenuPointer = mMenuTogglePointer = -1;
-        mMenuAxis = mMenuAction = mMenuPulse = mMenuTap = 0;
+        mMenuPointer = mMenuTogglePointer = mOpenMenuPointer = -1;
+        mMenuAxis = mMenuAction = mMenuPulse = mMenuDirection = 0;
+        mMenuQueue.clear();
         mMenuTarget = mMenuSmooth = mMenuAlpha = 0;
         mMenuFrameNs = mMenuPulseUntil = mMenuNextAt = 0;
     }
@@ -1174,13 +1180,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
         invalidate();
     }
 
-    // Hold the small top-centre chip, then release to enter touch navigation.
-    // A gesture that starts on an existing gameplay button keeps its ownership.
+    // The visible top-centre chip owns its hit area and toggles on tap.
     private boolean menuToggleEvent(MotionEvent e) {
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             float x=e.getX(), y=e.getY();
-            if (!menuToggleHit(x,y) || hit(x,y)!=null || onStick(x,y)) return false;
+            if (!menuToggleHit(x,y)) return false;
             mMenuTogglePointer=e.getPointerId(0);
             mMenuToggleAt=e.getEventTime();
             mMenuToggleValid=true;
@@ -1197,7 +1202,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             boolean activate=action==MotionEvent.ACTION_UP && mMenuToggleValid
                     && e.getPointerId(e.getActionIndex())==mMenuTogglePointer
                     && menuToggleHit(e.getX(),e.getY())
-                    && e.getEventTime()-mMenuToggleAt>=350;
+                    && e.getEventTime()-mMenuToggleAt<1500;
             mMenuTogglePointer=-1;
             mMenuToggleValid=false;
             if (activate) setMenuNavigation(true);
@@ -1212,24 +1217,40 @@ public final class TouchControls extends View implements InputManager.InputDevic
         }
     }
 
+    private void queueMenuAction(int action) {
+        if (mMenuQueue.size() < MENU_QUEUE_LIMIT) mMenuQueue.addLast(action);
+        requestMenuFrame();
+    }
+
+    private static boolean menuDirection(int action) {
+        return action==UP || action==DOWN || action==LEFT || action==RIGHT;
+    }
+
     private void menuMove(float x,float y) {
         float dx=(x-mMenuStartX)/mDensity, dy=(y-mMenuStartY)/mDensity;
         if (mMenuAxis==0 && Math.max(Math.abs(dx),Math.abs(dy))>=MENU_SLOP_DP) {
             mMenuAxis=Math.abs(dx)>Math.abs(dy)?1:2;
-            // The first slop is intentional; do not count it as a second step.
-            mMenuLastX=x; mMenuLastY=y;
             mMenuTarget=mMenuAxis==1?dx:dy;
         } else if (mMenuAxis!=0) {
-            float d=mMenuAxis==1?(x-mMenuLastX)/mDensity:(y-mMenuLastY)/mDensity;
-            // A deliberate reversal drops old scroll debt instead of queuing
-            // opposite moves that would continue after the finger changed course.
-            if (d*mMenuTarget<0 && Math.abs(d)>3f) {
-                mMenuTarget=mMenuSmooth=0;
+            mMenuTarget+=mMenuAxis==1?(x-mMenuLastX)/mDensity:(y-mMenuLastY)/mDensity;
+        }
+        mMenuLastX=x; mMenuLastY=y;
+        if (mMenuAxis!=0) {
+            // Quantize actual finger travel immediately, never wait for a lerp
+            // to cross a threshold. Visual smoothing is independent of input.
+            float threshold=mMenuDirection==0?MENU_SLOP_DP:MENU_STEP_DP;
+            if (Math.abs(mMenuTarget)>=threshold) {
+                int sign=mMenuTarget>0?1:-1;
+                int direction=mMenuAxis==1?(sign>0?RIGHT:LEFT):(sign>0?DOWN:UP);
+                if (mMenuDirection!=0 && direction!=mMenuDirection) {
+                    java.util.Iterator<Integer> it=mMenuQueue.iterator();
+                    while(it.hasNext()) if(menuDirection(it.next())) it.remove();
+                }
+                mMenuDirection=direction;
+                int steps=Math.min(MENU_QUEUE_LIMIT,1+(int)((Math.abs(mMenuTarget)-threshold)/MENU_STEP_DP));
+                for(int i=0;i<steps;i++) queueMenuAction(direction);
+                mMenuTarget=sign*Math.min(MENU_STEP_DP-.01f, Math.max(0f,Math.abs(mMenuTarget)-threshold-(steps-1)*MENU_STEP_DP));
             }
-            mMenuTarget=Math.max(-3*MENU_STEP_DP,Math.min(3*MENU_STEP_DP,mMenuTarget+d));
-            mMenuLastX=x; mMenuLastY=y;
-        } else {
-            mMenuLastX=x; mMenuLastY=y;
         }
         requestMenuFrame();
     }
@@ -1241,13 +1262,14 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mMenuStartX=mMenuLastX=mMenuVisualX=e.getX();
             mMenuStartY=mMenuLastY=mMenuVisualY=e.getY();
             mMenuDownAt=e.getEventTime();
-            mMenuAxis=0; mMenuTarget=mMenuSmooth=0; mMenuTap=0;
+            mMenuAxis=0; mMenuTarget=mMenuSmooth=0; mMenuDirection=0;
             mMenuAction=menuActionAt(e.getX(),e.getY());
             mMenuFinger=mMenuAction==0;
             requestMenuFrame();
         } else if (action==MotionEvent.ACTION_POINTER_DOWN || action==MotionEvent.ACTION_CANCEL) {
             // Ignore multi-finger gestures, cancel queued commands, neutralize pad.
-            mMenuPointer=-1; mMenuFinger=false; mMenuAction=mMenuAxis=mMenuTap=mMenuPulse=0;
+            mMenuPointer=-1; mMenuFinger=false; mMenuAction=mMenuAxis=mMenuDirection=mMenuPulse=0;
+            mMenuQueue.clear();
             mMenuTarget=mMenuSmooth=0;
             nativeState(0,0,0,0,0);
             mMenuNextAt=android.os.SystemClock.uptimeMillis()+MENU_GAP_MS;
@@ -1266,11 +1288,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 setMenuNavigation(false);
                 return true;
             }
-            if (tap && mMenuAxis==0 && mMenuAction==0 && menuActionAt(x,y)==0) mMenuTap=A;
-            else if (tap && mMenuAction>0 && menuActionAt(x,y)==mMenuAction) mMenuTap=mMenuAction;
-            // No fling: at most one already-earned direction may finish.
-            mMenuTarget=Math.max(-MENU_STEP_DP,Math.min(MENU_STEP_DP,mMenuTarget));
-            mMenuSmooth=Math.max(-MENU_STEP_DP,Math.min(MENU_STEP_DP,mMenuSmooth));
+            if (tap && mMenuAxis==0 && mMenuAction==0 && menuActionAt(x,y)==0) queueMenuAction(A);
+            else if (tap && mMenuAction>0 && menuActionAt(x,y)==mMenuAction) queueMenuAction(mMenuAction);
+            // Retain all earned bounded steps; no synthetic fling.
+            mMenuTarget=mMenuSmooth=0;
             mMenuFinger=false; mMenuPointer=-1; mMenuAction=0;
             requestMenuFrame();
         }
@@ -1289,22 +1310,14 @@ public final class TouchControls extends View implements InputManager.InputDevic
             float dt=mMenuFrameNs==0?.016f:Math.max(.001f,Math.min(.05f,(ns-mMenuFrameNs)*1e-9f));
             mMenuFrameNs=ns;
             float k=1f-(float)Math.exp(-dt/.045f);
-            mMenuSmooth+=(mMenuTarget-mMenuSmooth)*k;
-            if (Math.abs(mMenuTarget-mMenuSmooth)<.35f) mMenuSmooth=mMenuTarget;
             if (mMenuPulse!=0 && now>=mMenuPulseUntil) {
                 mMenuPulse=0;
                 nativeState(0,0,0,0,0);
                 mMenuNextAt=now+MENU_GAP_MS;
             }
             if (mMenuPulse==0 && now>=mMenuNextAt) {
-                int next=mMenuTap;
-                mMenuTap=0;
-                if (next==0 && mMenuAxis!=0 && Math.abs(mMenuSmooth)>=MENU_STEP_DP) {
-                    float sign=Math.signum(mMenuSmooth);
-                    next=mMenuAxis==1?(sign>0?RIGHT:LEFT):(sign>0?DOWN:UP);
-                    mMenuSmooth-=sign*MENU_STEP_DP;
-                    mMenuTarget-=sign*MENU_STEP_DP;
-                }
+                Integer queued=mMenuQueue.pollFirst();
+                int next=queued==null?0:queued;
                 if (next!=0) {
                     mMenuPulse=next; mMenuPulseUntil=now+MENU_PULSE_MS;
                     nativeState(next,0,0,0,0);
@@ -1323,8 +1336,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 invalidate((int)Math.min(ox,mMenuVisualX)-r,(int)Math.min(oy,mMenuVisualY)-r,
                         (int)Math.max(ox,mMenuVisualX)+r,(int)Math.max(oy,mMenuVisualY)+r);
             }
-            if (mMenuPulse!=0 || mMenuTap!=0 || Math.abs(mMenuSmooth)>=MENU_STEP_DP
-                    || Math.abs(mMenuTarget-mMenuSmooth)>.35f
+            if (mMenuPulse!=0 || !mMenuQueue.isEmpty()
                     || mMenuVisualX!=mMenuLastX || mMenuVisualY!=mMenuLastY
                     || mMenuAlpha!=(mMenuFinger?1f:0f)) requestMenuFrame();
             else mMenuFrameNs=0;
@@ -1340,7 +1352,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mMenuPaint.setColor(0xFFE6D5F7);
         mMenuPaint.setTextAlign(Paint.Align.CENTER);
         mMenuPaint.setTextSize(11*mDensity);
-        c.drawText(mMenuMode?"Exit touch mode":"Hold: touch menu",cx,y+4*mDensity,mMenuPaint);
+        c.drawText(mMenuMode?"Exit touch mode":"Touch menu",cx,y+4*mDensity,mMenuPaint);
     }
 
     private void drawMenuNavigation(Canvas c) {
@@ -1399,6 +1411,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     y = t[1];
                 }
                 down(id, x, y);
+                if (action==MotionEvent.ACTION_DOWN && id>=0 && id<16 && mKind[id]==K_BUTTON
+                        && mOn[id]!=null && mOn[id].bit==PLUS && mLatched==0) {
+                    mOpenMenuPointer=id; mOpenMenuAt=e.getEventTime();
+                } else mOpenMenuPointer=-1;
                 logTouch(e, i, "down");
                 break;
             }
@@ -1415,12 +1431,18 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 logTouch(e, i, "up");
                 if (e.getPointerId(i) >= 0 && e.getPointerId(i) < 16) mFresh[e.getPointerId(i)] = false;
                 int id = e.getPointerId(i);
+                boolean openTouchMenu=action==MotionEvent.ACTION_UP && id==mOpenMenuPointer
+                        && id>=0 && id<16 && mKind[id]==K_BUTTON && mOn[id]!=null
+                        && mOn[id].bit==PLUS && hit(e.getX(i),e.getY(i))==mOn[id]
+                        && e.getEventTime()-mOpenMenuAt<500 && (e.getFlags()&0x20)==0;
+                mOpenMenuPointer=-1;
                 Button actionButton = id >= 0 && id < 16 && mKind[id] == K_ACTION ? mOn[id] : null;
                 up(id);
                 if (actionButton != null && (e.getFlags() & 0x20) == 0
                         && hit(e.getX(i), e.getY(i)) == actionButton) {
                     mLatched ^= actionButton.bit;
                 }
+                if (openTouchMenu) { setMenuNavigation(true); return true; }
                 break;
             }
             case MotionEvent.ACTION_CANCEL:
