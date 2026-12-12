@@ -242,7 +242,11 @@ jobs:
             echo 'Release APK must not request package installation permissions'
             exit 1
           fi
-          code=$((1000 + GITHUB_RUN_NUMBER * 1000 + GITHUB_RUN_ATTEMPT))
+          offset=$(sed -n 's/^dsrmReleaseRunOffset=//p' android/gradle.properties)
+          [[ "$offset" =~ ^[0-9]+$ ]]
+          code=$((1000 + (offset + GITHUB_RUN_NUMBER) * 1000 + GITHUB_RUN_ATTEMPT))
+          # Reject any regression into the pre-migration version range.
+          (( code > 10000000 && code <= 2100000000 ))
           if grep -q '^application-debuggable' "$RUNNER_TEMP/apk-badging.txt"; then
             echo 'Release APK must not be debuggable'; exit 1
           fi
