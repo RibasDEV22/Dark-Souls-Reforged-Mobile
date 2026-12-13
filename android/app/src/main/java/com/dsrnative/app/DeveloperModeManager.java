@@ -8,6 +8,11 @@ import java.util.function.Consumer;
 
 /** Server-validated connection lease; encrypted remembered grant is separate. */
 final class DeveloperModeManager {
+    // TEMPORARY: disable this single switch when central developer auth returns.
+    static final boolean TEMPORARY_LOCAL_AUTH = true;
+    private static final String LOCAL_CODE_SHA256 = "3df121be2a55146615e9b0c791061f15c59957ec220b84b93bfd262df5068e64";
+    private boolean localLease;
+    private long nextLocalAttempt;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final DeveloperGrantStore store;
     private String grant;
@@ -22,7 +27,34 @@ final class DeveloperModeManager {
     void onRevoked(Runnable callback){revoked=callback;}
     void onGranted(Runnable callback){granted=callback;}
     boolean active(){return expires>SystemClock.elapsedRealtime();}
-    boolean renewDue(){return grant!=null&&pending==null&&expires-SystemClock.elapsedRealtime()<120000;}
+    boolean remoteActive(){return !localLease&&active();}
+    boolean renewDue(){return !TEMPORARY_LOCAL_AUTH&&grant!=null&&pending==null&&expires-SystemClock.elapsedRealtime()<120000;}
+    boolean unlockLocal(String code,Consumer<Boolean> callback){
+        if(!TEMPORARY_LOCAL_AUTH||pending!=null||active())return false;
+        long now=SystemClock.elapsedRealtime();
+        if(now<nextLocalAttempt){callback.accept(false);return true;}
+        nextLocalAttempt=now+2000;
+        boolean accepted=false;
+        if(code!=null&&code.length()==32){
+            try{
+                byte[] actual=java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(code.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                byte[] expected=new byte[32];
+                for(int i=0;i<expected.length;i++)
+                    expected[i]=(byte)Integer.parseInt(LOCAL_CODE_SHA256.substring(i*2,i*2+2),16);
+                accepted=java.security.MessageDigest.isEqual(actual,expected);
+            }catch(java.security.NoSuchAlgorithmException ignored){}
+        }
+        if(!accepted){callback.accept(false);return true;}
+        localLease=true;
+        expires=now+3600000L;
+        main.removeCallbacks(timeout);main.postDelayed(timeout,3600000L);
+        callback.accept(true);
+        if(granted!=null)granted.run();
+        return true;
+    }
+    // A socket failure must never revoke an independent local lease.
+    void lockRemote(){if(!localLease)lock();}
     String remembered(){return grant;}
     boolean begin(Consumer<Boolean> callback){return begin(callback,false);}
     boolean beginResume(Consumer<Boolean> callback){return grant!=null&&begin(callback,true);}
@@ -49,7 +81,7 @@ final class DeveloperModeManager {
     }
     void forget(){grant=null;store.clear();}
     void lock(){
-        boolean was=expires!=0;expires=0;request=0;resuming=false;
+        boolean was=expires!=0;expires=0;localLease=false;request=0;resuming=false;
         Consumer<Boolean> cb=pending;pending=null;
         main.removeCallbacks(timeout);main.removeCallbacks(requestTimeout);
         if(was&&revoked!=null)revoked.run();

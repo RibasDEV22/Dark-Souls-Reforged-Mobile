@@ -987,7 +987,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }
             // Acquire/report the local world even when hosting an empty
             // room. Transmit only to authenticated connected allies.
-            if(targets.isEmpty()&&enemyHealth.due(now))enemyHealth.sample(host(),room.id,ownValid?own[0]:0,SettingsMenu.nativeEnemyHealthSample(),developer.active());
+            if(targets.isEmpty()&&enemyHealth.due(now))enemyHealth.sample(host(),room.id,ownValid?own[0]:0,SettingsMenu.nativeEnemyHealthSample(),developer.remoteActive());
             if(targets.isEmpty()&&worldRegistry.due(now)){
                 worldRegistry.tick(host(),SettingsMenu.nativeWorldRegistrySample(),now);
             }
@@ -1034,7 +1034,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if(ownValid)sendPvp(targets,own[0],now);
                 if(enemyHealth.due(now)){
                     JSONObject enemy=enemyHealth.sample(host(),room.id,ownValid?own[0]:0,
-                        SettingsMenu.nativeEnemyHealthSample(),developer.active());
+                        SettingsMenu.nativeEnemyHealthSample(),developer.remoteActive());
                     if(enemy!=null&&!worldAllies.isEmpty())peers.sendText(worldAllies,enemy.toString(),n->{});
                 }
                 if(host()&&ownValid&&combatReceipts.due(now)){
@@ -1242,7 +1242,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     if(stateActive()&&!host()&&"host".equals(sender.role)&&member(self)!=null&&
                        "ally".equals(member(self).role)&&room.id.equals(o.optString("room"))){
                         PlayerState own=playerStates.get(self);
-                        if(own!=null)enemyHealth.accept(sender.link,own.data[0],o,android.os.SystemClock.elapsedRealtime(),developer.active());
+                        if(own!=null)enemyHealth.accept(sender.link,own.data[0],o,android.os.SystemClock.elapsedRealtime(),developer.remoteActive());
                     }
                     return;
                 }
@@ -1386,7 +1386,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         invalidateWorldProfile();worldInvasionSupported=false;worldIdentityOptional=false;
         main.removeCallbacks(reconnect);main.removeCallbacks(handshakeTimeout);main.removeCallbacks(requestTimeout);main.removeCallbacks(heartbeat);main.removeCallbacks(networkTick);
         WebSocket old=socket;socket=null;if(old!=null)old.cancel();
-        resume=null;self=null;lastDirectory="";failures=0;clearPresence();developer.lock();
+        resume=null;self=null;lastDirectory="";failures=0;clearPresence();developer.lockRemote();
         communication.resetRoom();clearLinks();rooms=Collections.emptyList();error=null;
         relayDirectory.reset(null);
         lanMode=enabled;
@@ -1725,7 +1725,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if (socket != ws || ws == null) return;
         socket = null;
         relayDirectory.reset(null);
-        developer.lock();
+        developer.lockRemote();
         clearNetwork();
         main.removeCallbacks(networkTick);
         ws.cancel();
@@ -1748,7 +1748,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     private void closeWhenIdle() {
         if (active()) return;
-        developer.lock();
+        developer.lockRemote();
         main.removeCallbacks(networkTick);
         main.removeCallbacks(reconnect);
         main.removeCallbacks(handshakeTimeout);
@@ -1902,7 +1902,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         history.end();
         restoreKey = null;
         status = Status.INCOMPATIBLE;
-        developer.lock();
+        developer.lockRemote();
         clearNetwork();
         main.removeCallbacks(networkTick);
         clearPresence();
@@ -2183,6 +2183,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         notifyMenu();
     }
     boolean unlockDeveloper(String key,java.util.function.Consumer<Boolean> callback){
+        if(DeveloperModeManager.TEMPORARY_LOCAL_AUTH)return developer.unlockLocal(key,callback);
         if(lanMode||!readyForCommand() || !developer.begin(callback)) return false;
         int requestId=send("developer_unlock",json("code",key));
         if(requestId==0){developer.lock();return false;}
