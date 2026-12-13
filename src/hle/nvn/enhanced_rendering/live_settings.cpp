@@ -18,7 +18,7 @@ bool supported(const std::string& k) {
     for (const char* key : {"original_post_fx","enhanced_post_fx","enhanced_grade","enhanced_glow",
         "enhanced_detail","enhanced_vignette","enhanced_visual_test","enhanced_unlit_test","enhanced_bloom","enhanced_exposure","enhanced_ao","enhanced_ao_intensity","enhanced_dof","enhanced_dof_focus","enhanced_motion_blur","enhanced_water","enhanced_water_quality","enhanced_phantom_quality","fxaa","fsr","rcas_only","fsr_half","fsr_sharpness",
         "color_grade","sharp_hud","anisotropy","skip_hidden","skip_prepass","mali_barriers","mali_tile_turbo",
-        "late_depth","low_latency","present_mode","adaptive_output","adaptive_output_scale","native_frame_repeat","efg_quality","efg_multiplier"})
+        "late_depth","low_latency","present_mode","adaptive_output","adaptive_output_scale","esr_capture","native_frame_repeat","efg_quality","efg_multiplier"})
         if (k == key) return true;
     return false;
 }
@@ -101,6 +101,7 @@ Change ApplySetting(RuntimeConfig& c, const std::string& k, const std::string& v
     else if (k == "mali_barriers") c.mali_barriers = b;
     else if (k == "mali_tile_turbo") c.mali_tile_turbo = b;
     else if (k == "late_depth") c.late_depth = b;
+    else if (k == "esr_capture") c.esr_capture = b;
     else if (k == "native_frame_repeat") {
         __atomic_store_n(&c.native_frame_repeat, b, __ATOMIC_RELEASE);
         return Change::Swapchain;

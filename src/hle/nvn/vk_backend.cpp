@@ -65,6 +65,7 @@
 #include "hle/nvn/enhanced_frame_generation/scheduler.h"
 #include "hle/nvn/enhanced_frame_generation/quality.h"
 #include "hle/nvn/enhanced_temporal/core.h"
+#include "hle/nvn/enhanced_super_resolution/capture.h"
 #include "hle/nvn/enhanced_frame_generation/mobile_budget.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
@@ -1848,6 +1849,7 @@ public:
                     if (scratch->image) DestroyImage(*scratch);
             }
         }
+        FinishEsrInputs(sharp && game_frame && SharpActive(*game_frame) ? sharp->serial : 0);
         // Only queue a second GPU presentation when a midpoint exists. Otherwise the
         // 60 Hz display naturally repeats the last image, without another GPU copy.
         if (eligible && generated_count==0) ++flow_fallback_;
@@ -2103,6 +2105,7 @@ private:
         ResetEfgBudget();
         frame_cadence_at_ = {};
         efg_history_.Reset();
+        esr_capture_.Reset();esr_recorded_=esr_ambiguous_=false;
         frame_clean_owner_ = 0;
         frame_clean_ambiguous_ = false;
         sc_images_.clear();
@@ -2118,6 +2121,10 @@ private:
         kill_image(post_depth_full_);
         for(auto& level:occ_hiz_levels_) kill_image(level);
         occ_hiz_trace_token_=0;
+        esr_capture_.Reset();esr_recorded_=esr_ambiguous_=false;
+        for(auto& img:esr_color_) kill_image(img);
+        for(auto& img:esr_depth_) kill_image(img);
+        for(auto* img:{&esr_luma_,&esr_coarse_,&esr_forward_,&esr_reverse_,&esr_checked_}) kill_image(*img);
         kill_image(frame_clean_);
         kill_image(frame_hud_composite_);
         kill_image(frame_history_);
@@ -3182,6 +3189,7 @@ private:
         ResetEfgBudget();
         frame_cadence_at_ = {};
         efg_history_.Reset();
+        esr_capture_.Reset();esr_recorded_=esr_ambiguous_=false;
         frame_clean_owner_ = 0;
         frame_clean_ambiguous_ = false;
         sc_images_.clear();
@@ -7688,7 +7696,7 @@ private:
             const bool active = SharpActive(*colors[0]) != nullptr;
             const bool final_boundary = EnhancedFinalBoundary();
             const bool filter_boundary = enhanced_world_seen_ &&
-                (config.fxaa || config.fsr || config.rcas_only || config.color_grade) && VerifiedToneBoundary();
+                (config.esr_capture || config.fxaa || config.fsr || config.rcas_only || config.color_grade) && VerifiedToneBoundary();
             const bool tone_ready = enhanced_tone_target_ && colors[0]->serial == enhanced_tone_target_;
             const char* why = active ? "in use" : nullptr;
             // On the captured build, a fullscreen blend before tone mapping is not a HUD.
@@ -7750,7 +7758,7 @@ private:
         const uint64_t effect_hash = st_.program[1] ? st_.program[1]->hash : 0;
         const bool depth_consumer = (effect_hash == 0x56412943d568393aull ||
             effect_hash == 0xc437b1207dd14edfull) &&
-            dsr::enhanced_rendering::RequestedDepthEffects(config) && EnhancedFinalBoundary();
+            (config.esr_capture || dsr::enhanced_rendering::RequestedDepthEffects(config)) && VerifiedToneBoundary();
         std::string trace_inputs;
         for (int stage = 0; stage < 2; stage++) {
             const shader::ShaderInfo& info = stage == 0 ? vs->info : fs->info;
@@ -8663,7 +8671,7 @@ private:
             colors[0]->vk_format == frame_clean_.vk_format) frame_clean_owner_ = colors[0]->serial;
         // Require world-sized color geometry with depth, not a specific lighting/shadow shader.
         if ((!enhanced_world_seen_ || !enhanced_depth_serial_) &&
-            (RepeatPresentationEnabled() || config.fxaa || config.fsr || config.rcas_only || config.color_grade ||
+            (RepeatPresentationEnabled() || config.esr_capture || config.fxaa || config.fsr || config.rcas_only || config.color_grade ||
              dsr::enhanced_rendering::LiveEffects(config) || dsr::enhanced_rendering::RequestedDepthEffects(config)) &&
             depth && !colors.empty() && colors[0] && !sharp_src && st_.program[1] &&
             (p.count > 6 || (p.count >= 3 && !(st_.color.blend_enable & 1) && fs->info.shadow_mask)) &&
@@ -8675,7 +8683,7 @@ private:
                 enhanced_world_seen_ = true;
                 const bool blur_camera = EnhancedFinalBoundary() && config.enhanced_motion_blur > 0 &&
                     !config.original_post_fx;
-                const bool fg_camera = RepeatPresentationEnabled() && VerifiedToneBoundary();
+                const bool fg_camera = (RepeatPresentationEnabled() || config.esr_capture) && VerifiedToneBoundary();
                 if ((blur_camera || fg_camera) && !config.enhanced_unlit_test &&
                     !config.enhanced_visual_test)
                     SampleEnhancedMotionCamera();
@@ -10842,13 +10850,13 @@ private:
     // Draw), and the sharp image is what is shown. One per frame image of the game (it shows 2-3 in turn).
     bool SharpPathEnabled() const {
         const auto& c = dsr::GetRuntime().config;
-        return sharp_w_ && (!adaptive_low_ || RepeatPresentationEnabled() || dsr::enhanced_rendering::LiveEffects(c) ||
+        return sharp_w_ && (!adaptive_low_ || c.esr_capture || RepeatPresentationEnabled() || dsr::enhanced_rendering::LiveEffects(c) ||
                             dsr::enhanced_rendering::RequestedDepthEffects(c));
     }
     void UpdateSharpDimensions() {
         const auto& c = dsr::GetRuntime().config;
         sharp_w_ = sharp_h_ = sharp_rw_ = sharp_rh_ = 0;
-        const bool fx = c.fxaa || c.fsr || c.rcas_only || c.color_grade ||
+        const bool fx = c.esr_capture || c.fxaa || c.fsr || c.rcas_only || c.color_grade ||
             dsr::enhanced_rendering::LiveEffects(c) || dsr::enhanced_rendering::RequestedDepthEffects(c);
         const bool fg = RepeatPresentationEnabled();
         if (!c.sharp_hud && !fx && !fg) return;
@@ -10880,6 +10888,8 @@ private:
             const auto effect = dsr::enhanced_rendering::ApplySetting(c, key, value);
             swap |= effect == dsr::enhanced_rendering::Change::Swapchain;
         }
+        if(!c.esr_capture) ReleaseEsrInputs();
+        else if(changes.count("esr_capture") || changes.count("enhanced_post_fx")) { esr_capture_.Reset(); esr_recorded_=false; }
         UpdateBloomPolicy();
         // Device feature flags stay fixed; only switch runtime policy on resources already supported.
         mip_skip_ = c.texture_mip_skip > 0;
@@ -10968,6 +10978,8 @@ private:
         Image* sh = SharpImage(src);
         if (!sh) return nullptr;
         if (InOpenPass(&src) || InOpenPass(sh)) EndRendering();
+        if (post && dsr::GetRuntime().config.esr_capture && VerifiedToneBoundary() &&
+            enhanced_world_seen_ && enhanced_tone_target_==src.serial) CaptureEsrInputs(src,*sh);
         SharpEnlarge(src, *sh, post, enhanced);
         SharpEntry& e = sharp_imgs_[src.serial];
         if (e.started) sharp_restarts_++;  // the image changed after it went sharp this frame
@@ -10980,7 +10992,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostEfgScene, kPostEfgReconstruct, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostEfgScene, kPostEfgReconstruct, kPostEsrDepthCapture, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -11023,6 +11035,11 @@ private:
     uint64_t frame_clean_owner_ = 0; // sharp image serial, valid only for current guest frame
     bool frame_clean_ambiguous_ = false;
     temporal::Core efg_history_{};
+    esr::Capture esr_capture_{};
+    std::array<Image,2> esr_color_{}, esr_depth_{};
+    Image esr_luma_, esr_coarse_, esr_forward_, esr_reverse_, esr_checked_;
+    bool esr_recorded_=false, esr_ambiguous_=false;
+    uint64_t esr_memory_epoch_=0;
     uint64_t efg_pairs_ = 0, efg_camera_pairs_ = 0;
     efg::Budget efg_budget_{};
     efg::Profile efg_profile_{};
@@ -11133,6 +11150,8 @@ private:
                 !module(kFrameInterpolateSpv, sizeof kFrameInterpolateSpv, &post_fs_[kPostFrameInterpolate]) ||
                 !module(kFrameHudSpv, sizeof kFrameHudSpv, &post_fs_[kPostFrameHud]))
                 LOGW(kTag, "Frame interpolation unavailable; using repetition");
+            if (!module(kEsrDepthCaptureSpv,sizeof kEsrDepthCaptureSpv,&post_fs_[kPostEsrDepthCapture]))
+                LOGW(kTag,"ESR depth capture unavailable");
             const bool efg_luma_ok = module(kEfgLumaSpv, sizeof kEfgLumaSpv, &post_fs_[kPostEfgLuma]);
             const bool efg_motion_ok = module(kEfgMotionSpv, sizeof kEfgMotionSpv, &post_fs_[kPostEfgMotion]);
             const bool efg_check_ok = module(kEfgCheckSpv, sizeof kEfgCheckSpv, &post_fs_[kPostEfgCheck]);
@@ -11385,7 +11404,7 @@ private:
         j.binding_count = kind == kPostEfgReconstruct ? 5u : (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
             kind == kPostFrameFlow || kind == kPostFrameHud || kind == kPostEfgCheck || kind == kPostEfgLuma) ? 3u :
             (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostOcclusionReduce ||
-             kind == kPostEfgMotion || kind == kPostEfgScene) ? 2u : 1u;
+             kind == kPostEfgMotion || kind == kPostEfgScene || kind == kPostEsrDepthCapture) ? 2u : 1u;
         j.aux_view = j.exposure_view = j.fourth_view = j.fifth_view = sv;
         j.src_sampler=j.aux_sampler=j.exposure_sampler=j.fourth_sampler=j.fifth_sampler=post_sampler_;
         if(kind==kPostOcclusionReduce) {
@@ -11472,6 +11491,110 @@ private:
             d.width != sharp_rw_ || d.height != sharp_rh_ || d.layers != 1 || d.levels != 1 ||
             !(d.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || !(d.features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return nullptr;
         return &d;
+    }
+    // Source-domain capture is intentionally separate from EFG's display-domain
+    // history. It reuses the same validated flow shaders, not its image objects.
+    void ReleaseEsrInputs() {
+        esr_capture_.Reset();esr_recorded_=esr_ambiguous_=false;
+        for(auto& img:esr_color_) if(img.image) DestroyImage(img);
+        for(auto& img:esr_depth_) if(img.image) DestroyImage(img);
+        for(auto* img:{&esr_luma_,&esr_coarse_,&esr_forward_,&esr_reverse_,&esr_checked_})
+            if(img->image) DestroyImage(*img);
+    }
+    bool EnsureEsrDepth(Image& target,int w,int h) {
+        Image spec;
+        spec.vk_format=VK_FORMAT_R32_SFLOAT;spec.nvn_format=10;
+        spec.aspect=VK_IMAGE_ASPECT_COLOR_BIT;
+        spec.features=ImageFormatProperties(spec.vk_format).optimalTilingFeatures;
+        constexpr VkFormatFeatureFlags need=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT|VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|
+            VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        // R32F requires no linear filtering; later consumers must use texelFetch.
+        return (spec.features&need)==need && PostEnsureImage(target,spec,w,h);
+    }
+    bool CaptureEsrFlow(Image& current,Image& previous,Image* depth,const temporal::Pair& pair) {
+        if(!post_fs_[kPostEfgLuma]||!post_fs_[kPostEfgMotion]||!post_fs_[kPostEfgCheck]) return false;
+        const auto g=temporal::FlowGeometry(uint32_t(current.width),uint32_t(current.height),12);
+        if(!(EnhancedAuxImage(esr_luma_,VK_FORMAT_R8G8_UNORM,13,int(g.luma_w),int(g.luma_h))||
+             EnhancedAuxImage(esr_luma_,VK_FORMAT_R8G8B8A8_UNORM,37,int(g.luma_w),int(g.luma_h)))||
+            !EnsureEfgFlowImage(esr_coarse_,g.coarse_w,g.coarse_h)||
+            !EnsureEfgFlowImage(esr_forward_,g.fine_w,g.fine_h)||
+            !EnsureEfgFlowImage(esr_reverse_,g.fine_w,g.fine_h)||
+            !EnsureEfgFlowImage(esr_checked_,g.fine_w,g.fine_h)) return false;
+        const float ix=1.f/current.width,iy=1.f/current.height;
+        const uint32_t luma[5]={FloatBits(1.f/g.luma_w),FloatBits(1.f/g.luma_h),
+            FloatBits(ix),FloatBits(iy),0u};
+        if(!PostPass(kPostEfgLuma,current,esr_luma_,luma,5,&previous,&previous)||
+            !esr_capture_.Products().PublishLuma(esr_capture_.Products().NextLuma())) return false;
+        const auto camera=temporal::CameraMotionAtNdc(pair,0.f,0.f);
+        const float cx=std::clamp(camera.x*current.width*0.5f,-temporal::kMotionRange,temporal::kMotionRange);
+        const float cy=std::clamp(camera.y*current.height*0.5f,-temporal::kMotionRange,temporal::kMotionRange);
+        auto estimate=[&](bool reverse,Image& out) {
+            const uint32_t coarse[10]={FloatBits(1.f/g.coarse_w),FloatBits(1.f/g.coarse_h),
+                FloatBits(ix),FloatBits(iy),FloatBits(cx),FloatBits(cy),uint32_t(reverse),0u,uint32_t(camera.valid),1u};
+            const uint32_t fine[10]={FloatBits(1.f/g.fine_w),FloatBits(1.f/g.fine_h),
+                FloatBits(ix),FloatBits(iy),FloatBits(cx),FloatBits(cy),uint32_t(reverse),1u,uint32_t(camera.valid),1u};
+            return PostPass(kPostEfgMotion,esr_luma_,esr_coarse_,coarse,10)&&
+                PostPass(kPostEfgMotion,esr_luma_,out,fine,10,&esr_coarse_);
+        };
+        if(!estimate(false,esr_forward_)||!estimate(true,esr_reverse_)) return false;
+        const uint32_t check[6]={FloatBits(1.f/g.fine_w),FloatBits(1.f/g.fine_h),
+            FloatBits(ix),FloatBits(iy),1u,uint32_t(depth!=nullptr)};
+        return PostPass(kPostEfgCheck,esr_forward_,esr_checked_,check,6,&esr_reverse_,depth)&&
+            esr_capture_.Products().PublishFlow(true);
+    }
+    void CaptureEsrInputs(Image& src,Image& owner) {
+        if(esr_ambiguous_) return;
+        if(esr_capture_.Pending()) {
+            esr_capture_.Reset();esr_recorded_=false;esr_ambiguous_=true;return;
+        }
+        const auto& c=dsr::GetRuntime().config;
+        const auto memory=dsr::platform::MemoryPressureGeneration();
+        if(memory!=esr_memory_epoch_) {
+            ReleaseEsrInputs();esr_memory_epoch_=memory;return;
+        }
+        if(!c.esr_capture||dsr::IsGameMoviePlaying()||dsr::platform::IsPaused()||
+            dsr::performance::WorldTransition()||c.enhanced_visual_test||c.enhanced_unlit_test||
+            !esr::EligibleExtent(uint32_t(src.width),uint32_t(src.height))||
+            !src.written||!PostFxUsable(src)) {esr_capture_.Reset();return;}
+        Image* depth=VerifiedFrameDepth();
+        const int next=esr_capture_.Next(),prev=esr_capture_.Previous();
+        temporal::Frame frame{};
+        frame.id=occ_frame_;frame.width=uint32_t(src.width);frame.height=uint32_t(src.height);
+        frame.format=uint32_t(src.vk_format);frame.clean_hud=true;frame.time=temporal::Clock::now();
+        if(motion_frame_==occ_frame_) frame.camera=motion_camera_;
+        const bool have_depth=depth&&post_depth_sampler_&&post_fs_[kPostEsrDepthCapture]&&
+            EnsureEsrDepth(esr_depth_[next],src.width,src.height);
+        bool depth_recorded=false;
+        if(have_depth) {
+            const auto old=depth->layout;
+            const uint32_t push[1]={0};
+            depth_recorded=PostPass(kPostEsrDepthCapture,src,esr_depth_[next],push,1,depth);
+            if(old!=VK_IMAGE_LAYOUT_UNDEFINED) Transition(*depth,old);
+        }
+        frame.current_depth_verified=depth_recorded;
+        const auto pair=esr_capture_.Begin(frame,owner.serial,depth_recorded);
+        esr_recorded_=CopyFrameImage(src,esr_color_[next]);
+        if(!esr_recorded_) {esr_capture_.Reset();return;}
+        // Source-space flow is estimated, not a native velocity G-buffer.
+        // Keep both depth snapshots separate; no full camera translation or
+        // jitter is inferred from the rotation-only seed.
+        const auto depth_layout=depth?depth->layout:VK_IMAGE_LAYOUT_UNDEFINED;
+        const bool flow=pair.valid()&&prev>=0&&esr_color_[prev].written&&
+            CaptureEsrFlow(esr_color_[next],esr_color_[prev],depth_recorded?depth:nullptr,pair);
+        if(depth&&depth_layout!=VK_IMAGE_LAYOUT_UNDEFINED) Transition(*depth,depth_layout);
+        if(!flow) esr_capture_.Products().InvalidateFlow();
+        if(render_trace_.Active()) render_trace_.Event("esr_inputs color=1 depth="+
+            std::to_string(depth_recorded)+" previous_depth="+std::to_string(pair.valid()&&pair.previous.current_depth_verified)+
+            " estimated_flow="+std::to_string(flow)+" source="+TraceImage(&src),true);
+    }
+    void FinishEsrInputs(uint64_t owner) {
+        if(esr_capture_.Pending()) {
+            // Present advances the guest epoch before submitting the real image.
+            const bool ok=esr_capture_.Finish(occ_frame_-1u,owner,esr_recorded_&&!esr_ambiguous_);
+            if(render_trace_.Active()) render_trace_.Event("esr_inputs committed="+std::to_string(ok),true);
+        } else if(dsr::GetRuntime().config.esr_capture) esr_capture_.Reset();
+        esr_recorded_=esr_ambiguous_=false;
     }
     // This is deliberately restricted to an explicit render-profiler trace.
     // It executes actual Vulkan reduction passes, but never authorizes a skip:
@@ -12913,6 +13036,7 @@ private:
         if (img->serial == enhanced_tone_target_) enhanced_tone_target_ = 0;
         auto it = sharp_imgs_.find(img->serial);
         if (it != sharp_imgs_.end()) {
+            if(esr_capture_.Matches(occ_frame_,it->second.img.serial)) {esr_capture_.Reset();esr_recorded_=false;esr_ambiguous_=true;}
             if (frame_clean_owner_ == it->second.img.serial) frame_clean_owner_ = 0;
             it->second.active = false; it->second.img.enhanced_frame = 0;
         }

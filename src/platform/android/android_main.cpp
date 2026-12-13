@@ -559,6 +559,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                      "enhanced_ao_intensity = 100\n"
                     "enhanced_dof = 1\n"
                     "enhanced_dof_focus = 1\n"
+                    "esr_capture = 0\n"
                     "native_frame_repeat = 0\n"
                     "efg_quality = 0\n"
                     "efg_multiplier = 2\n"
@@ -732,6 +733,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "enhanced_ao")) cfg->enhanced_ao = v != 0;
             else if (!strcmp(key, "enhanced_ao_intensity")) cfg->enhanced_ao_intensity = std::clamp(v, 0, 200);
             else if (!strcmp(key, "enhanced_dof")) cfg->enhanced_dof = v != 0;
+            else if (!strcmp(key, "esr_capture")) cfg->esr_capture = v == 1;
             else if (!strcmp(key, "native_frame_repeat")) cfg->native_frame_repeat = v == 1;
             else if (!strcmp(key, "efg_quality")) cfg->efg_quality = std::clamp(v,0,4);
             else if (!strcmp(key, "efg_multiplier")) cfg->efg_multiplier = std::clamp(v,2,4);
@@ -2085,6 +2087,7 @@ void StartGame(android_app* app) {
             cfg.original_post_fx = true;
             cfg.lighter_post_fx = cfg.enhanced_post_fx = false;
             cfg.enhanced_water = false;
+            cfg.esr_capture = false;
             cfg.render_pass_objects = true;
             cfg.present_mode = "fifo";
             cfg.render_scale = 1.0f;

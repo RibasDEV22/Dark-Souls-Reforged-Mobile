@@ -830,6 +830,7 @@ public final class SettingsMenu {
     private void buildEnhancedRenderingControls() {
         if (mA instanceof GameActivity) syncEnhancedDeveloperAccess((GameActivity)mA);
         section("Reforged Post-processing");
+        toggle("esr_capture", Strings.t("esr_capture_t"), Strings.t("esr_capture_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
         choice("fxaa", Strings.t("enhanced_aa_t"), Strings.t("enhanced_aa_n") + " " + Strings.t("graphics_live_note"),
                 new String[]{"0","1","2","3","4","5","6","7","8","9"},
                 new String[]{Strings.t("off"),
@@ -2182,6 +2183,7 @@ public final class SettingsMenu {
             case "enhanced_ao_intensity":
             case "enhanced_dof":
             case "enhanced_dof_focus":
+            case "esr_capture":
             case "native_frame_repeat":
             case "efg_quality":
             case "efg_multiplier":

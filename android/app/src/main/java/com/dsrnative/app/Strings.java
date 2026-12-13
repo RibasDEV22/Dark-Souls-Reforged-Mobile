@@ -81,6 +81,8 @@ final class Strings {
         put("enhanced_aa_t", "Enhanced anti-aliasing", null, null, null, null, "Anti-aliasing Enhanced");
         put("enhanced_aa_n", "FXAA: edge search. Directional: light orientation-aware filtering. Hybrid: edge search with subpixel coverage. All operate before the HUD; higher quality adds bounded samples.", null, null, null, null, "FXAA: busca de bordas. Directional: filtro leve orientado por bordas. Hybrid: busca de bordas com cobertura subpixel. Todos antes do HUD; qualidade maior usa mais amostras.");
         put("enhanced_ao_intensity_t", "AO intensity", null, null, null, null, "Intensidade do AO");
+        put("esr_capture_t", "ESR input capture (experimental)", null, null, null, null, "ESR captura de dados (experimental)");
+        put("esr_capture_n", "Captures verified pre-HUD color, depth and estimated optical flow for development. No upscaling yet; may cost GPU time.", null, null, null, null, "Captura cor antes do HUD, profundidade verificada e fluxo óptico estimado. Ainda não faz upscale; pode consumir GPU.");
         put("enhanced_ao_t", "Enhanced Ambient Occlusion", null, null, null, null, "Oclusão ambiental Enhanced");
         put("enhanced_ao_n", "Half-resolution depth-based contact shading. Replaces native AO on the verified game build after resource validation.", null, null, null, null, "Sombras de contato em meia resolução. Substitui o AO original na versão verificada após validar os recursos.");
         put("enhanced_dof_t", "Enhanced Depth of Field", null, null, null, null, "Profundidade de campo Enhanced");
