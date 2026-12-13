@@ -1,4 +1,4 @@
-// ESR Spatial v3: source-lattice reconstruction, monotone cubic detail,
+// ESR Spatial v4: source-lattice reconstruction, monotone cubic detail,
 // diagonal coverage AA and conservative color/depth envelope.
 // Original DSRM implementation; no third-party shader code imported.
 // Source coordinates, slopes, phase and normalized depth use high precision.
@@ -18,10 +18,35 @@ highp float esrDistance(vec3 a,vec3 b,highp float ya,highp float yb) {
 highp float esrZ(highp ivec2 p,highp ivec2 size) {
     return texelFetch(esrDepth,clamp(p,ivec2(0),size-1),0).r;
 }
-highp float esrDepthWeight(highp float a,highp float b) {
-    if(isnan(a)||isinf(a)||isnan(b)||isinf(b))return 0.0;
+bool esrValidDepth(highp vec4 z) {
+    return !any(isnan(z))&&!any(isinf(z))&&all(greaterThanEqual(z,vec4(0)))&&all(lessThanEqual(z,vec4(1)));
+}
+highp float esrDepthGap(highp float a,highp float b) {
+    // Conventional guest depth, clear=1. Reciprocal proxy only, not metric
+    // distance. The epsilon prevents division by zero for sky samples.
     highp float qa=max(1.0-a,0.0000005),qb=max(1.0-b,0.0000005);
-    return 1.0-smoothstep(0.015,0.12,abs(qa-qb)/max(qa,qb));
+    return abs(qa-qb)/max(qa,qb);
+}
+highp float esrLayerMismatch(highp float a,highp float b,highp float colorGap) {
+    // Require both depth and photometric evidence. Avoid hard classification
+    // of continuous sloped surfaces or already blurred/transparent color.
+    return smoothstep(0.06,0.32,esrDepthGap(a,b))*smoothstep(0.035,0.18,colorGap);
+}
+highp vec4 esrLayerWeights(highp vec4 w,highp vec4 z,
+                            vec3 a,vec3 b,vec3 c,vec3 d,highp vec4 y,
+                            highp float strength) {
+    // Symmetric pair affinities, no nearest-depth winner or foreground bias.
+    // Each tap gains support from spatially nearby taps on the same layer.
+    highp float ab=esrLayerMismatch(z.x,z.y,esrDistance(a,b,y.x,y.y));
+    highp float ac=esrLayerMismatch(z.x,z.z,esrDistance(a,c,y.x,y.z));
+    highp float ad=esrLayerMismatch(z.x,z.w,esrDistance(a,d,y.x,y.w));
+    highp float bc=esrLayerMismatch(z.y,z.z,esrDistance(b,c,y.y,y.z));
+    highp float bd=esrLayerMismatch(z.y,z.w,esrDistance(b,d,y.y,y.w));
+    highp float cd=esrLayerMismatch(z.z,z.w,esrDistance(c,d,y.z,y.w));
+    highp vec4 loss=vec4(dot(w.yzw,vec3(ab,ac,ad)),dot(w.xzw,vec3(ab,bc,bd)),
+                        dot(w.xyw,vec3(ac,bc,cd)),dot(w.xyz,vec3(ad,bd,cd)));
+    highp vec4 v=w*(1.0-strength*clamp(loss,0.0,1.0));
+    return v/max(dot(v,vec4(1)),0.000001);
 }
 // Minmod slopes preserve monotonicity per channel even at isolated texels.
 // Cubic Hermite correction vanishes at both cell endpoints, avoiding seams.
@@ -57,16 +82,17 @@ vec3 esrSpatial(highp vec2 uv,vec3 center) {
     highp vec2 t=fract(p);
     uint q=esrFixedQuality!=0u?esrFixedQuality:clamp(pc.esrQuality,1u,4u);
     highp float phaseX=4.0*t.x*(1.0-t.x),phaseY=4.0*t.y*(1.0-t.y);
-    // On a cell boundary all corrections in v2 vanish. The hardware
-    // bilinear result already has the correct phase and border clamp.
-    if(phaseX<=0.000001||phaseY<=0.000001)return center;
+    // Geometry-aware resolve also applies along shared cell edges. It
+    // remains continuous because zero spatial weights never gain mass.
+    bool guide=pc.esrUseDepth!=0u&&q>=3u&&pc.esrDepthStrength>0.0;
+    if(!guide&&(phaseX<=0.000001||phaseY<=0.000001))return center;
     vec3 a=esrFetch(i,size),b=esrFetch(i+ivec2(1,0),size);
     vec3 c=esrFetch(i+ivec2(0,1),size),d=esrFetch(i+ivec2(1,1),size);
     vec3 lo=min(min(a,b),min(c,d)),hi=max(max(a,b),max(c,d));
     highp vec3 span=hi-lo;
     highp float range=max(span.r,max(span.g,span.b));
     highp vec3 base=mix(mix(a,b,t.x),mix(c,d,t.x),t.y);
-    if(range<0.003)return base;
+    if(range<(pc.linearColor!=0u?0.0004:0.003))return base;
     highp float y0=esrY(a),y1=esrY(b),y2=esrY(c),y3=esrY(d);
     highp float ymin=min(min(y0,y1),min(y2,y3)),ymax=max(max(y0,y1),max(y2,y3));
     highp float yr=ymax-ymin;
@@ -84,19 +110,31 @@ vec3 esrSpatial(highp vec2 uv,vec3 center) {
     }
     highp float strength=q==1u?0.38:q==2u?0.55:q==3u?0.72:0.85;
     highp float depthGate=1.0;
-    if(pc.esrUseDepth!=0u&&q>=3u) {
-        highp float za=esrZ(i,size),zb=esrZ(i+ivec2(1,0),size);
-        highp float zc=esrZ(i+ivec2(0,1),size),zd=esrZ(i+ivec2(1,1),size);
-        // No hard nearest-depth switch: limit correction continuously
-        // on a depth discontinuity while preserving bilinear coverage.
-        depthGate=min(min(esrDepthWeight(za,zb),esrDepthWeight(za,zc)),
-                      min(esrDepthWeight(zd,zb),esrDepthWeight(zd,zc)));
+    highp vec3 geometric=base;
+    if(guide) {
+        highp vec4 z=vec4(esrZ(i,size),esrZ(i+ivec2(1,0),size),
+                          esrZ(i+ivec2(0,1),size),esrZ(i+ivec2(1,1),size));
+        if(esrValidDepth(z)) {
+            highp float zmin=min(min(z.x,z.y),min(z.z,z.w));
+            highp float zmax=max(max(z.x,z.y),max(z.z,z.w));
+            highp float gap=esrDepthGap(zmin,zmax);
+            highp float amount=clamp(pc.esrDepthStrength,0.0,1.0);
+            if(gap>0.06) {
+                highp vec4 w=vec4((1.0-t.x)*(1.0-t.y),t.x*(1.0-t.y),
+                                  (1.0-t.x)*t.y,t.x*t.y);
+                // Cap correction to preserve a soft coverage transition at
+                // thin geometry. No borrowed alpha; the caller retains it.
+                highp vec4 v=esrLayerWeights(w,z,a,b,c,d,vec4(y0,y1,y2,y3),0.85*amount);
+                geometric=a*v.x+b*v.y+c*v.z+d*v.w;
+            }
+            // Outer cubic taps have no verified depth in this four-read
+            // budget. Suppress them near depth breaks, independent of AA.
+            depthGate=1.0-amount*smoothstep(0.015,0.12,gap);
+        }
     }
-    // If depth completely rejects the correction, skip the eight outer
-    // reads as well. No difference from the original zero-weight result.
-    if(depthGate<=0.0)return base;
-    highp vec3 result=base;
-    if(coverage>0.0)result=mix(base,esrTriangle(a,b,c,d,t,mainDiag),strength*coverage*depthGate);
+    if(depthGate<=0.0001||phaseX<=0.000001||phaseY<=0.000001)return clamp(geometric,lo,hi);
+    highp vec3 result=geometric;
+    if(coverage>0.0)result+=(esrTriangle(a,b,c,d,t,mainDiag)-base)*strength*coverage*depthGate;
     if(q==1u){
         highp float phase=phaseX*phaseY;
         highp vec3 mean=(a+b+c+d)*0.25;
@@ -129,7 +167,7 @@ vec3 esrSpatial(highp vec2 uv,vec3 center) {
         highp float xWeight=mix(0.5,dx/max(dx+dy,0.0001),q==4u?0.65:0.30);
         result+=detailGain*mix(yCorrection,xCorrection,xWeight);
     } else result+=detailGain*(xCorrection+yCorrection);
-    // Native-grid samples and cell edges remain exact when phase is zero.
+    // Native-grid samples remain exact; geometry correction agrees on shared edges.
     // Alpha comes from the caller's original bilinear sample.
     return clamp(result,lo,hi);
 }

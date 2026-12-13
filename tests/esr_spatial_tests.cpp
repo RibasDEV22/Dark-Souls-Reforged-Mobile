@@ -1,6 +1,8 @@
 #include "hle/nvn/enhanced_super_resolution/spatial_policy.h"
 #include "hle/nvn/enhanced_super_resolution/spatial_math.h"
 #include "hle/nvn/enhanced_super_resolution/mobile_policy.h"
+#include "hle/nvn/enhanced_super_resolution/depth_math.h"
+#include <limits>
 #include <cassert>
 #include <cstdio>
 using namespace dsr::hle::nvn::esr;
@@ -52,5 +54,37 @@ int main(){
     budget.Update(2,true,0.1,9,16.67,false,true);
     assert(budget.Effective(2,true)==2);
     budget.Reset();assert(budget.Effective(4,true)==4);
-    std::puts("ESR spatial policy, mobile budget and scalar reconstruction: PASS");
+    assert(ValidDepth({0,0.5,0.99,1}));
+    assert(!ValidDepth({0,0,0,std::numeric_limits<double>::quiet_NaN()}));
+    assert(!ValidDepth({0,0,0,1.1}));
+    assert(DepthGap(1,1)==0&&DepthGap(0.5,1)>0.99);
+    assert(Mismatch(0.1,0.99,0)==0&&Mismatch(0.1,0.99,1)==1);
+    Affinities gap{};
+    for(unsigned i=0;i<4;++i)for(unsigned j=0;j<4;++j)
+        gap[i][j]=(i%2)!=(j%2)?1:0;
+    for(int x=0;x<=32;++x)for(int y=0;y<=32;++y){
+        const auto w=BilinearWeights(x/32.0,y/32.0);
+        const auto v=LayerWeights(w,gap,0.85);
+        const auto same=LayerWeights(w,{},0.85);
+        double sum=0;
+        for(unsigned i=0;i<4;++i){
+            assert(v[i]>=0&&v[i]<=1);
+            if(w[i]==0)assert(v[i]==0);
+            assert(near(w[i],same[i]));sum+=v[i];
+        }
+        assert(near(sum,1));
+        const double left=v[0]+v[2],p=w[0]+w[2];
+        if(p>0.5)assert(left+1e-10>=p);
+        if(p<0.5)assert(left-1e-10<=p);
+        if(p==0.5)assert(near(left,0.5));
+    }
+    // Both cells sharing an edge agree even when their unused corners
+    // have unrelated depths/affinities.
+    Affinities other{};other[0][2]=other[2][0]=1;
+    const auto left=LayerWeights(BilinearWeights(1,0.3),gap,0.85);
+    const auto right=LayerWeights(BilinearWeights(0,0.3),{},0.85);
+    assert(near(left[1],right[0])&&near(left[3],right[2]));
+    const auto edge=LayerWeights(BilinearWeights(0,0.3),other,0.85);
+    assert(edge[0]>right[0]&&edge[2]<right[2]);
+    std::puts("ESR spatial, mobile budget and depth reconstruction: PASS");
 }

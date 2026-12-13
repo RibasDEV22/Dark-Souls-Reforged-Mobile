@@ -25,6 +25,7 @@ struct RuntimeConfig {
     int esr_quality = 0; // 0 off, 1-4 spatial reconstruction quality
     int esr_precision = 0; // Auto, driver-relaxed, full FP32
     bool esr_adaptive = false; // adapt reconstruction quality, never guest resolution
+    int esr_depth = 65; // 0-100, spatial layer separation on High/Ultra
     int esr_aa = 75; // diagonal coverage strength, 0-100
     int esr_sharpness = 45; // 0-100, bounded contrast-adaptive sharpening
     bool esr_capture = false; // experimental low-resolution temporal input capture

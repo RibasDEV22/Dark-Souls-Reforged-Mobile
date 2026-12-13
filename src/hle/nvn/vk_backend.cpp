@@ -7787,7 +7787,7 @@ private:
         std::vector<TexWrite>& tex_writes = scratch_tex_writes_;  // members: no allocation per draw
         tex_writes.clear();
         bool samples_enhanced = false;
-        uint64_t verified_depth_addr = 0, verified_depth_serial = 0;
+        uint64_t verified_depth_addr = 0, verified_depth_serial = 0, verified_depth_revision = 0;
         const uint64_t effect_hash = st_.program[1] ? st_.program[1]->hash : 0;
         const bool depth_consumer = (effect_hash == 0x56412943d568393aull ||
             effect_hash == 0xc437b1207dd14edfull) &&
@@ -7840,6 +7840,7 @@ private:
                     img->width == sharp_rw_ && img->height == sharp_rh_ && img->layers == 1 && img->levels == 1) {
                     verified_depth_addr = img->addr;
                     verified_depth_serial = img->serial;
+                    verified_depth_revision = img->water_depth_revision;
                 }
                 if (!img) {
                     // Missing or unsupported texture: draw with a white stand-in rather than dropping the
@@ -8648,6 +8649,7 @@ private:
         if (verified_depth_serial) {
             enhanced_depth_addr_ = verified_depth_addr;
             enhanced_depth_serial_ = verified_depth_serial;
+            esr_verified_depth_revision_ = verified_depth_revision;
             enhanced_depth_verified_ = true;
             if (render_trace_.Active()) render_trace_.Event("enhanced_depth verified_consumer=" +
                 std::to_string(effect_hash) + " serial=" + std::to_string(verified_depth_serial), true);
@@ -11105,6 +11107,7 @@ private:
     bool frame_flow_overload_ = false;
     uint64_t enhanced_depth_addr_ = 0, enhanced_depth_serial_ = 0;
     bool enhanced_depth_verified_ = false;
+    uint64_t esr_verified_depth_revision_ = 0;
     uint32_t enhanced_depth_armed_ = 0, enhanced_depth_ready_ = 0, enhanced_depth_applied_ = 0;
     void UpdateDepthReplacement() {
         const auto& c = dsr::GetRuntime().config;
@@ -11568,6 +11571,12 @@ private:
             !(d.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || !(d.features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return nullptr;
         return &d;
     }
+    // ESR requires the exact observed content revision, not just a reused
+    // depth allocation. Do not change the existing EFG selection policy.
+    Image* VerifiedEsrDepth() {
+        Image* d=VerifiedFrameDepth();
+        return d&&d->water_depth_revision==esr_verified_depth_revision_?d:nullptr;
+    }
     // Source-domain capture is intentionally separate from EFG's display-domain
     // history. It reuses the same validated flow shaders, not its image objects.
     void ReleaseEsrInputs() {
@@ -11633,7 +11642,7 @@ private:
             dsr::performance::WorldTransition()||c.enhanced_visual_test||c.enhanced_unlit_test||
             !esr::EligibleExtent(uint32_t(src.width),uint32_t(src.height))||
             !src.written||!PostFxUsable(src)) {esr_capture_.Reset();return;}
-        Image* depth=VerifiedFrameDepth();
+        Image* depth=VerifiedEsrDepth();
         const int next=esr_capture_.Next(),prev=esr_capture_.Previous();
         temporal::Frame frame{};
         frame.id=occ_frame_;frame.width=uint32_t(src.width);frame.height=uint32_t(src.height);
@@ -12255,28 +12264,47 @@ private:
             const bool prefer_full=esr::PreferFull(c.esr_precision,EsrEightBit(src.vk_format));
             int kind=prefer_full?kPostEsrSpatialFull:kPostEsrSpatial;
             if(!post_fs_[kind])kind=prefer_full?kPostEsrSpatial:kPostEsrSpatialFull;
-            Image* guide=q>=3&&post_depth_sampler_?VerifiedFrameDepth():nullptr;
+            const bool blurred=(enhanced_depth_applied_&uint32_t(dsr::enhanced_rendering::DepthOfField))!=0;
+            // Preserve intentional Enhanced DOF rather than re-sharpening
+            // its silhouettes. Native transparency/DOF may still be present.
+            const float depth_strength=blurred?0.f:float(std::clamp(c.esr_depth,0,100))*0.01f;
+            Image* guide=q>=3&&depth_strength>0.f&&post_depth_sampler_?VerifiedEsrDepth():nullptr;
+            if(guide&&(guide->width!=in->width||guide->height!=in->height))guide=nullptr;
             const auto old=guide?guide->layout:VK_IMAGE_LAYOUT_UNDEFINED;
             const auto nf=dsr::GetNativeFxParameters();
             const float vivid=(nf.valid&16u)?std::clamp(nf.saturation,0.0f,1.0f):1.0f;
             const float glow=(nf.valid&4u)?std::clamp(std::max(nf.bloom_near_strength,nf.bloom_far_strength),0.0f,1.5f):1.0f;
-            const uint32_t push[18]={esr_fx,PostPerceptual(src.vk_format)?1u:0u,
+            uint32_t push[19]={esr_fx,PostPerceptual(src.vk_format)?1u:0u,
                 FloatBits(1.f/dst.width),FloatBits(1.f/dst.height),
                 FloatBits(1.f/in->width),FloatBits(1.f/in->height),0u,FloatBits(vivid),FloatBits(glow),
                 uint32_t(motion_quality),FloatBits(motion.x),FloatBits(motion.y),g720_compat_?1u:0u,
                 q,FloatBits(esr::Sharpness(c.esr_sharpness)),uint32_t(guide!=nullptr),
-                uint32_t(std::clamp(c.color_grade,0,3)),FloatBits(esr::AAStrength(c.esr_aa))};
+                uint32_t(std::clamp(c.color_grade,0,3)),FloatBits(esr::AAStrength(c.esr_aa)),FloatBits(depth_strength)};
             // Manual quality specializes branches once per format/quality.
             // Adaptive mode uses the generic pipeline so quality changes never
             // compile a fresh pipeline. A failed variant retries the generic path.
             const uint32_t spec=c.esr_adaptive?0u:q;
-            bool done=PostPass(kind,*in,dst,push,18,bloom,exposure,guide,nullptr,spec);
-            if(!done&&!Lost()&&spec)done=PostPass(kind,*in,dst,push,18,bloom,exposure,guide);
+            bool done=PostPass(kind,*in,dst,push,19,bloom,exposure,guide,nullptr,spec);
+            if(!done&&!Lost()&&spec)done=PostPass(kind,*in,dst,push,19,bloom,exposure,guide);
             if(!done&&!Lost()){
-                kind=kind==kPostEsrSpatial?kPostEsrSpatialFull:kPostEsrSpatial;
-                if(post_fs_[kind])done=PostPass(kind,*in,dst,push,18,bloom,exposure,guide);
+                const int other=kind==kPostEsrSpatial?kPostEsrSpatialFull:kPostEsrSpatial;
+                if(post_fs_[other]&&PostPass(other,*in,dst,push,19,bloom,exposure,guide)){
+                    kind=other;done=true;
+                }
             }
             if(guide&&old!=VK_IMAGE_LAYOUT_UNDEFINED)Transition(*guide,old);
+            if(!done&&!Lost()&&guide){
+                // A failed depth view/descriptor must not discard the
+                // independent spatial path. Binding 3 falls back to source.
+                guide=nullptr;push[15]=0u;push[18]=FloatBits(0.f);
+                done=PostPass(kind,*in,dst,push,19,bloom,exposure);
+                if(!done&&!Lost()){
+                    const int other=kind==kPostEsrSpatial?kPostEsrSpatialFull:kPostEsrSpatial;
+                    if(post_fs_[other]&&PostPass(other,*in,dst,push,19,bloom,exposure)){
+                        kind=other;done=true;
+                    }
+                }
+            }
             if(done) {
                 ++enhanced_queued_;
                 if(render_trace_.Active())render_trace_.Event("esr spatial quality="+std::to_string(q)+" precision="+(kind==kPostEsrSpatialFull?"full":"relaxed")+

@@ -87,6 +87,8 @@ final class Strings {
         put("esr_precision_n", "Auto protects high-bit-depth formats. Relaxed permits lower precision on compatible drivers; FP32 prioritizes accuracy.", null, null, null, null, "Auto protege formatos de alta profundidade de cor. Relaxed permite precisão reduzida no driver; FP32 prioriza precisão.");
         put("esr_adaptive_t", "ESR adaptive quality", null, null, null, null, "Qualidade adaptativa ESR");
         put("esr_adaptive_n", "Adjusts reconstruction cost under GPU or thermal pressure, up to the selected quality. Does not change render resolution.", null, null, null, null, "Ajusta o custo da reconstrução sob pressão de GPU ou temperatura, até a qualidade selecionada. Não muda a resolução.");
+        put("esr_depth_t", "ESR geometry protection", null, null, null, null, "Proteção de geometria ESR");
+        put("esr_depth_n", "High/Ultra only. Reduces cross-surface color mixing using verified depth. 0 disables all ESR depth reads; falls back to color-only reconstruction when unavailable.", null, null, null, null, "Apenas High/Ultra. Reduz mistura de cores entre superfícies usando profundidade verificada. 0 desativa as leituras de profundidade ESR; usa apenas cor quando indisponível.");
         put("esr_aa_t", "ESR diagonal anti-aliasing strength", null, null, null, null, "Intensidade do anti-aliasing diagonal ESR");
         put("esr_sharpness_t", "ESR adaptive sharpness", null, null, null, null, "Nitidez adaptativa ESR");
         put("esr_capture_t", "ESR input capture (experimental)", null, null, null, null, "ESR captura de dados (experimental)");

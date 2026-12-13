@@ -563,6 +563,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "esr_quality = 0\n"
                     "esr_sharpness = 45\n"
                     "esr_aa = 75\n"
+                    "esr_depth = 65\n"
                     "esr_precision = 0\n"
                     "esr_adaptive = 0\n"
                     "native_frame_repeat = 0\n"
@@ -741,6 +742,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "esr_quality")) cfg->esr_quality = std::clamp(v,0,4);
             else if (!strcmp(key, "esr_precision")) cfg->esr_precision = std::clamp(v,0,2);
             else if (!strcmp(key, "esr_adaptive")) cfg->esr_adaptive = v != 0;
+            else if (!strcmp(key, "esr_depth")) cfg->esr_depth = std::clamp(v,0,100);
             else if (!strcmp(key, "esr_aa")) cfg->esr_aa = std::clamp(v,0,100);
             else if (!strcmp(key, "esr_sharpness")) cfg->esr_sharpness = std::clamp(v,0,100);
             else if (!strcmp(key, "esr_capture")) cfg->esr_capture = v == 1;

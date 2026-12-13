@@ -23,7 +23,7 @@ layout(push_constant) uniform Params {
     uint motionQuality; highp vec2 motionUv;
     uint preserveShadowLuma;
 #ifdef ESR_SPATIAL
-    uint esrQuality; highp float esrSharpness; uint esrUseDepth; uint esrLegacyGrade; highp float esrAA;
+    uint esrQuality; highp float esrSharpness; uint esrUseDepth; uint esrLegacyGrade; highp float esrAA; highp float esrDepthStrength;
 #endif
 } pc;
 layout(location=0) out vec4 outColor;
