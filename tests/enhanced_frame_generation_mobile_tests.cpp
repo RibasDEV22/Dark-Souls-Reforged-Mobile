@@ -24,5 +24,10 @@ int main(){
     for(int i=0;i<90;++i)b.Update(33,20,1,true);
     assert(b.Divisor()==8);
     b.Update(190,20,0,false);assert(b.Divisor()==8);
+    b.Reset();
+    for(int i=0;i<7;++i){b.Update(33,20,6,true);b.Update(33,20,0,false);}
+    assert(b.Divisor()==8);
+    b.Update(33,20,6,true);assert(b.Divisor()==12);
+    p.Reset();t.ms={-1,2,1,0,0};p.Add(t);assert(p.samples==0);
     std::puts("Enhanced Frame Generation mobile policy: PASS");
 }

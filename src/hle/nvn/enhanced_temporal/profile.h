@@ -21,6 +21,7 @@ struct Profile {
     double mean=0,peak=0;
     Timings stages{};
     void Add(const Timings& t) {
+        for(double v:t.ms) if(!std::isfinite(v)||v<0||v>100) return;
         const double total=t.Total();
         if(!std::isfinite(total)||total<0||total>100) return;
         const double alpha=samples?0.15:1.0;

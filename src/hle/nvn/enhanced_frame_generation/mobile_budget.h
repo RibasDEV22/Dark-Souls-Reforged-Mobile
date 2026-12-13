@@ -17,23 +17,31 @@ public:
     void Reset(){*this={};}
     void Update(double cadence,double gpu,double efg_ms,bool fresh) {
         if(!std::isfinite(cadence)||cadence<=0||cadence>180) {Reset();return;}
-        const bool cost_bad=fresh&&efg_ms>Limit();
-        const bool slow=cadence>42||gpu>31||cost_bad;
-        const bool fast=cadence<37&&gpu>0&&gpu<25&&(!fresh||efg_ms<Limit()*0.65);
+        // Missing fence-completed samples do not erase expensive-sample streaks.
+        if(fresh&&std::isfinite(efg_ms)&&efg_ms>=0) {
+            cost_bad_=efg_ms>Limit()?std::min(cost_bad_+1,120):0;
+            cost_fast_=efg_ms<Limit()*0.65;
+            have_cost_=true;
+        }
+        const bool slow=cadence>42||gpu>31;
+        const bool fast=cadence<37&&gpu>0&&gpu<25&&
+            (Suspended()||!have_cost_||cost_fast_);
         bad_=slow?std::min(bad_+1,120):0;
         good_=fast?std::min(good_+1,120):0;
-        if(bad_>=8) {
+        if(bad_>=8||cost_bad_>=8) {
             if(level_<3)++level_;
-            bad_=good_=0;
+            ClearCounters();
         } else if(good_>=45) {
             if(level_>0)--level_;
-            bad_=good_=0;
+            ClearCounters();
         }
     }
     int Divisor() const {return level_==0?8:level_==1?12:16;}
     bool Suspended() const {return level_==3;}
     double Limit() const {return level_==0?5.0:level_==1?4.0:3.0;}
 private:
-    int level_=0,bad_=0,good_=0;
+    void ClearCounters(){bad_=good_=cost_bad_=0;have_cost_=false;cost_fast_=false;}
+    int level_=0,bad_=0,good_=0,cost_bad_=0;
+    bool have_cost_=false,cost_fast_=false;
 };
 } // namespace dsr::hle::nvn::efg

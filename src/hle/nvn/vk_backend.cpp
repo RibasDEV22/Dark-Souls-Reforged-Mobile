@@ -65,6 +65,7 @@
 #include "hle/nvn/enhanced_frame_generation/scheduler.h"
 #include "hle/nvn/enhanced_frame_generation/quality.h"
 #include "hle/nvn/enhanced_temporal/core.h"
+#include "hle/nvn/enhanced_frame_generation/recovery.h"
 #include "hle/nvn/enhanced_super_resolution/capture.h"
 #include "hle/nvn/enhanced_frame_generation/mobile_budget.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
@@ -1824,8 +1825,23 @@ public:
             if (enhanced_hud_seen_) ++enhanced_hud_frames_;
         }
         const int64_t pair_queued_ns = SteadyNs();
+        const auto memory=dsr::platform::MemoryPressureGeneration();
+        if(memory!=efg_memory_epoch_) {
+            efg_memory_epoch_=memory;
+            efg_recovery_.Trim(pair_queued_ns);
+            ReleaseEfgInputs();
+        }
+        const uint64_t recording=efg_record_epoch_.load(std::memory_order_acquire);
+        if(recording!=efg_seen_record_epoch_) {
+            efg_seen_record_epoch_=recording;
+            efg_history_.Reset();
+            efg_multiplier_gate_.Reset();
+        }
+        pj.temporal_epoch=recording;
+        efg_drop_cooldown_.Observe(efg_multi_drop_serial_.load(std::memory_order_relaxed));
         const bool eligible = RepeatPresentationEnabled() && !repeat_render_sems_.empty() && src &&
-                            !dsr::IsGameMoviePlaying() && !dsr::platform::IsPaused();
+                            !dsr::IsGameMoviePlaying() && !dsr::platform::IsPaused() &&
+                            !dsr::performance::WorldTransition() && !efg_recovery_.Blocked(pair_queued_ns);
         pj.fg_active = eligible;
         pj.queued_ns = pair_queued_ns;
         if (eligible) UpdateFrameInterpolationBudget();
@@ -1844,10 +1860,7 @@ public:
         if (!eligible) {
             if (frame_cadence_at_.time_since_epoch().count()) ResetEfgBudget();
             frame_cadence_at_ = {};
-            if (!RepeatPresentationEnabled()) {
-                for (Image* scratch : {&efg_luma_[0], &efg_luma_[1], &efg_coarse_, &efg_forward_, &efg_reverse_, &efg_scene_, &efg_extra_[0], &efg_extra_[1]})
-                    if (scratch->image) DestroyImage(*scratch);
-            }
+            if (!RepeatPresentationEnabled()) ReleaseEfgInputs();
         }
         FinishEsrInputs(sharp && game_frame && SharpActive(*game_frame) ? sharp->serial : 0);
         // Only queue a second GPU presentation when a midpoint exists. Otherwise the
@@ -2285,6 +2298,7 @@ private:
         bool generated = false; // intermediate request, may contain a GPU-side scene hold
         bool fg_active = false;
         int64_t queued_ns = 0;
+        uint64_t temporal_epoch = 0;
         int multiplier=2,phase_index=0;
     };
     // ---- presentation check: twice (presents 300 and 1200), the middle row of what went to the screen and of the
@@ -2467,6 +2481,13 @@ private:
         const bool timed = repeat_sync && pj.fg_active && display_timing_;
         int64_t desired_ns = 0;
         if (pj.generated) {
+            if(!efg::ValidRecording(pj.temporal_epoch,efg_record_epoch_.load(std::memory_order_acquire))) {
+                efg_scheduler_.Reset();
+                ++efg_record_drops_;
+                if(pj.multiplier>2) ++efg_multi_drop_serial_;
+                SubmitSlot(i,VK_NULL_HANDLE,VK_NULL_HANDLE);
+                return;
+            }
             int64_t last_vsync=0, refresh=0;
             const int64_t now=SteadyNs();
             if (!g_vsync.Get(&last_vsync,&refresh) || refresh<=0 ||
@@ -2474,6 +2495,7 @@ private:
             const auto plan=efg_scheduler_.Generated(now,pj.queued_ns,refresh,timed,pj.multiplier,pj.phase_index);
             if (!plan.accept) {
                 ++efg_deadline_drops_;
+                if(pj.multiplier>2) ++efg_multi_drop_serial_;
                 SubmitSlot(i,VK_NULL_HANDLE,VK_NULL_HANDLE);
                 return;
             }
@@ -2492,6 +2514,7 @@ private:
             if (pj.fg_active) efg_scheduler_.Reset();
             if (pj.generated && (r == VK_TIMEOUT || r == VK_NOT_READY)) {
                 ++efg_acquire_drops_;
+                if(pj.multiplier>2) ++efg_multi_drop_serial_;
                 SubmitSlot(i,VK_NULL_HANDLE,VK_NULL_HANDLE);
                 return;
             }
@@ -2552,7 +2575,13 @@ private:
         CmdImageBarrier(cmd_, sc, check ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         if(!timed && !pj.generated) MailboxHold();
-        SubmitSlot(i, acquire, finished);
+        if(!SubmitSlot(i, acquire, finished)) {
+            // Failed submission cannot signal the present semaphore.
+            swapchain_dirty_=true;
+            efg_scheduler_.Reset();
+            ++efg_record_epoch_;
+            return;
+        }
         if (check) PresentCheckRead();
         VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         pi.waitSemaphoreCount = 1;
@@ -5148,7 +5177,7 @@ private:
     void WaitCopiesRecorder(uint64_t target) {
         WaitCopyCompletion(target);
     }
-    void SubmitSlot(int i, VkSemaphore wait, VkSemaphore signal) {
+    bool SubmitSlot(int i, VkSemaphore wait, VkSemaphore signal) {
         Slot& sl = slots_[i];
         if (sl.ts) vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, sl.ts, 1);
         vkEndCommandBuffer(cmd_);
@@ -5179,6 +5208,7 @@ private:
             sl.submits_done.fetch_add(1, std::memory_order_release);
         }
         sl.submit_cv.notify_one();
+        return r==VK_SUCCESS;
     }
     // Wait for submission (not GPU completion). The fence is still waited on
     // separately before any resources are reused. Brief spin for the common
@@ -10133,6 +10163,8 @@ private:
             LOGI(kTag,"EFG GPU EMA ms: luma=%.2f flow=%.2f resolve=%.2f hud=%.2f history=%.2f total=%.2f peak-decay=%.2f samples=%u divisor=%d",
                 t[0],t[1],t[2],t[3],t[4],efg_profile_.mean,efg_profile_.peak,efg_profile_.samples,frame_flow_divisor_);
         }
+        if(const auto dropped=efg_record_drops_.exchange(0);dropped)
+            LOGW(kTag,"EFG recorder-fault intermediate drops=%llu",(unsigned long long)dropped);
         if (efg_hybrid_pairs_ || efg_legacy_pairs_) {
             LOGI(kTag, "EFG optical flow: hybrid=%llu legacy=%llu (last 10s)",
                  (unsigned long long)efg_hybrid_pairs_, (unsigned long long)efg_legacy_pairs_);
@@ -11018,7 +11050,7 @@ private:
         VkSampler src_sampler, aux_sampler, exposure_sampler, fourth_sampler, fifth_sampler;
         uint32_t w, h, push_size;
         uint32_t binding_count;
-        bool enhanced, hiz;
+        bool enhanced, hiz, temporal;
         uint32_t push[20];
     };
     VkShaderModule post_vs_ = VK_NULL_HANDLE, post_fsr_vs_ = VK_NULL_HANDLE, post_fs_[kPostKinds] = {};
@@ -11356,6 +11388,7 @@ private:
         VkDescriptorSet set = VK_NULL_HANDLE;
         if (!AllocPostSet(&set)) {
             LogOnce("postfx_set", "post-processing: no descriptor set");
+            if(j.temporal) ++efg_record_epoch_;
             return;
         }
         const VkDescriptorImageInfo ii[5] = {
@@ -11440,6 +11473,9 @@ private:
         j.h = uint32_t(dst.height);
         j.push_size = push_words * 4;
         j.enhanced = kind == kPostEnhanced;
+        j.temporal = kind==kPostFrameFlow || kind==kPostFrameInterpolate || kind==kPostFrameHud ||
+            kind==kPostEfgLuma || kind==kPostEfgMotion || kind==kPostEfgCheck ||
+            kind==kPostEfgScene || kind==kPostEfgReconstruct || kind==kPostEsrDepthCapture;
         memcpy(j.push, push, push_words * 4);
         Rec([this, j](VkCommandBuffer cb) { RecordPostPass(cb, j); });
         if (render_trace_.Active())
@@ -11486,8 +11522,18 @@ private:
         dst.written = true;
         return true;
     }
+    void ReleaseEfgInputs() {
+        efg_history_.Reset();
+        frame_clean_owner_=0;
+        frame_clean_ambiguous_=true;
+        for(Image* img:{&frame_history_,&frame_clean_,&frame_flow_,&frame_midpoint_,
+            &frame_hud_composite_,&efg_luma_[0],&efg_luma_[1],&efg_coarse_,
+            &efg_forward_,&efg_reverse_,&efg_scene_,&efg_extra_[0],&efg_extra_[1]})
+            if(img->image) DestroyImage(*img);
+    }
     void CaptureFrameClean(Image& src) {
-        if (frame_flow_overload_ || frame_clean_ambiguous_) return;
+        if (frame_flow_overload_ || frame_clean_ambiguous_ ||
+            efg_recovery_.Blocked(SteadyNs()) || dsr::performance::WorldTransition()) return;
         if (frame_clean_owner_ && frame_clean_owner_ != src.serial) {
             frame_clean_owner_ = 0; frame_clean_ambiguous_ = true; return;
         }
@@ -11802,7 +11848,7 @@ private:
             efg_profile_.stages.ms[uint32_t(efg::Stage::Resolve)],
             efg_profile_.stages.ms[uint32_t(efg::Stage::Hud)]};
         // A degraded/overloaded adaptive grid cannot be used to justify more phases.
-        const int admitted=efg_budget_.Divisor()>8?2:
+        const int admitted=efg_budget_.Divisor()>8 || !efg_drop_cooldown_.AllowMulti()?2:
             efg::AdmitMultiplier(c.efg_multiplier,efg::Preset(c.efg_quality),h);
         return efg_multiplier_gate_.Update(admitted);
     }
@@ -11891,7 +11937,10 @@ private:
         output.fill(nullptr);
         int count=0;
         const auto now = std::chrono::steady_clock::now();
-        if (!PostFxUsable(src) || !post_fs_[kPostFrameFlow] || !post_fs_[kPostFrameInterpolate] ||
+        const bool legacy_ready=post_fs_[kPostFrameFlow] && post_fs_[kPostFrameInterpolate];
+        const bool hybrid_ready=post_fs_[kPostEfgLuma] && post_fs_[kPostEfgMotion] &&
+            post_fs_[kPostEfgCheck] && (post_fs_[kPostEfgReconstruct] || post_fs_[kPostFrameInterpolate]);
+        if (!PostFxUsable(src) || (!legacy_ready && !hybrid_ready) ||
             (composited && (!post_fs_[kPostFrameHud] || !PostFxUsable(*composited))) ||
             src.width < 32 || src.height < 32) {
             efg_history_.Reset();
@@ -11903,7 +11952,9 @@ private:
             frame_history_.width == src.width && frame_history_.height == src.height &&
             frame_history_.vk_format == src.vk_format;
         if (!same) efg_history_.Reset();
-        const bool guide = depth && post_depth_sampler_;
+        // Only use depth with a proven matching source extent.
+        const bool guide = depth && post_depth_sampler_ && depth->width==src.width && depth->height==src.height;
+        const VkImageLayout depth_layout=guide?depth->layout:VK_IMAGE_LAYOUT_UNDEFINED;
         efg::Frame frame{};
         frame.id = occ_frame_;
         frame.width = uint32_t(src.width);
@@ -11936,10 +11987,11 @@ private:
                 EfgMark(efg::Stage::Flow,false);
                 const uint32_t flow[5] = {FloatBits(1.0f/fw), FloatBits(1.0f/fh),
                     FloatBits(1.0f/src.width), FloatBits(1.0f/src.height), guide ? 1u : 0u};
-                flow_ready = EnhancedAuxImage(frame_flow_, VK_FORMAT_R8G8B8A8_UNORM, 37, fw, fh) &&
+                flow_ready = legacy_ready && EnhancedAuxImage(frame_flow_, VK_FORMAT_R8G8B8A8_UNORM, 37, fw, fh) &&
                     PostPass(kPostFrameFlow, src, frame_flow_, flow, 5, &frame_history_, guide ? depth : nullptr);
                 if (flow_ready) ++efg_legacy_pairs_;
             }
+            if(guide&&depth_layout!=VK_IMAGE_LAYOUT_UNDEFINED) Transition(*depth,depth_layout);
             EfgMark(efg::Stage::Flow,true);
             const uint32_t mid[6] = {FloatBits(1.0f/src.width), FloatBits(1.0f/src.height),
                 FloatBits(1.0f/fw), FloatBits(1.0f/fh),
@@ -13122,6 +13174,10 @@ private:
     efg::Scheduler efg_scheduler_{}; // recorder only; reset after draining on swapchain changes
     uint32_t efg_present_id_ = 0;
     std::atomic<uint64_t> efg_real_presented_{0}, efg_deadline_drops_{0}, efg_acquire_drops_{0};
+    std::atomic<uint64_t> efg_record_epoch_{1}, efg_record_drops_{0}, efg_multi_drop_serial_{0};
+    uint64_t efg_seen_record_epoch_=1,efg_memory_epoch_=0;
+    efg::Recovery efg_recovery_{};
+    efg::DropCooldown efg_drop_cooldown_{};
     std::atomic<uint64_t> repeat_presented_{0}, flow_presented_{0}, flow_fallback_{0}, flow_hud_{0}, flow_depth_{0};
 
     DrawState st_;
