@@ -560,6 +560,8 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "enhanced_dof = 1\n"
                     "enhanced_dof_focus = 1\n"
                     "native_frame_repeat = 0\n"
+                    "efg_quality = 0\n"
+                    "efg_multiplier = 2\n"
                     "enhanced_water = 0\n"
                     "enhanced_water_quality = 1\n"
                      "enhanced_phantom_quality = 2\n"
@@ -731,6 +733,8 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "enhanced_ao_intensity")) cfg->enhanced_ao_intensity = std::clamp(v, 0, 200);
             else if (!strcmp(key, "enhanced_dof")) cfg->enhanced_dof = v != 0;
             else if (!strcmp(key, "native_frame_repeat")) cfg->native_frame_repeat = v == 1;
+            else if (!strcmp(key, "efg_quality")) cfg->efg_quality = std::clamp(v,0,4);
+            else if (!strcmp(key, "efg_multiplier")) cfg->efg_multiplier = std::clamp(v,2,4);
             else if (!strcmp(key, "enhanced_water")) cfg->enhanced_water = v == 1;
             else if (!strcmp(key, "enhanced_water_quality")) cfg->enhanced_water_quality = std::clamp(v, 0, 3);
              else if (!strcmp(key, "enhanced_phantom_quality")) cfg->enhanced_phantom_quality = std::clamp(v, 0, 4);

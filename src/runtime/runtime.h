@@ -22,7 +22,9 @@ struct RuntimeConfig {
     bool docked = false;      // nn::oe::GetOperationMode: false = handheld (720p), true = console
     std::string language = "en-US";
     // User settings (settings.txt next to the game folder on Android).
-    bool native_frame_repeat = false; // experimental 2x presentation, no interpolation
+    bool native_frame_repeat = false; // experimental real-frame interpolation
+    int efg_quality = 0; // adaptive, eco, performance, quality, legacy
+    int efg_multiplier = 2; // requested output multiplier; runtime can reduce
     int target_fps = 60;          // presentation pace: 30 (the Switch rate) .. 60; with dynamic_fps the highest rate
     // fps = auto: the cap follows what the device sustains (60, 30, 20 fps, not below min_fps), the game's time step
     // follows the frame time, so the game keeps its speed (dynamic fps, after PR #13).

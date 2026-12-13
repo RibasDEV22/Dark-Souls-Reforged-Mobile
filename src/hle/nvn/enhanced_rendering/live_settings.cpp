@@ -18,7 +18,7 @@ bool supported(const std::string& k) {
     for (const char* key : {"original_post_fx","enhanced_post_fx","enhanced_grade","enhanced_glow",
         "enhanced_detail","enhanced_vignette","enhanced_visual_test","enhanced_unlit_test","enhanced_bloom","enhanced_exposure","enhanced_ao","enhanced_ao_intensity","enhanced_dof","enhanced_dof_focus","enhanced_motion_blur","enhanced_water","enhanced_water_quality","enhanced_phantom_quality","fxaa","fsr","rcas_only","fsr_half","fsr_sharpness",
         "color_grade","sharp_hud","anisotropy","skip_hidden","skip_prepass","mali_barriers","mali_tile_turbo",
-        "late_depth","low_latency","present_mode","adaptive_output","adaptive_output_scale","native_frame_repeat"})
+        "late_depth","low_latency","present_mode","adaptive_output","adaptive_output_scale","native_frame_repeat","efg_quality","efg_multiplier"})
         if (k == key) return true;
     return false;
 }
@@ -105,6 +105,8 @@ Change ApplySetting(RuntimeConfig& c, const std::string& k, const std::string& v
         __atomic_store_n(&c.native_frame_repeat, b, __ATOMIC_RELEASE);
         return Change::Swapchain;
     }
+    else if (k == "efg_quality") { c.efg_quality = std::clamp(i,0,4); return Change::Swapchain; }
+    else if (k == "efg_multiplier") { c.efg_multiplier = std::clamp(i,2,4); return Change::Swapchain; }
     else if (k == "low_latency") { c.low_latency = b; return Change::Swapchain; }
     else if (k == "present_mode" && (value == "fifo" || value == "mailbox")) { c.present_mode = value; return Change::Swapchain; }
     else if (k == "adaptive_output") { c.adaptive_output = b; return Change::Swapchain; }

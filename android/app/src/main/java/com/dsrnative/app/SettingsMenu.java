@@ -1009,6 +1009,11 @@ public final class SettingsMenu {
                 new String[] {"30", "45", "60", "auto", "unlocked"},
                 new String[] {"30 fps", "45 fps", "60 fps", Strings.t("fps_auto"), Strings.t("fps_unl")}, "60");
         toggle("native_frame_repeat", Strings.t("native_frame_repeat_t"), Strings.t("native_frame_repeat_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
+        choice("efg_quality", Strings.t("efg_quality_t"), Strings.t("efg_quality_n") + " " + Strings.t("graphics_live_note"),
+                new String[] {"0","1","2","3","4"},
+                new String[] {Strings.t("efg_adaptive"),"Eco","Performance",Strings.t("efg_quality_t"),"Legacy"}, "0");
+        choice("efg_multiplier", Strings.t("efg_multiplier_t"), Strings.t("efg_multiplier_n") + " " + Strings.t("graphics_live_note"),
+                new String[] {"2","3","4"}, new String[] {"2x (60 FPS)","3x (90 FPS)","4x (120 FPS)"}, "2");
         choice("present_mode", Strings.t("present_t"), Strings.t("graphics_live_note"),
                 new String[] {"fifo", "mailbox"},
                 new String[] {Strings.t("present_vsync") + " " + Strings.t("default_mark"), Strings.t("present_mailbox")},
@@ -2178,6 +2183,8 @@ public final class SettingsMenu {
             case "enhanced_dof":
             case "enhanced_dof_focus":
             case "native_frame_repeat":
+            case "efg_quality":
+            case "efg_multiplier":
             case "enhanced_water":
             case "enhanced_water_quality":
             case "enhanced_phantom_quality":

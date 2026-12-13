@@ -63,6 +63,7 @@
 #include "hle/nvn/enhanced_frame_generation/capture.h"
 #include "hle/nvn/enhanced_frame_generation/flow_policy.h"
 #include "hle/nvn/enhanced_frame_generation/scheduler.h"
+#include "hle/nvn/enhanced_frame_generation/quality.h"
 #include "hle/nvn/enhanced_frame_generation/mobile_budget.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
@@ -1828,24 +1829,24 @@ public:
         // Do not estimate motion from a menu or a composited HUD with unknown lineage.
         const bool world_only = eligible && enhanced_world_seen_ && !enhanced_hud_seen_ &&
             (!sharp || !SharpActive(*game_frame));
-        Image* generated = nullptr;
+        std::array<Image*,3> generated{};
+        int generated_count=0;
         if (eligible && !frame_flow_overload_ && (clean || world_only))
-            generated = PrepareFrameInterpolation(clean ? frame_clean_ : *src, clean ? src : nullptr,
-                                                   VerifiedFrameDepth());
+            generated_count = PrepareFrameInterpolation(clean ? frame_clean_ : *src, clean ? src : nullptr,
+                                                        VerifiedFrameDepth(), SelectEfgMultiplier(), generated);
         else efg_history_.Reset();
         if (!eligible) {
             if (frame_cadence_at_.time_since_epoch().count()) ResetEfgBudget();
             frame_cadence_at_ = {};
             if (!RepeatPresentationEnabled()) {
-                for (Image* scratch : {&efg_luma_, &efg_coarse_, &efg_forward_, &efg_reverse_, &efg_scene_})
+                for (Image* scratch : {&efg_luma_, &efg_coarse_, &efg_forward_, &efg_reverse_, &efg_scene_, &efg_extra_[0], &efg_extra_[1]})
                     if (scratch->image) DestroyImage(*scratch);
             }
         }
         // Only queue a second GPU presentation when a midpoint exists. Otherwise the
         // 60 Hz display naturally repeats the last image, without another GPU copy.
-        const bool repeat = generated != nullptr;
-        if (eligible && !generated) ++flow_fallback_;
-        if (generated && clean) ++flow_hud_;
+        if (eligible && generated_count==0) ++flow_fallback_;
+        if (generated_count && clean) flow_hud_+=uint64_t(generated_count);
         if(game_frame && dsr::GetRuntime().config.skip_hidden && render_trace_.Active())
             BuildDiagnosticOcclusionPyramid(*game_frame);
         enhanced_world_seen_ = enhanced_hud_seen_ = false;
@@ -1870,41 +1871,30 @@ public:
         ProfPresentEnd();
         FinishRenderTrace(game_frame, src);
         prof_frame_start_ = true;
-        // The midpoint belongs BEFORE the current real frame, not after it.
-        PresentJob first = pj;
-        if (generated) {
-            first.src = generated->image;
-            first.sw = generated->width;
-            first.sh = generated->height;
-            first.generated = true;
-            first.enhanced = false;
-        }
-        Slot& sl = slots_[slot_];
-        sl.partial = repeat; // aggregate both presentation copies in real-frame GPU timing
-        sl.ts_written = sl.ts != VK_NULL_HANDLE;
-        sl.draws = drawn_ - slot_draw_mark_;
-        slot_draw_mark_ = drawn_;
-        sl.pending = true;
-        sl.submits_queued++;
-        sl.seq = ++submit_seq_;
-        Rec([this, i = slot_, first](VkCommandBuffer) { PresentSlot(i, first); });
-        Publish();
-        NextSlot();
-        if (repeat) {
-            // New swapchain acquisition and submission: never present an already released image.
-            // Both copies precede the next guest frame on the same Vulkan queue.
-            pj.duplicate = true;
-            // In a generated pair the second presentation is the actual game frame.
-            if (!generated) pj.enhanced = false;
-            BeginCommands();
-            Slot& dup = slots_[slot_];
-            dup.partial = false;
-            dup.ts_written = dup.ts != VK_NULL_HANDLE;
-            dup.draws = 0;
-            dup.pending = true;
-            dup.submits_queued++;
-            dup.seq = ++submit_seq_;
-            Rec([this, i = slot_, pj](VkCommandBuffer) { PresentSlot(i, pj); });
+        // Every generated phase is earlier than the current real image.
+        // All synthesis is recorded before the real history is overwritten.
+        // Each phase receives its own slot/fence/acquisition, in queue order.
+        for(int phase=0;phase<=generated_count;++phase) {
+            if(phase) BeginCommands();
+            PresentJob job=pj;
+            job.multiplier=generated_count+1;
+            job.phase_index=phase;
+            if(phase<generated_count) {
+                job.src=generated[phase]->image;
+                job.sw=generated[phase]->width;
+                job.sh=generated[phase]->height;
+                job.generated=true;
+                job.enhanced=false;
+            } else job.duplicate=generated_count>0;
+            Slot& sl=slots_[slot_];
+            sl.partial=phase<generated_count;
+            sl.ts_written=sl.ts!=VK_NULL_HANDLE;
+            sl.draws=phase?0:drawn_-slot_draw_mark_;
+            if(!phase) slot_draw_mark_=drawn_;
+            sl.pending=true;
+            sl.submits_queued++;
+            sl.seq=++submit_seq_;
+            Rec([this,i=slot_,job](VkCommandBuffer){PresentSlot(i,job);});
             Publish();
             NextSlot();
         }
@@ -2130,6 +2120,7 @@ private:
         kill_image(efg_luma_); kill_image(efg_coarse_);
         kill_image(efg_forward_); kill_image(efg_reverse_); kill_image(efg_scene_);
         kill_image(frame_midpoint_);
+        for(auto& img:efg_extra_) kill_image(img);
         for (auto& img : post_exposure_) kill_image(img);
         exposure_index_ = -1; exposure_frame_ = UINT64_MAX; exposure_time_ = {};
         motion_camera_ = {}; motion_previous_ = {}; motion_frame_ = ~0u; motion_time_ = {}; motion_dt_ = 0.f;
@@ -2281,6 +2272,7 @@ private:
         bool generated = false; // intermediate request, may contain a GPU-side scene hold
         bool fg_active = false;
         int64_t queued_ns = 0;
+        int multiplier=2,phase_index=0;
     };
     // ---- presentation check: twice (presents 300 and 1200), the middle row of what went to the screen and of the
     // game's frame are read back and compared in the log (a black screen with a good frame: the copy to the screen).
@@ -2466,7 +2458,7 @@ private:
             const int64_t now=SteadyNs();
             if (!g_vsync.Get(&last_vsync,&refresh) || refresh<=0 ||
                 now-last_vsync>8*refresh || last_vsync-now>refresh) refresh=0;
-            const auto plan=efg_scheduler_.Generated(now,pj.queued_ns,refresh,timed);
+            const auto plan=efg_scheduler_.Generated(now,pj.queued_ns,refresh,timed,pj.multiplier,pj.phase_index);
             if (!plan.accept) {
                 ++efg_deadline_drops_;
                 SubmitSlot(i,VK_NULL_HANDLE,VK_NULL_HANDLE);
@@ -3197,7 +3189,10 @@ private:
         return dsr::NativeFrameRepeatRequested(dsr::GetRuntime().config) && dsr::FrameRateAdjustable();
     }
     int WindowPresentationFps() const {
-        return RepeatPresentationEnabled() ? 60 : dsr::FixedFps(dsr::GetRuntime().config);
+        if(!RepeatPresentationEnabled()) return dsr::FixedFps(dsr::GetRuntime().config);
+        const auto& c=dsr::GetRuntime().config;
+        return display_timing_ && efg::Preset(c.efg_quality)!=efg::Quality::Legacy
+            ?30*efg::RequestedMultiplier(c.efg_multiplier):60;
     }
     void DestroyRepeatSemaphores() {
         for (auto sem : repeat_acquire_sems_) if (sem) vkDestroySemaphore(device_, sem, nullptr);
@@ -10112,6 +10107,10 @@ private:
                  (unsigned long long)efg_hybrid_pairs_, (unsigned long long)efg_legacy_pairs_);
             efg_hybrid_pairs_ = efg_legacy_pairs_ = 0;
         }
+        if(efg_multi_groups_) {
+            LOGI(kTag,"EFG multi-phase groups=%llu (last 10s)",(unsigned long long)efg_multi_groups_);
+            efg_multi_groups_=0;
+        }
         if (efg_reconstructed_pairs_) {
             LOGI(kTag, "EFG reconstruction: %llu advanced passes queued (last 10s; includes scene holds)",
                  (unsigned long long)efg_reconstructed_pairs_);
@@ -10993,6 +10992,9 @@ private:
     Image frame_history_, frame_flow_, frame_midpoint_, frame_clean_, frame_hud_composite_;
     Image efg_luma_, efg_coarse_, efg_forward_, efg_reverse_, efg_scene_;
     uint64_t efg_reconstructed_pairs_ = 0;
+    std::array<Image,2> efg_extra_{};
+    efg::MultiplierGate efg_multiplier_gate_{};
+    uint64_t efg_multi_groups_=0;
     uint64_t efg_hybrid_pairs_ = 0, efg_legacy_pairs_ = 0;
     uint64_t frame_clean_owner_ = 0; // sharp image serial, valid only for current guest frame
     bool frame_clean_ambiguous_ = false;
@@ -11584,8 +11586,9 @@ private:
     void ResetEfgBudget() {
         efg_budget_.Reset();
         ResetEfgProfile();
-        frame_flow_divisor_=8;
+        frame_flow_divisor_=efg::MinimumDivisor(efg::Preset(dsr::GetRuntime().config.efg_quality));
         frame_flow_overload_=false;
+        efg_multiplier_gate_.Reset();
     }
     void BeginEfgTiming() {
         auto& sl=slots_[slot_];
@@ -11624,10 +11627,26 @@ private:
         const bool old_suspend=frame_flow_overload_;
         efg_budget_.Update(ms,dsr::GpuFrameMs(),efg_profile_.mean,efg_profile_fresh_);
         efg_profile_fresh_=false;
-        frame_flow_divisor_=efg_budget_.Divisor();
+        frame_flow_divisor_=efg::EffectiveDivisor(efg::Preset(dsr::GetRuntime().config.efg_quality),efg_budget_.Divisor());
         frame_flow_overload_=efg_budget_.Suspended();
-        if(old_div!=frame_flow_divisor_||old_suspend!=frame_flow_overload_)
+        if(old_div!=frame_flow_divisor_||old_suspend!=frame_flow_overload_) {
             ResetEfgProfile();
+            efg_multiplier_gate_.Reset();
+        }
+    }
+    int SelectEfgMultiplier() {
+        const auto& c=dsr::GetRuntime().config;
+        int64_t last=0,refresh=0;
+        const int64_t now=SteadyNs();
+        if(!g_vsync.Get(&last,&refresh)||refresh<=0||now-last>8*refresh||last-now>refresh)
+            refresh=0;
+        efg::Headroom h{display_timing_,refresh,efg_profile_.samples,dsr::GpuFrameMs(),
+            efg_profile_.stages.ms[uint32_t(efg::Stage::Resolve)],
+            efg_profile_.stages.ms[uint32_t(efg::Stage::Hud)]};
+        // A degraded/overloaded adaptive grid cannot be used to justify more phases.
+        const int admitted=efg_budget_.Divisor()>8?2:
+            efg::AdmitMultiplier(c.efg_multiplier,efg::Preset(c.efg_quality),h);
+        return efg_multiplier_gate_.Update(admitted);
     }
     bool EnsureEfgFlowImage(Image& img, uint32_t w, uint32_t h) {
         // FP16 storage is not required: sampled color attachments suffice.
@@ -11677,28 +11696,31 @@ private:
         return PostPass(kPostEfgCheck,efg_forward_,frame_flow_,check,6,
                         g.reverse?&efg_reverse_:nullptr,depth);
     }
-    bool PrepareEfgReconstruction(Image& src, int fw, int fh) {
+    bool PrepareEfgReconstruction(Image& src, int fw, int fh, Image& target, float phase, bool prepare_scene) {
         if (!post_fs_[kPostEfgScene] || !post_fs_[kPostEfgReconstruct] ||
             !EnhancedAuxImage(efg_scene_, VK_FORMAT_R8G8B8A8_UNORM, 37, 1, 1)) return false;
         const float ix=1.f/src.width, iy=1.f/src.height;
         const uint32_t scene[2]={FloatBits(ix),FloatBits(iy)};
-        if (!PostPass(kPostEfgScene,efg_luma_,efg_scene_,scene,2,&frame_flow_)) return false;
+        if (prepare_scene && !PostPass(kPostEfgScene,efg_luma_,efg_scene_,scene,2,&frame_flow_)) return false;
         const bool reverse=efg::FlowGeometry(uint32_t(src.width),uint32_t(src.height),frame_flow_divisor_).reverse;
         const uint32_t resolve[7]={FloatBits(ix),FloatBits(iy),FloatBits(1.f/fw),FloatBits(1.f/fh),
-                                   FloatBits(0.5f),uint32_t(reverse),uint32_t(frame_flow_divisor_>=16)};
+                                   FloatBits(phase),uint32_t(reverse),uint32_t(frame_flow_divisor_>=16)};
         // Bind the valid forward image for the unused reverse slot in eco mode.
-        if (!PostPass(kPostEfgReconstruct,src,frame_midpoint_,resolve,7,&frame_history_,
+        if (!PostPass(kPostEfgReconstruct,src,target,resolve,7,&frame_history_,
                       &frame_flow_,reverse?&efg_reverse_:&frame_flow_,&efg_scene_)) return false;
         ++efg_reconstructed_pairs_;
         return true;
     }
-    Image* PrepareFrameInterpolation(Image& src, Image* composited, Image* depth) {
+    int PrepareFrameInterpolation(Image& src, Image* composited, Image* depth, int requested,
+                                  std::array<Image*,3>& output) {
+        output.fill(nullptr);
+        int count=0;
         const auto now = std::chrono::steady_clock::now();
         if (!PostFxUsable(src) || !post_fs_[kPostFrameFlow] || !post_fs_[kPostFrameInterpolate] ||
             (composited && (!post_fs_[kPostFrameHud] || !PostFxUsable(*composited))) ||
             src.width < 32 || src.height < 32) {
             efg_history_.Reset();
-            return nullptr;
+            return 0;
         }
         const int div = frame_flow_divisor_;
         const int fw = std::max(1, (src.width + div - 1) / div), fh = std::max(1, (src.height + div - 1) / div);
@@ -11723,14 +11745,15 @@ private:
         if (!PostEnsureImage(frame_history_, src, src.width, src.height) ||
             !PostEnsureImage(frame_midpoint_, src, src.width, src.height) ||
             (composited && !PostEnsureImage(frame_hud_composite_, src, src.width, src.height))) {
-            efg_history_.Reset(); return nullptr;
+            efg_history_.Reset(); return 0;
         }
         bool ready = false;
         if (pair.valid()) {
             BeginEfgTiming();
             ++efg_pairs_;
             if (efg::CameraMotionAtNdc(pair, 0.f, 0.f).valid) ++efg_camera_pairs_;
-            const bool hybrid = PrepareHybridFlow(src, guide ? depth : nullptr, pair);
+            const bool hybrid = efg::Preset(dsr::GetRuntime().config.efg_quality)!=efg::Quality::Legacy &&
+                PrepareHybridFlow(src, guide ? depth : nullptr, pair);
             bool flow_ready = hybrid;
             if (hybrid) ++efg_hybrid_pairs_;
             else {
@@ -11747,24 +11770,58 @@ private:
                 FloatBits(hybrid?efg::kMotionScale:efg::kLegacyScale),
                 FloatBits(hybrid?efg::kMotionBias:efg::kLegacyBias)};
             EfgMark(efg::Stage::Resolve,false);
-            ready = hybrid && PrepareEfgReconstruction(src,fw,fh);
-            if (!ready && flow_ready)
-                ready = PostPass(kPostFrameInterpolate, src, frame_midpoint_, mid, 6, &frame_history_, &frame_flow_);
-            EfgMark(efg::Stage::Resolve,true);
-            if (ready && composited) {
-                EfgMark(efg::Stage::Hud,false);
-                const uint32_t hud[2] = {FloatBits(1.0f/src.width), FloatBits(1.0f/src.height)};
-                ready = PostPass(kPostFrameHud, frame_midpoint_, frame_hud_composite_, hud, 2, &src, composited);
-                EfgMark(efg::Stage::Hud,true);
+            // All extra images must be allocated before attempting multi-phase
+            // synthesis. One shared midpoint scratch suffices when HUD is present.
+            if(hybrid && requested>2) {
+                bool allocated=true;
+                for(int i=0;i<requested-2;++i)
+                    allocated=allocated && PostEnsureImage(efg_extra_[i],src,src.width,src.height);
+                if(allocated) {
+                    bool all=true;
+                    for(int i=0;i<requested-1&&all;++i) {
+                        Image& dst=i==0?(composited?frame_hud_composite_:frame_midpoint_):efg_extra_[i-1];
+                        Image& render=composited?frame_midpoint_:dst;
+                        all=PrepareEfgReconstruction(src,fw,fh,render,efg::Phase(i,requested),i==0);
+                        if(all&&composited) {
+                            const uint32_t hud[2]={FloatBits(1.f/src.width),FloatBits(1.f/src.height)};
+                            all=PostPass(kPostFrameHud,render,dst,hud,2,&src,composited);
+                        }
+                        if(all) {
+                            Transition(dst,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                            output[i]=&dst;
+                        }
+                    }
+                    if(all) {count=requested-1;ready=true;++efg_multi_groups_;}
+                    else output.fill(nullptr);
+                }
+                if(!ready) efg_multiplier_gate_.Reset();
             }
-            if (ready && guide) ++flow_depth_;
-            if (ready) Transition(composited ? frame_hud_composite_ : frame_midpoint_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            if(!ready) {
+                ready=hybrid && PrepareEfgReconstruction(src,fw,fh,frame_midpoint_,0.5f,true);
+                if(!ready&&flow_ready)
+                    ready=PostPass(kPostFrameInterpolate,src,frame_midpoint_,mid,6,&frame_history_,&frame_flow_);
+            }
+            EfgMark(efg::Stage::Resolve,true);
+            if(ready && count==0) {
+                if(composited) {
+                    EfgMark(efg::Stage::Hud,false);
+                    const uint32_t hud[2]={FloatBits(1.f/src.width),FloatBits(1.f/src.height)};
+                    ready=PostPass(kPostFrameHud,frame_midpoint_,frame_hud_composite_,hud,2,&src,composited);
+                    EfgMark(efg::Stage::Hud,true);
+                }
+                if(ready) {
+                    output[0]=composited?&frame_hud_composite_:&frame_midpoint_;
+                    Transition(*output[0],VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    count=1;
+                }
+            }
+            if(ready&&guide) ++flow_depth_;
         }
         if(pair.valid()) EfgMark(efg::Stage::History,false);
         if (CopyFrameImage(src, frame_history_)) efg_history_.Commit(frame);
         else efg_history_.Reset();
         if(pair.valid()) EfgMark(efg::Stage::History,true);
-        return ready ? (composited ? &frame_hud_composite_ : &frame_midpoint_) : nullptr;
+        return count;
     }
     Image* EnhancedBloom(Image& src) {
         if (!post_fs_[kPostBloom]) return nullptr;

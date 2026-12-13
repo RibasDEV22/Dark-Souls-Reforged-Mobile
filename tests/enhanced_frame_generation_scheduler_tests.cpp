@@ -37,5 +37,19 @@ int main() {
     assert(!s.Generated(t+1,t+1,0,true).accept);
     s.Reset();
     assert(s.Generated(t,t,0,true).accept);
+    s.Reset();
+    auto multi=s.Generated(t,t,8333333,true,4,0);
+    assert(multi.accept);
+    s.AcceptedGenerated(multi.desired);
+    auto second=s.Generated(t+1000000,t,8333333,true,4,1);
+    assert(second.accept && second.desired>multi.desired);
+    s.AcceptedGenerated(second.desired);
+    auto third=s.Generated(t+2000000,t,8333333,true,4,2);
+    assert(third.accept && third.desired>second.desired);
+    s.AcceptedGenerated(third.desired);
+    assert(s.Real(t+3000000,true,true)==third.desired+PeriodFor(4));
+    s.Reset();
+    assert(!s.Generated(t,t,8333333,true,4,1).accept);
+    assert(!s.Generated(t,t,16666667,true,4,0).accept);
     std::puts("Enhanced Frame Generation scheduler: PASS");
 }

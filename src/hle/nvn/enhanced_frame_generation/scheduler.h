@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include "hle/nvn/enhanced_frame_generation/quality.h"
 namespace dsr::hle::nvn::efg {
 using Ns=int64_t;
 inline constexpr Ns kOutputPeriod=16'666'667;
@@ -34,10 +35,19 @@ inline bool CompatibleRefresh(Ns refresh) {
 class Scheduler {
 public:
     void Reset() { last_=0; first_=0; interval_=kOutputPeriod; }
-    Plan Generated(Ns now,Ns queued,Ns refresh,bool timed) {
+    Plan Generated(Ns now,Ns queued,Ns refresh,bool timed,int multiplier=2,int index=0) {
+        multiplier=RequestedMultiplier(multiplier);
+        if(!Fresh(now,queued)||index<0||index>=multiplier-1) {Reset();return {};}
+        if(index>0) {
+            // No later optional phase may survive a dropped earlier phase.
+            if(!timed||!first_||!RefreshSupports(multiplier,refresh)) {Reset();return {};}
+            const Ns target=first_+interval_;
+            if(target<now-kLead||target>now+2*interval_) {Reset();return {};}
+            return {true,std::max(now+kLead,target)};
+        }
         first_=0;
-        if(!Fresh(now,queued)) {Reset();return {};}
-        interval_=OutputPeriod(refresh);
+        if(multiplier>2&&(!timed||!RefreshSupports(multiplier,refresh))) {Reset();return {};}
+        interval_=multiplier==2?OutputPeriod(refresh):PeriodFor(multiplier);
         if(!timed) return {true,0};
         Ns target=now+kLead;
         if(last_) {
