@@ -21,5 +21,22 @@ public final class MenuNavigationDynamicsTest {
         d.begin(token(0),0,0,3000);d.move(0,400,3020);d.tick(3020);d.end(3021);
         int more=0;for(long t=3030;t<4200;t+=10){int old=d.held();int next=d.tick(t);if(old==0&&next!=0)more++;}
         check(more==3&&!d.active());
+        // A grid can follow an L-shaped gesture without replaying old rows.
+        d.begin(token(3),0,0,5000);d.move(0,20,5010);
+        check(d.tick(5010)==MenuNavigationDynamics.DOWN);
+        d.move(9,20,5020);d.move(18,20,5030);
+        check(d.tick(5030)==0);check(d.tick(5066)==MenuNavigationDynamics.RIGHT);
+        d.cancel();
+        // A reversal built out of small movements cancels forward travel.
+        d.begin(token(0),0,0,6000);d.move(0,25,6010);
+        check(d.tick(6010)==MenuNavigationDynamics.DOWN);
+        d.move(0,23,6020);d.move(0,21,6030);
+        check(d.tick(6030)==0);d.move(0,12,6040);
+        check(d.tick(6066)==MenuNavigationDynamics.UP);
+        d.cancel();
+        // A stationary finger cannot drain a long queue indefinitely.
+        d.begin(token(0),0,0,7000);d.move(0,500,7010);d.tick(7010);
+        check(d.tick(7200)==0);check(d.tick(7300)==MenuNavigationDynamics.DOWN);
+        check(d.tick(7400)==0);check(d.tick(7500)==0&&!d.active());
     }
 }

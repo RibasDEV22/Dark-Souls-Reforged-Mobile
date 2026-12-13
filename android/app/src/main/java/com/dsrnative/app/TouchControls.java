@@ -1220,8 +1220,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
             return;
         }
         mMenuDynamics.move(x/mDensity,y/mDensity,now);
-        // First earned step is dispatched by the touch event itself rather
-        // than waiting for the next display frame.
+        // Dispatch the first earned step immediately. Also publish an
+        // immediate neutral edge when reversal cancels a held direction.
         mMenuDynamics.tick(android.os.SystemClock.uptimeMillis());
         if(mMenuDynamics.active())requestMenuSwipeFrame();
     }
@@ -1279,7 +1279,15 @@ public final class TouchControls extends View implements InputManager.InputDevic
             case MotionEvent.ACTION_MOVE:
                 for (int i = 0; i < e.getPointerCount(); i++) {
                     int id = e.getPointerId(i);
-                    if (id==mMenuFinger) { moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime()); continue; }
+                    if (id==mMenuFinger) {
+                        // Consume batched touch samples in chronological order,
+                        // but tick the pulse scheduler only once per event.
+                        if(!mMenuFingerCancelled && menuGestureValid())
+                            for(int h=0;h<e.getHistorySize();h++)
+                                mMenuDynamics.move(e.getHistoricalX(i,h)/mDensity,
+                                    e.getHistoricalY(i,h)/mDensity,e.getHistoricalEventTime(h));
+                        moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime()); continue;
+                    }
                     if (checkFreshPointer(id, e.getX(i), e.getY(i))) continue;
                     move(id, e.getX(i), e.getY(i));
                 }

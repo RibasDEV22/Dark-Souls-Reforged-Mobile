@@ -11,3 +11,9 @@ Device acceptance: gameplay camera; start tab; equipment/inventory; gestures; ta
 ## Navigation dynamics
 
 The context token includes a conservative navigation profile: horizontal start tabs, precise dialogues, two-axis equipment grid, and adaptive default. The first earned step is dispatched immediately, the adaptive cadence smooths speed rather than touch position, and an explicit release gap preserves native button edges. Reversal cancels queued old directions; the bounded release tail contains only already-earned steps. This is still native discrete selection, not continuous visual scrolling or direct item hit testing. No inertia is fabricated for unverified lists. The Java policy is covered by host-side CI tests.
+
+## Scroll investigation and dynamics II
+
+Switch 1.0.0: main+0x4cd9c8 binds the named scrollbar to FrpgMenuDlgObjScrollBar. main+0x4cda34 handles typed pagination messages (3000, 3001, 3003) and maintains page/selection-related values. It is not a verified generic scroll API. FrpgMenuDlgObjScrollMsg main+0x4d4844 measures text, clamps its float offsets (+0x38 and +0x3c) against the content viewport and adjusts the rendered rectangle; this is text scrolling, not proof of continuous item-list movement. The component requires a validated live instance and native update ownership before any integration. No guest offsets are written in this change.
+
+Grid gestures can turn a corner using directional hysteresis, reverse travel is independent of forward distance, grid release tails are limited, stale bursts are trimmed when the finger stops, and Android historical motion samples are processed without advancing the pulse scheduler multiple times. Native discrete selection remains intact.
