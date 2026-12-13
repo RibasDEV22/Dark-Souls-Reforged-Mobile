@@ -1861,6 +1861,9 @@ public final class SettingsMenu {
             TextView hac=chip("HAC Research · Animações nativas",false);
             hac.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openWorld();});
             mBody.addView(hac);
+            TextView estus=chip("Enhanced Estus · Experimental",false);
+            estus.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openEstus();});
+            mBody.addView(estus);
             TextView uiLab=chip("UI Research · Laboratório de avisos",false);
             uiLab.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openUiLab();});
             mBody.addView(uiLab);

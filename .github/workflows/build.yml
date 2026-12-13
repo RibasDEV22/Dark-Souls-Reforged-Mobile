@@ -140,6 +140,8 @@ jobs:
           java -cp "$RUNNER_TEMP/achievement-tests" com.dsrnative.app.AchievementCatalogTest
           javac -d "$RUNNER_TEMP/achievement-tests" android/app/src/main/java/com/dsrnative/app/AchievementDefinitions.java tests/java/AchievementDefinitionsTest.java
           java -cp "$RUNNER_TEMP/achievement-tests" com.dsrnative.app.AchievementDefinitionsTest
+          javac -d "$RUNNER_TEMP/estus-tests" android/app/src/main/java/com/dsrnative/app/EstusResearch.java tests/java/EstusResearchTest.java
+          java -cp "$RUNNER_TEMP/estus-tests" com.dsrnative.app.EstusResearchTest
 
       - name: Verify native achievement trigger queue
         if: steps.reuse.outputs.reused != 'true'

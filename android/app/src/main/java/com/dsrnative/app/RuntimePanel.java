@@ -23,7 +23,11 @@ final class RuntimePanel {
     private Handler worker;
     private EnhancedDialog dialog;
     private UiResearchLab uiLab;
-    private TextView detail, overlay, mimicButton;
+    private TextView detail, overlay, mimicButton, estusDetail;
+    private final EstusResearch.Capture estusCapture = new EstusResearch.Capture();
+    private Thread estusScan;
+    private int estusScanToken;
+    private String estusAssets = "RomFS ainda não verificado.";
     private boolean wanted, foreground, pinned, closed;
     private boolean mimicDraft, mimicAttacks;
     private static final int[] PHANTOM_PALETTES={-1,3,2,16,20,1,4,5,7,8,9,10,11,12,13,14,15,17,18,19,21};
@@ -59,6 +63,73 @@ final class RuntimePanel {
         open();start(false);
     }
 
+    void openEstus() {
+        if (closed || !foreground || dialog != null || !activity.developerActive()) return;
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.addView(EnhancedDialog.text(activity, "Enhanced Estus · laboratório offline\nGameplay: BLOQUEADO — transições ESD/TAE não validadas. Os testes abaixo apenas observam o jogo; não alteram vida, itens, animações ou velocidade.", 13, 0xFFFFB49C));
+        LinearLayout modes = new LinearLayout(activity);
+        body.addView(modes);
+        button(modes, "Capturar caminhada", () -> beginEstusCapture("caminhada"));
+        button(modes, "Capturar escada", () -> beginEstusCapture("escada"));
+        LinearLayout actions = new LinearLayout(activity);
+        body.addView(actions);
+        button(actions, "Parar captura", () -> { estusCapture.stop(); pinned=false; updateOverlay(); render(); });
+        button(actions, "Verificar RomFS", this::scanEstusAssets);
+        LinearLayout copy = new LinearLayout(activity);
+        body.addView(copy);
+        button(copy, "Copiar investigação", () -> {
+            if (!activity.developerActive()) return;
+            ClipboardManager clipboard = (ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("Enhanced Estus", estusCapture.report()+"\n"+estusAssets));
+            android.widget.Toast.makeText(activity,"Relatório copiado",android.widget.Toast.LENGTH_SHORT).show();
+        });
+        body.addView(EnhancedDialog.text(activity,"Capture caminhada lenta, corrida e Estus parado. Na escada, capture entrada, repouso, subida/descida e saída separadamente. Volte a este menu para copiar a sequência.",12,SettingsMenu.TEXT));
+        estusDetail=EnhancedDialog.text(activity,"",13,SettingsMenu.TEXT);
+        body.addView(estusDetail);
+        dialog=new EnhancedDialog.Builder(activity).setTitle("Enhanced Estus").setView(body).setPositiveButton("Voltar ao jogo",null).create();
+        dialog.setOnDismissListener(d->{dialog=null;estusDetail=null;});
+        dialog.show();
+        render();
+    }
+
+    private void beginEstusCapture(String mode) {
+        if (closed || !foreground || !activity.developerActive() || activity.multiplayer().room != null || mimicDraft) {
+            android.widget.Toast.makeText(activity,"Teste offline: saia da sala e remova o bot.",android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        estusCapture.start(mode);
+        pinned=true; updateOverlay();
+        start(false);
+        if(dialog!=null)dialog.dismiss();
+    }
+
+    private void cancelEstusScan() {
+        ++estusScanToken;
+        if(estusScan!=null) { estusScan.interrupt(); estusScan=null; estusAssets="Verificação interrompida."; }
+    }
+
+    private void scanEstusAssets() {
+        if(closed || !foreground || !activity.developerActive() || estusScan!=null) return;
+        String path=SettingsMenu.itemGameDirectory();
+        if(path==null || path.isEmpty()) { estusAssets="Diretório do jogo indisponível."; render(); return; }
+        int token=++estusScanToken;
+        estusAssets="Verificando recursos locais (somente leitura)...";
+        render();
+        estusScan=new Thread(()->{
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            String result;
+            try { result=EstusResearch.assets(new java.io.File(path)); }
+            catch(RuntimeException ex) { result="Verificação recusada: "+ex.getClass().getSimpleName(); }
+            final String ready=result;
+            ui.post(()->{
+                if(token!=estusScanToken || closed || !foreground || !activity.developerActive())return;
+                estusScan=null;estusAssets=ready;render();
+            });
+        },"DSRM Estus Assets");
+        estusScan.start();
+    }
+
     void open() {
         if (closed || dialog != null || !activity.developerActive()) return;
         LinearLayout body = new LinearLayout(activity);
@@ -70,6 +141,7 @@ final class RuntimePanel {
         button(row, "Pausar", () -> {
             setMimic(false);
             wanted = false;
+            estusCapture.stop();
             schedule();
         });
         button(row, "Reiniciar", () -> start(true));
@@ -178,7 +250,7 @@ final class RuntimePanel {
     void foreground(boolean active) {
         foreground = active;
         if (!active && uiLab != null) uiLab.clear();
-        if (!active) setMimic(false);
+        if (!active) { setMimic(false); estusCapture.stop(); cancelEstusScan(); }
         updateOverlay();
         schedule();
     }
@@ -210,7 +282,8 @@ final class RuntimePanel {
                     String sample = new String(bytes, StandardCharsets.UTF_8);
                     running = sample.startsWith("1\n");
                     int split = sample.indexOf('\n', 2);
-                    if (split > 2) error = sample.substring(2, split);
+                    if (split < 0) throw new IllegalStateException("Amostra incompleta");
+                    error = split > 2 ? sample.substring(2, split) : null;
                     data = sample.substring(split + 1);
                 } catch (RuntimeException | UnsatisfiedLinkError e) {
                     error = e.toString();
@@ -223,13 +296,16 @@ final class RuntimePanel {
                     String next = "Aquisição: " + (running ? "ativa" : "aguardando o jogo")
                             + "  ·  " + rate + "  ·  " + cost / 1000 + " µs\n" + data;
                     String latestError = error;
+                    final String captureSample=data;
                     boolean stillRequested=true;
                     try {if(includeMimicDraft)stillRequested=SettingsMenu.nativePlayerMimicPresent();}catch(RuntimeException|UnsatisfiedLinkError ignored){}
                     final boolean nativePendingOrPresent=stillRequested;
                     ui.post(() -> {
                         if (token != generation) return;
                         report = next;
-                        if (latestError != null) lastError = latestError;
+                        if(activity.multiplayer().room!=null || !activity.developerActive()) estusCapture.stop();
+                        else estusCapture.add(SystemClock.elapsedRealtime(),captureSample);
+                        lastError = latestError != null ? latestError : "nenhum";
                         if(includeMimicDraft&&mimicDraft&&!nativePendingOrPresent){
                             mimicDraft=false;if(mimicButton!=null)mimicButton.setText(mimicLabel());schedule();
                         }else render();
@@ -249,7 +325,9 @@ final class RuntimePanel {
 
     private void render() {
         if (detail != null) detail.setText(display());
+        if (estusDetail != null) estusDetail.setText(estusCapture.summary()+"\n"+estusAssets);
         if (overlay != null) {
+            if(estusCapture.active()) { overlay.setText(estusCapture.summary()+"\n"+EstusResearch.actionLine(report)); return; }
             String value = display();
             int end = value.indexOf("\nHeap guest");
             if (end < 0) end = value.indexOf("\nDiagnóstico:");
@@ -258,11 +336,11 @@ final class RuntimePanel {
     }
 
     private void updateOverlay() {
-        if (overlay != null && (!foreground || !pinned || closed)) {
+        if (overlay != null && (!foreground || !pinned || closed || !activity.developerActive())) {
             activity.getWindowManager().removeViewImmediate(overlay);
             overlay = null;
         }
-        if (overlay != null || !foreground || !pinned || closed) return;
+        if (overlay != null || !foreground || !pinned || closed || !activity.developerActive()) return;
         TextView view = EnhancedDialog.text(activity, "", 10, SettingsMenu.TEXT);
         view.setPadding(8, 4, 8, 4);
         view.setBackground(EnhancedDialog.shape(activity, 0xb0151413, 5, 0));
@@ -276,6 +354,7 @@ final class RuntimePanel {
     }
 
     void stopOfflineBot(){
+        if(activity.multiplayer().room!=null) { if(estusCapture.active()) pinned=false; estusCapture.stop(); cancelEstusScan(); updateOverlay(); }
         try {setMimic(false);if(mimicAttacks)SettingsMenu.nativePlayerMimicAttacks(false);} catch(RuntimeException|UnsatisfiedLinkError ignored){}
         mimicDraft=false;mimicAttacks=false;
         if(mimicButton!=null)mimicButton.setText(mimicLabel());
@@ -284,6 +363,7 @@ final class RuntimePanel {
     void revokeDeveloper(){
         if (uiLab != null) uiLab.clear();
         wanted=false;pinned=false;
+        estusCapture.clear();cancelEstusScan();estusAssets="RomFS ainda não verificado.";
         stopOfflineBot();
         updateOverlay();schedule();
         if(dialog!=null)dialog.dismiss();
