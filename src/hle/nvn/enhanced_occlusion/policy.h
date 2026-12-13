@@ -151,6 +151,7 @@ inline constexpr uint32_t RouteLimit(bool performance) { return performance?512u
 inline constexpr uint32_t AttemptLimit(bool performance) { return performance?48u:24u; }
 inline constexpr uint32_t ByteLimit(bool performance) { return (performance?256u:128u)<<10; }
 inline constexpr uint64_t TimeLimitNs(bool performance) { return performance?180000u:100000u; }
+inline constexpr uint64_t RouteTimeLimitNs(bool performance) {return performance?80000u:40000u;}
 // Only expand after sustained savings in large draws and low measured key CPU
 // cost. GPU costs are not isolated by this heuristic; retain a strict pool cap.
 inline constexpr bool CanExpand(bool performance,uint32_t frames,uint32_t probes,
@@ -165,6 +166,12 @@ inline constexpr bool CanExpand(bool performance,uint32_t frames,uint32_t probes
 inline constexpr bool PoorYield(uint32_t attempts,uint32_t probes,uint32_t skips) {
     return (attempts>=64u && skips<4u) ||
            (probes>=16u && uint64_t(skips)*2u<probes);
+}
+// A handful of very expensive hidden meshes can justify continued testing
+// even when draw-count yield is low. Do not let tiny skips defeat suspension.
+inline constexpr bool PoorYieldWeighted(uint32_t attempts,uint32_t probes,uint32_t skips,uint64_t saved_indices) {
+    if(skips>=4u && probes>=16u && saved_indices>=uint64_t(probes)*2048u) return false;
+    return PoorYield(attempts,probes,skips);
 }
 inline Action Decide(History& h,uint32_t frame,bool performance,bool budget) {
     if(h.seen && frame==h.last_seen) return Action::Draw;

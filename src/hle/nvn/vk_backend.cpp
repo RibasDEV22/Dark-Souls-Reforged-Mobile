@@ -1822,6 +1822,8 @@ public:
         const bool repeat = generated != nullptr;
         if (eligible && !generated) ++flow_fallback_;
         if (generated && clean) ++flow_hud_;
+        if(game_frame && dsr::GetRuntime().config.skip_hidden && render_trace_.Active())
+            BuildDiagnosticOcclusionPyramid(*game_frame);
         enhanced_world_seen_ = enhanced_hud_seen_ = false;
         enhanced_tone_target_ = 0;
         enhanced_depth_addr_ = enhanced_depth_serial_ = 0;
@@ -2091,6 +2093,8 @@ private:
         kill_image(post_bloom_eighth_);
         kill_image(post_depth_half_);
         kill_image(post_depth_full_);
+        for(auto& level:occ_hiz_levels_) kill_image(level);
+        occ_hiz_trace_token_=0;
         kill_image(frame_clean_);
         kill_image(frame_hud_composite_);
         kill_image(frame_history_);
@@ -10119,7 +10123,7 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u route_cpu_est_ms=%.3f",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
@@ -10135,7 +10139,7 @@ private:
                  (unsigned long long)occ_stale_results_, (unsigned long long)occ_index_fallbacks_,
                  (unsigned long long)occ_index_fallback_bytes_total_, (unsigned long long)occ_poll_misses_,
                  (unsigned long long)occ_vertex_fallbacks_, (unsigned long long)occ_vertex_fallback_total_,
-                 (unsigned long long)occ_history_bypass_, occ_pressure_);
+                 (unsigned long long)occ_history_bypass_, occ_pressure_,double(occ_total_route_ns_)/1e6);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
         occ_reused_hashes_ = occ_reused_bytes_ = occ_route_bypass_ = occ_hot_keys_ = occ_watch_hits_ = 0;
@@ -10143,6 +10147,7 @@ private:
         occ_reset_calls_=occ_reset_slots_=occ_early_collects_=occ_discovery_bypass_=occ_stale_results_=0;
         occ_index_fallbacks_=occ_index_fallback_bytes_total_=occ_poll_misses_=0;
         occ_vertex_fallbacks_=occ_vertex_fallback_total_=occ_history_bypass_=0;
+        occ_total_route_ns_=0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -10738,7 +10743,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -10767,6 +10772,8 @@ private:
     Image post_enhanced_tmp_;
     Image post_bloom_quarter_, post_bloom_eighth_, post_exposure_[2];
     Image post_depth_half_, post_depth_full_;
+    std::array<Image,12> occ_hiz_levels_{};
+    uint64_t occ_hiz_trace_token_=0;
     Image frame_history_, frame_flow_, frame_midpoint_, frame_clean_, frame_hud_composite_;
     uint64_t frame_clean_owner_ = 0; // sharp image serial, valid only for current guest frame
     bool frame_clean_ambiguous_ = false;
@@ -10868,6 +10875,8 @@ private:
                 LOGW(kTag, "Enhanced bloom unavailable; retaining local glow");
             if (!module(kEnhancedExposureSpv, sizeof kEnhancedExposureSpv, &post_fs_[kPostExposure]))
                 LOGW(kTag, "Enhanced adaptive brightness unavailable");
+            if (!module(kOcclusionReduceSpv, sizeof kOcclusionReduceSpv, &post_fs_[kPostOcclusionReduce]))
+                LOGW(kTag, "Enhanced Occlusion: diagnostic Hi-Z shader unavailable");
             if (!module(kEnhancedDepthPrepareSpv, sizeof kEnhancedDepthPrepareSpv, &post_fs_[kPostDepthPrepare]) ||
                 !module(kEnhancedDepthCompositeSpv, sizeof kEnhancedDepthCompositeSpv, &post_fs_[kPostDepthComposite]))
                 LOGW(kTag, "Enhanced depth effects unavailable; retain native depth effects");
@@ -11112,9 +11121,13 @@ private:
         j.src_view = sv;
         j.binding_count = (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
             kind == kPostFrameFlow || kind == kPostFrameHud) ? 3u :
-            (kind == kPostExposure || kind == kPostDepthPrepare) ? 2u : 1u;
+            (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostOcclusionReduce) ? 2u : 1u;
         j.aux_view = sv; j.exposure_view = sv;
         j.aux_sampler = j.exposure_sampler = post_sampler_;
+        if(kind==kPostOcclusionReduce) {
+            if(!post_depth_sampler_) return false;
+            j.aux_sampler=post_depth_sampler_; // texelFetch; never interpolate depth extrema
+        }
         auto input = [&](Image* image, VkImageView& view, VkSampler& sampler) {
             if (!image || image == &src) return true;
             const bool depth = (image->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
@@ -11191,6 +11204,63 @@ private:
             d.width != sharp_rw_ || d.height != sharp_rh_ || d.layers != 1 || d.levels != 1 ||
             !(d.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || !(d.features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return nullptr;
         return &d;
+    }
+    // This is deliberately restricted to an explicit render-profiler trace.
+    // It executes actual Vulkan reduction passes, but never authorizes a skip:
+    // previous-frame depth is not proof that current geometry is hidden.
+    void BuildDiagnosticOcclusionPyramid(Image& scene) {
+        const uint64_t token=render_trace_.Token();
+        if(!token || token==occ_hiz_trace_token_) return;
+        Image* depth=VerifiedFrameDepth();
+        if(!depth || depth->width!=scene.width || depth->height!=scene.height ||
+           depth->width<2 || depth->height<2 || depth->width>4096 || depth->height>4096 ||
+           uint64_t(depth->width)*uint64_t(depth->height)>4194304u ||
+           scene.aspect!=VK_IMAGE_ASPECT_COLOR_BIT || scene.layers!=1 || scene.levels!=1 ||
+           !(scene.features&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
+            render_trace_.Event("occlusion_hiz skip=unverified_depth_or_scene",true);
+            return;
+        }
+        occ_hiz_trace_token_=token;
+        if(!PostInit() || !post_depth_sampler_ || !post_fs_[kPostOcclusionReduce]) {
+            render_trace_.Event("occlusion_hiz skip=shader_or_sampler",true);return;
+        }
+        Image spec;
+        spec.vk_format=VK_FORMAT_R32G32_SFLOAT;spec.nvn_format=22;
+        spec.aspect=VK_IMAGE_ASPECT_COLOR_BIT;
+        spec.features=ImageFormatProperties(spec.vk_format).optimalTilingFeatures;
+        constexpr VkFormatFeatureFlags need=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT|
+            VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        if((spec.features&need)!=need) {
+            render_trace_.Event("occlusion_hiz skip=format",true);return;
+        }
+        VkRenderPass rp=VK_NULL_HANDLE;
+        if(!PostPipeline(kPostOcclusionReduce,spec.vk_format,&rp)) {
+            render_trace_.Event("occlusion_hiz skip=pipeline",true);return;
+        }
+        const auto old_depth=depth->layout;
+        const auto old_scene=scene.layout;
+        int w=depth->width,h=depth->height;
+        unsigned levels=0;
+        Image* prev=nullptr;
+        for(auto& dst:occ_hiz_levels_) {
+            if(w==1 && h==1) break;
+            w=(w+1)/2;h=(h+1)/2;
+            if(!PostEnsureImage(dst,spec,w,h)) break;
+            const uint32_t push[]={prev?0u:1u};
+            if(!PostPass(kPostOcclusionReduce,prev?*prev:scene,dst,push,1,
+                         prev?nullptr:depth)) break;
+            ++levels;prev=&dst;
+        }
+        if(old_depth!=VK_IMAGE_LAYOUT_UNDEFINED) Transition(*depth,old_depth);
+        if(old_scene!=VK_IMAGE_LAYOUT_UNDEFINED) Transition(scene,old_scene);
+        render_trace_.Event("occlusion_hiz queued_levels="+std::to_string(levels)+
+            " complete="+std::to_string(levels && w==1 && h==1 && prev &&
+                                         prev->width==1 && prev->height==1)+
+            " source="+TraceImage(depth)+" discard=disabled",true);
+        // The scratch images are retired with normal GPU lifetime tracking,
+        // so a diagnostic capture does not permanently consume mobile VRAM.
+        for(auto& dst:occ_hiz_levels_) if(dst.image) DestroyImage(dst);
     }
     void UpdateFrameInterpolationBudget() {
         const auto now = std::chrono::steady_clock::now();
@@ -11564,6 +11634,7 @@ private:
     uint32_t occ_poor_windows_=0, occ_query_tier_=0, occ_good_windows_=0;
     uint32_t occ_route_checks_=0;
     uint64_t occ_window_indices_=0, occ_window_key_ns_=0;
+    uint64_t occ_route_ns_=0, occ_total_route_ns_=0;
     uint64_t occ_memory_epoch_=1;
     bool occ_list_wrote_=false;
     dsr::hle::nvn::enhanced_occlusion::RangeMemo<512> occ_geometry_memo_;
@@ -11633,7 +11704,7 @@ private:
         occ_prev_hot_ = occ_hot_candidates_;
         occ_hot_candidates_ = occ_hot_queries_ = 0;
         occ_hash_bytes_ = occ_index_fallback_bytes_ = occ_vertex_fallback_bytes_ = 0;
-        occ_key_ns_ = 0;
+        occ_key_ns_ = occ_route_ns_ = 0;
         if (mode != occ_mode_) {
             occ_mode_ = mode;
             occ_state_.Clear();
@@ -11648,7 +11719,7 @@ private:
         if (!mode) return;
         if (occ_pause_frames_) { --occ_pause_frames_; return; }
         if (++occ_window_frames_ >= eo::kWindowFrames) {
-            if (eo::PoorYield(occ_window_attempts_, occ_window_probes_, occ_window_skips_)) {
+            if (eo::PoorYieldWeighted(occ_window_attempts_, occ_window_probes_, occ_window_skips_,occ_window_indices_)) {
                 occ_pause_frames_ = eo::RetryPause(occ_poor_windows_);
                 if (occ_poor_windows_ < 3u) ++occ_poor_windows_;
                 ++occ_suspensions_;
@@ -11687,7 +11758,8 @@ private:
                occ_route_checks_ < eo::RouteLimit(performance) &&
                occ_attempts_ < eo::AttemptLimit(performance) &&
                occ_hash_bytes_ < eo::ByteLimit(performance) &&
-               occ_key_ns_ < eo::TimeLimitNs(performance);
+               occ_key_ns_ < eo::TimeLimitNs(performance) &&
+               occ_route_ns_ < eo::RouteTimeLimitNs(performance);
     }
     // Cheap routing is a scheduling hint ONLY: never omit a draw on the basis
     // of this tag. The full key still validates geometry, state and VS constants.
@@ -11712,7 +11784,16 @@ private:
         namespace eo = dsr::hle::nvn::enhanced_occlusion;
         using Clock = std::chrono::steady_clock;
         ++occ_route_checks_;
+        // Sample the tag computation, rather than timing every cheap routing
+        // call. This estimate is a soft cap, not a GPU timing measurement.
+        const bool sample=(occ_route_checks_&7u)==1u;
+        const auto route_begin=sample?Clock::now():Clock::time_point{};
         const uint64_t tag=OccRouteTag(p,vin,vs,fs,colors,depth,ordinal);
+        if(sample) {
+            const uint64_t ns=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now()-route_begin).count());
+            occ_route_ns_+=ns*8u;occ_total_route_ns_+=ns*8u;
+        }
         if(!tag) return false;
         auto& route=occ_routes_[size_t(tag)&(occ_routes_.size()-1)];
         bool priority=false;

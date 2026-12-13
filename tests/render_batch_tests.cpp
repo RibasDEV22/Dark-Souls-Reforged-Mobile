@@ -191,5 +191,9 @@ int main() {
     assert(eo::ProjectBounds(corners,false,&sb)==eo::BoundsClass::Outside);
     corners[0].x=std::numeric_limits<double>::quiet_NaN();
     assert(eo::ProjectBounds(corners,false,&sb)==eo::BoundsClass::Unknown);
+    assert(eo::PoorYieldWeighted(64,32,4,65535));
+    assert(!eo::PoorYieldWeighted(64,32,4,65536));
+    assert(eo::PoorYieldWeighted(64,32,0,0));
+    assert(eo::RouteTimeLimitNs(false)==40000 && eo::RouteTimeLimitNs(true)==80000);
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }
