@@ -33,3 +33,13 @@ References:
 - Multiplayer: verify on host and client with the same gameplay revision. Confirm native replicated clip/position, interruption, heal exactly once and one charge consumption. Test repeated button presses, zero charges, full HP (preserve native behavior), running and stopping, ladder boundaries, incoming damage, death, loading and reconnection. Measure frame pacing at 30/60 fps. A synthetic reader test does not demonstrate gameplay behavior.
 
 Status: diagnostic + test coverage only. Movement and ladder Estus remain disabled until the original state and animation assets are verified.
+
+## Switch resource loader and follow-up capture
+
+The current exports show main+0x2f2ea4 loading the player-specific virtual resource `chresdpatch:/c0000.esd` through main+0x1b44dc. The same function loads `chranibnd:/c0000_a00_lo.anibnd`, `_md`, `_hi`, `c0000_a0x.anibnd` through `c0000_a9x.anibnd`, and `chranibnd_dlc:/c0000_dlc.anibnd` (C lines 504517–504562). These are virtual paths, not necessarily loose disk filenames. main+0x2f4f10 also checks `chr:/c0000.chrbnd` and `chranibnd:/c0000.anibnd`. The executable mounts dvdbnd0 through dvdbnd3 (C lines 1121942–1121949). Obtain only the local matching Switch files; do not infer PC asset compatibility or overwrite original archives.
+
+The native player-dependent routine at C lines 78937–78947 distinguishes raw ladder values 6 and 7 using (raw & 0xfe) == 6. This is not proof that either is idle. The general predicate main+0x2ea108 also has an alternate virtual-call-dependent branch, so the byte is not a universal predicate for every character type.
+
+The developer action probe now brackets animation/transform observation with the two existing action reads and reports upperNative and lowerNative as directly resolved clip IDs (-1 = unresolved), without substituting recent locomotion. ladderPair67 is only a branch observation. The probe remains non-atomic, read-only and diagnostic; no additional polling, guest calls or gameplay writes are introduced.
+
+Capture protocol: collect successive developer samples for ground idle, slow walk, run, original stationary Estus (start/end), ladder mount, attached idle, climbing up/down, slide, dismount, and interruption. Record both native layer IDs and ladderRaw. Repeat on a second ladder and both directions. Use the original ESD/TAE to corroborate the transitions; raw flags or clip IDs alone cannot authorize the feature. A candidate asset patch must keep native item validation and event timing, never force HP, never detach the player to drink, and must fail closed for unverified animation combinations. Walking Estus and ladder Estus must be enabled independently only after their respective tests pass.

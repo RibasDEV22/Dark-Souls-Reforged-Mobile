@@ -1485,7 +1485,16 @@ static void TestPlayerReader() {
     CHECK(actionSample.mapping.find("moveCancel=1") != std::string::npos);
     CHECK(actionSample.mapping.find("airSwing=1") != std::string::npos);
     put(actionOwner + 0x1d8, uint8_t(6));
-    CHECK(acquire().mapping.find("ladderRaw=0x6") != std::string::npos);
+    auto six = acquire();
+    CHECK(six.mapping.find("ladderRaw=0x6") != std::string::npos);
+    CHECK(six.mapping.find("ladderPair67=1") != std::string::npos);
+    CHECK(six.mapping.find("upperNative=-1") != std::string::npos);
+    CHECK(six.mapping.find("lowerNative=-1") != std::string::npos);
+    put(actionOwner + 0x1d8, uint8_t(7));
+    CHECK(acquire().mapping.find("ladderPair67=1") != std::string::npos);
+    put(actionOwner + 0x1d8, uint8_t(5));
+    CHECK(acquire().mapping.find("ladderPair67=0") != std::string::npos);
+    put(actionOwner + 0x1d8, uint8_t(6));
     changeLadder = true;
     CHECK(acquire().mapping.find("contexto indisponível/em transição") != std::string::npos);
     changeLadder = false;
