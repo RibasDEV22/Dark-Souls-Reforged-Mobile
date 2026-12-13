@@ -1,8 +1,14 @@
 #version 450
+#ifdef ESR_SPATIAL
+#extension GL_GOOGLE_include_directive : require
+#endif
 precision mediump float;
 layout(set=0,binding=0) uniform sampler2D scene;
 layout(set=0,binding=1) uniform sampler2D bloomImage;
 layout(set=0,binding=2) uniform sampler2D exposureImage;
+#ifdef ESR_SPATIAL
+layout(set=0,binding=3) uniform highp sampler2D esrDepth;
+#endif
 layout(push_constant) uniform Params {
     uint effects;
     uint linearColor;
@@ -11,10 +17,16 @@ layout(push_constant) uniform Params {
     uint aaMode; float vividScale; float nativeGlow;
     uint motionQuality; highp vec2 motionUv;
     uint preserveShadowLuma;
+#ifdef ESR_SPATIAL
+    uint esrQuality; highp float esrSharpness; uint esrUseDepth; uint esrLegacyGrade;
+#endif
 } pc;
 layout(location=0) out vec4 outColor;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+#ifdef ESR_SPATIAL
+#include "esr_spatial.glsl"
+#endif
 float aaLuma(vec3 c) {
     float y=dot(max(c,vec3(0.0)),LUMA);
     return pc.linearColor!=0u?sqrt(y):y;
@@ -137,8 +149,13 @@ void main() {
         return;
     }
 
+    #ifdef ESR_SPATIAL
+    c=esrSpatial(uv,c);
+    if(pc.effects==0u) {outColor=vec4(esrLegacyGrade(c),raw.a);return;}
+    #else
     if (pc.aaMode != 0u) c = edgeAA(uv, c);
     if(pc.effects==0u) { outColor=vec4(c,raw.a); return; }
+    #endif
 
     // Three bilinear taps around the center (120-degree distribution).
     // Detail and glow share them; no per-neighbor gamma conversion or textureSize.
@@ -224,5 +241,8 @@ void main() {
 
     c = clamp(c, 0.0, 1.0);
     if (pc.linearColor != 0u) c *= c;
+#ifdef ESR_SPATIAL
+    c=esrLegacyGrade(c);
+#endif
     outColor = vec4(c, raw.a);
 }

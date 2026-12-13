@@ -67,6 +67,7 @@
 #include "hle/nvn/enhanced_temporal/core.h"
 #include "hle/nvn/enhanced_frame_generation/recovery.h"
 #include "hle/nvn/enhanced_super_resolution/capture.h"
+#include "hle/nvn/enhanced_super_resolution/spatial_policy.h"
 #include "hle/nvn/enhanced_frame_generation/mobile_budget.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
@@ -7726,7 +7727,7 @@ private:
             const bool active = SharpActive(*colors[0]) != nullptr;
             const bool final_boundary = EnhancedFinalBoundary();
             const bool filter_boundary = enhanced_world_seen_ &&
-                (config.esr_capture || config.fxaa || config.fsr || config.rcas_only || config.color_grade) && VerifiedToneBoundary();
+                (config.esr_quality || config.esr_capture || config.fxaa || config.fsr || config.rcas_only || config.color_grade) && VerifiedToneBoundary();
             const bool tone_ready = enhanced_tone_target_ && colors[0]->serial == enhanced_tone_target_;
             const char* why = active ? "in use" : nullptr;
             // On the captured build, a fullscreen blend before tone mapping is not a HUD.
@@ -7788,7 +7789,7 @@ private:
         const uint64_t effect_hash = st_.program[1] ? st_.program[1]->hash : 0;
         const bool depth_consumer = (effect_hash == 0x56412943d568393aull ||
             effect_hash == 0xc437b1207dd14edfull) &&
-            (config.esr_capture || dsr::enhanced_rendering::RequestedDepthEffects(config)) && VerifiedToneBoundary();
+            (config.esr_quality || config.esr_capture || dsr::enhanced_rendering::RequestedDepthEffects(config)) && VerifiedToneBoundary();
         std::string trace_inputs;
         for (int stage = 0; stage < 2; stage++) {
             const shader::ShaderInfo& info = stage == 0 ? vs->info : fs->info;
@@ -8701,7 +8702,7 @@ private:
             colors[0]->vk_format == frame_clean_.vk_format) frame_clean_owner_ = colors[0]->serial;
         // Require world-sized color geometry with depth, not a specific lighting/shadow shader.
         if ((!enhanced_world_seen_ || !enhanced_depth_serial_) &&
-            (RepeatPresentationEnabled() || config.esr_capture || config.fxaa || config.fsr || config.rcas_only || config.color_grade ||
+            (RepeatPresentationEnabled() || config.esr_quality || config.esr_capture || config.fxaa || config.fsr || config.rcas_only || config.color_grade ||
              dsr::enhanced_rendering::LiveEffects(config) || dsr::enhanced_rendering::RequestedDepthEffects(config)) &&
             depth && !colors.empty() && colors[0] && !sharp_src && st_.program[1] &&
             (p.count > 6 || (p.count >= 3 && !(st_.color.blend_enable & 1) && fs->info.shadow_mask)) &&
@@ -10893,13 +10894,13 @@ private:
     // Draw), and the sharp image is what is shown. One per frame image of the game (it shows 2-3 in turn).
     bool SharpPathEnabled() const {
         const auto& c = dsr::GetRuntime().config;
-        return sharp_w_ && (!adaptive_low_ || c.esr_capture || RepeatPresentationEnabled() || dsr::enhanced_rendering::LiveEffects(c) ||
+        return sharp_w_ && (!adaptive_low_ || c.esr_quality || c.esr_capture || RepeatPresentationEnabled() || dsr::enhanced_rendering::LiveEffects(c) ||
                             dsr::enhanced_rendering::RequestedDepthEffects(c));
     }
     void UpdateSharpDimensions() {
         const auto& c = dsr::GetRuntime().config;
         sharp_w_ = sharp_h_ = sharp_rw_ = sharp_rh_ = 0;
-        const bool fx = c.esr_capture || c.fxaa || c.fsr || c.rcas_only || c.color_grade ||
+        const bool fx = c.esr_quality || c.esr_capture || c.fxaa || c.fsr || c.rcas_only || c.color_grade ||
             dsr::enhanced_rendering::LiveEffects(c) || dsr::enhanced_rendering::RequestedDepthEffects(c);
         const bool fg = RepeatPresentationEnabled();
         if (!c.sharp_hud && !fx && !fg) return;
@@ -11035,7 +11036,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostEfgScene, kPostEfgReconstruct, kPostEsrDepthCapture, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostEfgScene, kPostEfgReconstruct, kPostEsrDepthCapture, kPostEsrSpatial, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -11193,6 +11194,8 @@ private:
                 !module(kFrameInterpolateSpv, sizeof kFrameInterpolateSpv, &post_fs_[kPostFrameInterpolate]) ||
                 !module(kFrameHudSpv, sizeof kFrameHudSpv, &post_fs_[kPostFrameHud]))
                 LOGW(kTag, "Frame interpolation unavailable; using repetition");
+            if (!module(kEsrSpatialSpv,sizeof kEsrSpatialSpv,&post_fs_[kPostEsrSpatial]))
+                LOGW(kTag,"ESR spatial unavailable; preserving legacy upscaling");
             if (!module(kEsrDepthCaptureSpv,sizeof kEsrDepthCaptureSpv,&post_fs_[kPostEsrDepthCapture]))
                 LOGW(kTag,"ESR depth capture unavailable");
             const bool efg_luma_ok = module(kEfgLumaSpv, sizeof kEfgLumaSpv, &post_fs_[kPostEfgLuma]);
@@ -11445,7 +11448,7 @@ private:
         j.rp = rp;
         j.fb = fb;
         j.src_view = sv;
-        j.binding_count = kind == kPostEfgReconstruct ? 5u : (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
+        j.binding_count = kind == kPostEfgReconstruct ? 5u : kind == kPostEsrSpatial ? 4u : (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
             kind == kPostFrameFlow || kind == kPostFrameHud || kind == kPostEfgCheck || kind == kPostEfgLuma) ? 3u :
             (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostOcclusionReduce ||
              kind == kPostEfgMotion || kind == kPostEfgScene || kind == kPostEsrDepthCapture) ? 2u : 1u;
@@ -11472,7 +11475,7 @@ private:
         j.w = uint32_t(dst.width);
         j.h = uint32_t(dst.height);
         j.push_size = push_words * 4;
-        j.enhanced = kind == kPostEnhanced;
+        j.enhanced = kind == kPostEnhanced || kind == kPostEsrSpatial;
         j.temporal = kind==kPostFrameFlow || kind==kPostFrameInterpolate || kind==kPostFrameHud ||
             kind==kPostEfgLuma || kind==kPostEfgMotion || kind==kPostEfgCheck ||
             kind==kPostEfgScene || kind==kPostEfgReconstruct || kind==kPostEsrDepthCapture;
@@ -12161,6 +12164,9 @@ private:
     bool PostEnlarge(Image& src, Image& dst, bool allow_enhanced) {
         const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
         const bool legacy = c.fxaa || c.fsr || c.rcas_only || c.color_grade;
+        const bool esr_requested = c.esr_quality>0 && VerifiedToneBoundary() && enhanced_world_seen_ &&
+            enhanced_tone_target_==src.serial && !dsr::IsGameMoviePlaying() && !c.enhanced_visual_test && !c.enhanced_unlit_test &&
+            esr::Extent(uint32_t(src.width),uint32_t(src.height),uint32_t(dst.width),uint32_t(dst.height));
         const bool tail_fx = c.fsr || c.rcas_only || c.color_grade;
         uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::LiveEffects(c) : 0;
         effects = dsr::enhanced_rendering::CompositeEffects(effects, c.original_post_fx,
@@ -12175,7 +12181,7 @@ private:
         if (!motion.active) effects &= ~uint32_t(dsr::enhanced_rendering::MotionBlur);
         bool aa_fused = false;
         const uint32_t depth_effects = allow_enhanced ? dsr::enhanced_rendering::RequestedDepthEffects(c) : 0;
-        if (!legacy && !effects && !depth_effects) return false;
+        if (!esr_requested && !legacy && !effects && !depth_effects) return false;
         if (!PostFxUsable(src) || !PostFxUsable(dst)) {
             if (effects) ++enhanced_format_skips_;
             LogOnce("postfx_fmt", "post-processing: the frame (format %d) cannot be filtered here: plain blit", src.nvn_format);
@@ -12192,6 +12198,41 @@ private:
                    f == VK_FORMAT_A2R10G10B10_UNORM_PACK32 || f == VK_FORMAT_R16G16B16A16_UNORM ||
                    f == VK_FORMAT_R5G6B5_UNORM_PACK16 || f == VK_FORMAT_B5G6R5_UNORM_PACK16;
         };
+        // ESR owns the upscale/AA/sharpen stage only after the verified guest
+        // boundary. On allocation/pipeline failure the unchanged legacy path runs.
+        if (esr_requested && post_fs_[kPostEsrSpatial] && display_format(src.vk_format) &&
+            src.vk_format==dst.vk_format && !(effects&dsr::enhanced_rendering::VisualTest)) {
+            uint32_t esr_fx=effects & ~uint32_t(dsr::enhanced_rendering::Detail);
+            Image* bloom=nullptr; Image* exposure=nullptr;
+            if(esr_fx&dsr::enhanced_rendering::Bloom) {
+                bloom=EnhancedBloom(*in);
+                if(!bloom)esr_fx&=~uint32_t(dsr::enhanced_rendering::Bloom);
+            }
+            if(esr_fx&dsr::enhanced_rendering::Exposure) {
+                exposure=EnhancedExposure(*in);
+                if(!exposure)esr_fx&=~uint32_t(dsr::enhanced_rendering::Exposure);
+            }
+            Image* guide=c.esr_quality>=3&&post_depth_sampler_?VerifiedFrameDepth():nullptr;
+            const auto old=guide?guide->layout:VK_IMAGE_LAYOUT_UNDEFINED;
+            const auto nf=dsr::GetNativeFxParameters();
+            const float vivid=(nf.valid&16u)?std::clamp(nf.saturation,0.0f,1.0f):1.0f;
+            const float glow=(nf.valid&4u)?std::clamp(std::max(nf.bloom_near_strength,nf.bloom_far_strength),0.0f,1.5f):1.0f;
+            const uint32_t push[17]={esr_fx,PostPerceptual(src.vk_format)?1u:0u,
+                FloatBits(1.f/dst.width),FloatBits(1.f/dst.height),
+                FloatBits(1.f/in->width),FloatBits(1.f/in->height),0u,FloatBits(vivid),FloatBits(glow),
+                uint32_t(motion_quality),FloatBits(motion.x),FloatBits(motion.y),g720_compat_?1u:0u,
+                esr::Quality(c.esr_quality),FloatBits(esr::Sharpness(c.esr_sharpness)),uint32_t(guide!=nullptr),
+                uint32_t(std::clamp(c.color_grade,0,3))};
+            const bool done=PostPass(kPostEsrSpatial,*in,dst,push,17,bloom,exposure,guide);
+            if(guide&&old!=VK_IMAGE_LAYOUT_UNDEFINED)Transition(*guide,old);
+            if(done) {
+                ++enhanced_queued_;
+                if(render_trace_.Active())render_trace_.Event("esr spatial quality="+std::to_string(c.esr_quality)+
+                    " depth="+std::to_string(guide!=nullptr)+" source="+TraceImage(in)+" output="+TraceImage(&dst),true);
+                return true;
+            }
+            LogOnce("esr_spatial_fallback","ESR spatial pass unavailable; legacy fallback");
+        }
         if ((effects || c.fxaa) && !post_fs_[kPostEnhanced]) ++enhanced_module_skips_;
         else if ((effects || c.fxaa) && (!display_format(src.vk_format) || src.vk_format != dst.vk_format)) {
             ++enhanced_format_skips_;

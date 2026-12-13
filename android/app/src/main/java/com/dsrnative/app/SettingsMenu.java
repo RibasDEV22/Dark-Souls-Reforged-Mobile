@@ -829,8 +829,13 @@ public final class SettingsMenu {
     }
     private void buildEnhancedRenderingControls() {
         if (mA instanceof GameActivity) syncEnhancedDeveloperAccess((GameActivity)mA);
-        section("Reforged Post-processing");
+        section("Enhanced Super Resolution (Experimental)");
+        choice("esr_quality", Strings.t("esr_quality_t"), Strings.t("esr_quality_n")+" "+Strings.t("graphics_live_note"),
+                new String[]{"0","1","2","3","4"}, new String[]{Strings.t("off"),Strings.t("water_low"),Strings.t("water_medium"),Strings.t("water_high"),Strings.t("water_ultra")}, "0");
+        choice("esr_sharpness", Strings.t("esr_sharpness_t"), Strings.t("graphics_live_note"),
+                new String[]{"0","25","45","60","80","100"},new String[]{"0%","25%","45%","60%","80%","100%"}, "45");
         toggle("esr_capture", Strings.t("esr_capture_t"), Strings.t("esr_capture_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
+        section("Reforged Post-processing");
         choice("fxaa", Strings.t("enhanced_aa_t"), Strings.t("enhanced_aa_n") + " " + Strings.t("graphics_live_note"),
                 new String[]{"0","1","2","3","4","5","6","7","8","9"},
                 new String[]{Strings.t("off"),
@@ -2183,6 +2188,8 @@ public final class SettingsMenu {
             case "enhanced_ao_intensity":
             case "enhanced_dof":
             case "enhanced_dof_focus":
+            case "esr_quality":
+            case "esr_sharpness":
             case "esr_capture":
             case "native_frame_repeat":
             case "efg_quality":
