@@ -62,6 +62,7 @@
 #include "hle/nvn/enhanced_rendering/camera_motion.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
+#include "hle/nvn/enhanced_occlusion/hiz_reference.h"
 #include "hle/nvn/enhanced_rendering/live_settings.h"
 #include "hle/nvn/reforged_shadows/policy.h"
 #include "hle/nvn/reforged_water/policy.h"
@@ -2138,6 +2139,7 @@ private:
             sl.fence = VK_NULL_HANDLE;
             sl.ts = sl.occ = VK_NULL_HANDLE;
             sl.occ_used=sl.occ_reset_count=0;
+            sl.hiz_token=0;sl.hiz_expected=sl.hiz_recorded=sl.hiz_children=0;
             sl.occ_keys.clear();sl.occ_water.clear();
             sl.stream = VK_NULL_HANDLE;
             sl.mem = VK_NULL_HANDLE;
@@ -5074,6 +5076,7 @@ private:
     }
     // Writes the finished readbacks of a slot to game memory (its fence has signalled).
     void DeliverReadbacks(Slot& sl) {
+        DeliverHiZValidation(sl);
         const bool lost = Lost();  // the GPU's data cannot be trusted: only the CPU's values are written
         for (const Readback& rb : sl.readbacks) {
             if (lost && rb.report < 0) continue;
@@ -10123,7 +10126,7 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u route_cpu_est_ms=%.3f",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u route_cpu_est_ms=%.3f churn_bypass=%llu restart_memo_hits=%llu",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
@@ -10139,7 +10142,8 @@ private:
                  (unsigned long long)occ_stale_results_, (unsigned long long)occ_index_fallbacks_,
                  (unsigned long long)occ_index_fallback_bytes_total_, (unsigned long long)occ_poll_misses_,
                  (unsigned long long)occ_vertex_fallbacks_, (unsigned long long)occ_vertex_fallback_total_,
-                 (unsigned long long)occ_history_bypass_, occ_pressure_,double(occ_total_route_ns_)/1e6);
+                 (unsigned long long)occ_history_bypass_, occ_pressure_,double(occ_total_route_ns_)/1e6,
+                 (unsigned long long)occ_churn_bypass_,(unsigned long long)occ_restart_memo_hits_);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
         occ_reused_hashes_ = occ_reused_bytes_ = occ_route_bypass_ = occ_hot_keys_ = occ_watch_hits_ = 0;
@@ -10148,6 +10152,7 @@ private:
         occ_index_fallbacks_=occ_index_fallback_bytes_total_=occ_poll_misses_=0;
         occ_vertex_fallbacks_=occ_vertex_fallback_total_=occ_history_bypass_=0;
         occ_total_route_ns_=0;
+        occ_churn_bypass_=occ_restart_memo_hits_=0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -10755,10 +10760,10 @@ private:
         VkRenderPass rp;
         VkFramebuffer fb;
         VkImageView src_view, aux_view, exposure_view;
-        VkSampler aux_sampler, exposure_sampler;
+        VkSampler src_sampler, aux_sampler, exposure_sampler;
         uint32_t w, h, push_size;
         uint32_t binding_count;
-        bool enhanced;
+        bool enhanced, hiz;
         uint32_t push[20];
     };
     VkShaderModule post_vs_ = VK_NULL_HANDLE, post_fsr_vs_ = VK_NULL_HANDLE, post_fs_[kPostKinds] = {};
@@ -11071,7 +11076,7 @@ private:
             return;
         }
         const VkDescriptorImageInfo ii[3] = {
-            {post_sampler_, j.src_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {j.src_sampler, j.src_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {j.aux_sampler, j.aux_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {j.exposure_sampler, j.exposure_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
         VkWriteDescriptorSet wr[3]{};
@@ -11097,6 +11102,7 @@ private:
         vkCmdDraw(cb, 3, 1, 0, 0);
         vkCmdEndRenderPass(cb);
         if (j.enhanced) ++enhanced_recorded_;
+        if (j.hiz) ++slots_[rec_slot_].hiz_recorded;
         // The pass bound its own pipeline, sets, dynamic state and push constants: the draws' cached state is stale.
         InvalidateBoundState();
     }
@@ -11123,10 +11129,12 @@ private:
             kind == kPostFrameFlow || kind == kPostFrameHud) ? 3u :
             (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostOcclusionReduce) ? 2u : 1u;
         j.aux_view = sv; j.exposure_view = sv;
-        j.aux_sampler = j.exposure_sampler = post_sampler_;
+        j.src_sampler=j.aux_sampler=j.exposure_sampler=post_sampler_;
         if(kind==kPostOcclusionReduce) {
             if(!post_depth_sampler_) return false;
-            j.aux_sampler=post_depth_sampler_; // texelFetch; never interpolate depth extrema
+            j.hiz=true;
+            j.src_sampler=j.aux_sampler=j.exposure_sampler=post_depth_sampler_;
+            // All bindings use nearest filtering; RG32 need not support linear filtering.
         }
         auto input = [&](Image* image, VkImageView& view, VkSampler& sampler) {
             if (!image || image == &src) return true;
@@ -11229,7 +11237,7 @@ private:
         spec.aspect=VK_IMAGE_ASPECT_COLOR_BIT;
         spec.features=ImageFormatProperties(spec.vk_format).optimalTilingFeatures;
         constexpr VkFormatFeatureFlags need=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|
-            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT|
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT|
             VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
         if((spec.features&need)!=need) {
             render_trace_.Event("occlusion_hiz skip=format",true);return;
@@ -11240,6 +11248,8 @@ private:
         }
         const auto old_depth=depth->layout;
         const auto old_scene=scene.layout;
+        auto& hiz_slot=slots_[slot_];
+        hiz_slot.hiz_recorded=0;
         int w=depth->width,h=depth->height;
         unsigned levels=0;
         Image* prev=nullptr;
@@ -11254,13 +11264,67 @@ private:
         }
         if(old_depth!=VK_IMAGE_LAYOUT_UNDEFINED) Transition(*depth,old_depth);
         if(old_scene!=VK_IMAGE_LAYOUT_UNDEFINED) Transition(scene,old_scene);
+        const bool complete=levels && w==1 && h==1 && prev &&
+                            prev->width==1 && prev->height==1;
+        const bool readback=complete && levels>=2 &&
+            QueueHiZValidation(token,levels,*prev,occ_hiz_levels_[levels-2]);
         render_trace_.Event("occlusion_hiz queued_levels="+std::to_string(levels)+
-            " complete="+std::to_string(levels && w==1 && h==1 && prev &&
-                                         prev->width==1 && prev->height==1)+
+            " complete="+std::to_string(complete)+" validation_queued="+std::to_string(readback)+
             " source="+TraceImage(depth)+" discard=disabled",true);
         // The scratch images are retired with normal GPU lifetime tracking,
         // so a diagnostic capture does not permanently consume mobile VRAM.
         for(auto& dst:occ_hiz_levels_) if(dst.image) DestroyImage(dst);
+    }
+    // No new submit or fence wait: use the same coherent stream and lifetime
+    // as existing GPU readbacks. Only the 1x1 root and its <=2x2 children.
+    bool QueueHiZValidation(uint64_t token,unsigned levels,Image& root,Image& child) {
+        const uint32_t count=uint32_t(child.width)*uint32_t(child.height);
+        if(!count || count>4 || root.width!=1 || root.height!=1 ||
+           !stream_ptr_ || StreamRemaining()<64) return false;
+        auto& sl=slots_[slot_];
+        if(sl.hiz_token) return false;
+        const VkDeviceSize off=StreamAlloc(8u*(count+1u),16);
+        if(off==VK_WHOLE_SIZE) return false;
+        const float invalid=std::numeric_limits<float>::quiet_NaN();
+        for(uint32_t i=0;i<2u*(count+1u);++i)
+            memcpy(stream_ptr_+off+sizeof(float)*i,&invalid,sizeof(float));
+        auto copy=[&](Image& img,VkDeviceSize dst) {
+            Transition(img,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkBufferImageCopy region{};
+            region.bufferOffset=dst;
+            region.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+            region.imageExtent={uint32_t(img.width),uint32_t(img.height),1};
+            Rec([region,buf=stream_,image=img.image](VkCommandBuffer cb) {
+                vkCmdCopyImageToBuffer(cb,image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,buf,1,&region);
+            });
+        };
+        copy(root,off);copy(child,off+8);
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        Rec([mb](VkCommandBuffer cb) {
+            vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+                                 0,1,&mb,0,nullptr,0,nullptr);
+        });
+        sl.hiz_token=token;sl.hiz_offset=off;sl.hiz_children=count;sl.hiz_expected=levels;
+        return true;
+    }
+    void DeliverHiZValidation(Slot& sl) {
+        if(!sl.hiz_token) return;
+        const auto token=sl.hiz_token;
+        sl.hiz_token=0;
+        if(Lost() || !sl.ptr || sl.hiz_recorded!=sl.hiz_expected ||
+           !sl.hiz_children || sl.hiz_children>4) {
+            LOGW(kTag,"Enhanced Occlusion Hi-Z validation token=%llu unavailable recorded=%u expected=%u",
+                 (unsigned long long)token,sl.hiz_recorded,sl.hiz_expected);
+            return;
+        }
+        std::array<float,10> values{};
+        memcpy(values.data(),sl.ptr+sl.hiz_offset,8u*(sl.hiz_children+1u));
+        const bool ok=dsr::hle::nvn::enhanced_occlusion::ValidatePyramidTail(values.data(),sl.hiz_children);
+        LOGI(kTag,"Enhanced Occlusion Hi-Z validation token=%llu tail=%s levels=%u min=%g max=%g children=%u",
+             (unsigned long long)token,ok?"PASS":"FAIL",sl.hiz_recorded,
+             double(values[0]),double(values[1]),sl.hiz_children);
     }
     void UpdateFrameInterpolationBudget() {
         const auto now = std::chrono::steady_clock::now();
@@ -11640,9 +11704,15 @@ private:
     dsr::hle::nvn::enhanced_occlusion::RangeMemo<512> occ_geometry_memo_;
     dsr::hle::nvn::enhanced_occlusion::RangeMemo<256> occ_uniform_memo_;
     uint64_t occ_memo_hits_=0, occ_memo_bytes_=0;
-    struct OccRoute { uint64_t tag=0, exact=0; uint32_t failed_frame=0; bool valid=false, failed=false; };
+    struct OccRoute {
+        uint64_t tag=0, exact=0;
+        uint32_t failed_frame=0;
+        bool valid=false, failed=false;
+        uint32_t seen_frame=0, churn=0, cooldown=0;
+    };
     std::array<OccRoute,2048> occ_routes_{};
     uint64_t occ_route_bypass_=0, occ_hot_keys_=0;
+    uint64_t occ_churn_bypass_=0, occ_restart_memo_hits_=0;
     size_t occ_hash_bytes_=0;
     uint64_t occ_key_ns_=0, occ_total_key_ns_=0, occ_budget_hits_=0, occ_suspensions_=0;
     uint64_t occ_reused_hashes_=0, occ_reused_bytes_=0, occ_watch_hits_=0;
@@ -11798,6 +11868,10 @@ private:
         auto& route=occ_routes_[size_t(tag)&(occ_routes_.size()-1)];
         bool priority=false;
         if(route.valid && route.tag==tag) {
+            if(route.cooldown && occ_frame_-route.seen_frame<route.cooldown) {
+                ++occ_churn_bypass_;
+                return false;
+            }
             if(route.failed && occ_frame_-route.failed_frame<eo::kMissCooldown) {
                 ++occ_route_bypass_;
                 return false;
@@ -11840,9 +11914,12 @@ private:
             route={tag,0,occ_frame_,true,true};
             return false;
         }
-        route={tag,*out,0,true,false};
         const auto* history=occ_state_.Find(*out);
         *hot=history && eo::HotCandidate(*history,occ_frame_);
+        const bool same_route=route.valid && route.tag==tag && !route.failed;
+        const uint32_t churn=same_route?eo::NextChurn(route.churn,occ_frame_-route.seen_frame,
+                                                     route.exact!=*out):0u;
+        route={tag,*out,0,true,false,occ_frame_,churn,*hot?0u:eo::ChurnCooldown(churn)};
         if(*hot) ++occ_hot_keys_;
         return true;
     }
@@ -11905,7 +11982,7 @@ private:
     struct OccIndexMemo {
         uint64_t address=0, hash=0;
         uint32_t count=0, isz=0, lo=0, hi=0;
-        bool valid=false;
+        bool valid=false, restart=false;
     };
     std::array<OccIndexMemo,512> occ_index_memo_{};
     bool OccIndexBounds(const DrawParams& p,size_t isz,uint64_t hash,bool performance,
@@ -11914,6 +11991,7 @@ private:
         auto& m = occ_index_memo_[size_t((hash ^ p.index_address ^ uint64_t(p.count)) & 511u)];
         if (m.valid && m.address==p.index_address && m.hash==hash &&
             m.count==uint32_t(p.count) && m.isz==isz) {
+            if(m.restart){++occ_restart_memo_hits_;return false;}
             *lo=m.lo; *hi=m.hi; return true;
         }
         const size_t n=size_t(p.count)*isz;
@@ -11925,8 +12003,8 @@ private:
         uint32_t mn=0,mx=0;
         const bool valid=isz==2u?eo::ScanIndices<uint16_t>(indices,uint32_t(p.count),&mn,&mx):
                                   eo::ScanIndices<uint32_t>(indices,uint32_t(p.count),&mn,&mx);
+        m={p.index_address,hash,uint32_t(p.count),uint32_t(isz),mn,mx,true,!valid};
         if(!valid) return false;
-        m={p.index_address,hash,uint32_t(p.count),uint32_t(isz),mn,mx,true};
         *lo=mn;*hi=mx;return true;
     }
     // The index range may not be available in the shared geometry cache yet.
@@ -12221,6 +12299,9 @@ private:
         VkQueryPool ts = VK_NULL_HANDLE;  // GPU time of the submission (start, end)
         VkQueryPool occ = VK_NULL_HANDLE;  // skip_hidden: occlusion queries of the submission's draws
         uint32_t occ_used = 0, occ_reset_count = 0;
+        uint64_t hiz_token=0;
+        VkDeviceSize hiz_offset=0;
+        uint32_t hiz_expected=0,hiz_recorded=0,hiz_children=0;
         std::vector<uint64_t> occ_keys;    // the draw key of each query
         std::vector<WaterVisibilityQuery> occ_water;
         bool ts_written = false;

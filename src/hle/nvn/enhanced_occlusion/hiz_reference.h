@@ -35,6 +35,23 @@ inline DepthLevel ReduceDepth(const DepthLevel& src,DepthDirection dir) {
     }
     return dst;
 }
+// Validate the last GPU reduction against its read-back children. The
+// input is root min/max then one to four child min/max pairs. This only
+// checks the tail of the pyramid, not the provenance of every source texel.
+inline bool ValidatePyramidTail(const float* values,uint32_t children) {
+    if(!values || !children || children>4) return false;
+    const auto valid=[](float lo,float hi) {
+        return std::isfinite(lo)&&std::isfinite(hi)&&lo>=0.f&&hi<=1.f&&lo<=hi;
+    };
+    if(!valid(values[0],values[1])) return false;
+    float lo=1.f,hi=0.f;
+    for(uint32_t i=0;i<children;++i) {
+        const float a=values[2+2*i],b=values[3+2*i];
+        if(!valid(a,b)) return false;
+        lo=std::min(lo,a);hi=std::max(hi,b);
+    }
+    return lo==values[0]&&hi==values[1];
+}
 // Rectangle in the chosen level, half-open. Caller must conservatively
 // project bounds and expand to complete covered texels. Equality is visible.
 inline bool RectangleOccluded(const DepthLevel& level,DepthDirection dir,

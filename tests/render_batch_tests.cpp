@@ -195,5 +195,16 @@ int main() {
     assert(!eo::PoorYieldWeighted(64,32,4,65536));
     assert(eo::PoorYieldWeighted(64,32,0,0));
     assert(eo::RouteTimeLimitNs(false)==40000 && eo::RouteTimeLimitNs(true)==80000);
+    assert(eo::NextChurn(2,1,true)==3 && eo::ChurnCooldown(3)==4);
+    assert(eo::NextChurn(6,4,true)==6 && eo::ChurnCooldown(6)==8);
+    assert(eo::NextChurn(5,9,true)==0 && eo::NextChurn(3,1,false)==2);
+    float tail[]={.1f,.9f,.1f,.5f,.2f,.9f,.3f,.8f,.4f,.7f};
+    assert(eo::ValidatePyramidTail(tail,4));
+    assert(!eo::ValidatePyramidTail(tail,0) && !eo::ValidatePyramidTail(tail,5));
+    tail[0]=.2f;assert(!eo::ValidatePyramidTail(tail,4));
+    tail[0]=.1f;tail[9]=std::numeric_limits<float>::quiet_NaN();
+    assert(!eo::ValidatePyramidTail(tail,4));
+    tail[9]=.7f;tail[3]=.01f;assert(!eo::ValidatePyramidTail(tail,4));
+    float one[]={.2f,.7f,.2f,.7f};assert(eo::ValidatePyramidTail(one,1));
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }

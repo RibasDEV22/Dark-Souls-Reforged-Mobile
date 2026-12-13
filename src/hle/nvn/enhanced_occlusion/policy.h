@@ -112,6 +112,15 @@ inline constexpr uint32_t MaxQueries(bool performance,uint32_t tier=0) {
 }
 // Deterministic phase rotation; heavy draws are always discoverable, small
 // draws get one opportunity in four frames. The tag is never skip evidence.
+// Routes with constantly changing exact keys seldom accumulate zero results.
+// Delay only future candidate discovery, never the real draw.
+inline constexpr uint32_t NextChurn(uint32_t previous,uint32_t age,bool changed) {
+    if(age>4u) return 0u;
+    return changed?(previous<6u?previous+1u:6u):(previous?previous-1u:0u);
+}
+inline constexpr uint32_t ChurnCooldown(uint32_t churn) {
+    return churn>=5u?8u:churn>=3u?4u:0u;
+}
 inline constexpr uint32_t DiscoveryPressure(uint32_t current,bool saturated) {
     // Slow hysteresis: after 3/6 saturated frames rotate an additional
     // discovery phase; a free frame reduces pressure.
