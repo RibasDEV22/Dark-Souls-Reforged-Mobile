@@ -1825,7 +1825,7 @@ public:
             frame_flow_divisor_ = 8;
             frame_cadence_at_ = {};
             if (!RepeatPresentationEnabled()) {
-                for (Image* scratch : {&efg_luma_, &efg_coarse_, &efg_forward_, &efg_reverse_})
+                for (Image* scratch : {&efg_luma_, &efg_coarse_, &efg_forward_, &efg_reverse_, &efg_scene_})
                     if (scratch->image) DestroyImage(*scratch);
             }
         }
@@ -2112,7 +2112,7 @@ private:
         kill_image(frame_history_);
         kill_image(frame_flow_);
         kill_image(efg_luma_); kill_image(efg_coarse_);
-        kill_image(efg_forward_); kill_image(efg_reverse_);
+        kill_image(efg_forward_); kill_image(efg_reverse_); kill_image(efg_scene_);
         kill_image(frame_midpoint_);
         for (auto& img : post_exposure_) kill_image(img);
         exposure_index_ = -1; exposure_frame_ = UINT64_MAX; exposure_time_ = {};
@@ -9983,6 +9983,11 @@ private:
                  (unsigned long long)efg_hybrid_pairs_, (unsigned long long)efg_legacy_pairs_);
             efg_hybrid_pairs_ = efg_legacy_pairs_ = 0;
         }
+        if (efg_reconstructed_pairs_) {
+            LOGI(kTag, "EFG reconstruction: %llu advanced passes queued (last 10s; includes scene holds)",
+                 (unsigned long long)efg_reconstructed_pairs_);
+            efg_reconstructed_pairs_ = 0;
+        }
         if (efg_pairs_) {
             LOGI(kTag, "EFG capture: %llu consecutive pairs, %llu rotation-seed candidates (last 10s)",
                  (unsigned long long)efg_pairs_, (unsigned long long)efg_camera_pairs_);
@@ -10819,7 +10824,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostEfgScene, kPostEfgReconstruct, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -10830,8 +10835,8 @@ private:
         VkPipeline pipe;
         VkRenderPass rp;
         VkFramebuffer fb;
-        VkImageView src_view, aux_view, exposure_view;
-        VkSampler src_sampler, aux_sampler, exposure_sampler;
+        VkImageView src_view, aux_view, exposure_view, fourth_view, fifth_view;
+        VkSampler src_sampler, aux_sampler, exposure_sampler, fourth_sampler, fifth_sampler;
         uint32_t w, h, push_size;
         uint32_t binding_count;
         bool enhanced, hiz;
@@ -10851,7 +10856,8 @@ private:
     std::array<Image,12> occ_hiz_levels_{};
     uint64_t occ_hiz_trace_token_=0;
     Image frame_history_, frame_flow_, frame_midpoint_, frame_clean_, frame_hud_composite_;
-    Image efg_luma_, efg_coarse_, efg_forward_, efg_reverse_;
+    Image efg_luma_, efg_coarse_, efg_forward_, efg_reverse_, efg_scene_;
+    uint64_t efg_reconstructed_pairs_ = 0;
     uint64_t efg_hybrid_pairs_ = 0, efg_legacy_pairs_ = 0;
     uint64_t frame_clean_owner_ = 0; // sharp image serial, valid only for current guest frame
     bool frame_clean_ambiguous_ = false;
@@ -10967,6 +10973,10 @@ private:
             const bool efg_check_ok = module(kEfgCheckSpv, sizeof kEfgCheckSpv, &post_fs_[kPostEfgCheck]);
             if (!(efg_luma_ok && efg_motion_ok && efg_check_ok))
                 LOGW(kTag, "EFG hybrid flow unavailable; retaining legacy optical flow");
+            const bool scene_ok = module(kEfgSceneSpv, sizeof kEfgSceneSpv, &post_fs_[kPostEfgScene]);
+            const bool reconstruct_ok = module(kEfgReconstructSpv, sizeof kEfgReconstructSpv, &post_fs_[kPostEfgReconstruct]);
+            if (!(scene_ok && reconstruct_ok))
+                LOGW(kTag, "EFG reconstruction unavailable; retaining midpoint fallback");
             if (module(kFsr1VertSpv, sizeof kFsr1VertSpv, &post_fsr_vs_)) {
                 fsr_ready_ = module(kFsr1EasuSpv, sizeof kFsr1EasuSpv, &post_fs_[kPostEasu]) &&
                              module(kFsr1RcasSpv, sizeof kFsr1RcasSpv, &post_fs_[kPostRcas]);
@@ -10975,11 +10985,11 @@ private:
             }
         }
 #endif
-        VkDescriptorSetLayoutBinding binds[3]{};
-        for (uint32_t i = 0; i < 3; ++i)
+        VkDescriptorSetLayoutBinding binds[5]{};
+        for (uint32_t i = 0; i < 5; ++i)
             binds[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = 3;
+        li.bindingCount = 5;
         li.pBindings = binds;
         if (vkCreateDescriptorSetLayout(device_, &li, nullptr, &post_set_layout_) != VK_SUCCESS) return false;
         VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};
@@ -11153,11 +11163,13 @@ private:
             LogOnce("postfx_set", "post-processing: no descriptor set");
             return;
         }
-        const VkDescriptorImageInfo ii[3] = {
+        const VkDescriptorImageInfo ii[5] = {
             {j.src_sampler, j.src_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {j.aux_sampler, j.aux_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-            {j.exposure_sampler, j.exposure_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-        VkWriteDescriptorSet wr[3]{};
+            {j.exposure_sampler, j.exposure_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {j.fourth_sampler, j.fourth_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {j.fifth_sampler, j.fifth_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+        VkWriteDescriptorSet wr[5]{};
         for (uint32_t i = 0; i < j.binding_count; ++i) {
             wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             wr[i].dstSet = set; wr[i].dstBinding = i; wr[i].descriptorCount = 1;
@@ -11186,8 +11198,10 @@ private:
     }
     // One pass: `src` (sampled) into `dst` (drawn), both whole. False (nothing recorded) when it cannot be done.
     bool PostPass(int kind, Image& src, Image& dst, const uint32_t* push, uint32_t push_words,
-                  Image* aux = nullptr, Image* exposure = nullptr) {
-        if (&src == &dst || aux == &dst || exposure == &dst || push_words > 20) return false;
+                  Image* aux = nullptr, Image* exposure = nullptr,
+                  Image* fourth = nullptr, Image* fifth = nullptr) {
+        if (&src == &dst || aux == &dst || exposure == &dst ||
+            fourth == &dst || fifth == &dst || push_words > 20) return false;
         VkRenderPass rp = VK_NULL_HANDLE;
         const VkPipeline pipe = PostPipeline(kind, dst.vk_format, &rp);
         if (!pipe) return false;
@@ -11203,12 +11217,12 @@ private:
         j.rp = rp;
         j.fb = fb;
         j.src_view = sv;
-        j.binding_count = (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
+        j.binding_count = kind == kPostEfgReconstruct ? 5u : (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
             kind == kPostFrameFlow || kind == kPostFrameHud || kind == kPostEfgCheck) ? 3u :
             (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostOcclusionReduce ||
-             kind == kPostEfgLuma || kind == kPostEfgMotion) ? 2u : 1u;
-        j.aux_view = sv; j.exposure_view = sv;
-        j.src_sampler=j.aux_sampler=j.exposure_sampler=post_sampler_;
+             kind == kPostEfgLuma || kind == kPostEfgMotion || kind == kPostEfgScene) ? 2u : 1u;
+        j.aux_view = j.exposure_view = j.fourth_view = j.fifth_view = sv;
+        j.src_sampler=j.aux_sampler=j.exposure_sampler=j.fourth_sampler=j.fifth_sampler=post_sampler_;
         if(kind==kPostOcclusionReduce) {
             if(!post_depth_sampler_) return false;
             j.hiz=true;
@@ -11225,7 +11239,8 @@ private:
             sampler = depth ? post_depth_sampler_ : post_sampler_;
             return view != VK_NULL_HANDLE;
         };
-        if (!input(aux, j.aux_view, j.aux_sampler) || !input(exposure, j.exposure_view, j.exposure_sampler)) return false;
+        if (!input(aux, j.aux_view, j.aux_sampler) || !input(exposure, j.exposure_view, j.exposure_sampler) ||
+            !input(fourth, j.fourth_view, j.fourth_sampler) || !input(fifth, j.fifth_view, j.fifth_sampler)) return false;
         j.w = uint32_t(dst.width);
         j.h = uint32_t(dst.height);
         j.push_size = push_words * 4;
@@ -11488,6 +11503,21 @@ private:
         return PostPass(kPostEfgCheck,efg_forward_,frame_flow_,check,6,
                         g.reverse?&efg_reverse_:nullptr,depth);
     }
+    bool PrepareEfgReconstruction(Image& src, int fw, int fh) {
+        if (!post_fs_[kPostEfgScene] || !post_fs_[kPostEfgReconstruct] ||
+            !EnhancedAuxImage(efg_scene_, VK_FORMAT_R8G8B8A8_UNORM, 37, 1, 1)) return false;
+        const float ix=1.f/src.width, iy=1.f/src.height;
+        const uint32_t scene[2]={FloatBits(ix),FloatBits(iy)};
+        if (!PostPass(kPostEfgScene,efg_luma_,efg_scene_,scene,2,&frame_flow_)) return false;
+        const bool reverse=efg::FlowGeometry(uint32_t(src.width),uint32_t(src.height),frame_flow_divisor_).reverse;
+        const uint32_t resolve[6]={FloatBits(ix),FloatBits(iy),FloatBits(1.f/fw),FloatBits(1.f/fh),
+                                   FloatBits(0.5f),uint32_t(reverse)};
+        // Bind the valid forward image for the unused reverse slot in eco mode.
+        if (!PostPass(kPostEfgReconstruct,src,frame_midpoint_,resolve,6,&frame_history_,
+                      &frame_flow_,reverse?&efg_reverse_:&frame_flow_,&efg_scene_)) return false;
+        ++efg_reconstructed_pairs_;
+        return true;
+    }
     Image* PrepareFrameInterpolation(Image& src, Image* composited, Image* depth) {
         const auto now = std::chrono::steady_clock::now();
         if (!PostFxUsable(src) || !post_fs_[kPostFrameFlow] || !post_fs_[kPostFrameInterpolate] ||
@@ -11539,8 +11569,9 @@ private:
                 FloatBits(1.0f/fw), FloatBits(1.0f/fh),
                 FloatBits(hybrid?efg::kMotionScale:efg::kLegacyScale),
                 FloatBits(hybrid?efg::kMotionBias:efg::kLegacyBias)};
-            ready = flow_ready &&
-                PostPass(kPostFrameInterpolate, src, frame_midpoint_, mid, 6, &frame_history_, &frame_flow_);
+            ready = hybrid && PrepareEfgReconstruction(src,fw,fh);
+            if (!ready && flow_ready)
+                ready = PostPass(kPostFrameInterpolate, src, frame_midpoint_, mid, 6, &frame_history_, &frame_flow_);
             if (ready && composited) {
                 const uint32_t hud[2] = {FloatBits(1.0f/src.width), FloatBits(1.0f/src.height)};
                 ready = PostPass(kPostFrameHud, frame_midpoint_, frame_hud_composite_, hud, 2, &src, composited);

@@ -279,6 +279,8 @@ jobs:
           "$RUNNER_TEMP/efg-capture-tests"
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_frame_generation_flow_tests.cpp -o "$RUNNER_TEMP/efg-flow-tests"
           "$RUNNER_TEMP/efg-flow-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_frame_generation_reconstruction_tests.cpp -o "$RUNNER_TEMP/efg-reconstruction-tests"
+          "$RUNNER_TEMP/efg-reconstruction-tests"
 
       - name: Bundle verified RADV Xclipse Android driver
         if: steps.reuse.outputs.reused != 'true'
