@@ -52,6 +52,40 @@ inline bool ValidatePyramidTail(const float* values,uint32_t children) {
     }
     return lo==values[0]&&hi==values[1];
 }
+// Packed RG32 levels in root-to-finer order. Validate every parent of the
+// sampled coarse chain, including odd-sized children; no source provenance.
+inline bool ValidatePyramidLevels(const float* values,uint32_t texels,const uint32_t* widths,
+                                  const uint32_t* heights,uint32_t levels) {
+    if(!values || !widths || !heights || levels<2 || levels>4 ||
+       widths[0]!=1 || heights[0]!=1 || texels>85) return false;
+    uint32_t used=0,offsets[4]={};
+    for(uint32_t i=0;i<levels;++i) {
+        const uint32_t w=widths[i],h=heights[i];
+        if(!w || !h || w>8 || h>8 || w*h>texels-used) return false;
+        if(i && ((w+1)/2!=widths[i-1] || (h+1)/2!=heights[i-1])) return false;
+        offsets[i]=used;used+=w*h;
+    }
+    if(used!=texels) return false;
+    for(uint32_t i=0;i<texels;++i) {
+        const float a=values[2*i],b=values[2*i+1];
+        if(!std::isfinite(a)||!std::isfinite(b)||a<0.f||b>1.f||a>b) return false;
+    }
+    for(uint32_t i=1;i<levels;++i) {
+        const uint32_t w=widths[i],h=heights[i],pw=widths[i-1],ph=heights[i-1];
+        for(uint32_t y=0;y<ph;++y) for(uint32_t x=0;x<pw;++x) {
+            float a=1.f,b=0.f;
+            for(uint32_t dy=0;dy<2;++dy) for(uint32_t dx=0;dx<2;++dx) {
+                const uint32_t cx=x*2+dx,cy=y*2+dy;
+                if(cx>=w || cy>=h) continue;
+                const uint32_t at=2*(offsets[i]+cy*w+cx);
+                a=std::min(a,values[at]);b=std::max(b,values[at+1]);
+            }
+            const uint32_t parent=2*(offsets[i-1]+y*pw+x);
+            if(a!=values[parent] || b!=values[parent+1]) return false;
+        }
+    }
+    return true;
+}
 // Rectangle in the chosen level, half-open. Caller must conservatively
 // project bounds and expand to complete covered texels. Equality is visible.
 inline bool RectangleOccluded(const DepthLevel& level,DepthDirection dir,

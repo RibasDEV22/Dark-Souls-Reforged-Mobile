@@ -63,6 +63,7 @@
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
 #include "hle/nvn/enhanced_occlusion/hiz_reference.h"
+#include "hle/nvn/enhanced_occlusion/spatial_reference.h"
 #include "hle/nvn/enhanced_rendering/live_settings.h"
 #include "hle/nvn/reforged_shadows/policy.h"
 #include "hle/nvn/reforged_water/policy.h"
@@ -2139,7 +2140,7 @@ private:
             sl.fence = VK_NULL_HANDLE;
             sl.ts = sl.occ = VK_NULL_HANDLE;
             sl.occ_used=sl.occ_reset_count=0;
-            sl.hiz_token=0;sl.hiz_expected=sl.hiz_recorded=sl.hiz_children=0;
+            sl.hiz_token=0;sl.hiz_expected=sl.hiz_recorded=sl.hiz_level_count=0;
             sl.occ_keys.clear();sl.occ_water.clear();
             sl.stream = VK_NULL_HANDLE;
             sl.mem = VK_NULL_HANDLE;
@@ -5151,7 +5152,7 @@ private:
             // spending the sole extra poll on the same busy slot.
             for(uint32_t i=0;i<kSlots;++i) {
                 auto& sl=slots_[(occ_poll_cursor_+i)%kSlots];
-                if(sl.pending && sl.occ_used && sl.readbacks.empty() &&
+                if(sl.pending && (sl.occ_used || sl.hiz_token) && sl.readbacks.empty() &&
                    sl.submits_done.load(std::memory_order_acquire)==sl.submits_queued) {
                     extra_slot=&sl;occ_poll_cursor_=(occ_poll_cursor_+i+1)%kSlots;break;
                 }
@@ -5164,7 +5165,7 @@ private:
                 if(&sl==extra_slot) ++occ_poll_misses_;
                 continue;
             }
-            if(!sl.readbacks.empty()) DeliverReadbacks(sl);
+            if(!sl.readbacks.empty() || sl.hiz_token) DeliverReadbacks(sl);
             if(sl.occ_used) {
                 ++occ_early_collects_;
                 CollectOcclusion(sl);
@@ -11266,8 +11267,7 @@ private:
         if(old_scene!=VK_IMAGE_LAYOUT_UNDEFINED) Transition(scene,old_scene);
         const bool complete=levels && w==1 && h==1 && prev &&
                             prev->width==1 && prev->height==1;
-        const bool readback=complete && levels>=2 &&
-            QueueHiZValidation(token,levels,*prev,occ_hiz_levels_[levels-2]);
+        const bool readback=complete && levels>=2 && QueueHiZValidation(token,levels);
         render_trace_.Event("occlusion_hiz queued_levels="+std::to_string(levels)+
             " complete="+std::to_string(complete)+" validation_queued="+std::to_string(readback)+
             " source="+TraceImage(depth)+" discard=disabled",true);
@@ -11275,20 +11275,32 @@ private:
         // so a diagnostic capture does not permanently consume mobile VRAM.
         for(auto& dst:occ_hiz_levels_) if(dst.image) DestroyImage(dst);
     }
-    // No new submit or fence wait: use the same coherent stream and lifetime
-    // as existing GPU readbacks. Only the 1x1 root and its <=2x2 children.
-    bool QueueHiZValidation(uint64_t token,unsigned levels,Image& root,Image& child) {
-        const uint32_t count=uint32_t(child.width)*uint32_t(child.height);
-        if(!count || count>4 || root.width!=1 || root.height!=1 ||
-           !stream_ptr_ || StreamRemaining()<64) return false;
+    // Validate up to four complete coarsest levels (85 RG32 texels maximum).
+    // No new submit, fence wait or host allocation; only explicit traces.
+    bool QueueHiZValidation(uint64_t token,unsigned levels) {
+        if(levels<2 || levels>occ_hiz_levels_.size() || !stream_ptr_ ||
+           StreamRemaining()<1024) return false;
         auto& sl=slots_[slot_];
         if(sl.hiz_token) return false;
-        const VkDeviceSize off=StreamAlloc(8u*(count+1u),16);
+        const unsigned n=std::min(4u,levels);
+        uint32_t texels=0;
+        for(unsigned i=0;i<n;++i) {
+            const auto& img=occ_hiz_levels_[levels-1-i];
+            if(!img.image || img.width<1 || img.height<1 ||
+               img.width>8 || img.height>8) return false;
+            sl.hiz_widths[i]=uint32_t(img.width);
+            sl.hiz_heights[i]=uint32_t(img.height);
+            texels+=uint32_t(img.width)*uint32_t(img.height);
+        }
+        if(!texels || texels>85) return false;
+        const VkDeviceSize off=StreamAlloc(8u*texels,16);
         if(off==VK_WHOLE_SIZE) return false;
         const float invalid=std::numeric_limits<float>::quiet_NaN();
-        for(uint32_t i=0;i<2u*(count+1u);++i)
+        for(uint32_t i=0;i<2u*texels;++i)
             memcpy(stream_ptr_+off+sizeof(float)*i,&invalid,sizeof(float));
-        auto copy=[&](Image& img,VkDeviceSize dst) {
+        VkDeviceSize dst=off;
+        for(unsigned i=0;i<n;++i) {
+            auto& img=occ_hiz_levels_[levels-1-i];
             Transition(img,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             VkBufferImageCopy region{};
             region.bufferOffset=dst;
@@ -11297,8 +11309,8 @@ private:
             Rec([region,buf=stream_,image=img.image](VkCommandBuffer cb) {
                 vkCmdCopyImageToBuffer(cb,image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,buf,1,&region);
             });
-        };
-        copy(root,off);copy(child,off+8);
+            dst+=8u*uint32_t(img.width)*uint32_t(img.height);
+        }
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         mb.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
         mb.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
@@ -11306,7 +11318,7 @@ private:
             vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
                                  0,1,&mb,0,nullptr,0,nullptr);
         });
-        sl.hiz_token=token;sl.hiz_offset=off;sl.hiz_children=count;sl.hiz_expected=levels;
+        sl.hiz_token=token;sl.hiz_offset=off;sl.hiz_level_count=n;sl.hiz_expected=levels;
         return true;
     }
     void DeliverHiZValidation(Slot& sl) {
@@ -11314,17 +11326,22 @@ private:
         const auto token=sl.hiz_token;
         sl.hiz_token=0;
         if(Lost() || !sl.ptr || sl.hiz_recorded!=sl.hiz_expected ||
-           !sl.hiz_children || sl.hiz_children>4) {
+           sl.hiz_level_count<2 || sl.hiz_level_count>4) {
             LOGW(kTag,"Enhanced Occlusion Hi-Z validation token=%llu unavailable recorded=%u expected=%u",
                  (unsigned long long)token,sl.hiz_recorded,sl.hiz_expected);
             return;
         }
-        std::array<float,10> values{};
-        memcpy(values.data(),sl.ptr+sl.hiz_offset,8u*(sl.hiz_children+1u));
-        const bool ok=dsr::hle::nvn::enhanced_occlusion::ValidatePyramidTail(values.data(),sl.hiz_children);
-        LOGI(kTag,"Enhanced Occlusion Hi-Z validation token=%llu tail=%s levels=%u min=%g max=%g children=%u",
-             (unsigned long long)token,ok?"PASS":"FAIL",sl.hiz_recorded,
-             double(values[0]),double(values[1]),sl.hiz_children);
+        uint32_t texels=0;
+        for(unsigned i=0;i<sl.hiz_level_count;++i)
+            texels+=sl.hiz_widths[i]*sl.hiz_heights[i];
+        if(!texels || texels>85) return;
+        std::array<float,170> values{};
+        memcpy(values.data(),sl.ptr+sl.hiz_offset,8u*texels);
+        const bool ok=dsr::hle::nvn::enhanced_occlusion::ValidatePyramidLevels(
+            values.data(),texels,sl.hiz_widths.data(),sl.hiz_heights.data(),sl.hiz_level_count);
+        LOGI(kTag,"Enhanced Occlusion Hi-Z validation token=%llu chain=%s recorded=%u checked=%u texels=%u min=%g max=%g",
+             (unsigned long long)token,ok?"PASS":"FAIL",sl.hiz_recorded,sl.hiz_level_count,texels,
+             double(values[0]),double(values[1]));
     }
     void UpdateFrameInterpolationBudget() {
         const auto now = std::chrono::steady_clock::now();
@@ -11859,28 +11876,30 @@ private:
         const bool sample=(occ_route_checks_&7u)==1u;
         const auto route_begin=sample?Clock::now():Clock::time_point{};
         const uint64_t tag=OccRouteTag(p,vin,vs,fs,colors,depth,ordinal);
-        if(sample) {
-            const uint64_t ns=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                Clock::now()-route_begin).count());
-            occ_route_ns_+=ns*8u;occ_total_route_ns_+=ns*8u;
-        }
-        if(!tag) return false;
+        const auto finish_route=[&] {
+            if(sample) {
+                const uint64_t ns=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    Clock::now()-route_begin).count());
+                occ_route_ns_+=ns*8u;occ_total_route_ns_+=ns*8u;
+            }
+        };
+        if(!tag) {finish_route();return false;}
         auto& route=occ_routes_[size_t(tag)&(occ_routes_.size()-1)];
         bool priority=false;
         if(route.valid && route.tag==tag) {
             if(route.cooldown && occ_frame_-route.seen_frame<route.cooldown) {
                 ++occ_churn_bypass_;
-                return false;
+                finish_route();return false;
             }
             if(route.failed && occ_frame_-route.failed_frame<eo::kMissCooldown) {
                 ++occ_route_bypass_;
-                return false;
+                finish_route();return false;
             }
             if(const auto* history=occ_state_.Find(route.exact)) {
                 const auto& h=*history;
                 if(eo::VisibleCooldown(h,occ_frame_)) {
                     ++occ_route_bypass_;
-                    return false;
+                    finish_route();return false;
                 }
                 priority=eo::HotCandidate(h,occ_frame_);
             }
@@ -11890,14 +11909,18 @@ private:
         // more opportunities; proven hidden candidates are never sampled out.
         if(!priority && !eo::DiscoveryEligible(tag,occ_frame_,uint32_t(p.count),occ_pressure_)) {
             ++occ_discovery_bypass_;
-            return false;
+            finish_route();return false;
         }
         const uint32_t cap=std::min(occ_budget_,eo::MaxQueries(performance,occ_query_tier_));
         if(!priority && (!eo::ColdAllowed(occ_cold_attempts_,eo::AttemptLimit(performance),occ_prev_hot_) ||
                          !eo::ColdAllowed(occ_frame_queries_-occ_hot_queries_,cap,occ_prev_hot_) ||
                          occ_frame_queries_>=cap)) {
             ++occ_route_bypass_;
-            return false;
+            finish_route();return false;
+        }
+        finish_route();
+        if(occ_route_ns_>=eo::RouteTimeLimitNs(performance)) {
+            ++occ_budget_hits_;return false;
         }
         ++occ_attempts_;
         if(!priority) ++occ_cold_attempts_;
@@ -12037,9 +12060,57 @@ private:
         ++occ_vertex_fallbacks_;occ_vertex_fallback_total_+=n;
         return true;
     }
+    // Raw vertex bounds are diagnostic until translated position semantics
+    // and native transforms are independently verified. Never use for skips.
+    uint64_t occ_bounds_token_=0;
+    uint32_t occ_bounds_samples_=0,occ_bounds_bytes_=0;
+    std::array<uint64_t,8> occ_bounds_shaders_{};
+    void TraceOcclusionBounds(const VertexInput& vin,const Shader& vs,int64_t first,uint32_t count) {
+        namespace eo=dsr::hle::nvn::enhanced_occlusion;
+        const uint64_t token=render_trace_.Token();
+        if(!token) return;
+        if(token!=occ_bounds_token_) {
+            occ_bounds_token_=token;occ_bounds_samples_=occ_bounds_bytes_=0;
+            occ_bounds_shaders_.fill(0);
+        }
+        if(occ_bounds_samples_>=occ_bounds_shaders_.size() || !count || count>4096 ||
+           !(vs.info.input_mask&1u)) return;
+        const uint64_t sh=st_.program[0]->hash;
+        for(unsigned i=0;i<occ_bounds_samples_;++i) if(occ_bounds_shaders_[i]==sh) return;
+        for(const auto& a:vin.attributes) {
+            if(a.location!=0 || a.binding>=16 || a.format!=VK_FORMAT_R32G32B32_SFLOAT) continue;
+            for(const auto& b:vin.bindings) {
+                if(b.binding!=a.binding || b.stride<12 || a.offset>b.stride-12 ||
+                   b.inputRate!=VK_VERTEX_INPUT_RATE_VERTEX) continue;
+                const auto& r=st_.vertex_buffers[b.binding];
+                const uint64_t offset=uint64_t(first)*b.stride+a.offset;
+                const uint64_t bytes=uint64_t(count-1u)*b.stride+12u;
+                if(!r.address || offset>r.size || bytes>r.size-offset ||
+                   r.address>UINT64_MAX-offset || bytes>65536u-occ_bounds_bytes_ ||
+                   !GuestRangeValid(r.address+offset,size_t(bytes))) return;
+                occ_bounds_bytes_+=uint32_t(bytes);
+                eo::RawBounds bounds{};
+                if(!eo::ScanPositionBounds(reinterpret_cast<const uint8_t*>(r.address+offset),
+                    size_t(bytes),b.stride,count,&bounds)) return;
+                occ_bounds_shaders_[occ_bounds_samples_++]=sh;
+                render_trace_.Event("occlusion_raw_bounds vs="+std::to_string(sh)+
+                    " cbuf_mask="+std::to_string(vs.info.cbuf_mask)+
+                    " vertices="+std::to_string(count)+" stride="+std::to_string(b.stride)+
+                    " min="+std::to_string(bounds.min[0])+","+std::to_string(bounds.min[1])+","+std::to_string(bounds.min[2])+
+                    " max="+std::to_string(bounds.max[0])+","+std::to_string(bounds.max[1])+","+std::to_string(bounds.max[2])+
+                    " space=unverified discard=disabled",true);
+                return;
+            }
+        }
+    }
     bool OccKey(const DrawParams& p,const VertexInput& vin,const Shader& vs,const Shader& fs,
                 const DeviceModes& modes,const std::vector<Image*>& colors,const Image& depth,uint32_t ordinal,bool performance,uint64_t* out) {
         if(vin.bindings.empty()) return false;
+        for(const auto& b:vin.bindings) {
+            if(b.binding>=16 || !b.stride || b.stride>4096u || b.inputRate!=VK_VERTEX_INPUT_RATE_VERTEX) return false;
+            const auto& r=st_.vertex_buffers[b.binding];
+            if(!r.address || !vin.extent[b.binding] || vin.extent[b.binding]>b.stride) return false;
+        }
         uint64_t h=0xcbf29ce484222325ull;
         const auto mix=[&h](uint64_t v){ h=(h^v)*0x100000001b3ull; };
         size_t bytes=0;
@@ -12085,6 +12156,7 @@ private:
         if(!OccIndexBounds(p,isz,index_hash,performance,&lo,&hi)) return false;
         const int64_t first=int64_t(lo)+p.base_vertex;
         if(first<0) return false;
+        if(render_trace_.Active()) TraceOcclusionBounds(vin,vs,first,hi-lo+1u);
         for(const auto& a:vin.attributes){mix(a.location);mix(a.binding);mix(a.format);mix(a.offset);}
         for(const auto& b:vin.bindings) {
             if(b.binding>=16 || !b.stride || b.stride>4096u || b.inputRate!=VK_VERTEX_INPUT_RATE_VERTEX) return false;
@@ -12301,7 +12373,8 @@ private:
         uint32_t occ_used = 0, occ_reset_count = 0;
         uint64_t hiz_token=0;
         VkDeviceSize hiz_offset=0;
-        uint32_t hiz_expected=0,hiz_recorded=0,hiz_children=0;
+        uint32_t hiz_expected=0,hiz_recorded=0,hiz_level_count=0;
+        std::array<uint32_t,4> hiz_widths{},hiz_heights{};
         std::vector<uint64_t> occ_keys;    // the draw key of each query
         std::vector<WaterVisibilityQuery> occ_water;
         bool ts_written = false;

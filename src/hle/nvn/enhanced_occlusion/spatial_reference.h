@@ -3,7 +3,29 @@
 #include <cmath>
 #include <algorithm>
 #include <cstdint>
+#include <cstddef>
+#include <cstring>
+#include <limits>
 namespace dsr::hle::nvn::enhanced_occlusion {
+struct RawBounds {std::array<float,3> min{},max{};};
+// Unaligned float3 positions, with exact range/stride validation. Bounds
+// cover every vertex in the supplied range (including unused vertices).
+inline bool ScanPositionBounds(const uint8_t* data,std::size_t bytes,uint32_t stride,
+                               uint32_t count,RawBounds* out) {
+    if(!data || !out || !count || stride<12 || bytes<12 ||
+       uint64_t(count-1u)*stride>bytes-12) return false;
+    RawBounds b;
+    b.min.fill(std::numeric_limits<float>::infinity());
+    b.max.fill(-std::numeric_limits<float>::infinity());
+    for(uint32_t i=0;i<count;++i) {
+        float p[3];std::memcpy(p,data+std::size_t(i)*stride,12);
+        for(unsigned axis=0;axis<3;++axis) {
+            if(!std::isfinite(p[axis])) return false;
+            b.min[axis]=std::min(b.min[axis],p[axis]);b.max[axis]=std::max(b.max[axis],p[axis]);
+        }
+    }
+    *out=b;return true;
+}
 struct ClipCorner { double x,y,z,w; };
 enum class BoundsClass { Outside, Projected, Unknown };
 struct ScreenBounds { double x0=0,y0=0,x1=0,y1=0,near_z=0; };

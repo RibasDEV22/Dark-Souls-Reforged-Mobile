@@ -206,5 +206,21 @@ int main() {
     assert(!eo::ValidatePyramidTail(tail,4));
     tail[9]=.7f;tail[3]=.01f;assert(!eo::ValidatePyramidTail(tail,4));
     float one[]={.2f,.7f,.2f,.7f};assert(eo::ValidatePyramidTail(one,1));
+    const uint32_t widths[]={1,2,3},heights[]={1,1,2};
+    float chain[]={.1f,.9f, .1f,.8f,.5f,.9f,
+                   .1f,.3f,.2f,.4f,.5f,.7f,.3f,.6f,.4f,.8f,.6f,.9f};
+    assert(eo::ValidatePyramidLevels(chain,9,widths,heights,3));
+    chain[5]=.8f;assert(!eo::ValidatePyramidLevels(chain,9,widths,heights,3));
+    chain[5]=.9f;assert(!eo::ValidatePyramidLevels(chain,8,widths,heights,3));
+    chain[17]=std::numeric_limits<float>::quiet_NaN();
+    assert(!eo::ValidatePyramidLevels(chain,9,widths,heights,3));
+    float positions[]={-1.f,2.f,3.f,99.f,4.f,-5.f,6.f,99.f,0.f,1.f,-7.f,99.f};
+    eo::RawBounds raw{};
+    assert(eo::ScanPositionBounds(reinterpret_cast<const uint8_t*>(positions),44,16,3,&raw));
+    assert(raw.min[0]==-1.f && raw.min[1]==-5.f && raw.min[2]==-7.f);
+    assert(raw.max[0]==4.f && raw.max[1]==2.f && raw.max[2]==6.f);
+    assert(!eo::ScanPositionBounds(reinterpret_cast<const uint8_t*>(positions),43,16,3,&raw));
+    positions[4]=std::numeric_limits<float>::infinity();
+    assert(!eo::ScanPositionBounds(reinterpret_cast<const uint8_t*>(positions),44,16,3,&raw));
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }
