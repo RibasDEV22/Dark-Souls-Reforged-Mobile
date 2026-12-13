@@ -68,6 +68,7 @@
 #include "hle/nvn/enhanced_frame_generation/recovery.h"
 #include "hle/nvn/enhanced_super_resolution/capture.h"
 #include "hle/nvn/enhanced_super_resolution/spatial_policy.h"
+#include "hle/nvn/enhanced_super_resolution/mobile_policy.h"
 #include "hle/nvn/enhanced_frame_generation/mobile_budget.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
@@ -1942,6 +1943,7 @@ public:
         // The completed frame used one consistent settings snapshot. Apply queued changes
         // on this render thread for the next frame, never from the Java/UI thread.
         ApplyLiveGraphics();
+        UpdateEsrBudget();
         UpdateDepthReplacement();
         const bool unlit = dsr::enhanced_rendering::LiveUnlitTest(dsr::GetRuntime().config);
         if (unlit != unlit_frame_) {
@@ -10932,6 +10934,9 @@ private:
             const auto effect = dsr::enhanced_rendering::ApplySetting(c, key, value);
             swap |= effect == dsr::enhanced_rendering::Change::Swapchain;
         }
+        if(changes.count("esr_quality")||changes.count("esr_precision")||changes.count("esr_adaptive")) {
+            esr_budget_.Reset();esr_budget_at_={};esr_effective_quality_=0;
+        }
         if(!c.esr_capture) ReleaseEsrInputs();
         else if(changes.count("esr_capture") || changes.count("enhanced_post_fx")) { esr_capture_.Reset(); esr_recorded_=false; }
         UpdateBloomPolicy();
@@ -11036,13 +11041,15 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostEfgScene, kPostEfgReconstruct, kPostEsrDepthCapture, kPostEsrSpatial, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostEfgScene, kPostEfgReconstruct, kPostEsrDepthCapture, kPostEsrSpatial, kPostEsrSpatialFull, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
         VkFormat fmt = VK_FORMAT_UNDEFINED;
         int kind = 0;
+        uint32_t specialization = 0;
     };
+    static bool EsrSpatialKind(int kind){return kind==kPostEsrSpatial||kind==kPostEsrSpatialFull;}
     struct PostJob {  // one pass, as queued for the recorder
         VkPipeline pipe;
         VkRenderPass rp;
@@ -11080,6 +11087,9 @@ private:
     bool frame_clean_ambiguous_ = false;
     temporal::Core efg_history_{};
     esr::Capture esr_capture_{};
+    esr::MobileBudget esr_budget_{};
+    std::chrono::steady_clock::time_point esr_budget_at_{};
+    uint32_t esr_effective_quality_=0;
     std::array<Image,2> esr_color_{}, esr_depth_{};
     Image esr_luma_, esr_coarse_, esr_forward_, esr_reverse_, esr_checked_;
     bool esr_recorded_=false, esr_ambiguous_=false;
@@ -11195,7 +11205,9 @@ private:
                 !module(kFrameHudSpv, sizeof kFrameHudSpv, &post_fs_[kPostFrameHud]))
                 LOGW(kTag, "Frame interpolation unavailable; using repetition");
             if (!module(kEsrSpatialSpv,sizeof kEsrSpatialSpv,&post_fs_[kPostEsrSpatial]))
-                LOGW(kTag,"ESR spatial unavailable; preserving legacy upscaling");
+                LOGW(kTag,"ESR relaxed variant unavailable");
+            if (!module(kEsrSpatialFullSpv,sizeof kEsrSpatialFullSpv,&post_fs_[kPostEsrSpatialFull]))
+                LOGW(kTag,"ESR FP32 variant unavailable");
             if (!module(kEsrDepthCaptureSpv,sizeof kEsrDepthCaptureSpv,&post_fs_[kPostEsrDepthCapture]))
                 LOGW(kTag,"ESR depth capture unavailable");
             const bool efg_luma_ok = module(kEfgLumaSpv, sizeof kEfgLumaSpv, &post_fs_[kPostEfgLuma]);
@@ -11272,9 +11284,10 @@ private:
         LOGI(kTag, "post-processing image %dx%d (format %d)", w, h, int(slot.vk_format));
         return true;
     }
-    VkPipeline PostPipeline(int kind, VkFormat fmt, VkRenderPass* rp_out) {
+    VkPipeline PostPipeline(int kind, VkFormat fmt, VkRenderPass* rp_out,uint32_t specialization=0) {
+        if(!EsrSpatialKind(kind))specialization=0;
         for (const PostPipe& pp : post_pipes_)
-            if (pp.kind == kind && pp.fmt == fmt) {
+            if (pp.kind == kind && pp.fmt == fmt && pp.specialization==specialization) {
                 *rp_out = pp.rp;
                 return pp.pipe;
             }
@@ -11291,6 +11304,9 @@ private:
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
         stages[1].module = post_fs_[kind];
         stages[1].pName = "main";
+        const VkSpecializationMapEntry esr_entry{0,0,sizeof(uint32_t)};
+        const VkSpecializationInfo esr_spec{1,&esr_entry,sizeof(specialization),&specialization};
+        if(EsrSpatialKind(kind))stages[1].pSpecializationInfo=&esr_spec;
         VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
         ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -11337,7 +11353,7 @@ private:
         const double compile_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_begin).count();
         if (compile_ms >= 8.0) LOGI(kTag, "post pipeline compile kind=%d format=%d ms=%.2f", kind, int(fmt), compile_ms);
         if (pipe) cache_revision_.fetch_add(1);
-        post_pipes_.push_back({pipe, rp, fmt, kind});
+        post_pipes_.push_back({pipe, rp, fmt, kind,specialization});
         *rp_out = rp;
         return pipe;
     }
@@ -11430,11 +11446,11 @@ private:
     // One pass: `src` (sampled) into `dst` (drawn), both whole. False (nothing recorded) when it cannot be done.
     bool PostPass(int kind, Image& src, Image& dst, const uint32_t* push, uint32_t push_words,
                   Image* aux = nullptr, Image* exposure = nullptr,
-                  Image* fourth = nullptr, Image* fifth = nullptr) {
+                  Image* fourth = nullptr, Image* fifth = nullptr,uint32_t specialization=0) {
         if (&src == &dst || aux == &dst || exposure == &dst ||
             fourth == &dst || fifth == &dst || push_words > 20) return false;
         VkRenderPass rp = VK_NULL_HANDLE;
-        const VkPipeline pipe = PostPipeline(kind, dst.vk_format, &rp);
+        const VkPipeline pipe = PostPipeline(kind, dst.vk_format, &rp,specialization);
         if (!pipe) return false;
         static const uint8_t kIdentity[4] = {2, 3, 4, 5};
         Transition(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -11448,7 +11464,7 @@ private:
         j.rp = rp;
         j.fb = fb;
         j.src_view = sv;
-        j.binding_count = kind == kPostEfgReconstruct ? 5u : kind == kPostEsrSpatial ? 4u : (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
+        j.binding_count = kind == kPostEfgReconstruct ? 5u : EsrSpatialKind(kind) ? 4u : (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
             kind == kPostFrameFlow || kind == kPostFrameHud || kind == kPostEfgCheck || kind == kPostEfgLuma) ? 3u :
             (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostOcclusionReduce ||
              kind == kPostEfgMotion || kind == kPostEfgScene || kind == kPostEsrDepthCapture) ? 2u : 1u;
@@ -11475,7 +11491,7 @@ private:
         j.w = uint32_t(dst.width);
         j.h = uint32_t(dst.height);
         j.push_size = push_words * 4;
-        j.enhanced = kind == kPostEnhanced || kind == kPostEsrSpatial;
+        j.enhanced = kind == kPostEnhanced || EsrSpatialKind(kind);
         j.temporal = kind==kPostFrameFlow || kind==kPostFrameInterpolate || kind==kPostFrameHud ||
             kind==kPostEfgLuma || kind==kPostEfgMotion || kind==kPostEfgCheck ||
             kind==kPostEfgScene || kind==kPostEfgReconstruct || kind==kPostEsrDepthCapture;
@@ -12161,6 +12177,29 @@ private:
             " native_state=" + std::to_string(native_state) + " native_params=" + std::to_string(nf.valid) + " focus_q=" + std::to_string(q) + " world_depth=" + TraceImage(&depth), true);
         return &post_depth_full_;
     }
+    void UpdateEsrBudget() {
+        const auto& c=dsr::GetRuntime().config;
+        if(!c.esr_quality||!c.esr_adaptive){esr_budget_.Reset();esr_budget_at_={};esr_effective_quality_=0;return;}
+        const auto now=std::chrono::steady_clock::now();
+        const double dt=esr_budget_at_.time_since_epoch().count()?std::chrono::duration<double>(now-esr_budget_at_).count():0.0;
+        esr_budget_at_=now;
+        const bool valid=!dsr::platform::IsPaused()&&!dsr::IsGameMoviePlaying()&&!dsr::performance::WorldTransition();
+        const bool severe=dsr::ThermalFrameRateCeiling()<=30||
+            dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed)<=24;
+        const auto cap=esr::Quality(c.esr_quality);
+        esr_budget_.Update(cap,true,dt,dsr::GpuFrameMs(),1000.0/std::max(1,dsr::FrameRateNow()),severe,valid);
+        const auto effective=esr_budget_.Effective(cap,true);
+        if(effective!=esr_effective_quality_){
+            esr_effective_quality_=effective;
+            LOGI(kTag,"ESR adaptive quality %u/%u",effective,cap);
+        }
+    }
+    static bool EsrEightBit(VkFormat f){
+        return f==VK_FORMAT_R8G8B8A8_UNORM||f==VK_FORMAT_B8G8R8A8_UNORM||
+               f==VK_FORMAT_A8B8G8R8_UNORM_PACK32||f==VK_FORMAT_R8G8B8A8_SRGB||
+               f==VK_FORMAT_B8G8R8A8_SRGB||f==VK_FORMAT_A8B8G8R8_SRGB_PACK32||
+               f==VK_FORMAT_R5G6B5_UNORM_PACK16||f==VK_FORMAT_B5G6R5_UNORM_PACK16;
+    }
     bool PostEnlarge(Image& src, Image& dst, bool allow_enhanced) {
         const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
         const bool legacy = c.fxaa || c.fsr || c.rcas_only || c.color_grade;
@@ -12200,7 +12239,7 @@ private:
         };
         // ESR owns the upscale/AA/sharpen stage only after the verified guest
         // boundary. On allocation/pipeline failure the unchanged legacy path runs.
-        if (esr_requested && post_fs_[kPostEsrSpatial] && display_format(src.vk_format) &&
+        if (esr_requested && (post_fs_[kPostEsrSpatial]||post_fs_[kPostEsrSpatialFull]) && display_format(src.vk_format) &&
             src.vk_format==dst.vk_format && !(effects&dsr::enhanced_rendering::VisualTest)) {
             uint32_t esr_fx=effects & ~uint32_t(dsr::enhanced_rendering::Detail);
             Image* bloom=nullptr; Image* exposure=nullptr;
@@ -12212,7 +12251,11 @@ private:
                 exposure=EnhancedExposure(*in);
                 if(!exposure)esr_fx&=~uint32_t(dsr::enhanced_rendering::Exposure);
             }
-            Image* guide=c.esr_quality>=3&&post_depth_sampler_?VerifiedFrameDepth():nullptr;
+            const uint32_t q=esr_budget_.Effective(esr::Quality(c.esr_quality),c.esr_adaptive);
+            const bool prefer_full=esr::PreferFull(c.esr_precision,EsrEightBit(src.vk_format));
+            int kind=prefer_full?kPostEsrSpatialFull:kPostEsrSpatial;
+            if(!post_fs_[kind])kind=prefer_full?kPostEsrSpatial:kPostEsrSpatialFull;
+            Image* guide=q>=3&&post_depth_sampler_?VerifiedFrameDepth():nullptr;
             const auto old=guide?guide->layout:VK_IMAGE_LAYOUT_UNDEFINED;
             const auto nf=dsr::GetNativeFxParameters();
             const float vivid=(nf.valid&16u)?std::clamp(nf.saturation,0.0f,1.0f):1.0f;
@@ -12221,13 +12264,22 @@ private:
                 FloatBits(1.f/dst.width),FloatBits(1.f/dst.height),
                 FloatBits(1.f/in->width),FloatBits(1.f/in->height),0u,FloatBits(vivid),FloatBits(glow),
                 uint32_t(motion_quality),FloatBits(motion.x),FloatBits(motion.y),g720_compat_?1u:0u,
-                esr::Quality(c.esr_quality),FloatBits(esr::Sharpness(c.esr_sharpness)),uint32_t(guide!=nullptr),
+                q,FloatBits(esr::Sharpness(c.esr_sharpness)),uint32_t(guide!=nullptr),
                 uint32_t(std::clamp(c.color_grade,0,3)),FloatBits(esr::AAStrength(c.esr_aa))};
-            const bool done=PostPass(kPostEsrSpatial,*in,dst,push,18,bloom,exposure,guide);
+            // Manual quality specializes branches once per format/quality.
+            // Adaptive mode uses the generic pipeline so quality changes never
+            // compile a fresh pipeline. A failed variant retries the generic path.
+            const uint32_t spec=c.esr_adaptive?0u:q;
+            bool done=PostPass(kind,*in,dst,push,18,bloom,exposure,guide,nullptr,spec);
+            if(!done&&!Lost()&&spec)done=PostPass(kind,*in,dst,push,18,bloom,exposure,guide);
+            if(!done&&!Lost()){
+                kind=kind==kPostEsrSpatial?kPostEsrSpatialFull:kPostEsrSpatial;
+                if(post_fs_[kind])done=PostPass(kind,*in,dst,push,18,bloom,exposure,guide);
+            }
             if(guide&&old!=VK_IMAGE_LAYOUT_UNDEFINED)Transition(*guide,old);
             if(done) {
                 ++enhanced_queued_;
-                if(render_trace_.Active())render_trace_.Event("esr spatial quality="+std::to_string(c.esr_quality)+
+                if(render_trace_.Active())render_trace_.Event("esr spatial quality="+std::to_string(q)+" precision="+(kind==kPostEsrSpatialFull?"full":"relaxed")+
                     " depth="+std::to_string(guide!=nullptr)+" source="+TraceImage(in)+" output="+TraceImage(&dst),true);
                 return true;
             }

@@ -83,6 +83,10 @@ final class Strings {
         put("enhanced_ao_intensity_t", "AO intensity", null, null, null, null, "Intensidade do AO");
         put("esr_quality_t", "ESR Spatial quality", null, null, null, null, "Qualidade ESR Spatial");
         put("esr_quality_n", "Experimental single-pass reconstruction. Use render scale below 100% for upscaling. Replaces FSR/RCAS and AA on verified frames; otherwise preserves the selected legacy options. No temporal reconstruction yet.", null, null, null, null, "Reconstrução experimental em passe único. Use escala de renderização abaixo de 100% para upscale. Substitui FSR/RCAS e AA em frames verificados; mantém os ajustes anteriores em fallback. Ainda sem reconstrução temporal.");
+        put("esr_precision_t", "ESR precision", null, null, null, null, "Precisão ESR");
+        put("esr_precision_n", "Auto protects high-bit-depth formats. Relaxed permits lower precision on compatible drivers; FP32 prioritizes accuracy.", null, null, null, null, "Auto protege formatos de alta profundidade de cor. Relaxed permite precisão reduzida no driver; FP32 prioriza precisão.");
+        put("esr_adaptive_t", "ESR adaptive quality", null, null, null, null, "Qualidade adaptativa ESR");
+        put("esr_adaptive_n", "Adjusts reconstruction cost under GPU or thermal pressure, up to the selected quality. Does not change render resolution.", null, null, null, null, "Ajusta o custo da reconstrução sob pressão de GPU ou temperatura, até a qualidade selecionada. Não muda a resolução.");
         put("esr_aa_t", "ESR diagonal anti-aliasing strength", null, null, null, null, "Intensidade do anti-aliasing diagonal ESR");
         put("esr_sharpness_t", "ESR adaptive sharpness", null, null, null, null, "Nitidez adaptativa ESR");
         put("esr_capture_t", "ESR input capture (experimental)", null, null, null, null, "ESR captura de dados (experimental)");

@@ -2,7 +2,12 @@
 #ifdef ESR_SPATIAL
 #extension GL_GOOGLE_include_directive : require
 #endif
+#ifdef ESR_FULL_PRECISION
+precision highp float;
+precision highp sampler2D;
+#else
 precision mediump float;
+#endif
 layout(set=0,binding=0) uniform sampler2D scene;
 layout(set=0,binding=1) uniform sampler2D bloomImage;
 layout(set=0,binding=2) uniform sampler2D exposureImage;
@@ -25,6 +30,8 @@ layout(location=0) out vec4 outColor;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 #ifdef ESR_SPATIAL
+// 0 keeps the runtime quality path for adaptive changes without compiling a new pipeline.
+layout(constant_id=0) const uint esrFixedQuality=0u;
 #include "esr_spatial.glsl"
 #endif
 float aaLuma(vec3 c) {
@@ -150,7 +157,7 @@ void main() {
     }
 
     #ifdef ESR_SPATIAL
-    c=esrSpatial(uv);
+    c=esrSpatial(uv,raw.rgb);
     if(pc.effects==0u) {outColor=vec4(esrLegacyGrade(c),raw.a);return;}
     #else
     if (pc.aaMode != 0u) c = edgeAA(uv, c);

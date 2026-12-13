@@ -1,5 +1,6 @@
 #include "hle/nvn/enhanced_super_resolution/spatial_policy.h"
 #include "hle/nvn/enhanced_super_resolution/spatial_math.h"
+#include "hle/nvn/enhanced_super_resolution/mobile_policy.h"
 #include <cassert>
 #include <cstdio>
 using namespace dsr::hle::nvn::esr;
@@ -36,5 +37,20 @@ int main(){
         assert(near(previous,c));
     }
     assert(OrthogonalFade(0)==0&&OrthogonalFade(1)==0&&OrthogonalFade(0.5)==1);
-    std::puts("ESR spatial policy and scalar reconstruction: PASS");
+    static_assert(!PreferFull(0,true)&&PreferFull(0,false));
+    static_assert(!PreferFull(1,false)&&PreferFull(2,true));
+    MobileBudget budget;
+    assert(budget.Effective(4,true)==4);
+    for(int k=0;k<10;++k)budget.Update(4,true,0.1,19,16.67,false,true);
+    assert(budget.Effective(4,true)==3);
+    for(int k=0;k<50;++k)budget.Update(4,true,0.1,9,16.67,false,true);
+    assert(budget.Effective(4,true)==4);
+    budget.Update(4,true,0.1,30,16.67,true,true);
+    assert(budget.Effective(4,true)==1&&budget.Effective(4,false)==4);
+    for(int k=0;k<100;++k)budget.Update(4,true,0.1,0,16.67,false,true);
+    assert(budget.Effective(4,true)==1);
+    budget.Update(2,true,0.1,9,16.67,false,true);
+    assert(budget.Effective(2,true)==2);
+    budget.Reset();assert(budget.Effective(4,true)==4);
+    std::puts("ESR spatial policy, mobile budget and scalar reconstruction: PASS");
 }
