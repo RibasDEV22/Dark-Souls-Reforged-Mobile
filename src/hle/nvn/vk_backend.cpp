@@ -62,6 +62,7 @@
 #include "hle/nvn/enhanced_rendering/camera_motion.h"
 #include "hle/nvn/enhanced_frame_generation/capture.h"
 #include "hle/nvn/enhanced_frame_generation/flow_policy.h"
+#include "hle/nvn/enhanced_frame_generation/scheduler.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
 #include "hle/nvn/enhanced_occlusion/hiz_reference.h"
@@ -1805,8 +1806,11 @@ public:
             if (enhanced_world_seen_) ++enhanced_world_frames_;
             if (enhanced_hud_seen_) ++enhanced_hud_frames_;
         }
+        const int64_t pair_queued_ns = SteadyNs();
         const bool eligible = RepeatPresentationEnabled() && !repeat_render_sems_.empty() && src &&
                             !dsr::IsGameMoviePlaying() && !dsr::platform::IsPaused();
+        pj.fg_active = eligible;
+        pj.queued_ns = pair_queued_ns;
         if (eligible) UpdateFrameInterpolationBudget();
         const bool clean = eligible && !frame_clean_ambiguous_ && frame_clean_owner_ == src->serial &&
             frame_clean_.image && frame_clean_.width == src->width && frame_clean_.height == src->height &&
@@ -2091,6 +2095,8 @@ private:
         if (swapchain_) vkDestroySwapchainKHR(d, swapchain_, nullptr);
         swapchain_ = VK_NULL_HANDLE;
         DestroyRepeatSemaphores();
+        efg_scheduler_.Reset();
+        efg_present_id_ = 0;
         efg_history_.Reset();
         frame_clean_owner_ = 0;
         frame_clean_ambiguous_ = false;
@@ -2260,7 +2266,9 @@ private:
         int sw = 0, sh = 0;
         bool enhanced = false;
         bool duplicate = false; // second presentation of a pair
-        bool generated = false; // motion-interpolated, not a game frame
+        bool generated = false; // intermediate request, may contain a GPU-side scene hold
+        bool fg_active = false;
+        int64_t queued_ns = 0;
     };
     // ---- presentation check: twice (presents 300 and 1200), the middle row of what went to the screen and of the
     // game's frame are read back and compared in the log (a black screen with a good frame: the copy to the screen).
@@ -2429,19 +2437,47 @@ private:
         }
     }
     void PresentSlot(int i, const PresentJob& pj) {
-        if (!pj.duplicate) repeat_first_ok_ = false;
-        if (pj.duplicate && (Lost() || swapchain_dirty_)) {
+        // Only the recorder owns the scheduler while the swapchain is live.
+        // Discard an optional intermediate before acquiring a WSI image.
+        // Still submit the recorded commands: history writes, fences, and
+        // resource retirement must remain in their original queue order.
+        if ((pj.generated || pj.duplicate) && (Lost() || swapchain_dirty_)) {
+            efg_scheduler_.Reset();
             SubmitSlot(i, VK_NULL_HANDLE, VK_NULL_HANDLE);
             return;
         }
         const bool repeat_sync = !repeat_render_sems_.empty();
+        const bool timed = repeat_sync && pj.fg_active && display_timing_;
+        int64_t desired_ns = 0;
+        if (pj.generated) {
+            int64_t last_vsync=0, refresh=0;
+            const int64_t now=SteadyNs();
+            if (!g_vsync.Get(&last_vsync,&refresh) || refresh<=0 ||
+                now-last_vsync>8*refresh || last_vsync-now>refresh) refresh=0;
+            const auto plan=efg_scheduler_.Generated(now,pj.queued_ns,refresh,timed);
+            if (!plan.accept) {
+                ++efg_deadline_drops_;
+                SubmitSlot(i,VK_NULL_HANDLE,VK_NULL_HANDLE);
+                return;
+            }
+            desired_ns=plan.desired;
+        } else if (!pj.duplicate || !pj.fg_active) {
+            efg_scheduler_.Reset();
+        }
         VkSemaphore acquire = repeat_sync ? repeat_acquire_sems_[i] : acquire_sem_;
         uint32_t idx = 0;
         const auto ta = std::chrono::steady_clock::now();
-        VkResult r = vkAcquireNextImageKHR(device_, swapchain_, 1000000000ull, acquire, VK_NULL_HANDLE, &idx);
+        const uint64_t timeout = pj.generated ? uint64_t(efg::kAcquireBudget) : 1000000000ull;
+        VkResult r = vkAcquireNextImageKHR(device_, swapchain_, timeout, acquire, VK_NULL_HANDLE, &idx);
         t_acquire_.Add(ta);
         NoteLost(r, "vkAcquireNextImageKHR");
         if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+            if (pj.fg_active) efg_scheduler_.Reset();
+            if (pj.generated && (r == VK_TIMEOUT || r == VK_NOT_READY)) {
+                ++efg_acquire_drops_;
+                SubmitSlot(i,VK_NULL_HANDLE,VK_NULL_HANDLE);
+                return;
+            }
             if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
                 swapchain_dirty_ = true;
             } else {
@@ -2507,16 +2543,35 @@ private:
         pi.swapchainCount = 1;
         pi.pSwapchains = &swapchain_;
         pi.pImageIndices = &idx;
+        // VK_GOOGLE_display_timing takes CLOCK_MONOTONIC timestamps.
+        // A late real frame is never intentionally held to recover a missed
+        // intermediate. FIFO remains the universal fallback.
+        if (!pj.generated && pj.duplicate)
+            desired_ns=efg_scheduler_.Real(SteadyNs(),true,timed);
+        VkPresentTimeGOOGLE present_time{};
+        VkPresentTimesInfoGOOGLE present_times{VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
+        if (timed) {
+            present_time.presentID=++efg_present_id_;
+            present_time.desiredPresentTime=uint64_t(std::max<int64_t>(0,desired_ns));
+            present_times.swapchainCount=1;
+            present_times.pTimes=&present_time;
+            pi.pNext=&present_times;
+        }
         const auto tp = std::chrono::steady_clock::now();
         r = vkQueuePresentKHR(queue_, &pi);
         t_present_.Add(tp);
         NoteLost(r, "vkQueuePresentKHR");
-        if (!pj.duplicate) repeat_first_ok_ = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
             if (pj.enhanced) ++enhanced_presented_;
-            if (pj.generated) ++flow_presented_;
+            if (pj.generated) {
+                ++flow_presented_;
+                efg_scheduler_.AcceptedGenerated(desired_ns);
+            } else if (pj.fg_active) {
+                ++efg_real_presented_;
+                efg_scheduler_.AcceptedReal(desired_ns);
+            }
             if (pj.duplicate) ++repeat_presented_;
-        }
+        } else if (pj.fg_active) efg_scheduler_.Reset();
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) {
             swapchain_dirty_ = true;
         } else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
@@ -2663,7 +2718,8 @@ private:
         qci.queueFamilyIndex = family_;
         qci.queueCount = 1;
         qci.pQueuePriorities = &prio;
-        const char* dev_ext[4] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, nullptr};
+        const char* dev_ext[8] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, nullptr};
+        display_timing_ = false;
         uint32_t ndev_ext = 1;
         // Image format lists (core in 1.2): with them, sRGB/linear-viewable images keep their compression.
         format_list_ = VK_API_VERSION_MINOR(props_.apiVersion) >= 2;
@@ -2686,6 +2742,10 @@ private:
             std::vector<VkExtensionProperties> available(ext_count);
             if (vkEnumerateDeviceExtensionProperties(phys_, nullptr, &ext_count, available.data()) == VK_SUCCESS) {
                 for (const auto& ext : available) {
+                    if (!strcmp(ext.extensionName, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) {
+                        display_timing_ = true;
+                        dev_ext[ndev_ext++] = VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME;
+                    }
                     if (!strcmp(ext.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
                         memory_budget_ = true;
                         dev_ext[ndev_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
@@ -2714,6 +2774,7 @@ private:
             return false;
         }
         LoadDeviceFunctions(device_);
+        LOGI(kTag, "EFG present timing: %s",display_timing_?"VK_GOOGLE_display_timing":"FIFO fallback");
         if (rate_feature.pipelineFragmentShadingRate) {
             set_rate_ = reinterpret_cast<PFN_vkCmdSetFragmentShadingRateKHR>(vkGetDeviceProcAddr(device_, "vkCmdSetFragmentShadingRateKHR"));
             if (set_rate_) LOGI(kTag, "adaptive shading: hardware 2x2 rate available for opaque world geometry");
@@ -3098,6 +3159,8 @@ private:
         if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
         swapchain_ = VK_NULL_HANDLE;
         DestroyRepeatSemaphores();
+        efg_scheduler_.Reset();
+        efg_present_id_ = 0;
         efg_history_.Reset();
         frame_clean_owner_ = 0;
         frame_clean_ambiguous_ = false;
@@ -3134,7 +3197,7 @@ private:
                 }
             }
         }
-        LOGI(kTag, "Native Frame Generation: experimental 30 FPS cap, 2x FIFO repetition");
+        LOGI(kTag, "Native Frame Generation: experimental 30 FPS cap, 2x FIFO with bounded scheduler");
     }
 
     // Tells Android the frame rate we present at, so the display runs at a rate that is a multiple of it (on a
@@ -3222,6 +3285,7 @@ private:
         void* w = dsr::video::GetNativeWindow();
         if (w != window_) {
             if (window_) LOGI(kTag, "window changed (%p -> %p)", window_, w);
+            Drain(); // old queued present jobs must finish before swapchain destruction
             DestroySwapchain(true);
             window_ = w;
         }
@@ -3320,7 +3384,7 @@ private:
         swapchain_ = sc;
         swapchain_dirty_ = false;
         mailbox_ = ci.presentMode == VK_PRESENT_MODE_MAILBOX_KHR && dsr::GetRuntime().config.mailbox_pacing;
-        if (mailbox_) g_vsync.Start();
+        if (mailbox_ || RepeatPresentationEnabled()) g_vsync.Start();
         sc_extent_ = extent;
         dsr::platform::SetOutputSize(extent.width, extent.height);
         uint32_t ni = 0;
@@ -9978,6 +10042,12 @@ private:
             LOGI(kTag, "Native Frame Generation: %llu paired real presents, %llu generated presents, %llu fallback frames, %llu HUD protected, %llu depth guided (last 10s), flow divisor=%d",
                  (unsigned long long)repeated, (unsigned long long)generated, (unsigned long long)fallback,
                  (unsigned long long)hud, (unsigned long long)depth, frame_flow_divisor_);
+        const auto real=efg_real_presented_.exchange(0), deadline=efg_deadline_drops_.exchange(0),
+                   acquire_drop=efg_acquire_drops_.exchange(0);
+        if (real || generated || deadline || acquire_drop)
+            LOGI(kTag, "EFG scheduler: real requests=%llu intermediate requests=%llu deadline drops=%llu acquire drops=%llu (last 10s, not scanout FPS)",
+                 (unsigned long long)real,(unsigned long long)generated,
+                 (unsigned long long)deadline,(unsigned long long)acquire_drop);
         if (efg_hybrid_pairs_ || efg_legacy_pairs_) {
             LOGI(kTag, "EFG optical flow: hybrid=%llu legacy=%llu (last 10s)",
                  (unsigned long long)efg_hybrid_pairs_, (unsigned long long)efg_legacy_pairs_);
@@ -12648,7 +12718,10 @@ private:
     int frame_w_ = 0, frame_h_ = 0;  // the game's presented frame the swapchain is sized for (compositor_scaling)
     std::vector<VkImage> sc_images_;
     std::vector<VkSemaphore> repeat_acquire_sems_, repeat_render_sems_;
-    bool repeat_first_ok_ = false; // recorder thread only
+    bool display_timing_ = false; // device extension enabled at creation
+    efg::Scheduler efg_scheduler_{}; // recorder only; reset after draining on swapchain changes
+    uint32_t efg_present_id_ = 0;
+    std::atomic<uint64_t> efg_real_presented_{0}, efg_deadline_drops_{0}, efg_acquire_drops_{0};
     std::atomic<uint64_t> repeat_presented_{0}, flow_presented_{0}, flow_fallback_{0}, flow_hud_{0}, flow_depth_{0};
 
     DrawState st_;

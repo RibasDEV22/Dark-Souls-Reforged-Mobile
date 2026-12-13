@@ -33,8 +33,8 @@ void main() {
     highp float cut=smoothstep(0.09,0.23,residual)*
         (1.0-smoothstep(0.10,0.65,corr))*(1.0-smoothstep(0.20,0.65,support));
     // Large black/white transitions have no meaningful correlation.
-    highp float flat=1.0-smoothstep(0.001,0.008,max(va,vb));
-    cut=max(cut,flat*smoothstep(0.20,0.50,abs(a-b)));
+    highp float flatness=1.0-smoothstep(0.001,0.008,max(va,vb));
+    cut=max(cut,flatness*smoothstep(0.20,0.50,abs(a-b)));
     outColor=vec4(clamp(cut,0.0,1.0),clamp(raw,0.0,1.0),
                   clamp(residual,0.0,1.0),clamp(support,0.0,1.0));
 }
