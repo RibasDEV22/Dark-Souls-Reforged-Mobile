@@ -7526,7 +7526,7 @@ private:
             if (act == Action::Skip && render_trace_.Active()) {
                 // Explicit developer trace is a draw-all baseline for visibility;
                 // record hypothetical skips but do not omit the draw.
-                ++occ_trace_would_skip_;
+                ++occ_trace_would_skip_;++occ_trace_would_skip_frame_;
             } else if (act == Action::Skip) {
                 ++occ_skipped_;
                 ++occ_window_skips_;
@@ -11769,7 +11769,8 @@ private:
     bool occ_transition_=false;
     uint64_t occ_guard_resets_=0,occ_cold_throttled_=0,occ_stable_routes_=0,occ_trace_would_skip_=0;
     uint64_t occ_memory_generation_=0;
-    uint32_t occ_camera_frame_=UINT32_MAX;
+    uint32_t occ_camera_frame_=UINT32_MAX,occ_camera_attempt_frame_=UINT32_MAX,occ_camera_attempts_=0;
+    uint32_t occ_trace_would_skip_frame_=0;
     uint64_t occ_camera_shader_=0;
     dsr::enhanced_rendering::MotionCamera occ_camera_{};
     bool occ_camera_cut_=false;
@@ -11854,6 +11855,11 @@ private:
         const char* version=dsr::GameVersion();
         if(!version || strcmp(version,"1.0.0")!=0 || !(vs.info.cbuf_mask&(1u<<kCbufBase)) ||
            vs.info.cbuf_bytes[kCbufBase]<64u) return false;
+        if(occ_camera_attempt_frame_!=occ_frame_) {
+            occ_camera_attempt_frame_=occ_frame_;occ_camera_attempts_=0;
+        }
+        if(occ_camera_attempts_>=4u) return false;
+        ++occ_camera_attempts_;
         const auto& r=st_.uniforms[0][0];
         if(!r.address || r.size<64u || !GuestRangeValid(r.address,64)) return false;
         float m[16];memcpy(m,reinterpret_cast<const void*>(r.address),sizeof(m));
@@ -11876,6 +11882,22 @@ private:
         namespace eo = dsr::hle::nvn::enhanced_occlusion;
         const auto mode = uint32_t(dsr::GetRuntime().config.skip_hidden);
         const uint32_t cap=std::min(occ_budget_,eo::MaxQueries(mode==2,occ_query_tier_));
+        if(mode && render_trace_.Active()) {
+            render_trace_.Event("visibility_frame frame="+std::to_string(occ_frame_-1u)+
+                " route_checks="+std::to_string(occ_route_checks_)+
+                " key_attempts="+std::to_string(occ_attempts_)+
+                " queries="+std::to_string(occ_frame_queries_)+
+                " hypothetical_skips="+std::to_string(occ_trace_would_skip_frame_)+
+                " hash_bytes="+std::to_string(occ_hash_bytes_)+
+                " key_cpu_ns="+std::to_string(occ_key_ns_)+
+                " route_cpu_est_ns="+std::to_string(occ_route_ns_)+
+                " query_cap="+std::to_string(cap)+
+                " mobile_tier="+std::to_string(occ_mobile_.tier)+
+                " transition="+std::to_string(occ_transition_)+
+                " camera_cut="+std::to_string(occ_camera_cut_)+
+                " gpu_savings=unmeasured",true);
+        }
+        occ_trace_would_skip_frame_=0;
         occ_pressure_=eo::DiscoveryPressure(occ_pressure_,
             mode && (occ_attempts_>=eo::AttemptLimit(mode==2) ||
                      occ_route_checks_>=eo::RouteLimit(mode==2) ||

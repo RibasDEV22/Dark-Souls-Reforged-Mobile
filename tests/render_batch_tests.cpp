@@ -268,5 +268,31 @@ int main() {
     auto invalid=identity;invalid[0]=std::numeric_limits<double>::infinity();
     assert(eo::TransformBounds(aabb,invalid,false,&sb)==eo::BoundsClass::Unknown);
     other.min[0]=2.f;assert(!eo::MergeBounds(aabb,other,&merged));
+    eo::BoundsTree<4> tree;
+    eo::RawBounds boxes[]={
+        {{-.5f,-.5f,.25f},{-.2f,.5f,.75f}},
+        {{.2f,-.5f,.25f},{.5f,.5f,.75f}},
+        {{2.f,0.f,.25f},{3.f,.5f,.75f}}
+    };
+    assert(tree.Build(boxes,3) && tree.Size()==5);
+    uint32_t visited=0;
+    assert(tree.Visit(identity,false,[](const eo::ScreenBounds&){return false;},
+        [&](uint32_t i){visited|=1u<<i;}));
+    assert(visited==3u);
+    visited=0;
+    assert(tree.Visit(invalid,false,[](const eo::ScreenBounds&){assert(false);return false;},
+        [&](uint32_t i){visited|=1u<<i;}));
+    assert(visited==7u); // unknown projection must fail open
+    visited=0;
+    assert(tree.Visit(identity,false,[](const eo::ScreenBounds&){return true;},
+        [&](uint32_t i){visited|=1u<<i;}));
+    assert(!visited); // verified occlusion callback rejects the parent
+    boxes[0].min[0]=2.f;assert(!tree.Build(boxes,3) && !tree.Size());
+    assert(!tree.Visit(identity,false,[](const eo::ScreenBounds&){return false;},[](uint32_t){}));
+    eo::ScreenBounds old_screen{.1,.2,.4,.5,.7},new_screen{.3,.1,.8,.6,.4},swept{};
+    assert(eo::SweptScreenBounds(old_screen,new_screen,false,&swept) && swept.x0==.1 &&
+        swept.y0==.1 && swept.x1==.8 && swept.near_z==.4);
+    assert(eo::SweptScreenBounds(old_screen,new_screen,true,&swept) && swept.near_z==.7);
+    new_screen.x0=-1;assert(!eo::SweptScreenBounds(old_screen,new_screen,false,&swept));
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }

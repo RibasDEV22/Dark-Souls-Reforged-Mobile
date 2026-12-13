@@ -89,4 +89,85 @@ inline bool MergeBounds(const RawBounds& a,const RawBounds& b,RawBounds* out) {
     *out=merged;return true;
 }
 
+// Bounded offline BVH reference. Build from verified same-space AABBs only;
+// no allocation or recursion in traversal. Do not call with raw vertex bounds
+// from unrelated meshes. Invalid input produces an empty tree.
+template<std::size_t Capacity>
+class BoundsTree {
+    static_assert(Capacity>0 && Capacity<=4096);
+    struct Node { RawBounds bounds{};uint32_t left=0,right=0,id=0;bool leaf=false; };
+    std::array<Node,2*Capacity-1> nodes_{};
+    std::array<uint32_t,Capacity> ids_{};
+    uint32_t used_=0;
+    uint32_t BuildRange(const RawBounds* input,uint32_t first,uint32_t last) {
+        const uint32_t index=used_++;
+        auto& node=nodes_[index];
+        node={};node.bounds=input[ids_[first]];
+        for(uint32_t i=first+1;i<last;++i) {
+            RawBounds merged{};
+            // Input is fully validated by Build before recursion.
+            MergeBounds(node.bounds,input[ids_[i]],&merged);node.bounds=merged;
+        }
+        if(last-first==1u) {node.leaf=true;node.id=ids_[first];return index;}
+        unsigned axis=0;
+        for(unsigned i=1;i<3;++i)
+            if(double(node.bounds.max[i])-node.bounds.min[i]>
+               double(node.bounds.max[axis])-node.bounds.min[axis]) axis=i;
+        const uint32_t mid=first+(last-first)/2u;
+        std::nth_element(ids_.begin()+first,ids_.begin()+mid,ids_.begin()+last,[&](uint32_t a,uint32_t b){
+            const double ca=double(input[a].min[axis])+input[a].max[axis];
+            const double cb=double(input[b].min[axis])+input[b].max[axis];
+            return ca==cb?a<b:ca<cb;
+        });
+        node.left=BuildRange(input,first,mid);node.right=BuildRange(input,mid,last);
+        return index;
+    }
+public:
+    bool Build(const RawBounds* input,uint32_t count) {
+        used_=0;
+        if(!input || !count || count>Capacity) return false;
+        for(uint32_t i=0;i<count;++i) {
+            RawBounds valid{};
+            if(!MergeBounds(input[i],input[i],&valid)) return false;
+            ids_[i]=i;
+        }
+        BuildRange(input,0,count);
+        return true;
+    }
+    uint32_t Size() const {return used_;}
+    // Project verified parent bounds. Outside nodes may be rejected; unknown
+    // projection must visit descendants. The callback may return true ONLY
+    // with current-frame conservative depth proof. A false callback yields
+    // frustum-only traversal. This is not connected to gameplay.
+    template<class Occluded,class Visible>
+    bool Visit(const std::array<double,16>& matrix,bool reverse,Occluded occluded,Visible visible) const {
+        if(!used_) return false;
+        std::array<uint32_t,2*Capacity-1> stack{};
+        uint32_t top=0;stack[top++]=0;
+        while(top) {
+            const auto& node=nodes_[stack[--top]];
+            ScreenBounds projected{};
+            const auto classification=TransformBounds(node.bounds,matrix,reverse,&projected);
+            if(classification==BoundsClass::Outside ||
+               (classification==BoundsClass::Projected && occluded(projected))) continue;
+            if(node.leaf) visible(node.id);
+            else {stack[top++]=node.right;stack[top++]=node.left;}
+        }
+        return true;
+    }
+};
+// Previous-frame projection is only a discovery/warm-up hint. Union both
+// rectangles, including the nearer depth; never use this as current depth.
+inline bool SweptScreenBounds(const ScreenBounds& a,const ScreenBounds& b,bool reverse,ScreenBounds* out) {
+    const auto valid=[](const ScreenBounds& v){
+        return std::isfinite(v.x0)&&std::isfinite(v.y0)&&std::isfinite(v.x1)&&std::isfinite(v.y1)&&
+            std::isfinite(v.near_z)&&v.x0>=0&&v.y0>=0&&v.x1<=1&&v.y1<=1&&
+            v.x0<v.x1&&v.y0<v.y1&&v.near_z>=0&&v.near_z<=1;
+    };
+    if(!out||!valid(a)||!valid(b))return false;
+    *out={std::min(a.x0,b.x0),std::min(a.y0,b.y0),std::max(a.x1,b.x1),std::max(a.y1,b.y1),
+          reverse?std::max(a.near_z,b.near_z):std::min(a.near_z,b.near_z)};
+    return true;
+}
+
 }
