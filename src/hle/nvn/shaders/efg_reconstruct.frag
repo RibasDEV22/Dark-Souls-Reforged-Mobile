@@ -10,6 +10,7 @@ layout(push_constant) uniform Params {
     highp vec2 invFlow;
     highp float phase;
     uint hasReverse;
+    uint eco;
 } pc;
 layout(location=0) out vec4 outColor;
 const highp float BIAS=128.0/255.0;
@@ -29,9 +30,9 @@ void main() {
     highp vec2 uv=gl_FragCoord.xy*pc.invSource;
     float t=clamp(pc.phase,0.0,1.0);
     vec4 cur=textureLod(currentFrame,uv,0.0);
-    vec4 old=textureLod(previousFrame,uv,0.0);
     float cut=texelFetch(sceneInfo,ivec2(0),0).r;
     if(cut>=0.65 || t>=0.999) {outColor=cur;return;}
+    vec4 old=textureLod(previousFrame,uv,0.0);
     if(t<=0.001) {outColor=old;return;}
     highp vec4 f=textureLod(forwardFlow,uv,0.0);
     float delta=colorError(cur.rgb,old.rgb);
@@ -61,8 +62,8 @@ void main() {
             wp*=mix(0.25,1.0-smoothstep(tol,3.0*tol,error),reliability(fr.b));
         }
     }
-    vec3 c=textureLod(currentFrame,clamp(next,vec2(0),vec2(1)),0.0).rgb;
-    vec3 p=textureLod(previousFrame,clamp(prev,vec2(0),vec2(1)),0.0).rgb;
+    vec3 c=wc>0.0?textureLod(currentFrame,next,0.0).rgb:cur.rgb;
+    vec3 p=wp>0.0?textureLod(previousFrame,prev,0.0).rgb:old.rgb;
     float mismatch=colorError(c,p);
     float same=1.0-smoothstep(0.045,0.23,mismatch);
     // Preserve a stationary real sample in poorly supported regions instead
@@ -80,7 +81,7 @@ void main() {
     float oneTrust=max(oneC,oneP)*0.70;
     // Selective neighborhood repair: use one photometrically checked
     // neighboring vector only when both primary paths have poor support.
-    if(max(wc,wp)<0.30 && delta>0.025) {
+    if(pc.eco==0u && max(wc,wp)<0.30 && delta>0.025) {
         highp vec4 best=f;
         for(int i=0;i<4;++i) {
             highp vec2 off=i==0?vec2(pc.invFlow.x,0):i==1?vec2(-pc.invFlow.x,0):

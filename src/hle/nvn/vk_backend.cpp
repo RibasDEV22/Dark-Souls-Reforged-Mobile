@@ -63,6 +63,7 @@
 #include "hle/nvn/enhanced_frame_generation/capture.h"
 #include "hle/nvn/enhanced_frame_generation/flow_policy.h"
 #include "hle/nvn/enhanced_frame_generation/scheduler.h"
+#include "hle/nvn/enhanced_frame_generation/mobile_budget.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
 #include "hle/nvn/enhanced_occlusion/hiz_reference.h"
@@ -1833,9 +1834,7 @@ public:
                                                    VerifiedFrameDepth());
         else efg_history_.Reset();
         if (!eligible) {
-            frame_flow_overload_ = false;
-            frame_slow_count_ = frame_fast_count_ = 0;
-            frame_flow_divisor_ = 8;
+            if (frame_cadence_at_.time_since_epoch().count()) ResetEfgBudget();
             frame_cadence_at_ = {};
             if (!RepeatPresentationEnabled()) {
                 for (Image* scratch : {&efg_luma_, &efg_coarse_, &efg_forward_, &efg_reverse_, &efg_scene_})
@@ -2106,6 +2105,8 @@ private:
         DestroyRepeatSemaphores();
         efg_scheduler_.Reset();
         efg_present_id_ = 0;
+        ResetEfgBudget();
+        frame_cadence_at_ = {};
         efg_history_.Reset();
         frame_clean_owner_ = 0;
         frame_clean_ambiguous_ = false;
@@ -2158,6 +2159,7 @@ private:
             if (sl.pool) vkDestroyDescriptorPool(d, sl.pool, nullptr);
             if (sl.fence) vkDestroyFence(d, sl.fence, nullptr);
             if (sl.ts) vkDestroyQueryPool(d, sl.ts, nullptr);
+            if (sl.efg_ts) vkDestroyQueryPool(d, sl.efg_ts, nullptr);
             if (sl.occ) vkDestroyQueryPool(d, sl.occ, nullptr);
             if (sl.stream) vkDestroyBuffer(d, sl.stream, nullptr);
             if (sl.mem) vkFreeMemory(d, sl.mem, nullptr);
@@ -2165,7 +2167,8 @@ private:
             sl.extra_pools.clear();
             sl.pool = VK_NULL_HANDLE;
             sl.fence = VK_NULL_HANDLE;
-            sl.ts = sl.occ = VK_NULL_HANDLE;
+            sl.ts = sl.occ = sl.efg_ts = VK_NULL_HANDLE;
+            sl.efg_started = sl.efg_finished = 0; sl.efg_epoch = 0;
             sl.occ_used=sl.occ_reset_count=0;
             sl.hiz_token=0;sl.hiz_expected=sl.hiz_recorded=sl.hiz_level_count=0;
             sl.occ_keys.clear();sl.occ_water.clear();
@@ -2684,6 +2687,7 @@ private:
         for (uint32_t i = 0; i < qn; i++)
             if (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
                 family_ = i;
+                efg_timestamp_bits_ = qf[i].timestampValidBits;
                 break;
             }
         if (family_ == UINT32_MAX) {
@@ -2873,6 +2877,13 @@ private:
                 qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
                 qi.queryCount = 2;
                 if (vkCreateQueryPool(device_, &qi, nullptr, &sl.ts) != VK_SUCCESS) sl.ts = VK_NULL_HANDLE;
+            }
+            if (efg_timestamp_bits_) {
+                VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+                qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                qi.queryCount = efg::kQueryCount;
+                if (vkCreateQueryPool(device_, &qi, nullptr, &sl.efg_ts) != VK_SUCCESS)
+                    sl.efg_ts = VK_NULL_HANDLE;
             }
             if (dsr::GetRuntime().config.skip_hidden || dsr::GetRuntime().config.enhanced_water) {
                 VkQueryPoolCreateInfo oi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
@@ -3170,6 +3181,8 @@ private:
         DestroyRepeatSemaphores();
         efg_scheduler_.Reset();
         efg_present_id_ = 0;
+        ResetEfgBudget();
+        frame_cadence_at_ = {};
         efg_history_.Reset();
         frame_clean_owner_ = 0;
         frame_clean_ambiguous_ = false;
@@ -5059,7 +5072,26 @@ private:
                      std::chrono::duration<double>(now - gpu_empty_since_).count());
         }
     }
+    void CollectEfgTime(Slot& sl) {
+        const uint32_t mask=sl.efg_finished;
+        sl.efg_started=sl.efg_finished=0;
+        if (!sl.efg_ts || !mask || sl.efg_epoch!=efg_profile_epoch_ || Lost()) return;
+        efg::Timings timings{};
+        for(uint32_t i=0;i<efg::kStageCount;++i) {
+            if(!(mask&(1u<<i))) continue;
+            uint64_t ticks[2]{};
+            if(vkGetQueryPoolResults(device_,sl.efg_ts,i*2,2,sizeof(ticks),ticks,
+                                    sizeof(uint64_t),VK_QUERY_RESULT_64_BIT)!=VK_SUCCESS) return;
+            timings.ms[i]=double(efg::TickDelta(ticks[0],ticks[1],efg_timestamp_bits_))*
+                double(props_.limits.timestampPeriod)/1e6;
+        }
+        if(std::isfinite(timings.Total()) && timings.Total()>=0 && timings.Total()<=100) {
+            efg_profile_.Add(timings);
+            efg_profile_fresh_=true;
+        }
+    }
     void CollectGpuTime(Slot& sl) {
+        CollectEfgTime(sl);
         if (!sl.ts || !sl.ts_written) return;
         sl.ts_written = false;
         uint64_t t[2] = {0, 0};
@@ -10068,6 +10100,11 @@ private:
             LOGI(kTag, "EFG scheduler: real requests=%llu intermediate requests=%llu deadline drops=%llu acquire drops=%llu (last 10s, not scanout FPS)",
                  (unsigned long long)real,(unsigned long long)generated,
                  (unsigned long long)deadline,(unsigned long long)acquire_drop);
+        if (efg_profile_.samples) {
+            const auto& t=efg_profile_.stages.ms;
+            LOGI(kTag,"EFG GPU EMA ms: luma=%.2f flow=%.2f resolve=%.2f hud=%.2f history=%.2f total=%.2f peak-decay=%.2f samples=%u divisor=%d",
+                t[0],t[1],t[2],t[3],t[4],efg_profile_.mean,efg_profile_.peak,efg_profile_.samples,frame_flow_divisor_);
+        }
         if (efg_hybrid_pairs_ || efg_legacy_pairs_) {
             LOGI(kTag, "EFG optical flow: hybrid=%llu legacy=%llu (last 10s)",
                  (unsigned long long)efg_hybrid_pairs_, (unsigned long long)efg_legacy_pairs_);
@@ -10957,7 +10994,11 @@ private:
     bool frame_clean_ambiguous_ = false;
     efg::History efg_history_{};
     uint64_t efg_pairs_ = 0, efg_camera_pairs_ = 0;
-    int frame_slow_count_ = 0, frame_fast_count_ = 0;
+    efg::Budget efg_budget_{};
+    efg::Profile efg_profile_{};
+    uint64_t efg_profile_epoch_ = 1;
+    bool efg_profile_fresh_ = false;
+    uint32_t efg_timestamp_bits_ = 0;
     int frame_flow_divisor_ = 8;
     std::chrono::steady_clock::time_point frame_cadence_at_{};
     bool frame_flow_overload_ = false;
@@ -11531,28 +11572,58 @@ private:
              (unsigned long long)token,ok?"PASS":"FAIL",sl.hiz_recorded,sl.hiz_level_count,texels,
              double(values[0]),double(values[1]));
     }
-    void UpdateFrameInterpolationBudget() {
-        const auto now = std::chrono::steady_clock::now();
-        const double ms = frame_cadence_at_.time_since_epoch().count() ?
-            std::chrono::duration<double,std::milli>(now-frame_cadence_at_).count() : 0.0;
-        frame_cadence_at_ = now;
-        if (ms <= 0 || ms > 180.0) { efg_history_.Reset(); frame_slow_count_ = frame_fast_count_ = 0; return; }
-        const float gpu = dsr::GpuFrameMs();
-        const bool slow = ms > 42.0 || gpu > 31.0f;
-        const bool fast = ms < 37.0 && gpu < 25.0f;
-        frame_slow_count_ = slow ? std::min(120,frame_slow_count_+1) : 0;
-        frame_fast_count_ = fast ? std::min(120,frame_fast_count_+1) : 0;
-        if (frame_slow_count_ >= 8) {
-            if (frame_flow_divisor_ == 8) frame_flow_divisor_ = 12;
-            else if (frame_flow_divisor_ == 12) frame_flow_divisor_ = 16;
-            else frame_flow_overload_ = true;
-            frame_slow_count_ = frame_fast_count_ = 0;
-        } else if (frame_fast_count_ >= 45) {
-            if (frame_flow_overload_) frame_flow_overload_ = false;
-            else if (frame_flow_divisor_ == 16) frame_flow_divisor_ = 12;
-            else frame_flow_divisor_ = 8;
-            frame_slow_count_ = frame_fast_count_ = 0;
+    void ResetEfgProfile() {
+        ++efg_profile_epoch_;
+        efg_profile_.Reset();
+        efg_profile_fresh_=false;
+    }
+    void ResetEfgBudget() {
+        efg_budget_.Reset();
+        ResetEfgProfile();
+        frame_flow_divisor_=8;
+        frame_flow_overload_=false;
+    }
+    void BeginEfgTiming() {
+        auto& sl=slots_[slot_];
+        sl.efg_started=sl.efg_finished=0;
+        sl.efg_epoch=efg_profile_epoch_;
+        if(sl.efg_ts) Rec([pool=sl.efg_ts](VkCommandBuffer cb) {
+            vkCmdResetQueryPool(cb,pool,0,efg::kQueryCount);
+        });
+    }
+    void EfgMark(efg::Stage stage,bool end) {
+        auto& sl=slots_[slot_];
+        if(!sl.efg_ts) return;
+        const uint32_t i=uint32_t(stage),bit=1u<<i;
+        if(end) {
+            if(!(sl.efg_started&bit)||(sl.efg_finished&bit))return;
+            sl.efg_finished|=bit;
+        } else {
+            if(sl.efg_started&bit)return;
+            sl.efg_started|=bit;
         }
+        Rec([pool=sl.efg_ts,index=i*2+uint32_t(end)](VkCommandBuffer cb) {
+            vkCmdWriteTimestamp(cb,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,pool,index);
+        });
+    }
+    void UpdateFrameInterpolationBudget() {
+        const auto now=std::chrono::steady_clock::now();
+        const double ms=frame_cadence_at_.time_since_epoch().count()?
+            std::chrono::duration<double,std::milli>(now-frame_cadence_at_).count():0.0;
+        frame_cadence_at_=now;
+        if(ms<=0||ms>180.0) {
+            efg_history_.Reset();
+            ResetEfgBudget();
+            return;
+        }
+        const int old_div=frame_flow_divisor_;
+        const bool old_suspend=frame_flow_overload_;
+        efg_budget_.Update(ms,dsr::GpuFrameMs(),efg_profile_.mean,efg_profile_fresh_);
+        efg_profile_fresh_=false;
+        frame_flow_divisor_=efg_budget_.Divisor();
+        frame_flow_overload_=efg_budget_.Suspended();
+        if(old_div!=frame_flow_divisor_||old_suspend!=frame_flow_overload_)
+            ResetEfgProfile();
     }
     bool EnsureEfgFlowImage(Image& img, uint32_t w, uint32_t h) {
         // FP16 storage is not required: sampled color attachments suffice.
@@ -11578,17 +11649,22 @@ private:
             !EnsureEfgFlowImage(frame_flow_,g.fine_w,g.fine_h)) return false;
         const float ix=1.f/src.width, iy=1.f/src.height;
         const uint32_t luma[4]={FloatBits(1.f/g.luma_w),FloatBits(1.f/g.luma_h),FloatBits(ix),FloatBits(iy)};
-        if(!PostPass(kPostEfgLuma,src,efg_luma_,luma,4,&frame_history_)) return false;
+        EfgMark(efg::Stage::Luma,false);
+        const bool luma_ok=PostPass(kPostEfgLuma,src,efg_luma_,luma,4,&frame_history_);
+        EfgMark(efg::Stage::Luma,true);
+        if(!luma_ok) return false;
+        EfgMark(efg::Stage::Flow,false);
         const auto camera=efg::CameraMotionAtNdc(pair,0.f,0.f);
         const float cx=std::clamp(camera.x*src.width*0.5f,-efg::kMotionRange,efg::kMotionRange);
         const float cy=std::clamp(camera.y*src.height*0.5f,-efg::kMotionRange,efg::kMotionRange);
         auto estimate=[&](bool reverse,Image& dst) {
-            const uint32_t coarse[9]={FloatBits(1.f/g.coarse_w),FloatBits(1.f/g.coarse_h),
-                FloatBits(ix),FloatBits(iy),FloatBits(cx),FloatBits(cy),uint32_t(reverse),0u,uint32_t(camera.valid)};
-            const uint32_t fine[9]={FloatBits(1.f/g.fine_w),FloatBits(1.f/g.fine_h),
-                FloatBits(ix),FloatBits(iy),FloatBits(cx),FloatBits(cy),uint32_t(reverse),1u,uint32_t(camera.valid)};
-            return PostPass(kPostEfgMotion,efg_luma_,efg_coarse_,coarse,9) &&
-                PostPass(kPostEfgMotion,efg_luma_,dst,fine,9,&efg_coarse_);
+            const uint32_t eco=uint32_t(frame_flow_divisor_>=16);
+            const uint32_t coarse[10]={FloatBits(1.f/g.coarse_w),FloatBits(1.f/g.coarse_h),
+                FloatBits(ix),FloatBits(iy),FloatBits(cx),FloatBits(cy),uint32_t(reverse),0u,uint32_t(camera.valid),eco};
+            const uint32_t fine[10]={FloatBits(1.f/g.fine_w),FloatBits(1.f/g.fine_h),
+                FloatBits(ix),FloatBits(iy),FloatBits(cx),FloatBits(cy),uint32_t(reverse),1u,uint32_t(camera.valid),eco};
+            return PostPass(kPostEfgMotion,efg_luma_,efg_coarse_,coarse,10) &&
+                PostPass(kPostEfgMotion,efg_luma_,dst,fine,10,&efg_coarse_);
         };
         if(!estimate(false,efg_forward_)) return false;
         if(g.reverse && !estimate(true,efg_reverse_)) return false;
@@ -11604,10 +11680,10 @@ private:
         const uint32_t scene[2]={FloatBits(ix),FloatBits(iy)};
         if (!PostPass(kPostEfgScene,efg_luma_,efg_scene_,scene,2,&frame_flow_)) return false;
         const bool reverse=efg::FlowGeometry(uint32_t(src.width),uint32_t(src.height),frame_flow_divisor_).reverse;
-        const uint32_t resolve[6]={FloatBits(ix),FloatBits(iy),FloatBits(1.f/fw),FloatBits(1.f/fh),
-                                   FloatBits(0.5f),uint32_t(reverse)};
+        const uint32_t resolve[7]={FloatBits(ix),FloatBits(iy),FloatBits(1.f/fw),FloatBits(1.f/fh),
+                                   FloatBits(0.5f),uint32_t(reverse),uint32_t(frame_flow_divisor_>=16)};
         // Bind the valid forward image for the unused reverse slot in eco mode.
-        if (!PostPass(kPostEfgReconstruct,src,frame_midpoint_,resolve,6,&frame_history_,
+        if (!PostPass(kPostEfgReconstruct,src,frame_midpoint_,resolve,7,&frame_history_,
                       &frame_flow_,reverse?&efg_reverse_:&frame_flow_,&efg_scene_)) return false;
         ++efg_reconstructed_pairs_;
         return true;
@@ -11647,34 +11723,43 @@ private:
         }
         bool ready = false;
         if (pair.valid()) {
+            BeginEfgTiming();
             ++efg_pairs_;
             if (efg::CameraMotionAtNdc(pair, 0.f, 0.f).valid) ++efg_camera_pairs_;
             const bool hybrid = PrepareHybridFlow(src, guide ? depth : nullptr, pair);
             bool flow_ready = hybrid;
             if (hybrid) ++efg_hybrid_pairs_;
             else {
+                EfgMark(efg::Stage::Flow,false);
                 const uint32_t flow[5] = {FloatBits(1.0f/fw), FloatBits(1.0f/fh),
                     FloatBits(1.0f/src.width), FloatBits(1.0f/src.height), guide ? 1u : 0u};
                 flow_ready = EnhancedAuxImage(frame_flow_, VK_FORMAT_R8G8B8A8_UNORM, 37, fw, fh) &&
                     PostPass(kPostFrameFlow, src, frame_flow_, flow, 5, &frame_history_, guide ? depth : nullptr);
                 if (flow_ready) ++efg_legacy_pairs_;
             }
+            EfgMark(efg::Stage::Flow,true);
             const uint32_t mid[6] = {FloatBits(1.0f/src.width), FloatBits(1.0f/src.height),
                 FloatBits(1.0f/fw), FloatBits(1.0f/fh),
                 FloatBits(hybrid?efg::kMotionScale:efg::kLegacyScale),
                 FloatBits(hybrid?efg::kMotionBias:efg::kLegacyBias)};
+            EfgMark(efg::Stage::Resolve,false);
             ready = hybrid && PrepareEfgReconstruction(src,fw,fh);
             if (!ready && flow_ready)
                 ready = PostPass(kPostFrameInterpolate, src, frame_midpoint_, mid, 6, &frame_history_, &frame_flow_);
+            EfgMark(efg::Stage::Resolve,true);
             if (ready && composited) {
+                EfgMark(efg::Stage::Hud,false);
                 const uint32_t hud[2] = {FloatBits(1.0f/src.width), FloatBits(1.0f/src.height)};
                 ready = PostPass(kPostFrameHud, frame_midpoint_, frame_hud_composite_, hud, 2, &src, composited);
+                EfgMark(efg::Stage::Hud,true);
             }
             if (ready && guide) ++flow_depth_;
             if (ready) Transition(composited ? frame_hud_composite_ : frame_midpoint_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         }
+        if(pair.valid()) EfgMark(efg::Stage::History,false);
         if (CopyFrameImage(src, frame_history_)) efg_history_.Commit(frame);
         else efg_history_.Reset();
+        if(pair.valid()) EfgMark(efg::Stage::History,true);
         return ready ? (composited ? &frame_hud_composite_ : &frame_midpoint_) : nullptr;
     }
     Image* EnhancedBloom(Image& src) {
@@ -12793,6 +12878,9 @@ private:
         bool pending = false;
         std::vector<Readback> readbacks;
         VkQueryPool ts = VK_NULL_HANDLE;  // GPU time of the submission (start, end)
+        VkQueryPool efg_ts = VK_NULL_HANDLE;
+        uint32_t efg_started = 0, efg_finished = 0;
+        uint64_t efg_epoch = 0;
         VkQueryPool occ = VK_NULL_HANDLE;  // skip_hidden: occlusion queries of the submission's draws
         uint32_t occ_used = 0, occ_reset_count = 0;
         uint64_t hiz_token=0;
