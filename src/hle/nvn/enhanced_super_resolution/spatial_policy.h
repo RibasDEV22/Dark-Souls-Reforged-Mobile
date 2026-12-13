@@ -3,9 +3,10 @@
 #include <algorithm>
 namespace dsr::hle::nvn::esr {
 constexpr uint32_t Quality(int q){return uint32_t(std::clamp(q,0,4));}
-constexpr uint32_t MaxColorReads(uint32_t q){return q==0?1:q==1?5:q==2?7:q==3?11:13;}
-constexpr uint32_t MaxDepthReads(uint32_t q){return q<3?0:q==3?3:5;}
+constexpr uint32_t MaxColorReads(uint32_t q){return q==0?1:q==1?5:q==2?9:13;}
+constexpr uint32_t MaxDepthReads(uint32_t q){return q<3?0:4;}
 constexpr float Sharpness(int s){return float(std::clamp(s,0,100))*0.01f;}
+constexpr float AAStrength(int s){return float(std::clamp(s,0,100))*0.01f;}
 // Avoid downsampling or unequal aspect transforms; preserve the old pipeline.
 constexpr bool Extent(uint32_t sw,uint32_t sh,uint32_t dw,uint32_t dh){
     if(sw<32||sh<32||dw<sw||dh<sh||dw>4096||dh>4096||

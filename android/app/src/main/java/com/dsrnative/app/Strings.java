@@ -83,6 +83,7 @@ final class Strings {
         put("enhanced_ao_intensity_t", "AO intensity", null, null, null, null, "Intensidade do AO");
         put("esr_quality_t", "ESR Spatial quality", null, null, null, null, "Qualidade ESR Spatial");
         put("esr_quality_n", "Experimental single-pass reconstruction. Use render scale below 100% for upscaling. Replaces FSR/RCAS and AA on verified frames; otherwise preserves the selected legacy options. No temporal reconstruction yet.", null, null, null, null, "Reconstrução experimental em passe único. Use escala de renderização abaixo de 100% para upscale. Substitui FSR/RCAS e AA em frames verificados; mantém os ajustes anteriores em fallback. Ainda sem reconstrução temporal.");
+        put("esr_aa_t", "ESR diagonal anti-aliasing strength", null, null, null, null, "Intensidade do anti-aliasing diagonal ESR");
         put("esr_sharpness_t", "ESR adaptive sharpness", null, null, null, null, "Nitidez adaptativa ESR");
         put("esr_capture_t", "ESR input capture (experimental)", null, null, null, null, "ESR captura de dados (experimental)");
         put("esr_capture_n", "Captures verified pre-HUD color, depth and estimated optical flow for development. No upscaling yet; may cost GPU time.", null, null, null, null, "Captura cor antes do HUD, profundidade verificada e fluxo óptico estimado. Ainda não faz upscale; pode consumir GPU.");

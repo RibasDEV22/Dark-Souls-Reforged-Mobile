@@ -18,7 +18,7 @@ layout(push_constant) uniform Params {
     uint motionQuality; highp vec2 motionUv;
     uint preserveShadowLuma;
 #ifdef ESR_SPATIAL
-    uint esrQuality; highp float esrSharpness; uint esrUseDepth; uint esrLegacyGrade;
+    uint esrQuality; highp float esrSharpness; uint esrUseDepth; uint esrLegacyGrade; highp float esrAA;
 #endif
 } pc;
 layout(location=0) out vec4 outColor;
@@ -150,7 +150,7 @@ void main() {
     }
 
     #ifdef ESR_SPATIAL
-    c=esrSpatial(uv,c);
+    c=esrSpatial(uv);
     if(pc.effects==0u) {outColor=vec4(esrLegacyGrade(c),raw.a);return;}
     #else
     if (pc.aaMode != 0u) c = edgeAA(uv, c);

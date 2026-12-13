@@ -832,6 +832,8 @@ public final class SettingsMenu {
         section("Enhanced Super Resolution (Experimental)");
         choice("esr_quality", Strings.t("esr_quality_t"), Strings.t("esr_quality_n")+" "+Strings.t("graphics_live_note"),
                 new String[]{"0","1","2","3","4"}, new String[]{Strings.t("off"),Strings.t("water_low"),Strings.t("water_medium"),Strings.t("water_high"),Strings.t("water_ultra")}, "0");
+        choice("esr_aa", Strings.t("esr_aa_t"), Strings.t("graphics_live_note"),
+                new String[]{"0","25","50","75","100"},new String[]{"0%","25%","50%","75%","100%"}, "75");
         choice("esr_sharpness", Strings.t("esr_sharpness_t"), Strings.t("graphics_live_note"),
                 new String[]{"0","25","45","60","80","100"},new String[]{"0%","25%","45%","60%","80%","100%"}, "45");
         toggle("esr_capture", Strings.t("esr_capture_t"), Strings.t("esr_capture_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
@@ -2190,6 +2192,7 @@ public final class SettingsMenu {
             case "enhanced_dof_focus":
             case "esr_quality":
             case "esr_sharpness":
+            case "esr_aa":
             case "esr_capture":
             case "native_frame_repeat":
             case "efg_quality":

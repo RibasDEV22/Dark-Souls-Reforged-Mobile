@@ -1,80 +1,124 @@
-// ESR Spatial v1 — original DSRM implementation.
-// Positive edge-oriented reconstruction, inspired by spatial SR design
-// principles (GSR/EASU); no external source copied in this module.
-// All sample coordinates, gradients and depth math remain highp.
-vec3 esrRead(highp vec2 uv){return textureLod(scene,uv,0.0).rgb;}
-highp float esrY(vec3 c){
+// ESR Spatial v2: source-lattice reconstruction, monotone cubic detail,
+// diagonal coverage AA and conservative color/depth envelope.
+// Original DSRM implementation; no third-party shader code imported.
+// Source coordinates, slopes, phase and normalized depth use high precision.
+vec3 esrFetch(highp ivec2 p,highp ivec2 size) {
+    return texelFetch(scene,clamp(p,ivec2(0),size-1),0).rgb;
+}
+highp float esrY(vec3 c) {
     highp float y=dot(max(c,vec3(0.0)),LUMA);
     return pc.linearColor!=0u?sqrt(y):y;
 }
-highp float esrZ(highp vec2 uv) {
-    highp ivec2 size=textureSize(esrDepth,0);
-    highp ivec2 p=clamp(ivec2(floor(uv*vec2(size))),ivec2(0),size-1);
-    return texelFetch(esrDepth,p,0).r;
+highp float esrDistance(vec3 a,vec3 b) {
+    highp vec3 d=abs(a-b);
+    return max(abs(esrY(a)-esrY(b)),0.55*max(d.r,max(d.g,d.b)));
 }
-float esrDepthWeight(highp float a,highp float b){
+highp float esrZ(highp ivec2 p,highp ivec2 size) {
+    return texelFetch(esrDepth,clamp(p,ivec2(0),size-1),0).r;
+}
+highp float esrDepthWeight(highp float a,highp float b) {
     if(isnan(a)||isinf(a)||isnan(b)||isinf(b))return 0.0;
-    // Relative difference of reciprocal-depth proxy, not metric distance.
     highp float qa=max(1.0-a,0.0000005),qb=max(1.0-b,0.0000005);
     return 1.0-smoothstep(0.015,0.12,abs(qa-qb)/max(qa,qb));
 }
-vec3 esrSpatial(highp vec2 uv,vec3 center){
-    highp vec2 t=pc.invSource;
+// Minmod slopes preserve monotonicity per channel even at isolated texels.
+// Cubic Hermite correction vanishes at both cell endpoints, avoiding seams.
+highp vec3 esrSlope(highp vec3 a,highp vec3 b) {
+    return sign(a)*max(vec3(0),min(abs(a),b*sign(a)));
+}
+highp vec3 esrCubic(highp vec3 a,highp vec3 b,highp vec3 c,highp vec3 d,highp float t) {
+    highp vec3 delta=c-b;
+    highp vec3 m0=esrSlope(b-a,delta),m1=esrSlope(delta,d-c);
+    highp float t2=t*t,t3=t2*t;
+    highp vec3 v=b+(3.0*t2-2.0*t3)*delta+(t3-2.0*t2+t)*m0+(t3-t2)*m1;
+    return clamp(v,min(b,c),max(b,c));
+}
+highp vec3 esrTriangle(highp vec3 a,highp vec3 b,highp vec3 c,highp vec3 d,
+                       highp vec2 t,bool mainDiag) {
+    // Both triangulations reproduce the shared edge exactly and sum to one.
+    if(mainDiag) {
+        if(t.x>=t.y)return a*(1.0-t.x)+b*(t.x-t.y)+d*t.y;
+        return a*(1.0-t.y)+c*(t.y-t.x)+d*t.x;
+    }
+    if(t.x+t.y<=1.0)return a*(1.0-t.x-t.y)+b*t.x+c*t.y;
+    return d*(t.x+t.y-1.0)+b*(1.0-t.y)+c*(1.0-t.x);
+}
+vec3 esrSpatial(highp vec2 uv) {
+    highp ivec2 size=textureSize(scene,0);
+    // gl_FragCoord already includes +0.5; align with source texel centers.
+    // Clamp before floor: no artificial border phase or out-of-range fetch.
+    highp vec2 p=clamp(uv*vec2(size)-0.5,vec2(0),vec2(size-1));
+    highp ivec2 i=ivec2(floor(p));
+    highp vec2 t=fract(p);
     uint q=clamp(pc.esrQuality,1u,4u);
-    vec3 n=esrRead(uv-vec2(0,t.y)),s=esrRead(uv+vec2(0,t.y));
-    vec3 w=esrRead(uv-vec2(t.x,0)),e=esrRead(uv+vec2(t.x,0));
-    highp float m=esrY(center),yn=esrY(n),ys=esrY(s),yw=esrY(w),ye=esrY(e);
-    highp float lo=min(m,min(min(yn,ys),min(yw,ye)));
-    highp float hi=max(m,max(max(yn,ys),max(yw,ye)));
-    highp float contrast=hi-lo;
-    vec3 rgbLo=min(center,min(min(n,s),min(w,e)));
-    vec3 rgbHi=max(center,max(max(n,s),max(w,e)));
-    // Preserve chromatic edges even when their luminance is identical.
-    vec3 span=rgbHi-rgbLo;
-    if(max(contrast,max(span.r,max(span.g,span.b)))<0.012)return center;
-    highp vec2 grad=vec2(ye-yw,ys-yn);
-    if(q>=3u){
-        highp float nw=esrY(esrRead(uv-t));
-        highp float ne=esrY(esrRead(uv+vec2(t.x,-t.y)));
-        highp float sw=esrY(esrRead(uv+vec2(-t.x,t.y)));
-        highp float se=esrY(esrRead(uv+t));
-        grad=grad*2.0+vec2(ne+se-nw-sw,sw+se-nw-ne);
-        grad*=0.25;
+    vec3 a=esrFetch(i,size),b=esrFetch(i+ivec2(1,0),size);
+    vec3 c=esrFetch(i+ivec2(0,1),size),d=esrFetch(i+ivec2(1,1),size);
+    vec3 lo=min(min(a,b),min(c,d)),hi=max(max(a,b),max(c,d));
+    highp vec3 span=hi-lo;
+    highp float range=max(span.r,max(span.g,span.b));
+    highp vec3 base=mix(mix(a,b,t.x),mix(c,d,t.x),t.y);
+    if(range<0.003)return base;
+    highp float y0=esrY(a),y1=esrY(b),y2=esrY(c),y3=esrY(d);
+    highp float ymin=min(min(y0,y1),min(y2,y3)),ymax=max(max(y0,y1),max(y2,y3));
+    highp float yr=ymax-ymin;
+    highp float dx=0.5*(esrDistance(a,b)+esrDistance(c,d));
+    highp float dy=0.5*(esrDistance(a,c)+esrDistance(b,d));
+    highp float da=esrDistance(a,d),db=esrDistance(b,c);
+    highp float diagonal=abs(da-db)/max(max(da,db),0.0001);
+    // A checkerboard has ambiguous diagonal direction. Flat/noisy color
+    // also gets no directional coverage correction.
+    highp float crossEnergy=abs(y0+y3-y1-y2);
+    highp float saddle=1.0-smoothstep(0.65,1.6,crossEnergy/max(yr,0.001));
+    highp float diagonalWeight=smoothstep(0.12,0.65,diagonal)*
+        smoothstep(0.008,0.09,max(dx,dy))*saddle;
+    highp float aa=clamp(pc.esrAA,0.0,1.0);
+    highp float strength=q==1u?0.38:q==2u?0.55:q==3u?0.72:0.85;
+    highp float depthGate=1.0;
+    if(pc.esrUseDepth!=0u&&q>=3u) {
+        highp float za=esrZ(i,size),zb=esrZ(i+ivec2(1,0),size);
+        highp float zc=esrZ(i+ivec2(0,1),size),zd=esrZ(i+ivec2(1,1),size);
+        // No hard nearest-depth switch: limit correction continuously
+        // on a depth discontinuity while preserving bilinear coverage.
+        depthGate=min(min(esrDepthWeight(za,zb),esrDepthWeight(za,zc)),
+                      min(esrDepthWeight(zd,zb),esrDepthWeight(zd,zc)));
     }
-    highp float mag=max(abs(grad.x),abs(grad.y));
-    highp float edge=clamp(mag/max(contrast,0.0001),0.0,1.0);
-    // Low mode uses the already available cardinal neighborhood only.
-    vec3 result=center;
+    highp vec3 tri=esrTriangle(a,b,c,d,t,da<=db);
+    highp vec3 result=mix(base,tri,strength*aa*diagonalWeight*depthGate);
     if(q==1u){
-        float along=abs(grad.x)/max(abs(grad.x)+abs(grad.y),0.0001);
-        vec3 parallel=mix((w+e)*0.5,(n+s)*0.5,along);
-        result=mix(center,parallel,0.20*edge);
-    } else if(mag>0.001){
-        highp vec2 tangent=vec2(-grad.y,grad.x)*t/mag;
-        highp vec2 a=uv-tangent*0.55,b=uv+tangent*0.55;
-        float wa=1.0,wb=1.0;
-        bool guide=pc.esrUseDepth!=0u&&q>=3u;
-        highp float z=guide?esrZ(uv):0.0;
-        if(guide){wa=esrDepthWeight(z,esrZ(a));wb=esrDepthWeight(z,esrZ(b));}
-        vec3 pair=esrRead(a)*wa+esrRead(b)*wb;
-        // Center retains nonzero weight even when both neighbors disocclude.
-        result=(center+pair*0.35)/(1.0+0.35*(wa+wb));
-        if(q==4u){
-            a=uv-tangent*1.1;b=uv+tangent*1.1;
-            wa=1.0;wb=1.0;
-            if(guide){wa=esrDepthWeight(z,esrZ(a));wb=esrDepthWeight(z,esrZ(b));}
-            result=(result+(esrRead(a)*wa+esrRead(b)*wb)*0.12)/(1.0+0.12*(wa+wb));
-        }
-        result=mix(center,result,edge);
+        highp float phase=16.0*t.x*(1.0-t.x)*t.y*(1.0-t.y);
+        highp vec3 mean=(a+b+c+d)*0.25;
+        result+=(base-mean)*phase*clamp(pc.esrSharpness,0.0,1.0)*0.20*(1.0-aa*diagonalWeight);
+        return clamp(result,lo,hi);
     }
-    // Bounded unsharp residual from the already sampled neighborhood.
-    // Suppress at hard edges and cap to the RGB envelope to avoid ringing.
-    highp float mean=(yn+ys+yw+ye)*0.25;
-    highp float residual=m-mean;
-    highp float gain=clamp(pc.esrSharpness,0.0,1.0)*0.55*(1.0-0.75*edge);
-    highp float detail=clamp(residual*gain,-0.025,0.025);
-    if(pc.linearColor!=0u)detail*=max(0.1,2.0*m);
-    return clamp(result+vec3(detail),rgbLo,rgbHi);
+    // Source-space monotone cubic along each active axis. Medium chooses
+    // only the axis with greater contrast; High/Ultra use the 12-tap cross.
+    highp vec3 xCorrection=vec3(0),yCorrection=vec3(0);
+    if(q>=3u||dx>=dy) {
+        vec3 l0=esrFetch(i+ivec2(-1,0),size),r0=esrFetch(i+ivec2(2,0),size);
+        vec3 l1=esrFetch(i+ivec2(-1,1),size),r1=esrFetch(i+ivec2(2,1),size);
+        xCorrection=mix(esrCubic(l0,a,b,r0,t.x)-mix(a,b,t.x),
+                        esrCubic(l1,c,d,r1,t.x)-mix(c,d,t.x),t.y);
+    }
+    if(q>=3u||dy>dx) {
+        vec3 u0=esrFetch(i+ivec2(0,-1),size),v0=esrFetch(i+ivec2(0,2),size);
+        vec3 u1=esrFetch(i+ivec2(1,-1),size),v1=esrFetch(i+ivec2(1,2),size);
+        yCorrection=mix(esrCubic(u0,a,c,v0,t.y)-mix(a,c,t.y),
+                        esrCubic(u1,b,d,v1,t.y)-mix(b,d,t.y),t.x);
+    }
+    xCorrection*=4.0*t.y*(1.0-t.y);
+    yCorrection*=4.0*t.x*(1.0-t.x);
+    highp float sharp=clamp(pc.esrSharpness,0.0,1.0);
+    // Cubic corrects subpixel phase; adjustable detail is bounded and
+    // cannot create a new extremum. Reduce sharpening near uncertain edges.
+    highp float coherence=1.0-aa*diagonalWeight*0.65;
+    highp float detailGain=(0.55+0.45*sharp)*coherence*depthGate;
+    if(q>=3u){
+        highp float xWeight=mix(0.5,dx/max(dx+dy,0.0001),q==4u?0.65:0.30);
+        result+=detailGain*mix(yCorrection,xCorrection,xWeight);
+    } else result+=detailGain*(xCorrection+yCorrection);
+    // Native-grid samples and cell edges remain exact when phase is zero.
+    // Alpha comes from the caller's original bilinear sample.
+    return clamp(result,lo,hi);
 }
 vec3 esrLegacyGrade(vec3 c){
     if(pc.esrLegacyGrade==0u)return c;

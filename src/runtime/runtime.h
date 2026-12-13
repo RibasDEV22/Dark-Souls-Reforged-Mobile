@@ -23,6 +23,7 @@ struct RuntimeConfig {
     std::string language = "en-US";
     // User settings (settings.txt next to the game folder on Android).
     int esr_quality = 0; // 0 off, 1-4 spatial reconstruction quality
+    int esr_aa = 75; // diagonal coverage strength, 0-100
     int esr_sharpness = 45; // 0-100, bounded contrast-adaptive sharpening
     bool esr_capture = false; // experimental low-resolution temporal input capture
     bool native_frame_repeat = false; // experimental real-frame interpolation
