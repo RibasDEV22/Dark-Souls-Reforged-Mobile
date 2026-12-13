@@ -64,6 +64,7 @@
 #include "hle/nvn/enhanced_frame_generation/flow_policy.h"
 #include "hle/nvn/enhanced_frame_generation/scheduler.h"
 #include "hle/nvn/enhanced_frame_generation/quality.h"
+#include "hle/nvn/enhanced_temporal/core.h"
 #include "hle/nvn/enhanced_frame_generation/mobile_budget.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
@@ -1843,7 +1844,7 @@ public:
             if (frame_cadence_at_.time_since_epoch().count()) ResetEfgBudget();
             frame_cadence_at_ = {};
             if (!RepeatPresentationEnabled()) {
-                for (Image* scratch : {&efg_luma_, &efg_coarse_, &efg_forward_, &efg_reverse_, &efg_scene_, &efg_extra_[0], &efg_extra_[1]})
+                for (Image* scratch : {&efg_luma_[0], &efg_luma_[1], &efg_coarse_, &efg_forward_, &efg_reverse_, &efg_scene_, &efg_extra_[0], &efg_extra_[1]})
                     if (scratch->image) DestroyImage(*scratch);
             }
         }
@@ -2121,7 +2122,8 @@ private:
         kill_image(frame_hud_composite_);
         kill_image(frame_history_);
         kill_image(frame_flow_);
-        kill_image(efg_luma_); kill_image(efg_coarse_);
+        for(auto& img:efg_luma_) kill_image(img);
+        kill_image(efg_coarse_);
         kill_image(efg_forward_); kill_image(efg_reverse_); kill_image(efg_scene_);
         kill_image(frame_midpoint_);
         for(auto& img:efg_extra_) kill_image(img);
@@ -10120,6 +10122,11 @@ private:
                  (unsigned long long)efg_hybrid_pairs_, (unsigned long long)efg_legacy_pairs_);
             efg_hybrid_pairs_ = efg_legacy_pairs_ = 0;
         }
+        if(efg_luma_reused_||efg_luma_full_) {
+            LOGI(kTag,"Enhanced Temporal Core luma: reused=%llu full=%llu (last 10s)",
+                 (unsigned long long)efg_luma_reused_,(unsigned long long)efg_luma_full_);
+            efg_luma_reused_=efg_luma_full_=0;
+        }
         if(efg_multi_groups_) {
             LOGI(kTag,"EFG multi-phase groups=%llu (last 10s)",(unsigned long long)efg_multi_groups_);
             efg_multi_groups_=0;
@@ -11005,7 +11012,9 @@ private:
     std::array<Image,12> occ_hiz_levels_{};
     uint64_t occ_hiz_trace_token_=0;
     Image frame_history_, frame_flow_, frame_midpoint_, frame_clean_, frame_hud_composite_;
-    Image efg_luma_, efg_coarse_, efg_forward_, efg_reverse_, efg_scene_;
+    std::array<Image,2> efg_luma_{};
+    Image efg_coarse_, efg_forward_, efg_reverse_, efg_scene_;
+    uint64_t efg_luma_reused_=0,efg_luma_full_=0;
     uint64_t efg_reconstructed_pairs_ = 0;
     std::array<Image,2> efg_extra_{};
     efg::MultiplierGate efg_multiplier_gate_{};
@@ -11013,7 +11022,7 @@ private:
     uint64_t efg_hybrid_pairs_ = 0, efg_legacy_pairs_ = 0;
     uint64_t frame_clean_owner_ = 0; // sharp image serial, valid only for current guest frame
     bool frame_clean_ambiguous_ = false;
-    efg::History efg_history_{};
+    temporal::Core efg_history_{};
     uint64_t efg_pairs_ = 0, efg_camera_pairs_ = 0;
     efg::Budget efg_budget_{};
     efg::Profile efg_profile_{};
@@ -11374,9 +11383,9 @@ private:
         j.fb = fb;
         j.src_view = sv;
         j.binding_count = kind == kPostEfgReconstruct ? 5u : (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
-            kind == kPostFrameFlow || kind == kPostFrameHud || kind == kPostEfgCheck) ? 3u :
+            kind == kPostFrameFlow || kind == kPostFrameHud || kind == kPostEfgCheck || kind == kPostEfgLuma) ? 3u :
             (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostOcclusionReduce ||
-             kind == kPostEfgLuma || kind == kPostEfgMotion || kind == kPostEfgScene) ? 2u : 1u;
+             kind == kPostEfgMotion || kind == kPostEfgScene) ? 2u : 1u;
         j.aux_view = j.exposure_view = j.fourth_view = j.fifth_view = sv;
         j.src_sampler=j.aux_sampler=j.exposure_sampler=j.fourth_sampler=j.fifth_sampler=post_sampler_;
         if(kind==kPostOcclusionReduce) {
@@ -11676,21 +11685,31 @@ private:
         if (!post_fs_[kPostEfgLuma] || !post_fs_[kPostEfgMotion] || !post_fs_[kPostEfgCheck])
             return false;
         const auto g=efg::FlowGeometry(uint32_t(src.width),uint32_t(src.height),frame_flow_divisor_);
-        const bool luma_ready = efg_luma_.image && efg_luma_.width == int(g.luma_w) &&
-            efg_luma_.height == int(g.luma_h);
-        if ((!luma_ready &&
-             !(EnhancedAuxImage(efg_luma_, VK_FORMAT_R8G8_UNORM, 13, int(g.luma_w), int(g.luma_h)) ||
-               EnhancedAuxImage(efg_luma_, VK_FORMAT_R8G8B8A8_UNORM, 37, int(g.luma_w), int(g.luma_h)))) ||
+        const int write_index=efg_history_.NextLuma();
+        const int read_index=efg_history_.PreviousLuma();
+        Image& luma=efg_luma_[write_index];
+        const auto compatible=[&](const Image& img) {
+            return img.image && img.width==int(g.luma_w) && img.height==int(g.luma_h) &&
+                (img.vk_format==VK_FORMAT_R8G8_UNORM || img.vk_format==VK_FORMAT_R8G8B8A8_UNORM);
+        };
+        Image* cached=read_index>=0 && compatible(efg_luma_[read_index]) &&
+            efg_luma_[read_index].written ? &efg_luma_[read_index]:nullptr;
+        if ((!compatible(luma) &&
+             !(EnhancedAuxImage(luma, VK_FORMAT_R8G8_UNORM, 13, int(g.luma_w), int(g.luma_h)) ||
+               EnhancedAuxImage(luma, VK_FORMAT_R8G8B8A8_UNORM, 37, int(g.luma_w), int(g.luma_h)))) ||
             !EnsureEfgFlowImage(efg_coarse_,g.coarse_w,g.coarse_h) ||
             !EnsureEfgFlowImage(efg_forward_,g.fine_w,g.fine_h) ||
             (g.reverse && !EnsureEfgFlowImage(efg_reverse_,g.fine_w,g.fine_h)) ||
             !EnsureEfgFlowImage(frame_flow_,g.fine_w,g.fine_h)) return false;
         const float ix=1.f/src.width, iy=1.f/src.height;
-        const uint32_t luma[4]={FloatBits(1.f/g.luma_w),FloatBits(1.f/g.luma_h),FloatBits(ix),FloatBits(iy)};
+        const uint32_t luma_push[5]={FloatBits(1.f/g.luma_w),FloatBits(1.f/g.luma_h),
+            FloatBits(ix),FloatBits(iy),uint32_t(cached!=nullptr)};
         EfgMark(efg::Stage::Luma,false);
-        const bool luma_ok=PostPass(kPostEfgLuma,src,efg_luma_,luma,4,&frame_history_);
+        const bool luma_ok=PostPass(kPostEfgLuma,src,luma,luma_push,5,&frame_history_,
+                                    cached?cached:&frame_history_);
         EfgMark(efg::Stage::Luma,true);
-        if(!luma_ok) return false;
+        if(!luma_ok || !efg_history_.PublishLuma(write_index)) return false;
+        if(cached) ++efg_luma_reused_; else ++efg_luma_full_;
         EfgMark(efg::Stage::Flow,false);
         const auto camera=efg::CameraMotionAtNdc(pair,0.f,0.f);
         const float cx=std::clamp(camera.x*src.width*0.5f,-efg::kMotionRange,efg::kMotionRange);
@@ -11701,23 +11720,30 @@ private:
                 FloatBits(ix),FloatBits(iy),FloatBits(cx),FloatBits(cy),uint32_t(reverse),0u,uint32_t(camera.valid),eco};
             const uint32_t fine[10]={FloatBits(1.f/g.fine_w),FloatBits(1.f/g.fine_h),
                 FloatBits(ix),FloatBits(iy),FloatBits(cx),FloatBits(cy),uint32_t(reverse),1u,uint32_t(camera.valid),eco};
-            return PostPass(kPostEfgMotion,efg_luma_,efg_coarse_,coarse,10) &&
-                PostPass(kPostEfgMotion,efg_luma_,dst,fine,10,&efg_coarse_);
+            return PostPass(kPostEfgMotion,luma,efg_coarse_,coarse,10) &&
+                PostPass(kPostEfgMotion,luma,dst,fine,10,&efg_coarse_);
         };
         if(!estimate(false,efg_forward_)) return false;
         if(g.reverse && !estimate(true,efg_reverse_)) return false;
         const uint32_t check[6]={FloatBits(1.f/g.fine_w),FloatBits(1.f/g.fine_h),
             FloatBits(ix),FloatBits(iy),uint32_t(g.reverse),uint32_t(depth!=nullptr)};
-        return PostPass(kPostEfgCheck,efg_forward_,frame_flow_,check,6,
-                        g.reverse?&efg_reverse_:nullptr,depth);
+        if(!PostPass(kPostEfgCheck,efg_forward_,frame_flow_,check,6,
+                     g.reverse?&efg_reverse_:nullptr,depth)) return false;
+        return efg_history_.PublishFlow(g.reverse);
     }
     bool PrepareEfgReconstruction(Image& src, int fw, int fh, Image& target, float phase, bool prepare_scene) {
         if (!post_fs_[kPostEfgScene] || !post_fs_[kPostEfgReconstruct] ||
             !EnhancedAuxImage(efg_scene_, VK_FORMAT_R8G8B8A8_UNORM, 37, 1, 1)) return false;
         const float ix=1.f/src.width, iy=1.f/src.height;
         const uint32_t scene[2]={FloatBits(ix),FloatBits(iy)};
-        if (prepare_scene && !PostPass(kPostEfgScene,efg_luma_,efg_scene_,scene,2,&frame_flow_)) return false;
-        const bool reverse=efg::FlowGeometry(uint32_t(src.width),uint32_t(src.height),frame_flow_divisor_).reverse;
+        if(!efg_history_.Has(temporal::Product::Forward)) return false;
+        const int luma_index=efg_history_.CurrentLuma();
+        if(luma_index<0) return false;
+        if(!efg_history_.Has(temporal::Product::Scene)) {
+            if(!prepare_scene || !PostPass(kPostEfgScene,efg_luma_[luma_index],efg_scene_,scene,2,&frame_flow_) ||
+                !efg_history_.PublishScene()) return false;
+        }
+        const bool reverse=efg_history_.Has(temporal::Product::Reverse);
         const uint32_t resolve[7]={FloatBits(ix),FloatBits(iy),FloatBits(1.f/fw),FloatBits(1.f/fh),
                                    FloatBits(phase),uint32_t(reverse),uint32_t(frame_flow_divisor_>=16)};
         // Bind the valid forward image for the unused reverse slot in eco mode.
@@ -11756,7 +11782,7 @@ private:
         // happens during the preceding guest draw epoch; reject stale samples.
         if (motion_frame_ + 1u == occ_frame_ && motion_camera_.valid)
             frame.camera = motion_camera_;
-        const efg::Pair pair = efg_history_.Inspect(frame);
+        const efg::Pair pair = efg_history_.Begin(frame);
         if (!PostEnsureImage(frame_history_, src, src.width, src.height) ||
             !PostEnsureImage(frame_midpoint_, src, src.width, src.height) ||
             (composited && !PostEnsureImage(frame_hud_composite_, src, src.width, src.height))) {
@@ -11772,6 +11798,7 @@ private:
             bool flow_ready = hybrid;
             if (hybrid) ++efg_hybrid_pairs_;
             else {
+                efg_history_.InvalidateFlow();
                 EfgMark(efg::Stage::Flow,false);
                 const uint32_t flow[5] = {FloatBits(1.0f/fw), FloatBits(1.0f/fh),
                     FloatBits(1.0f/src.width), FloatBits(1.0f/src.height), guide ? 1u : 0u};
@@ -11833,8 +11860,7 @@ private:
             if(ready&&guide) ++flow_depth_;
         }
         if(pair.valid()) EfgMark(efg::Stage::History,false);
-        if (CopyFrameImage(src, frame_history_)) efg_history_.Commit(frame);
-        else efg_history_.Reset();
+        efg_history_.Finish(CopyFrameImage(src, frame_history_));
         if(pair.valid()) EfgMark(efg::Stage::History,true);
         return count;
     }
