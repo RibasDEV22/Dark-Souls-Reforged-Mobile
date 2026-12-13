@@ -68,9 +68,10 @@ inline HintSession& hints() {
     static auto* state = new HintSession;
     return *state;
 }
-// API 31-32 expose the Java hint API, not the NDK entry points.
-// JNI/Binder work stays on an ordinary host thread, never a guest thread.
-// One latest-sample slot prevents unbounded queues when the service is slow.
+// Both NDK and Java hint APIs can perform Binder calls. Keep both on a host
+// worker, with one latest-sample slot; never wait for the service in a frame.
+inline void resetNativeHints();
+inline void reportNativeHints(int32_t tid,int32_t recorder,int32_t copy,int64_t work_ns,int64_t target_ns);
 struct JavaHints {
     using Clock = std::chrono::steady_clock;
     struct Sample { int32_t tid = 0, recorder = 0, copy = 0; int64_t work = 0, target = 0; Clock::time_point at{}; };
@@ -78,15 +79,16 @@ struct JavaHints {
     std::mutex mutex;
     std::condition_variable cv;
     std::thread worker;
-    bool stopping = false, pending = false, reset_pending = false;
+    bool stopping = false, pending = false, reset_pending = false, native_path=false;
     Sample latest;
     JavaVM* vm = nullptr;
     jobject bridge = nullptr;
     jmethodID report_method = nullptr, reset_method = nullptr;
 
     void start(JNIEnv* env, jobject activity) {
-        if (!env || !activity || android_get_device_api_level() < 31 ||
-            !hints().symbolsMissing() || worker.joinable()) return;
+        if (!env || !activity || android_get_device_api_level() < 31 || worker.joinable()) return;
+        native_path=!hints().symbolsMissing();
+        if(!native_path) {
         jclass cls = env->GetObjectClass(activity);
         jmethodID factory = cls ? env->GetMethodID(cls, "createAndroidHintFallback", "()Ljava/lang/Object;") : nullptr;
         jobject local = nullptr;
@@ -103,11 +105,12 @@ struct JavaHints {
         if (cls) env->DeleteLocalRef(cls);
         env->DeleteLocalRef(local);
         if (!bridge) return;
+        }
         stopping = pending = reset_pending = false;
         active.store(true, std::memory_order_release);
         worker = std::thread([this] {
             JNIEnv* e = nullptr;
-            if (vm->AttachCurrentThread(&e, nullptr) != JNI_OK) {
+            if (!native_path && vm->AttachCurrentThread(&e, nullptr) != JNI_OK) {
                 active.store(false, std::memory_order_release);
                 return;
             }
@@ -124,26 +127,32 @@ struct JavaHints {
                     reset_pending = pending = false;
                 }
                 if (reset) {
-                    e->CallVoidMethod(bridge, reset_method);
-                    if (e->ExceptionCheck()) e->ExceptionClear();
+                    if(native_path) resetNativeHints();
+                    else {e->CallVoidMethod(bridge, reset_method);if(e->ExceptionCheck())e->ExceptionClear();}
                 }
                 if (send && !platform::IsPaused() &&
                     Clock::now() - sample.at <= std::chrono::milliseconds(250)) {
-                    e->CallVoidMethod(bridge, report_method, jint(sample.tid), jint(sample.recorder), jint(sample.copy),
-                                      jlong(sample.work), jlong(sample.target));
-                    if (e->ExceptionCheck()) e->ExceptionClear();
+                    if(native_path) reportNativeHints(sample.tid,sample.recorder,sample.copy,sample.work,sample.target);
+                    else {
+                        e->CallVoidMethod(bridge, report_method, jint(sample.tid), jint(sample.recorder), jint(sample.copy),
+                                          jlong(sample.work), jlong(sample.target));
+                        if(e->ExceptionCheck())e->ExceptionClear();
+                    }
                 }
             }
-            e->CallVoidMethod(bridge, reset_method);
-            if (e->ExceptionCheck()) e->ExceptionClear();
-            vm->DetachCurrentThread();
+            if(native_path) resetNativeHints();
+            else {
+                e->CallVoidMethod(bridge, reset_method);
+                if(e->ExceptionCheck())e->ExceptionClear();
+                vm->DetachCurrentThread();
+            }
         });
     }
     void submit(int64_t work, int64_t target) {
         if (!active.load(std::memory_order_acquire)) return;
         {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (stopping || platform::IsPaused()) return;
+            std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);
+            if (!lock.owns_lock() || stopping || platform::IsPaused()) return;
             latest = {static_cast<int32_t>(gettid()), recorder_tid.load(std::memory_order_acquire),
                       copy_tid.load(std::memory_order_acquire), work, target, Clock::now()};
             pending = true;
@@ -178,21 +187,18 @@ inline JavaHints& javaHints() {
 }
 inline void initializeJavaFallback(JNIEnv* env, jobject activity) { javaHints().start(env, activity); }
 inline void shutdownJavaFallback(JNIEnv* env) { javaHints().stop(env); }
-inline void suspend() {
-    javaHints().reset();
+inline void suspend() { javaHints().reset(); }
+inline void resetNativeHints() {
     auto& h = hints();
     std::lock_guard<std::mutex> lock(h.mutex);
     h.reset();
     h.unavailable.store(h.symbolsMissing(), std::memory_order_relaxed);
 }
-inline void frame(int64_t work_ns, int64_t target_ns) {
-    // Skip first frames, movies, pauses and loading discontinuities; no fake samples.
-    if (target_ns <= 0 || !ValidWork(work_ns) || platform::IsPaused()) return;
-    auto& fallback = javaHints();
-    if (fallback.active.load(std::memory_order_acquire)) {
-        fallback.submit(work_ns, target_ns);
-        return;
-    }
+inline void frame(int64_t work_ns,int64_t target_ns) {
+    if(target_ns<=0 || !ValidWork(work_ns) || platform::IsPaused()) return;
+    javaHints().submit(work_ns,target_ns);
+}
+inline void reportNativeHints(int32_t tid,int32_t recorder,int32_t copy,int64_t work_ns,int64_t target_ns) {
     auto& h = hints();
     if (h.unavailable.load(std::memory_order_relaxed)) return;
     std::lock_guard<std::mutex> lock(h.mutex);
@@ -201,9 +207,7 @@ inline void frame(int64_t work_ns, int64_t target_ns) {
         h.unavailable = true;
         return;
     }
-    const int32_t tid = static_cast<int32_t>(gettid());
-    const int32_t recorder=recorder_tid.load(std::memory_order_acquire);
-    const int32_t copy=copy_tid.load(std::memory_order_acquire);
+    if(tid<=0) return;
     if (h.session && (h.tid != tid || h.recorder != recorder || h.copy != copy)) h.reset();
     if (!h.session) {
         auto* manager = h.manager();

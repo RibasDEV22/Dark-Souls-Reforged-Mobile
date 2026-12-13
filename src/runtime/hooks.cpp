@@ -848,6 +848,9 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
         g_dyn.over=g_dyn.under=0;
     }
     const int fps = FrameRateNow();
+    static int previous_fps=0;
+    const bool rebase=performance::RebasePacing(previous_fps,fps,transition_edge,work_ns);
+    previous_fps=fps;
     const auto period = std::chrono::nanoseconds(1'000'000'000 / fps);
     if (valid_work) performance::frame(work_ns, period.count());
     // Diagnostics: a game frame that took over 25 ms from its start to here (before any sleep) is logged, with
@@ -877,6 +880,12 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
         const int64_t vs = g_refresh_last.load(std::memory_order_acquire), vp = g_refresh_period.load(std::memory_order_relaxed);
         static int64_t grid = 0;  // the refresh the previous frame started on
         static double phase_ms = 0;
+        static int64_t previous_refresh=0;
+        if(rebase || previous_refresh!=vp) {
+            grid=0;phase_ms=0;deadline=now-period;
+            g_lim_resync.fetch_add(1,std::memory_order_relaxed);
+        }
+        previous_refresh=vp;
         if (RefreshGridCompatible(fps, vp) && vs <= tn + vp && tn - vs < 8 * vp &&
             tn - g_present_slack_at.load(std::memory_order_relaxed) < 500'000'000) {
             const int64_t spacing = std::max<int64_t>(1, std::llround(double(period.count()) / double(vp)));

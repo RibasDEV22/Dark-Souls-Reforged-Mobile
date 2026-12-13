@@ -2,10 +2,18 @@
 #include <cmath>
 #include <algorithm>
 #include <cstdint>
+#include <cstddef>
 namespace dsr::performance {
 // A gap is not representative of sustained rendering. Do not train adaptive
 // decisions with resume, loading, or disabled limiter discontinuities.
 constexpr int64_t kMaxWorkNs = 250'000'000;
+constexpr bool PrehashFits(std::size_t used,std::size_t bytes) {
+    constexpr std::size_t limit=2u*1024u*1024u;
+    return bytes>0 && bytes<=512u*1024u && used<=limit && bytes<=limit-used;
+}
+constexpr bool RebasePacing(int previous,int current,bool transition,int64_t work) {
+    return previous!=current || transition || work<=0 || work>kMaxWorkNs;
+}
 constexpr int64_t kGpuFreshNs = 500'000'000;
 enum class WorldActivity : int { Unknown=0, Transition=1, Gameplay=2 };
 // Read only validated event-gate fields on the exact native build.

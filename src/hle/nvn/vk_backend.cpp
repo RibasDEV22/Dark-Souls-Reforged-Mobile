@@ -2551,7 +2551,7 @@ private:
         const bool check = !pj.generated && (!pj.duplicate || pj.enhanced) && pj.src && PresentCheckRecord(sc, pj);
         CmdImageBarrier(cmd_, sc, check ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-        MailboxHold();
+        if(!timed && !pj.generated) MailboxHold();
         SubmitSlot(i, acquire, finished);
         if (check) PresentCheckRead();
         VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -9628,7 +9628,7 @@ private:
     std::condition_variable prehash_cv_;
     bool prehash_started_ = false;
     std::vector<uint64_t> geo_used_prev_, geo_used_now_;
-    uint64_t prehash_used_ = 0, prehash_inline_ = 0, stat_lists_ = 0;
+    uint64_t prehash_used_ = 0, prehash_inline_ = 0, stat_lists_ = 0, prehash_busy_lists_=0;
     static constexpr size_t kNoMoreJobs = SIZE_MAX / 2;
     void PrehashWorker() {
         dsr::profiler::RegisterCurrentThread("dsr-prehash");
@@ -9639,8 +9639,11 @@ private:
                 prehash_cv_.wait(lk, [&] { return prehash_generation_ != seen || quit_.load(); });
                 if (quit_.load()) return;  // Abandon
                 seen = prehash_generation_;
+                // Enrollment under the publication lock closes the race with
+                // the producer retiring/reallocating the previous job array.
+                if(prehash_next_.load()==kNoMoreJobs) continue;
+                prehash_active_.fetch_add(1);
             }
-            prehash_active_.fetch_add(1);
             for (;;) {
                 const size_t i = prehash_next_.fetch_add(1);
                 if (i >= prehash_count_.load()) break;
@@ -9660,21 +9663,28 @@ private:
             const int n = hw >= 6 ? 3 : hw >= 4 ? 2 : 1;
             for (int i = 0; i < n; i++) std::thread([this] { PrehashWorker(); }).detach();
         }
-        // Stop the previous generation: no new jobs are taken, and the ones being hashed finish.
+        // Cancel speculative work; never spin waiting for it on the render
+        // thread. If a worker still owns the array, retain it and hash current
+        // ranges inline. Late results are unreachable through the cleared index.
+        std::unique_lock<std::mutex> publish(prehash_mutex_);
         prehash_next_.store(kNoMoreJobs);
-        while (prehash_active_.load() != 0) std::this_thread::yield();
         geo_used_prev_.swap(geo_used_now_);
         geo_used_now_.clear();
         prehash_index_.Clear();
-        const size_t n = geo_used_prev_.size();
-        if (n > prehash_capacity_) {
-            prehash_jobs_.reset(new PrehashJob[n * 2]);
-            prehash_capacity_ = n * 2;
+        if(prehash_active_.load()!=0) {++prehash_busy_lists_;return;}
+        const size_t n=std::min(geo_used_prev_.size(),size_t(512));
+        if(!n) return;
+        if(n>prehash_capacity_) {
+            prehash_jobs_.reset(new PrehashJob[512]);
+            prehash_capacity_=512;
         }
-        size_t count = 0;
+        size_t count=0,bytes=0;
         for (uint64_t key : geo_used_prev_) {
+            if(count>=n || bytes>=2u*1024u*1024u) break;
             const GeoEntry* e = geo_.Find(key);
-            if (!e || e->changes >= 2 || !e->src || e->watch || prehash_index_.Find(key)) continue;
+            if (!e || e->changes >= 2 || !e->src || e->watch || prehash_index_.Find(key) ||
+                !dsr::performance::PrehashFits(bytes,e->size)) continue;
+            bytes+=e->size;
             PrehashJob& j = prehash_jobs_[count];
             j.key = key;
             j.src = e->src;
@@ -9685,10 +9695,8 @@ private:
         }
         prehash_count_.store(count);
         prehash_next_.store(0);
-        {
-            std::lock_guard<std::mutex> lk(prehash_mutex_);
-            prehash_generation_++;
-        }
+        if(count) ++prehash_generation_;
+        publish.unlock();
         if(count) prehash_cv_.notify_all();
     }
     FlatMap<GeoEntry> geo_;
@@ -10371,6 +10379,9 @@ private:
             geo_drains_ = geo_drain_waits_ = geo_compactions_ = 0;
             geo_hits_ = geo_misses_ = geo_bytes_ = geo_volatile_ = 0;
             const uint64_t pre_bytes = prehash_bytes_.exchange(0);
+            LOGI(kTag,"geometry prehash: %llu busy lists fell back without waiting",
+                 (unsigned long long)prehash_busy_lists_);
+            prehash_busy_lists_=0;
             if (os::WatchEnabled()) {
                 const os::WatchStats ws = os::WatchTakeStats();
                 LOGI(kTag, "geometry write tracking: %llu uses unchanged without hashing (%.0f MB), %llu ranges watched "

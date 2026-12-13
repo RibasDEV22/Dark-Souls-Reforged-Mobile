@@ -764,6 +764,7 @@ public class GameActivity extends NativeActivity {
     protected void onPause() {
         TouchControls.releaseForMenu();
         resumed = false;
+        updateSustainedPerformance();
         ++androidPerformanceGeneration;
         thermalHandler.removeCallbacks(androidPerformancePoll);
         nativeWorldActivity=0;
@@ -1014,6 +1015,7 @@ public class GameActivity extends NativeActivity {
         thermalHandler.removeCallbacks(androidPerformancePoll);
         thermalHandler.post(androidPerformancePoll);
         refreshAndroidGameMode();
+        lastReportedLoading=null;lastReportedGameState=-1;
         reportAndroidGameState();
         if(destroyedWithRuntime){
             if(!reloadPersonalSave()){
@@ -1170,7 +1172,24 @@ public class GameActivity extends NativeActivity {
             reportAndroidGameState();
         });
     }
+    private boolean sustainedActive, sustainedSession;
+    private void updateSustainedPerformance() {
+        if(!resumed) sustainedSession=false;
+        else if(nativeStartupLoading || nativeWorldActivity==1 || nativeWorldActivity==2) sustainedSession=true;
+        // OEM performance/custom modes already manage their own peak policy.
+        boolean desired=resumed && sustainedSession && lastGameMode!=2 && lastGameMode!=4;
+        if(desired==sustainedActive) return;
+        try {
+            android.os.PowerManager power=getSystemService(android.os.PowerManager.class);
+            if(power!=null && power.isSustainedPerformanceModeSupported()) {
+                getWindow().setSustainedPerformanceMode(desired);
+                sustainedActive=desired;
+                android.util.Log.i("DSRNative","Sustained performance="+desired);
+            }
+        } catch(RuntimeException|LinkageError ignored) {}
+    }
     private void reportAndroidGameState() {
+        updateSustainedPerformance();
         if(Build.VERSION.SDK_INT<33) return;
         boolean loading=resumed&&(nativeStartupLoading||nativeWorldActivity==1);
         int mode=android.app.GameState.MODE_UNKNOWN;
@@ -1204,6 +1223,7 @@ public class GameActivity extends NativeActivity {
             SettingsMenu.nativeAndroidBatteryMode(mode == 3); // GAME_MODE_BATTERY
             if (mode != lastGameMode) android.util.Log.i("DSRNative", "Android game mode=" + mode);
             lastGameMode = mode;
+            updateSustainedPerformance();
         } catch (UnsatisfiedLinkError ignored) { /* native settings are not registered yet */ }
     }
 
