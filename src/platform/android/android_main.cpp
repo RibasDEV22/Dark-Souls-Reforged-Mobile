@@ -556,6 +556,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "original_post_fx = 0\n"
                     "enhanced_post_fx = 1\n"
                     "enhanced_ao = 1\n"
+                     "enhanced_ao_intensity = 100\n"
                     "enhanced_dof = 1\n"
                     "enhanced_dof_focus = 1\n"
                     "native_frame_repeat = 0\n"
@@ -712,7 +713,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "mali_tile_turbo")) cfg->mali_tile_turbo = v != 0;
             else if (!strcmp(key, "late_depth")) cfg->late_depth = v != 0;
             else if (!strcmp(key, "sharp_hud")) cfg->sharp_hud = v != 0;
-            else if (!strcmp(key, "fxaa")) cfg->fxaa = std::clamp(v, 0, 2);
+            else if (!strcmp(key, "fxaa")) cfg->fxaa = std::clamp(v, 0, 9);
             else if (!strcmp(key, "fsr")) cfg->fsr = v != 0;
             else if (!strcmp(key, "fsr_half")) cfg->fsr_half = v != 0;
             else if (!strcmp(key, "rcas_only")) cfg->rcas_only = v != 0;
@@ -727,6 +728,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "enhanced_bloom")) cfg->enhanced_bloom = v != 0;
             else if (!strcmp(key, "enhanced_exposure")) cfg->enhanced_exposure = v != 0;
             else if (!strcmp(key, "enhanced_ao")) cfg->enhanced_ao = v != 0;
+            else if (!strcmp(key, "enhanced_ao_intensity")) cfg->enhanced_ao_intensity = std::clamp(v, 0, 200);
             else if (!strcmp(key, "enhanced_dof")) cfg->enhanced_dof = v != 0;
             else if (!strcmp(key, "native_frame_repeat")) cfg->native_frame_repeat = v == 1;
             else if (!strcmp(key, "enhanced_water")) cfg->enhanced_water = v == 1;

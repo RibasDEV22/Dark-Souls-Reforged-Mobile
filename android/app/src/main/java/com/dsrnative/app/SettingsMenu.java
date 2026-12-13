@@ -830,8 +830,12 @@ public final class SettingsMenu {
     private void buildEnhancedRenderingControls() {
         if (mA instanceof GameActivity) syncEnhancedDeveloperAccess((GameActivity)mA);
         section("Reforged Post-processing");
-        choice("fxaa", Strings.t("fxaa_t"), Strings.t("fxaa_n") + " " + Strings.t("graphics_live_note"), new String[] {"0", "1", "2"},
-                new String[] {Strings.t("off"), Strings.t("fxaa_fast"), Strings.t("fxaa_quality")}, "0");
+        choice("fxaa", Strings.t("enhanced_aa_t"), Strings.t("enhanced_aa_n") + " " + Strings.t("graphics_live_note"),
+                new String[]{"0","1","2","3","4","5","6","7","8","9"},
+                new String[]{Strings.t("off"),
+                    "FXAA · "+Strings.t("water_low"), "FXAA · "+Strings.t("water_medium"), "FXAA · "+Strings.t("water_high"),
+                    "Directional · "+Strings.t("water_low"), "Directional · "+Strings.t("water_medium"), "Directional · "+Strings.t("water_high"),
+                    "Hybrid · "+Strings.t("water_low"), "Hybrid · "+Strings.t("water_medium"), "Hybrid · "+Strings.t("water_high")}, "0");
         choice("shadow_quality", Strings.t("shq_t"), Strings.t("shq_n") + " " + Strings.t("changes_next"),
                 new String[] {"0", "1", "2", "3"},
                 new String[] {Strings.t("shq_off"), Strings.t("shq_low"), Strings.t("shq_med"), Strings.t("shq_high")}, "3");
@@ -840,11 +844,14 @@ public final class SettingsMenu {
         toggle("enhanced_glow", Strings.t("enhanced_glow_t"), Strings.t("graphics_live_note"), "1", "0", "1");
         toggle("enhanced_detail", Strings.t("enhanced_detail_t"), Strings.t("graphics_live_note"), "1", "0", "1");
         toggle("enhanced_vignette", Strings.t("enhanced_vignette_t"), Strings.t("graphics_live_note"), "1", "0", "0");
-        toggle("enhanced_bloom", Strings.t("enhanced_bloom_t"), Strings.t("enhanced_bloom_n"), "1", "0", "1");
-        toggle("enhanced_exposure", Strings.t("enhanced_exposure_t"), Strings.t("enhanced_exposure_n"), "1", "0", "0");
-        toggle("enhanced_ao", Strings.t("enhanced_ao_t"), Strings.t("enhanced_ao_n"), "1", "0", "1");
-        toggle("enhanced_dof", Strings.t("enhanced_dof_t"), Strings.t("enhanced_dof_n"), "1", "0", "1");
-        choice("enhanced_dof_focus", Strings.t("enhanced_dof_focus_t"), Strings.t("enhanced_dof_focus_n"),
+        toggle("enhanced_bloom", Strings.t("enhanced_bloom_t"), Strings.t("enhanced_bloom_n") + " " + Strings.t("graphics_live_note"), "1", "0", "1");
+        toggle("enhanced_exposure", Strings.t("enhanced_exposure_t"), Strings.t("enhanced_exposure_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
+        toggle("enhanced_ao", Strings.t("enhanced_ao_t"), Strings.t("enhanced_ao_n") + " " + Strings.t("graphics_live_note"), "1", "0", "1");
+        choice("enhanced_ao_intensity", Strings.t("enhanced_ao_intensity_t"), Strings.t("graphics_live_note"),
+                new String[]{"0","25","50","75","100","125","150","175","200"},
+                new String[]{"0%","25%","50%","75%","100%","125%","150%","175%","200%"}, "100");
+        toggle("enhanced_dof", Strings.t("enhanced_dof_t"), Strings.t("enhanced_dof_n") + " " + Strings.t("graphics_live_note"), "1", "0", "1");
+        choice("enhanced_dof_focus", Strings.t("enhanced_dof_focus_t"), Strings.t("enhanced_dof_focus_n") + " " + Strings.t("graphics_live_note"),
                 new String[]{"0","1","2"}, new String[]{Strings.t("enhanced_focus_near"),Strings.t("enhanced_focus_mid"),Strings.t("enhanced_focus_far")}, "1");
         choice("enhanced_motion_blur", Strings.t("enhanced_motion_blur_t"), Strings.t("enhanced_motion_blur_n") + " " + Strings.t("graphics_live_note"),
                 new String[]{"0","1","2","3"}, new String[]{Strings.t("off"),Strings.t("shq_low"),Strings.t("shq_med"),Strings.t("shq_high")}, "1");
@@ -1039,7 +1046,7 @@ public final class SettingsMenu {
     }
     private void buildGraphicsGpu(){
         section(Strings.t("sec_gpu"));
-        choice("skip_hidden", Strings.t("hidden_t"), Strings.t("hidden_n") + " " + Strings.t("changes_next"),
+        choice("skip_hidden", Strings.t("hidden_t"), Strings.t("hidden_n") + " " + Strings.t("graphics_live_note"),
                 new String[] {"0", "1", "2"},
                 new String[] {Strings.t("off"), Strings.t("hidden_gentle"), Strings.t("hidden_aggr")}, "0");
         toggle("texture_mip_skip", Strings.t("mip_t"), Strings.t("mip_n") + " " + Strings.t("changes_next"), "1", "0",
@@ -2167,6 +2174,7 @@ public final class SettingsMenu {
             case "enhanced_bloom":
             case "enhanced_exposure":
             case "enhanced_ao":
+            case "enhanced_ao_intensity":
             case "enhanced_dof":
             case "enhanced_dof_focus":
             case "native_frame_repeat":
@@ -2182,6 +2190,7 @@ public final class SettingsMenu {
             case "color_grade":
             case "sharp_hud":
             case "anisotropy":
+            case "skip_hidden":
             case "skip_prepass":
             case "mali_barriers":
             case "mali_tile_turbo":

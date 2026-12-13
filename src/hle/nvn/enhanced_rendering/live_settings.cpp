@@ -16,8 +16,8 @@ std::atomic<bool> visual_requested{false};
 std::atomic<bool> unlit_requested{false};
 bool supported(const std::string& k) {
     for (const char* key : {"original_post_fx","enhanced_post_fx","enhanced_grade","enhanced_glow",
-        "enhanced_detail","enhanced_vignette","enhanced_visual_test","enhanced_unlit_test","enhanced_bloom","enhanced_exposure","enhanced_ao","enhanced_dof","enhanced_dof_focus","enhanced_motion_blur","enhanced_water","enhanced_water_quality","enhanced_phantom_quality","fxaa","fsr","rcas_only","fsr_half","fsr_sharpness",
-        "color_grade","sharp_hud","anisotropy","skip_prepass","mali_barriers","mali_tile_turbo",
+        "enhanced_detail","enhanced_vignette","enhanced_visual_test","enhanced_unlit_test","enhanced_bloom","enhanced_exposure","enhanced_ao","enhanced_ao_intensity","enhanced_dof","enhanced_dof_focus","enhanced_motion_blur","enhanced_water","enhanced_water_quality","enhanced_phantom_quality","fxaa","fsr","rcas_only","fsr_half","fsr_sharpness",
+        "color_grade","sharp_hud","anisotropy","skip_hidden","skip_prepass","mali_barriers","mali_tile_turbo",
         "late_depth","low_latency","present_mode","adaptive_output","adaptive_output_scale","native_frame_repeat"})
         if (k == key) return true;
     return false;
@@ -81,13 +81,14 @@ Change ApplySetting(RuntimeConfig& c, const std::string& k, const std::string& v
     else if (k == "enhanced_bloom") c.enhanced_bloom = b;
     else if (k == "enhanced_exposure") c.enhanced_exposure = b;
     else if (k == "enhanced_ao") c.enhanced_ao = b;
+    else if (k == "enhanced_ao_intensity") c.enhanced_ao_intensity = std::clamp(i,0,200);
     else if (k == "enhanced_dof") c.enhanced_dof = b;
     else if (k == "enhanced_water") c.enhanced_water = b;
     else if (k == "enhanced_water_quality") c.enhanced_water_quality = std::clamp(i,0,3);
     else if (k == "enhanced_phantom_quality") c.enhanced_phantom_quality = std::clamp(i,0,4);
     else if (k == "enhanced_motion_blur") c.enhanced_motion_blur = std::clamp(i,0,3);
     else if (k == "enhanced_dof_focus") c.enhanced_dof_focus = std::clamp(i,0,2);
-    else if (k == "fxaa") c.fxaa = std::clamp(i,0,2);
+    else if (k == "fxaa") c.fxaa = std::clamp(i,0,9);
     else if (k == "fsr") c.fsr = b;
     else if (k == "rcas_only") c.rcas_only = b;
     else if (k == "fsr_half") c.fsr_half = b;
@@ -95,6 +96,7 @@ Change ApplySetting(RuntimeConfig& c, const std::string& k, const std::string& v
     else if (k == "color_grade") c.color_grade = std::clamp(i,0,3);
     else if (k == "sharp_hud") c.sharp_hud = b;
     else if (k == "anisotropy") c.anisotropy = std::clamp(i,-1,16);
+    else if (k == "skip_hidden") c.skip_hidden = std::clamp(i,0,2);
     else if (k == "skip_prepass") c.skip_prepass = std::clamp(i,0,2);
     else if (k == "mali_barriers") c.mali_barriers = b;
     else if (k == "mali_tile_turbo") c.mali_tile_turbo = b;

@@ -16,47 +16,90 @@ layout(location=0) out vec4 outColor;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 float aaLuma(vec3 c) {
-    if (pc.linearColor != 0u) c = sqrt(max(c, vec3(0.0)));
-    return dot(c, LUMA);
+    float y=dot(max(c,vec3(0.0)),LUMA);
+    return pc.linearColor!=0u?sqrt(y):y;
 }
-float aaAt(highp vec2 p) { return aaLuma(textureLod(scene, p, 0.0).rgb); }
-// FXAA-inspired edge search: bounded work, early exit in flat regions.
-// Quality uses diagonal curvature and a longer search; alpha remains untouched.
+float aaAt(highp vec2 p) { return aaLuma(textureLod(scene,p,0.0).rgb); }
+// Directional filter: integrate along the inferred edge tangent; reject
+// colors whose luminance falls outside the center neighborhood.
+vec3 directionalAA(highp vec2 uv, vec3 center, highp vec2 t, float n,float s,float w,float e,
+                   float lo,float hi,float m,uint quality) {
+    highp vec2 gradient=vec2(e-w,s-n);
+    highp float lengthMax=max(abs(gradient.x),abs(gradient.y));
+    if(lengthMax<0.0001) return center;
+    highp vec2 d=vec2(-gradient.y,gradient.x)*t/lengthMax;
+    vec3 a=textureLod(scene,uv-d*0.45,0.0).rgb;
+    vec3 b=textureLod(scene,uv+d*0.45,0.0).rgb;
+    vec3 result=(a+b)*0.5;
+    if(quality>=2u) {
+        vec3 farPair=(textureLod(scene,uv-d*0.90,0.0).rgb+
+                      textureLod(scene,uv+d*0.90,0.0).rgb)*0.5;
+        float y=aaLuma(farPair);
+        if(y>=lo&&y<=hi) result=mix(result,farPair,0.30);
+    }
+    if(quality>=3u) {
+        vec3 outer=(textureLod(scene,uv-d*1.35,0.0).rgb+
+                    textureLod(scene,uv+d*1.35,0.0).rgb)*0.5;
+        float y=aaLuma(outer);
+        if(y>=lo&&y<=hi) result=mix(result,outer,0.18);
+    }
+    float y=aaLuma(result);
+    if(y<lo||y>hi) return center;
+    return mix(center,result,quality==1u?0.70:0.85);
+}
 vec3 edgeAA(highp vec2 uv, vec3 center) {
-    highp vec2 t = pc.invSource;
-    float m = aaLuma(center);
-    float n = aaAt(uv - vec2(0.0,t.y)), s = aaAt(uv + vec2(0.0,t.y));
-    float w = aaAt(uv - vec2(t.x,0.0)), e = aaAt(uv + vec2(t.x,0.0));
-    float lo = min(m,min(min(n,s),min(w,e))), hi = max(m,max(max(n,s),max(w,e)));
-    if (hi-lo < max(0.0312,hi*0.063)) return center;
-    float h = abs(n+s-2.0*m), v = abs(w+e-2.0*m);
-    if (pc.aaMode == 2u) {
-        float nw=aaAt(uv-t), ne=aaAt(uv+vec2(t.x,-t.y));
-        float sw=aaAt(uv+vec2(-t.x,t.y)), se=aaAt(uv+t);
-        h = h*2.0+abs(nw+sw-2.0*w)+abs(ne+se-2.0*e);
-        v = v*2.0+abs(nw+ne-2.0*n)+abs(sw+se-2.0*s);
+    uint mode=clamp(pc.aaMode,1u,9u);
+    uint family=(mode-1u)/3u, quality=(mode-1u)%3u+1u;
+    highp vec2 t=pc.invSource;
+    float m=aaLuma(center);
+    float n=aaAt(uv-vec2(0.0,t.y)),s=aaAt(uv+vec2(0.0,t.y));
+    float w=aaAt(uv-vec2(t.x,0.0)),e=aaAt(uv+vec2(t.x,0.0));
+    float lo=min(m,min(min(n,s),min(w,e))),hi=max(m,max(max(n,s),max(w,e)));
+    float contrast=hi-lo;
+    float threshold=quality==1u?max(0.045,hi*0.10):quality==2u?max(0.0312,hi*0.075):max(0.020,hi*0.055);
+    if(contrast<threshold) return center;
+    if(family==1u) return directionalAA(uv,center,t,n,s,w,e,lo,hi,m,quality);
+    float h=abs(n+s-2.0*m),v=abs(w+e-2.0*m);
+    float local=(n+s+w+e)*0.25;
+    if(quality>=2u) {
+        float nw=aaAt(uv-t),ne=aaAt(uv+vec2(t.x,-t.y));
+        float sw=aaAt(uv+vec2(-t.x,t.y)),se=aaAt(uv+t);
+        h=h*2.0+abs(nw+sw-2.0*w)+abs(ne+se-2.0*e);
+        v=v*2.0+abs(nw+ne-2.0*n)+abs(sw+se-2.0*s);
+        local=(2.0*(n+s+w+e)+nw+ne+sw+se)/12.0;
     }
     bool horizontal=h>=v;
-    float a=horizontal?n:w, b=horizontal?s:e;
+    float a=horizontal?n:w,b=horizontal?s:e;
     bool negative=abs(a-m)>=abs(b-m);
     float other=negative?a:b;
     highp vec2 normal=horizontal?vec2(0.0,t.y):vec2(t.x,0.0);
     if(negative) normal=-normal;
     highp vec2 tangent=horizontal?vec2(t.x,0.0):vec2(0.0,t.y);
-    float mid=(m+other)*0.5, threshold=max(abs(other-m)*0.25,0.0001);
+    float mid=(m+other)*0.5,edgeThreshold=max(abs(other-m)*0.25,0.0001);
     highp vec2 base=uv+normal*0.5;
-    float dn=1.0, dp=1.0;
-    float en=aaAt(base-tangent)-mid, ep=aaAt(base+tangent)-mid;
-    int steps=pc.aaMode==2u?7:3;
+    float dn=1.0,dp=1.0;
+    float en=aaAt(base-tangent)-mid,ep=aaAt(base+tangent)-mid;
+    int steps=quality==1u?2:quality==2u?5:8;
     for(int i=0;i<steps;i++) {
-        bool left=abs(en)<threshold, right=abs(ep)<threshold;
+        bool left=abs(en)<edgeThreshold,right=abs(ep)<edgeThreshold;
         if(!left&&!right) break;
         float stepSize=i<2?1.0:2.0;
-        if(left) {dn+=stepSize;en=aaAt(base-tangent*dn)-mid;}
+        if(left){dn+=stepSize;en=aaAt(base-tangent*dn)-mid;}
         if(right){dp+=stepSize;ep=aaAt(base+tangent*dp)-mid;}
     }
-    bool good=((dn<dp?en:ep)<0.0)!=(m<mid);
+    bool nearLeft=dn<dp;
+    float endpoint=nearLeft?en:ep;
+    bool good=abs(endpoint)>=edgeThreshold&&((endpoint<0.0)!=(m<mid));
     float offset=good?max(0.0,0.5-min(dn,dp)/(dn+dp)):0.0;
+    // Hybrid adds local subpixel coverage to remove tiny isolated stair steps.
+    // Only one final filtered read, even when both terms are active.
+    if(family==2u) {
+        float coverage=clamp(abs(local-m)/max(contrast,0.0001),0.0,1.0);
+        coverage=coverage*coverage*(3.0-2.0*coverage);
+        float amount=quality==1u?0.28:quality==2u?0.40:0.50;
+        offset=max(offset,coverage*coverage*amount);
+    }
+    if(offset<=0.001) return center;
     return textureLod(scene,uv+normal*offset,0.0).rgb;
 }
 // Symmetric, center-weighted shutter kernel; no history buffer or temporal feedback.
@@ -95,6 +138,7 @@ void main() {
     }
 
     if (pc.aaMode != 0u) c = edgeAA(uv, c);
+    if(pc.effects==0u) { outColor=vec4(c,raw.a); return; }
 
     // Three bilinear taps around the center (120-degree distribution).
     // Detail and glow share them; no per-neighbor gamma conversion or textureSize.

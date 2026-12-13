@@ -11548,14 +11548,14 @@ private:
         }
         constexpr float focus[] = {0.035f, 0.018f, 0.008f};
         const float q = focus[std::clamp(dsr::GetRuntime().config.enhanced_dof_focus, 0, 2)];
-        uint32_t half_push[18]={active,FloatBits(1.0f/w),FloatBits(1.0f/h),FloatBits(1.0f/src.width),FloatBits(1.0f/src.height),FloatBits(q),nf.valid,
+        uint32_t half_push[19]={active,FloatBits(1.0f/w),FloatBits(1.0f/h),FloatBits(1.0f/src.width),FloatBits(1.0f/src.height),FloatBits(q),nf.valid,
             FloatBits(nf.clip_near),FloatBits(nf.clip_far),FloatBits(nf.far_begin),FloatBits(nf.far_end),FloatBits(nf.far_strength),
-            FloatBits(nf.near_begin),FloatBits(nf.near_end),FloatBits(nf.near_strength),FloatBits(nf.ao_radius),FloatBits(nf.ao_bias),FloatBits(nf.ao_power)};
-        uint32_t full_push[18];memcpy(full_push,half_push,sizeof(full_push));
+            FloatBits(nf.near_begin),FloatBits(nf.near_end),FloatBits(nf.near_strength),FloatBits(nf.ao_radius),FloatBits(nf.ao_bias),FloatBits(nf.ao_power),FloatBits(float(std::clamp(dsr::GetRuntime().config.enhanced_ao_intensity,0,200))*0.01f)};
+        uint32_t full_push[19];memcpy(full_push,half_push,sizeof(full_push));
         full_push[1]=FloatBits(1.0f/src.width);full_push[2]=FloatBits(1.0f/src.height);
         full_push[3]=FloatBits(1.0f/w);full_push[4]=FloatBits(1.0f/h);
-        if (!PostPass(kPostDepthPrepare, src, post_depth_half_, half_push, 18, &depth) ||
-            !PostPass(kPostDepthComposite, src, post_depth_full_, full_push, 18, &post_depth_half_, &depth))
+        if (!PostPass(kPostDepthPrepare, src, post_depth_half_, half_push, 19, &depth) ||
+            !PostPass(kPostDepthComposite, src, post_depth_full_, full_push, 19, &post_depth_half_, &depth))
             return skip("post_pass");
         enhanced_depth_applied_ = active;
         enhanced_depth_ready_ = requested;
@@ -11568,6 +11568,7 @@ private:
     bool PostEnlarge(Image& src, Image& dst, bool allow_enhanced) {
         const dsr::RuntimeConfig& c = dsr::GetRuntime().config;
         const bool legacy = c.fxaa || c.fsr || c.rcas_only || c.color_grade;
+        const bool tail_fx = c.fsr || c.rcas_only || c.color_grade;
         uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::LiveEffects(c) : 0;
         effects = dsr::enhanced_rendering::CompositeEffects(effects, c.original_post_fx,
             (c.fsr || c.rcas_only) && c.fsr_sharpness > 0.0f);
@@ -11598,14 +11599,14 @@ private:
                    f == VK_FORMAT_A2R10G10B10_UNORM_PACK32 || f == VK_FORMAT_R16G16B16A16_UNORM ||
                    f == VK_FORMAT_R5G6B5_UNORM_PACK16 || f == VK_FORMAT_B5G6R5_UNORM_PACK16;
         };
-        if (effects && !post_fs_[kPostEnhanced]) ++enhanced_module_skips_;
-        else if (effects && (!display_format(src.vk_format) || src.vk_format != dst.vk_format)) {
+        if ((effects || c.fxaa) && !post_fs_[kPostEnhanced]) ++enhanced_module_skips_;
+        else if ((effects || c.fxaa) && (!display_format(src.vk_format) || src.vk_format != dst.vk_format)) {
             ++enhanced_format_skips_;
             LogOnce(("enhanced_fmt_" + std::to_string(src.vk_format)).c_str(),
                     "Enhanced FX: unsupported color format %d -> %d", int(src.vk_format), int(dst.vk_format));
-        } else if (effects) {
+        } else if (effects || c.fxaa) {
             Image* target = &dst;
-            if (legacy) target = PostEnsureImage(post_enhanced_tmp_, src, src.width, src.height) ? &post_enhanced_tmp_ : nullptr;
+            if (tail_fx) target = PostEnsureImage(post_enhanced_tmp_, src, src.width, src.height) ? &post_enhanced_tmp_ : nullptr;
             if (target) {
                 Image* bloom = nullptr;
                 Image* exposure = nullptr;
@@ -11618,7 +11619,7 @@ private:
                     exposure = EnhancedExposure(*in);
                     if (!exposure) { effects &= ~uint32_t(dsr::enhanced_rendering::Exposure); LogOnce("enhanced_exposure_skip", "Enhanced adaptive brightness skipped: resources unavailable"); }
                 }
-                const uint32_t aa = effects == dsr::enhanced_rendering::VisualTest ? 0u : uint32_t(std::clamp(c.fxaa, 0, 2));
+                const uint32_t aa = effects == dsr::enhanced_rendering::VisualTest ? 0u : uint32_t(std::clamp(c.fxaa, 0, 9));
                 const auto nf=dsr::GetNativeFxParameters();
                 const float vivid=(nf.valid&16u)?std::clamp(nf.saturation,0.0f,1.0f):1.0f;
                 const float glow=(nf.valid&4u)?std::clamp(std::max(nf.bloom_near_strength,nf.bloom_far_strength),0.0f,1.5f):1.0f;
@@ -11626,10 +11627,10 @@ private:
                     FloatBits(1.0f/float(target->width)),FloatBits(1.0f/float(target->height)),
                     FloatBits(1.0f/float(src.width)),FloatBits(1.0f/float(src.height)),aa,FloatBits(vivid),FloatBits(glow),
                     uint32_t(motion_quality),FloatBits(motion.x),FloatBits(motion.y),g720_compat_?1u:0u};
-                if(effects&&PostPass(kPostEnhanced,*in,*target,push,13,bloom,exposure)) {
+                if((effects||aa)&&PostPass(kPostEnhanced,*in,*target,push,13,bloom,exposure)) {
                     ++enhanced_queued_;
-                    aa_fused = aa != 0;
-                    if (!legacy) return true;
+                    aa_fused = aa != 0 || effects == dsr::enhanced_rendering::VisualTest;
+                    if (!tail_fx) return true;
                     in = target;
                 } else {
                     ++enhanced_pass_skips_;
@@ -11643,7 +11644,7 @@ private:
         }
         if (!aa_fused && c.fxaa) {
             const uint32_t push[1] = {PostPerceptual(src.vk_format) ? 1u : 0u};
-            const int kind = c.fxaa >= 2 ? kPostFxaaQuality : kPostFxaaFast;
+            const int kind = ((c.fxaa-1)%3)>=1 ? kPostFxaaQuality : kPostFxaaFast; // compatibility fallback only
             const bool tail = c.color_grade || ((c.fsr || c.rcas_only) && c.fsr_sharpness > 0.0f);
             // At native size with no sharpening/grading, FXAA already is the final picture.
             if (!tail && in->width == dst.width && in->height == dst.height &&

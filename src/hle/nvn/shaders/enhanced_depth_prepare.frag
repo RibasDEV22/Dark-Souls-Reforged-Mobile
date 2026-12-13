@@ -6,7 +6,7 @@ layout(set=0,binding=1) uniform highp sampler2D depthImage;
 layout(push_constant) uniform Params { uint effects; highp float invW; highp float invH; highp float srcW; highp float srcH; highp float focusQ;
     uint nativeValid; highp float clipNear; highp float clipFar; highp float farBegin; highp float farEnd;
     highp float farStrength; highp float nearBegin; highp float nearEnd; highp float nearStrength;
-    highp float aoRadius; highp float aoBias; highp float aoPower; } pc;
+    highp float aoRadius; highp float aoBias; highp float aoPower; highp float aoIntensity; } pc;
 layout(location=0) out vec4 outColor;
 #include "enhanced_depth_common.glsl"
 // The backend guarantees depth and scene extents match, with ceil(size/2)
@@ -19,7 +19,7 @@ highp float depthPixel(highp ivec2 p) {
     return (isnan(z)||isinf(z))?1.0:clamp(z,0.0,1.0);
 }
 float contactAO(highp ivec2 center, highp ivec2 size, highp float z) {
-    if(sky(z)) return 1.0;
+    if(sky(z)||pc.aoIntensity<=0.0) return 1.0;
     bool nativeAO=(pc.nativeValid&1u)!=0u;
     if(nativeAO&&(pc.aoRadius<=0.0||pc.aoPower<=0.0)) return 1.0;
     highp float q=invDistance(z);

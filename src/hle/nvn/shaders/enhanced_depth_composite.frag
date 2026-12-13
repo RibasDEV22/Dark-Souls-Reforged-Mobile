@@ -7,7 +7,7 @@ layout(set=0,binding=2) uniform highp sampler2D depthImage;
 layout(push_constant) uniform Params { uint effects; highp float invW; highp float invH; highp float halfW; highp float halfH; highp float focusQ;
     uint nativeValid; highp float clipNear; highp float clipFar; highp float farBegin; highp float farEnd;
     highp float farStrength; highp float nearBegin; highp float nearEnd; highp float nearStrength;
-    highp float aoRadius; highp float aoBias; highp float aoPower; } pc;
+    highp float aoRadius; highp float aoBias; highp float aoPower; highp float aoIntensity; } pc;
 layout(location=0) out vec4 outColor;
 #include "enhanced_depth_common.glsl"
 vec4 reconstruct(highp float z, vec3 original, float centerCoC, bool ao) {
@@ -61,14 +61,14 @@ void main() {
     z=(isnan(z)||isinf(z))?1.0:clamp(z,0.0,1.0);
     float centerCoC=(pc.effects&2u)!=0u?signedCircleOfConfusion(z):0.0;
     float c=abs(centerCoC);
-    bool ao=(pc.effects&1u)!=0u&&!sky(z)&&aoDistanceWeight(invDistance(z))>0.001;
+    bool ao=(pc.effects&1u)!=0u&&pc.aoIntensity>0.0&&!sky(z)&&aoDistanceWeight(invDistance(z))>0.001;
     if(!ao&&c<0.025) {outColor=raw;return;}
     vec4 data=reconstruct(z,raw.rgb,centerCoC,ao);
     vec3 color=raw.rgb;
     if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.025,0.85,c));
     if(ao) {
         float visibility = (isnan(data.a) || isinf(data.a)) ? 1.0 : clamp(data.a,0.68,1.0);
-        color*=visibility;
+        color*=1.0-clamp((1.0-visibility)*pc.aoIntensity,0.0,0.55);
     }
     outColor=vec4(color,raw.a);
 }
