@@ -1173,6 +1173,7 @@ public class GameActivity extends NativeActivity {
         });
     }
     private boolean sustainedActive, sustainedSession;
+    private Boolean sustainedSupported;
     private void updateSustainedPerformance() {
         if(!resumed) sustainedSession=false;
         else if(nativeStartupLoading || nativeWorldActivity==1 || nativeWorldActivity==2) sustainedSession=true;
@@ -1180,8 +1181,11 @@ public class GameActivity extends NativeActivity {
         boolean desired=resumed && sustainedSession && lastGameMode!=2 && lastGameMode!=4;
         if(desired==sustainedActive) return;
         try {
-            android.os.PowerManager power=getSystemService(android.os.PowerManager.class);
-            if(power!=null && power.isSustainedPerformanceModeSupported()) {
+            if(sustainedSupported==null){
+                android.os.PowerManager power=getSystemService(android.os.PowerManager.class);
+                sustainedSupported=power!=null && power.isSustainedPerformanceModeSupported();
+            }
+            if(sustainedSupported) {
                 getWindow().setSustainedPerformanceMode(desired);
                 sustainedActive=desired;
                 android.util.Log.i("DSRNative","Sustained performance="+desired);

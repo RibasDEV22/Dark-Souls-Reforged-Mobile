@@ -9641,7 +9641,7 @@ private:
                 seen = prehash_generation_;
                 // Enrollment under the publication lock closes the race with
                 // the producer retiring/reallocating the previous job array.
-                if(prehash_next_.load()==kNoMoreJobs) continue;
+                if(prehash_next_.load()>=kNoMoreJobs) continue;
                 prehash_active_.fetch_add(1);
             }
             for (;;) {
@@ -9678,9 +9678,9 @@ private:
             prehash_jobs_.reset(new PrehashJob[512]);
             prehash_capacity_=512;
         }
-        size_t count=0,bytes=0;
+        size_t count=0,bytes=0,checked=0;
         for (uint64_t key : geo_used_prev_) {
-            if(count>=n || bytes>=2u*1024u*1024u) break;
+            if(count>=n || bytes>=2u*1024u*1024u || checked++>=2048) break;
             const GeoEntry* e = geo_.Find(key);
             if (!e || e->changes >= 2 || !e->src || e->watch || prehash_index_.Find(key) ||
                 !dsr::performance::PrehashFits(bytes,e->size)) continue;
@@ -9889,7 +9889,7 @@ private:
         // comes from a worker thread (hashed at the start of the list).
         uint64_t h;
         const size_t* pre = prehash_index_.Find(key);
-        if (pre && geo_token_ == geo_token_list_ && prehash_jobs_[*pre].done.load(std::memory_order_acquire) &&
+        if (pre && !occ_list_wrote_ && geo_token_ == geo_token_list_ && prehash_jobs_[*pre].done.load(std::memory_order_acquire) &&
             prehash_jobs_[*pre].src == src && prehash_jobs_[*pre].size == size) {
             h = prehash_jobs_[*pre].hash;
             prehash_used_++;

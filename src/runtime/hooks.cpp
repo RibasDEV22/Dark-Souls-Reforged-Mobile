@@ -881,11 +881,11 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
         static int64_t grid = 0;  // the refresh the previous frame started on
         static double phase_ms = 0;
         static int64_t previous_refresh=0;
-        if(rebase || previous_refresh!=vp) {
+        if(rebase || performance::RefreshChanged(previous_refresh,vp)) {
             grid=0;phase_ms=0;deadline=now-period;
+            previous_refresh=vp;
             g_lim_resync.fetch_add(1,std::memory_order_relaxed);
         }
-        previous_refresh=vp;
         if (RefreshGridCompatible(fps, vp) && vs <= tn + vp && tn - vs < 8 * vp &&
             tn - g_present_slack_at.load(std::memory_order_relaxed) < 500'000'000) {
             const int64_t spacing = std::max<int64_t>(1, std::llround(double(period.count()) / double(vp)));

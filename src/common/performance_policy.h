@@ -11,6 +11,13 @@ constexpr bool PrehashFits(std::size_t used,std::size_t bytes) {
     constexpr std::size_t limit=2u*1024u*1024u;
     return bytes>0 && bytes<=512u*1024u && used<=limit && bytes<=limit-used;
 }
+// Choreographer estimates vary by small amounts each frame. Only a real
+// refresh-mode change (or loss/reacquisition of a sample) resets pacing.
+constexpr bool RefreshChanged(int64_t previous,int64_t current) {
+    if(previous<=0 || current<=0) return previous!=current;
+    const int64_t diff=previous>current?previous-current:current-previous;
+    return diff>std::max<int64_t>(250000,previous/20);
+}
 constexpr bool RebasePacing(int previous,int current,bool transition,int64_t work) {
     return previous!=current || transition || work<=0 || work>kMaxWorkNs;
 }

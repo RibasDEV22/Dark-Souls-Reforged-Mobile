@@ -130,3 +130,5 @@ Record three identical cold and warm routes on the Galaxy A56 and a second GPU f
 - ADPF NDK and Java calls run on the existing bounded host worker (latest sample only, try-lock submission); no service calls on the game frame thread. Native thread IDs are captured at submission.
 - Frame pacing rebases on FPS/refresh changes and transitions; skip mailbox sleeps for display-timed/generated presentations.
 - Manifest retains game category and explicitly preserves OEM Game Mode interventions; state is republished on resume. Supported devices can use sustained performance in standard/battery modes during the active native session; peak performance/custom modes retain OEM behavior. No privileged API or thermal bypass. Sustained mode may trade peak FPS for stability. No device measurements yet.
+
+Follow-up: refresh-mode rebasing tolerates small measured-period jitter (5% or 0.25 ms); prehash discovery scans at most 2048 candidates and cannot reuse speculative hashes after guest writes. Sustained-mode capability is cached per Activity to avoid repeated service lookups on unsupported devices.

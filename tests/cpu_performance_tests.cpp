@@ -43,6 +43,9 @@ int main() {
     check(EffectiveAutoRate(60,30,false)==30 && EffectiveAutoRate(20,144,true)==20 && EffectiveAutoRate(60,144,false)==60, "effective auto rate");
     check(PrehashFits(0,512*1024) && !PrehashFits(0,512*1024+1) &&
           !PrehashFits(2*MiB,1) && !PrehashFits(0,0),"bounded speculative hashing");
+    check(!RefreshChanged(16666667,16690000) && !RefreshChanged(8333333,8400000) &&
+          RefreshChanged(16666667,8333333) && RefreshChanged(0,8333333) &&
+          RefreshChanged(8333333,0),"refresh mode hysteresis");
     check(RebasePacing(60,30,false,16000000) && RebasePacing(60,60,true,16000000) &&
           RebasePacing(60,60,false,kMaxWorkNs+1) && !RebasePacing(60,60,false,16000000),"pacing discontinuities");
     check(!ValidWork(0) && !ValidWork(-1) && ValidWork(kMaxWorkNs) && !ValidWork(kMaxWorkNs+1), "adaptive work bounds");
