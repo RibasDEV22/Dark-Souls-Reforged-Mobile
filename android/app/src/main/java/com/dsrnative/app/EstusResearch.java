@@ -65,7 +65,81 @@ final class EstusResearch {
         Collections.sort(found);
         return "RomFS · candidatos (não validados)\n"+String.join("\n",statuses)+"\n"+(found.isEmpty()?"Nenhum caminho candidato encontrado; aliases físicos podem ser diferentes.":String.join("\n",found))+"\nCorrespondência de hash não comprova identidade, compatibilidade ou transições.";
     }
+    private static final int MAX_ESD=16*1024*1024;
+    private static final class EsdSlice {
+        final File file; final long offset; final int size;
+        EsdSlice(File file,long offset,int size){this.file=file;this.offset=offset;this.size=size;}
+    }
+    // Export only the user's local player ESD, never any save, arbitrary path or archive.
+    // Hash matches are candidates; reject ambiguous distinct decoded contents.
+    static String exportPlayerEsd(File dir,File destination)throws IOException{
+        Map<Integer,List<String>> hashes=new HashMap<>();
+        List<EsdSlice> slices=new ArrayList<>();
+        for(String path:candidates()){
+            if(!path.endsWith("/c0000.esd")&&!path.endsWith("/c0000.esd.dcx"))continue;
+            hashes.computeIfAbsent(hash(path),k->new ArrayList<>()).add(path);
+            File f=new File(dir,path);
+            if(f.isFile()&&f.length()>0&&f.length()<=MAX_ESD)slices.add(new EsdSlice(f,0,(int)f.length()));
+        }
+        for(int i=0;i<4;i++){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            File hdr=new File(dir,"dvdbnd"+i+".bhd5"),data=new File(dir,"dvdbnd"+i+".bdt");
+            if(!hdr.isFile()||!data.isFile())continue;
+            scan(hdr,data.length(),hashes,new ArrayList<>(),i,data,slices);
+        }
+        byte[] selected=null;
+        for(EsdSlice s:slices){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            byte[] raw=new byte[s.size];
+            try(RandomAccessFile in=new RandomAccessFile(s.file,"r")){
+                if(!fits(s.offset,s.size,in.length()))continue;
+                in.seek(s.offset);in.readFully(raw);
+            }
+            byte[] decoded=decodeEsd(raw);
+            if(decoded==null)continue;
+            if(selected!=null&&!Arrays.equals(selected,decoded))
+                throw new IOException("Mais de um ESD candidato diferente; não foi escolhido automaticamente.");
+            selected=decoded;
+        }
+        if(selected==null)return "ESD não encontrado em formato suportado. Nenhum arquivo exportado.";
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+        if(!destination.isDirectory()&&!destination.mkdirs())throw new IOException("Diretório indisponível");
+        File out=File.createTempFile("c0000-candidato-",".esd",destination);
+        boolean complete=false;
+        try(FileOutputStream stream=new FileOutputStream(out)){
+            stream.write(selected);stream.getFD().sync();
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            complete=true;
+        }finally{if(!complete)out.delete();}
+        return "ESD candidato exportado localmente: "+out.getAbsolutePath()+" ("+selected.length+" B). Identidade ainda precisa ser validada.";
+    }
+    static byte[] decodeEsd(byte[] raw){
+        if(raw.length<32||raw.length>MAX_ESD)return null;
+        byte[] data=raw;
+        if(raw[0]=='D'&&raw[1]=='C'&&raw[2]=='X'&&raw[3]==0){
+            if(raw.length<76||raw[24]!='D'||raw[25]!='C'||raw[26]!='S'||raw[27]!=0||
+               raw[40]!='D'||raw[41]!='F'||raw[42]!='L'||raw[43]!='T')return null;
+            ByteBuffer b=ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN);
+            int expected=b.getInt(28),packed=b.getInt(32);
+            if(expected<32||expected>MAX_ESD||packed<=0||!fits(76,packed,raw.length))return null;
+            java.util.zip.Inflater inf=new java.util.zip.Inflater();
+            try{
+                inf.setInput(raw,76,packed);data=new byte[expected];int pos=0;
+                while(pos<expected&&!inf.finished()){
+                    if(Thread.currentThread().isInterrupted())return null;
+                    int n=inf.inflate(data,pos,expected-pos);if(n<=0)return null;pos+=n;
+                }
+                if(pos!=expected||!inf.finished())return null;
+            }catch(java.util.zip.DataFormatException ex){return null;}finally{inf.end();}
+        }
+        // ESD magic only; this is not an action-graph validator.
+        if((data[0]!='f'&&data[0]!='F')||data[1]!='S'||data[2]!='S'||data[3]!='L')return null;
+        return data;
+    }
     private static String scan(File hdr,long dataSize,Map<Integer,List<String>> hashes,List<String> found,int archive)throws IOException{
+        return scan(hdr,dataSize,hashes,found,archive,null,null);
+    }
+    private static String scan(File hdr,long dataSize,Map<Integer,List<String>> hashes,List<String> found,int archive,File data,List<EsdSlice> slices)throws IOException{
         long length=hdr.length();
         if(length<32||length>MAX_HEADER)return "tamanho não suportado";
         byte[] raw=new byte[(int)length];
@@ -75,6 +149,7 @@ final class EstusResearch {
         int buckets=b.getInt(16);long table=b.getLong(24);
         if(buckets<0||buckets>MAX_BUCKETS||!fits(table,buckets*16L,length))return "tabela inválida";
         List<String> matches=new ArrayList<>();
+        List<EsdSlice> candidateSlices=new ArrayList<>();
         int entries=0;
         for(int i=0;i<buckets;i++){
             if(Thread.currentThread().isInterrupted())return "interrompido";
@@ -87,9 +162,11 @@ final class EstusResearch {
                 if(names==null||size<=0||!fits(offset,size,dataSize))continue;
                 if(matches.size()>=512)return "muitos candidatos; recusado";
                 matches.add("Hash em dvdbnd"+archive+": "+String.join(" / ",names)+" ("+size+" B)");
+                if(slices!=null&&size<=MAX_ESD)candidateSlices.add(new EsdSlice(data,offset,size));
             }
         }
         found.addAll(matches);
+        if(slices!=null)slices.addAll(candidateSlices);
         return entries+" entradas examinadas";
     }
 }

@@ -75,7 +75,9 @@ final class RuntimePanel {
         LinearLayout actions = new LinearLayout(activity);
         body.addView(actions);
         button(actions, "Parar captura", () -> { estusCapture.stop(); pinned=false; updateOverlay(); render(); });
-        button(actions, "Verificar RomFS", this::scanEstusAssets);
+        button(actions, "Verificar RomFS", () -> scanEstusAssets(false));
+        LinearLayout exportRow=new LinearLayout(activity);body.addView(exportRow);
+        button(exportRow,"Exportar ESD local",()->scanEstusAssets(true));
         LinearLayout copy = new LinearLayout(activity);
         body.addView(copy);
         button(copy, "Copiar investigação", () -> {
@@ -109,18 +111,21 @@ final class RuntimePanel {
         if(estusScan!=null) { estusScan.interrupt(); estusScan=null; estusAssets="Verificação interrompida."; }
     }
 
-    private void scanEstusAssets() {
+    private void scanEstusAssets(boolean export) {
         if(closed || !foreground || !activity.developerActive() || estusScan!=null) return;
         String path=SettingsMenu.itemGameDirectory();
         if(path==null || path.isEmpty()) { estusAssets="Diretório do jogo indisponível."; render(); return; }
+        if(export && activity.multiplayer().room!=null)return;
+        final java.io.File external=activity.getExternalFilesDir(null);
+        if(export&&external==null){estusAssets="Armazenamento externo indisponível.";render();return;}
         int token=++estusScanToken;
         estusAssets="Verificando recursos locais (somente leitura)...";
         render();
         estusScan=new Thread(()->{
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
             String result;
-            try { result=EstusResearch.assets(new java.io.File(path)); }
-            catch(RuntimeException ex) { result="Verificação recusada: "+ex.getClass().getSimpleName(); }
+            try { result=export?EstusResearch.exportPlayerEsd(new java.io.File(path),new java.io.File(external,"estus-research")):EstusResearch.assets(new java.io.File(path)); }
+            catch(java.io.IOException|RuntimeException ex) { result="Verificação recusada: "+ex.getMessage(); }
             final String ready=result;
             ui.post(()->{
                 if(token!=estusScanToken || closed || !foreground || !activity.developerActive())return;

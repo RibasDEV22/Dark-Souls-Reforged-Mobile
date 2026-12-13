@@ -29,6 +29,10 @@ public final class EstusResearchTest {
             b.putInt(32,Integer.MAX_VALUE);Files.write(dir.resolve("dvdbnd3.bhd5"),b.array());
             check(EstusResearch.assets(dir.toFile()).contains("índice inválido"));
         }finally{try(java.util.stream.Stream<Path> files=Files.walk(dir)){for(Path p:(Iterable<Path>)files.sorted(java.util.Comparator.reverseOrder())::iterator)Files.deleteIfExists(p);}}
+        byte[] esd=new byte[64];esd[0]='f';esd[1]='S';esd[2]='S';esd[3]='L';
+        check(EstusResearch.decodeEsd(esd)==esd);
+        esd[0]='X';check(EstusResearch.decodeEsd(esd)==null);
+        check(EstusResearch.decodeEsd(new byte[4])==null);
         System.out.println("EstusResearchTest OK");
     }
 }
