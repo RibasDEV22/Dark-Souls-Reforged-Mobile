@@ -109,6 +109,16 @@ inline constexpr uint32_t ColdCap(uint32_t cap,uint32_t pressure,bool tile) {
     const uint32_t reduced=cap/divisor;
     return reduced?reduced:1u;
 }
+// Re-check the final exact classification, not just the cheap route hint.
+// Cold admission cannot borrow the hot reservation if the exact key changed.
+inline constexpr bool QueryAdmitted(uint32_t total,uint32_t hot_used,uint32_t cap,
+                                    uint32_t cold_cap,uint32_t reserved,bool hot) {
+    if(total>=cap || hot_used>total) return false;
+    if(hot) return true;
+    const uint32_t reserve=reserved<cap/2u?reserved:cap/2u;
+    const uint32_t cold=total-hot_used;
+    return cold<cold_cap && cold<cap-reserve;
+}
 inline constexpr uint32_t DiscoveryCost(uint32_t indices,uint32_t fragment_ops,uint32_t texture_mask) {
     // Proxy only: static shader complexity is not measured GPU time.
     const uint32_t factor=fragment_ops>=256u?4u:fragment_ops>=96u||texture_mask?2u:1u;
@@ -131,12 +141,16 @@ inline constexpr bool ColdAllowed(uint32_t used,uint32_t cap,uint32_t hot) {
     const uint32_t reserve=hot<cap/2u?hot:cap/2u;
     return used<cap-reserve;
 }
+// A pending query that is too old must not monopolize priority slots.
+inline constexpr bool FreshPending(const History& h,uint32_t frame) {
+    return h.pending && frame-h.last_probe<=kMaxAge;
+}
 inline constexpr bool VisibleCooldown(const History& h,uint32_t frame) {
     return h.ready && !h.pending && !h.zeros && frame-h.result_frame<kVisibleCooldown;
 }
 inline constexpr bool HotCandidate(const History& h,uint32_t frame) {
     return h.seen && frame-h.last_seen<=1u &&
-           (h.pending || (h.ready && h.zeros && frame-h.result_frame<=kMaxAge));
+           (FreshPending(h,frame) || (h.ready && h.zeros && frame-h.result_frame<=kMaxAge));
 }
 inline constexpr uint32_t MaxQueries(bool performance,uint32_t tier=0) {
     const uint32_t step=tier>2u?2u:tier;

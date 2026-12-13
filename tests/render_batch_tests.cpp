@@ -294,5 +294,19 @@ int main() {
         swept.y0==.1 && swept.x1==.8 && swept.near_z==.4);
     assert(eo::SweptScreenBounds(old_screen,new_screen,true,&swept) && swept.near_z==.7);
     new_screen.x0=-1;assert(!eo::SweptScreenBounds(old_screen,new_screen,false,&swept));
+    assert(eo::QueryAdmitted(0,0,4,1,4,false));
+    assert(!eo::QueryAdmitted(1,0,4,1,4,false));
+    assert(eo::QueryAdmitted(1,0,4,1,4,true));
+    assert(!eo::QueryAdmitted(4,3,4,4,0,true));
+    assert(!eo::QueryAdmitted(1,2,4,4,0,true));
+    assert(!eo::QueryAdmitted(2,0,4,4,4,false));
+    assert(eo::QueryAdmitted(2,1,4,4,4,false));
+    eo::History pending{};
+    eo::Decide(pending,10,true,true);eo::Submitted(pending,10);
+    assert(eo::FreshPending(pending,14) && !eo::FreshPending(pending,15));
+    pending.last_seen=14;
+    assert(!eo::HotCandidate(pending,15));
+    pending.last_probe=UINT32_MAX-1u;
+    assert(eo::FreshPending(pending,2u) && !eo::FreshPending(pending,3u));
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }

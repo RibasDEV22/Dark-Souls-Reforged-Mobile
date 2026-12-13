@@ -10138,7 +10138,7 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u route_cpu_est_ms=%.3f churn_bypass=%llu restart_memo_hits=%llu cpu_suspensions=%llu mobile_tier=%u guard_resets=%llu cold_throttled=%llu stable_routes=%llu trace_would_skip=%llu",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u route_cpu_est_ms=%.3f churn_bypass=%llu restart_memo_hits=%llu cpu_suspensions=%llu mobile_tier=%u guard_resets=%llu cold_throttled=%llu stable_routes=%llu trace_would_skip=%llu orphan_results=%llu final_cold_denied=%llu",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
@@ -10158,7 +10158,8 @@ private:
                  (unsigned long long)occ_churn_bypass_,(unsigned long long)occ_restart_memo_hits_,
                  (unsigned long long)occ_cpu_suspensions_,occ_mobile_.tier,
                  (unsigned long long)occ_guard_resets_,(unsigned long long)occ_cold_throttled_,
-                 (unsigned long long)occ_stable_routes_,(unsigned long long)occ_trace_would_skip_);
+                 (unsigned long long)occ_stable_routes_,(unsigned long long)occ_trace_would_skip_,
+                 (unsigned long long)occ_late_epoch_,(unsigned long long)occ_final_cold_denied_);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
         occ_reused_hashes_ = occ_reused_bytes_ = occ_route_bypass_ = occ_hot_keys_ = occ_watch_hits_ = 0;
@@ -10169,6 +10170,7 @@ private:
         occ_total_route_ns_=0;
         occ_churn_bypass_=occ_restart_memo_hits_=occ_cpu_suspensions_=0;
         occ_guard_resets_=occ_cold_throttled_=occ_stable_routes_=occ_trace_would_skip_=0;
+        occ_late_epoch_=occ_final_cold_denied_=0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -11785,8 +11787,11 @@ private:
         uint32_t failed_frame=0;
         bool valid=false, failed=false;
         uint32_t seen_frame=0, churn=0, cooldown=0, stable=0;
+        uint64_t epoch=0;
     };
     std::array<OccRoute,2048> occ_routes_{};
+    uint64_t occ_evidence_epoch_=1;
+    uint64_t occ_late_epoch_=0,occ_final_cold_denied_=0;
     uint64_t occ_route_bypass_=0, occ_hot_keys_=0;
     uint64_t occ_churn_bypass_=0, occ_restart_memo_hits_=0;
     size_t occ_hash_bytes_=0;
@@ -11838,8 +11843,15 @@ private:
         for(size_t i=1;i<colors.size();++i) if(colors[i]) return false;
         return true;
     }
+    // Epoch invalidates route hints and exact keys without clearing 2048
+    // entries on the render thread. An in-flight query from an earlier
+    // epoch cannot train the new history even if its draw/frame repeats.
+    void OccClearEvidence() {
+        occ_state_.Clear();
+        if(++occ_evidence_epoch_==0) {occ_routes_.fill(OccRoute{});occ_evidence_epoch_=1;}
+    }
     void OccInvalidate() {
-        occ_state_.Clear();occ_routes_.fill(OccRoute{});
+        OccClearEvidence();
         occ_prev_hot_=0;occ_feedback_total_=occ_feedback_empty_=0;
         occ_query_tier_=occ_good_windows_=occ_poor_windows_=occ_pressure_=0;
         occ_pause_frames_=occ_window_frames_=occ_window_attempts_=occ_window_probes_=occ_window_skips_=0;
@@ -11913,8 +11925,8 @@ private:
         occ_key_ns_ = occ_route_ns_ = 0;
         if (mode != occ_mode_) {
             occ_mode_ = mode;
-            occ_state_.Clear();
-            occ_routes_.fill(OccRoute{});
+            OccClearEvidence();
+            occ_camera_frame_=UINT32_MAX;occ_camera_cut_=false;
             occ_poor_windows_ = occ_prev_hot_ = occ_query_tier_ = occ_good_windows_ = occ_pressure_ = 0;
             occ_window_indices_ = occ_window_key_ns_ = occ_window_route_ns_ = 0;
             occ_pause_frames_ = occ_window_frames_ = 0;
@@ -11964,8 +11976,7 @@ private:
                 occ_pause_frames_ = eo::RetryPause(occ_poor_windows_);
                 if (occ_poor_windows_ < 3u) ++occ_poor_windows_;
                 ++occ_suspensions_;
-                occ_state_.Clear();
-                occ_routes_.fill(OccRoute{});
+                OccClearEvidence();
                 occ_prev_hot_ = 0;
                 occ_query_tier_ = occ_good_windows_ = 0;
                 occ_feedback_total_=occ_feedback_empty_=0;
@@ -12044,7 +12055,7 @@ private:
         auto& route=occ_routes_[size_t(tag)&(occ_routes_.size()-1)];
         bool priority=false;
         uint32_t stable=0;
-        if(route.valid && route.tag==tag) {
+        if(route.epoch==occ_evidence_epoch_ && route.valid && route.tag==tag) {
             if(occ_frame_-route.seen_frame<=4u) stable=route.stable;
             if(route.cooldown && occ_frame_-route.seen_frame<route.cooldown) {
                 ++occ_churn_bypass_;
@@ -12103,16 +12114,16 @@ private:
         occ_window_key_ns_+=ns;
         if(!OccCanWork(performance)) ++occ_budget_hits_;
         if(!ok) {
-            route={tag,0,occ_frame_,true,true};
+            route={tag,0,occ_frame_,true,true,occ_frame_,0,0,0,occ_evidence_epoch_};
             return false;
         }
         const auto* history=occ_state_.Find(*out);
         *hot=history && eo::HotCandidate(*history,occ_frame_);
-        const bool same_route=route.valid && route.tag==tag && !route.failed;
+        const bool same_route=route.epoch==occ_evidence_epoch_ && route.valid && route.tag==tag && !route.failed;
         const uint32_t churn=same_route?eo::NextChurn(route.churn,occ_frame_-route.seen_frame,
                                                      route.exact!=*out):0u;
         const uint32_t unchanged=same_route?eo::StableRoute(route.stable,occ_frame_-route.seen_frame,route.exact==*out):0u;
-        route={tag,*out,0,true,false,occ_frame_,churn,*hot?0u:eo::ChurnCooldown(churn),unchanged};
+        route={tag,*out,0,true,false,occ_frame_,churn,*hot?0u:eo::ChurnCooldown(churn),unchanged,occ_evidence_epoch_};
         if(unchanged>=3u) ++occ_stable_routes_;
         if(*hot) ++occ_hot_keys_;
         return true;
@@ -12305,7 +12316,7 @@ private:
         // Translated variants can differ despite identical guest code.
         mix(reinterpret_cast<uintptr_t>(&vs));mix(reinterpret_cast<uintptr_t>(&fs));
         mix(modes.depth_mode);mix(modes.origin_mode);
-        mix(generation_); mix(depth.serial); mix(colors[0]->serial);
+        mix(occ_evidence_epoch_);mix(generation_); mix(depth.serial); mix(colors[0]->serial);
         mix(uint64_t(depth.width)); mix(uint64_t(depth.height)); mix(ordinal);
         // RtSub uses logical slot 8 for depth, NOT the number of color targets.
         for(size_t i : {size_t(0),size_t(8)}) {
@@ -12356,8 +12367,9 @@ private:
         auto* history=occ_state_.Find(key);
         const bool performance=dsr::GetRuntime().config.skip_hidden==2;
         const uint32_t cap=std::min(occ_budget_,eo::MaxQueries(performance,occ_query_tier_));
-        const bool budget=occ_frame_queries_<cap &&
-            (hot || eo::ColdAllowed(occ_frame_queries_-occ_hot_queries_,cap,occ_prev_hot_));
+        const uint32_t cold_cap=eo::ColdCap(cap,occ_mobile_.tier,OccTileSensitive());
+        const bool budget=eo::QueryAdmitted(occ_frame_queries_,occ_hot_queries_,cap,cold_cap,occ_prev_hot_,hot);
+        if(!hot && !budget) ++occ_final_cold_denied_;
         // A draw without evidence and without a query slot does not need a
         // history allocation. Existing histories still get their exact check.
         if(!history) {
@@ -12392,8 +12404,9 @@ private:
                     continue; // Diagnostic only: never feed the skip_hidden learning state.
                 }
 
+            if(i>=sl.occ_water.size()) continue;
             auto* history=occ_state_.Find(sl.occ_keys[i]);
-            if(!history || i>=sl.occ_water.size()) continue;
+            if(!history) {++occ_late_epoch_;continue;}
             const bool available=readable && res[size_t(i)*2+1]!=0;
             const bool visible=res[size_t(i)*2]!=0;
             const bool accepted=dsr::hle::nvn::enhanced_occlusion::Observe(*history,uint32_t(sl.occ_water[i].frame),
