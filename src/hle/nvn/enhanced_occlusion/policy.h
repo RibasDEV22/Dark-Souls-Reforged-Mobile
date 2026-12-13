@@ -250,6 +250,29 @@ inline constexpr bool FitsBudget(uint64_t used,uint64_t bytes,uint64_t limit) {
 }
 inline constexpr uint32_t IndexFallbackLimit(bool performance) {return (performance?32u:16u)<<10;}
 inline constexpr uint32_t VertexFallbackLimit(bool performance) {return (performance?16u:8u)<<10;}
+// Structural depth context, not a content checksum. A copy changes the
+// lineage even if the source and destination addresses stay the same.
+struct DepthContext {
+    uint64_t copy_epoch=0, signature=0;
+    uint32_t frame=0, producers=0;
+    bool valid=false;
+    void Copy() {++copy_epoch;}
+    void Produce(uint32_t now,uint64_t shader,uint64_t index,uint32_t count) {
+        if(!valid || frame!=now) {
+            valid=true;frame=now;producers=0;signature=0xcbf29ce484222325ull;
+        }
+        signature=(signature^shader)*0x100000001b3ull;
+        signature=(signature^index)*0x100000001b3ull;
+        signature=(signature^count)*0x100000001b3ull;
+        ++producers;
+    }
+    uint32_t Count(uint32_t now) const {return valid&&frame==now?producers:0u;}
+    uint64_t Signature(uint32_t now) const {return valid&&frame==now?signature:0u;}
+};
+inline constexpr uint32_t PreflightLimit(bool performance) {return performance?2048u:1024u;}
+inline constexpr bool AuditFresh(uint64_t submitted,uint64_t current,uint32_t frame,uint32_t now) {
+    return submitted==current && now-frame<=kMaxAge;
+}
 inline constexpr uint32_t RouteLimit(bool performance) { return performance?512u:256u; }
 inline constexpr uint32_t AttemptLimit(bool performance) { return performance?48u:24u; }
 inline constexpr uint32_t ByteLimit(bool performance) { return (performance?256u:128u)<<10; }

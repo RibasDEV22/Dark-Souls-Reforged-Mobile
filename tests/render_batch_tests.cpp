@@ -347,5 +347,20 @@ int main() {
     assert(refit_seen==1u);
     moving[1].min[0]=4.f;
     assert(!refit.Refit(moving,2) && refit.Size()==0);
+    eo::DepthContext ctx;
+    assert(ctx.Count(3)==0 && ctx.Signature(3)==0);
+    ctx.Produce(3,1,4096,300);
+    const auto sig=ctx.Signature(3);
+    assert(ctx.Count(3)==1 && sig!=0);
+    ctx.Produce(3,2,8192,300);
+    assert(ctx.Count(3)==2 && ctx.Signature(3)!=sig);
+    ctx.Copy();assert(ctx.copy_epoch==1);
+    assert(ctx.Count(4)==0 && ctx.Signature(4)==0);
+    ctx.Produce(4,1,4096,300);
+    assert(ctx.Count(4)==1 && ctx.Signature(4)==sig && ctx.copy_epoch==1);
+    assert(eo::PreflightLimit(false)==1024 && eo::PreflightLimit(true)==2048);
+    assert(eo::AuditFresh(1,1,10,14) && !eo::AuditFresh(1,1,10,15));
+    assert(!eo::AuditFresh(1,2,10,10));
+    assert(eo::AuditFresh(2,2,UINT32_MAX-1u,2));
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }
