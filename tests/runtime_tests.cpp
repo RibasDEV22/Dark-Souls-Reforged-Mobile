@@ -1433,8 +1433,9 @@ static void TestPlayerReader() {
     put(player + 0x388, int32_t(622));
     put(player + 0x38c, int32_t(700));
     put(transform, std::array<float,8>{0, 0, 0, 1, 12.5f, -3.0f, 42.0f, 1});
-    bool changeRoot = false;
-    unsigned rootReads = 0;
+    bool changeRoot = false, changeLadder = false;
+    unsigned rootReads = 0, ladderReads = 0;
+    constexpr uint64_t actionOwner = heap + 0xa00;
     ReadBytes read = [&](uint64_t address, void* dst, size_t count) {
         if (address == slot && count == sizeof(root)) {
             uint64_t value = changeRoot && rootReads++ ? 0 : root;
@@ -1442,6 +1443,11 @@ static void TestPlayerReader() {
             return true;
         }
         if (!InRange(heap, ram.size(), address, count)) return false;
+        if (changeLadder && address == actionOwner + 0x1d8 && count == 1) {
+            const uint8_t value = ladderReads++ ? 6 : 0xff;
+            memcpy(dst, &value, 1);
+            return true;
+        }
         memcpy(dst, ram.data() + (address - heap), count);
         return true;
     };
@@ -1466,6 +1472,26 @@ static void TestPlayerReader() {
     CHECK(mapped.player[size_t(Field::Z)].value == "42.000000");
     CHECK(mapped.player[size_t(Field::Rotation)].status == FieldStatus::Available);
     CHECK(mapped.player[size_t(Field::Animation)].status == FieldStatus::Unavailable);
+    CHECK(mapped.mapping.find("contexto indisponível/em transição") != std::string::npos);
+    put(component + 0x40, actionOwner);
+    put(actionOwner + 0x1d8, uint8_t(0xff));
+    put(actionOwner + 0x194, uint8_t(2));
+    put(actionOwner + 0x98, uint32_t(0x20));
+    put(actionOwner + 0x1d6, uint16_t(1));
+    auto actionSample = acquire();
+    CHECK(actionSample.mapping.find("ladderRaw=0xff") != std::string::npos);
+    CHECK(actionSample.mapping.find("ladder=inativo") != std::string::npos);
+    CHECK(actionSample.mapping.find("stepCancel=1") != std::string::npos);
+    CHECK(actionSample.mapping.find("moveCancel=1") != std::string::npos);
+    CHECK(actionSample.mapping.find("airSwing=1") != std::string::npos);
+    put(actionOwner + 0x1d8, uint8_t(6));
+    CHECK(acquire().mapping.find("ladderRaw=0x6") != std::string::npos);
+    changeLadder = true;
+    CHECK(acquire().mapping.find("contexto indisponível/em transição") != std::string::npos);
+    changeLadder = false;
+    put(component + 0x40, uint64_t(heap + ram.size()));
+    CHECK(acquire().mapping.find("contexto indisponível/em transição") != std::string::npos);
+    put(component + 0x40, uint64_t(0));
     PublishLocomotion(component,804300);
     auto locomotion=acquire();
     CHECK(locomotion.player[size_t(Field::Animation)].status==FieldStatus::Available);

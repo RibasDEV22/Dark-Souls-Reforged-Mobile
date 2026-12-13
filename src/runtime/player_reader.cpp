@@ -622,6 +622,29 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
             } else snap.error = "transform ilegível";
         }
     }
+    // Enhanced Estus research: read the native action context, not a fabricated
+    // ladder or item-use state. Switch 1.0.0 debug query main+0x3285a0 (cases 1-4)
+    // reads these fields; main+0x2ea108 treats ladder byte 0xff as inactive.
+    // Other ladder values are raw observations, NOT permission to use items.
+    struct ActionProbe {
+        uint64_t owner=0;
+        uint8_t ladder=0xff, step=0;
+        uint32_t move=0;
+        uint16_t air=0;
+    };
+    auto readAction = [&](ActionProbe& a) {
+        return componentRead && component &&
+            load(component, 0x40, &a.owner, 8, 8) && a.owner &&
+            load(a.owner, 0x1d8, &a.ladder, 1, 1) &&
+            load(a.owner, 0x194, &a.step, 1, 1) &&
+            load(a.owner, 0x98, &a.move, 4, 4) &&
+            load(a.owner, 0x1d6, &a.air, 2, 2);
+    };
+    ActionProbe action{}, actionAgain{};
+    const bool stableAction = readAction(action) && readAction(actionAgain) &&
+        action.owner == actionAgain.owner && action.ladder == actionAgain.ladder &&
+        action.step == actionAgain.step && action.move == actionAgain.move &&
+        action.air == actionAgain.air;
     // Detect common lifetime/area transitions without claiming a coherent game-frame lock.
     uint64_t m2 = 0, p2 = 0, c2 = 0, t2 = 0;
     const auto slots = DescribePlayerSlots(manager, player, load);
@@ -642,6 +665,16 @@ void ReadMappedPlayer(uint64_t managerSlot, uint64_t heapBase, uint64_t heapSize
         } else if (!appearance.empty() && body.status == FieldStatus::Available)
             body.value += " · " + appearance;
     }
+    uint64_t actionOwnerAgain=0;
+    trace << "\nEnhanced Estus (somente leitura): ";
+    if (stableAction && load(component, 0x40, &actionOwnerAgain, 8, 8) &&
+        actionOwnerAgain == action.owner) {
+        trace << "ladderRaw=0x" << unsigned(action.ladder) << std::dec
+              << " · ladder=" << (action.ladder == 0xff ? "inativo" : "ativo (subestado não mapeado)")
+              << " · stepCancel=" << ((action.step >> 1) & 1)
+              << " · moveCancel=" << ((action.move >> 5) & 1)
+              << " · airSwing=" << (action.air & 1) << std::hex;
+    } else trace << "contexto indisponível/em transição";
     trace << "\nVagas de jogador (3B): " << slots;
     trace << "\nCadeia: experimental; orientação sem formato confirmado";
     finish();
