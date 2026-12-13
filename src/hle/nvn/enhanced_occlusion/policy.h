@@ -61,6 +61,29 @@ public:
     }
     std::size_t Size() const {return occupied_;}
 };
+// A small exact-range memo valid only in the current memory epoch. A collision
+// replaces the hint, never manufactures a hash. Every guest write/list boundary
+// advances the epoch; no table sweep or allocation is necessary.
+template<std::size_t Entries>
+class RangeMemo {
+    static_assert(Entries>0 && (Entries&(Entries-1))==0);
+    struct Entry { uint64_t addr=0, bytes=0, epoch=0, hash=0; };
+    std::array<Entry,Entries> entries_{};
+    static std::size_t Slot(uint64_t a,uint64_t n) {
+        uint64_t x=(a>>3)^(n*0x9e3779b97f4a7c15ull);
+        x^=x>>33;x*=0xff51afd7ed558ccdull;x^=x>>33;
+        return std::size_t(x)&(Entries-1);
+    }
+public:
+    bool Find(uint64_t a,uint64_t n,uint64_t epoch,uint64_t* out) const {
+        const auto& e=entries_[Slot(a,n)];
+        if(!epoch || e.epoch!=epoch || e.addr!=a || e.bytes!=n) return false;
+        *out=e.hash;return true;
+    }
+    void Put(uint64_t a,uint64_t n,uint64_t epoch,uint64_t hash) {
+        entries_[Slot(a,n)]={a,n,epoch,hash};
+    }
+};
 inline constexpr uint32_t kWindowFrames=60, kPauseFrames=300;
 inline constexpr uint32_t kDrawBytes=64u<<10;
 inline constexpr uint32_t kMissCooldown=4, kVisibleCooldown=32;
@@ -80,10 +103,23 @@ inline constexpr bool HotCandidate(const History& h,uint32_t frame) {
     return h.seen && frame-h.last_seen<=1u &&
            (h.pending || (h.ready && h.zeros && frame-h.result_frame<=kMaxAge));
 }
-inline constexpr uint32_t MaxQueries(bool performance) { return performance?8u:4u; }
+inline constexpr uint32_t MaxQueries(bool performance,uint32_t tier=0) {
+    const uint32_t step=tier>2u?2u:tier;
+    return (performance?8u:4u)+(performance?4u:2u)*step;
+}
+inline constexpr uint32_t RouteLimit(bool performance) { return performance?512u:256u; }
 inline constexpr uint32_t AttemptLimit(bool performance) { return performance?48u:24u; }
 inline constexpr uint32_t ByteLimit(bool performance) { return (performance?256u:128u)<<10; }
 inline constexpr uint64_t TimeLimitNs(bool performance) { return performance?180000u:100000u; }
+// Only expand after sustained savings in large draws and low measured key CPU
+// cost. GPU costs are not isolated by this heuristic; retain a strict pool cap.
+inline constexpr bool CanExpand(bool performance,uint32_t frames,uint32_t probes,
+                                uint32_t skips,uint64_t indices,uint64_t key_ns) {
+    return frames>=kWindowFrames && probes>=16u && skips>=12u &&
+           uint64_t(skips)*4u>=uint64_t(probes)*3u &&
+           indices>=uint64_t(skips)*2048u &&
+           key_ns<=uint64_t(frames)*TimeLimitNs(performance)/2u;
+}
 // Yield is an inexpensive proxy, not a GPU benchmark. Suspend work when even
 // the bounded trial does not omit a meaningful number of draws.
 inline constexpr bool PoorYield(uint32_t attempts,uint32_t probes,uint32_t skips) {
@@ -119,8 +155,8 @@ inline void Observe(History& h,uint32_t source,uint32_t now,bool available,bool 
     }
     h.ready=true; h.result_frame=source; h.consumed=visible;
 }
-inline uint32_t QueryBudget(bool performance,uint32_t total,uint32_t empty) {
-    const uint32_t max=MaxQueries(performance);
+inline uint32_t QueryBudget(bool performance,uint32_t total,uint32_t empty,uint32_t tier=0) {
+    const uint32_t max=MaxQueries(performance,tier);
     if(total<32u) return max;
     if(uint64_t(empty)*8u<total) return max/4u;
     if(uint64_t(empty)*3u<total) return max/2u;

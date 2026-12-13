@@ -95,5 +95,25 @@ int main() {
     }
     assert(!wrap.FindOrInsert(5,2));
     assert(wrap.FindOrInsert(5,50));
-        std::puts("Enhanced Occlusion temporal policy: PASS");
+    eo::RangeMemo<1> memo; // forced collision
+    uint64_t hash=42;
+    assert(!memo.Find(0x1000,64,1,&hash));
+    memo.Put(0x1000,64,1,0); // zero is a valid hash
+    assert(memo.Find(0x1000,64,1,&hash) && hash==0);
+    assert(!memo.Find(0x1000,64,2,&hash));
+    assert(!memo.Find(0x1000,32,1,&hash));
+    memo.Put(0x2000,64,1,123);
+    assert(!memo.Find(0x1000,64,1,&hash));
+    assert(memo.Find(0x2000,64,1,&hash) && hash==123);
+    assert(eo::MaxQueries(false,2)==8 && eo::MaxQueries(true,2)==16);
+    assert(eo::MaxQueries(true,99)==16);
+    assert(eo::QueryBudget(true,100,80,2)==16);
+    assert(eo::QueryBudget(true,100,0,2)==4);
+    assert(eo::RouteLimit(false)==256 && eo::RouteLimit(true)==512);
+    assert(eo::CanExpand(true,60,20,16,32768,5400000));
+    assert(!eo::CanExpand(true,60,20,16,32768,5400001));
+    assert(!eo::CanExpand(true,60,20,12,32768,1000));
+    assert(!eo::CanExpand(true,60,20,16,32767,1000));
+    assert(!eo::CanExpand(true,59,20,16,32768,1000));
+    std::puts("Enhanced Occlusion temporal policy: PASS");
 }
