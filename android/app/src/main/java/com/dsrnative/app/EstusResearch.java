@@ -7,12 +7,21 @@ import java.util.*;
 /** Developer-only local observations. No asset or guest-memory writes. */
 final class EstusResearch {
     private EstusResearch() {}
-    static String actionLine(String sample) {
-        String prefix="Enhanced Estus (somente leitura): ";
+    private static String line(String sample,String prefix){
         int at=sample.indexOf(prefix);
-        if(at<0)return "Contexto nativo indisponível";
+        if(at<0)return "";
         int end=sample.indexOf('\n',at);
         return sample.substring(at+prefix.length(),end<0?sample.length():end).trim();
+    }
+    static String actionLine(String sample) {
+        String frame=line(sample,"Enhanced Estus frame: ");
+        String worker=line(sample,"Enhanced Estus (somente leitura): ");
+        if(frame.startsWith("ladderRaw="))return frame+" · fonte=frame";
+        if(worker.startsWith("ladderRaw="))return worker+" · fonte=worker";
+        String result="Contexto nativo indisponível";
+        for(String detail:new String[]{frame,worker,line(sample,"Cadeia: "),line(sample,"Perfil: "),line(sample,"Build ID: "),line(sample,"World Research · "),line(sample,"Erro JNI: ")})
+            if(!detail.isEmpty())result+=" · "+detail;
+        return result;
     }
     static final class Capture {
         private static final int LIMIT=120;
@@ -20,18 +29,21 @@ final class EstusResearch {
         private String mode="";
         private long start=-1;
         private boolean active;
+        private int valid;
         void start(String mode){clear();this.mode=mode;active=true;}
         void stop(){active=false;}
-        void clear(){stop();rows.clear();mode="";start=-1;}
+        void clear(){stop();rows.clear();mode="";start=-1;valid=0;}
         boolean active(){return active;}
         void add(long now,String sample){
             if(!active)return;
             if(start<0)start=now;
             if(rows.size()==LIMIT){stop();return;}
-            rows.addLast((now-start)+" ms | "+actionLine(sample));
+            String line=actionLine(sample);
+            if(line.startsWith("ladderRaw="))valid++;
+            rows.addLast((now-start)+" ms | "+line);
             if(rows.size()==LIMIT)stop();
         }
-        String summary(){return "Captura "+(mode.isEmpty()?"—":mode)+" · "+(active?"ATIVA":"PARADA")+" · "+rows.size()+"/"+LIMIT+" amostras";}
+        String summary(){return "Captura "+(mode.isEmpty()?"—":mode)+" · "+(active?"ATIVA":"PARADA")+" · "+rows.size()+"/"+LIMIT+" amostras · válidas: "+valid;}
         String report(){return summary()+"\n"+String.join("\n",rows);}
     }
     private static final int MAX_HEADER=32*1024*1024, MAX_BUCKETS=100000, MAX_ENTRIES=200000;

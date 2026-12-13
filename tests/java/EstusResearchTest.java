@@ -14,6 +14,10 @@ public final class EstusResearchTest {
         check(c.report().contains("0 ms | ladderRaw=0x6"));
         check(c.report().contains("10 ms | Contexto nativo indisponível"));
         check(!c.report().contains("other"));
+        check(c.summary().contains("válidas: 1"));
+        check(EstusResearch.actionLine("Enhanced Estus (somente leitura): ladderRaw=0x6\nEnhanced Estus frame: ladderRaw=0x7").equals("ladderRaw=0x7 · fonte=frame"));
+        check(EstusResearch.actionLine("Perfil: build sem perfil\nCadeia: falha na leitura do slot do gerenciador").contains("falha na leitura do slot"));
+        check(EstusResearch.actionLine("Enhanced Estus frame: jogador local não validado").contains("jogador local não validado"));
         for(int i=0;i<130;i++)c.add(30+i,"sample");
         check(!c.active()&&c.summary().contains("120/120"));
         c.clear();check(!c.report().contains("ladderRaw"));

@@ -292,7 +292,7 @@ final class RuntimePanel {
                     data = sample.substring(split + 1);
                 } catch (RuntimeException | UnsatisfiedLinkError e) {
                     error = e.toString();
-                    data = "Leitura indisponível";
+                    data = "Leitura indisponível\nErro JNI: "+error;
                 }
                 long cost = SystemClock.elapsedRealtimeNanos() - now;
                 if (now - published >= 200_000_000L || published == 0) {

@@ -3423,6 +3423,47 @@ struct WorldDiagEntry {
     uint32_t handle=UINT32_MAX;
     int state=-1, kickEvent=-1, type=-1, flag=-1, kick=-1, change=-1;
 };
+// The existing frame hook is the authoritative diagnostic source when Android
+// denies /proc/self/mem reads from the background snapshot worker.
+// No additional guest calls, no writes, no cached actor pointers.
+std::string EstusFrameDiagnostic(const Runtime& rt,const Heap& heap){
+    constexpr const char* prefix="Enhanced Estus frame: ";
+    if(netEnabled.load()||joinWarpActive.load()||resetPending.load()||resetStage.load()>0)
+        return std::string(prefix)+"sessão ou transição incompatível";
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live)return std::string(prefix)+"jogador local não validado";
+    if(!heap.Contains(live.manager,0x548)||heap.Read<int32_t>(live.manager+0x544)!=0)
+        return std::string(prefix)+"mundo em transição";
+    if(heap.Read<int32_t>(live.local+0x388)<=0)return std::string(prefix)+"jogador sem vida";
+    const auto component=Component(heap,live.local);
+    const auto controller=Controller(heap,live.local);
+    if(!component||!controller||heap.Read<uintptr_t>(controller+8)!=component)
+        return std::string(prefix)+"controlador local indisponível";
+    auto read=[&](uint64_t address,void* dst,size_t size){
+        if(!heap.Contains(address,size,1))return false;
+        memcpy(dst,reinterpret_cast<const void*>(address),size);return true;
+    };
+    const auto ladder=heap.Read<uint8_t>(controller+0x1d8);
+    const auto step=heap.Read<uint8_t>(controller+0x194);
+    const auto move=heap.Read<uint32_t>(controller+0x98);
+    const auto air=heap.Read<uint16_t>(controller+0x1d6);
+    const auto ids=player_reader::ReadAnimationIds(component,heap.base,heap.size,read);
+    const auto again=ReadLivePlayerTable(rt,heap);
+    if(!again||again.local!=live.local||again.manager!=live.manager||
+       Component(heap,again.local)!=component||Controller(heap,again.local)!=controller||
+       heap.Read<uintptr_t>(controller+8)!=component||
+       heap.Read<uint8_t>(controller+0x1d8)!=ladder||
+       heap.Read<uint8_t>(controller+0x194)!=step||
+       heap.Read<uint32_t>(controller+0x98)!=move||
+       heap.Read<uint16_t>(controller+0x1d6)!=air)
+        return std::string(prefix)+"contexto mudou durante a amostra";
+    std::ostringstream out;
+    out<<prefix<<"ladderRaw=0x"<<std::hex<<unsigned(ladder)<<std::dec
+       <<" · stepCancel="<<((step>>1)&1)<<" · moveCancel="<<((move>>5)&1)
+       <<" · airSwing="<<(air&1)<<" · ladderPair67="<<((ladder&0xfe)==6)
+       <<" · upperNative="<<ids[0]<<" · lowerNative="<<ids[1];
+    return out.str();
+}
 void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
     static unsigned epoch=0;
     static Clock::time_point next{};
@@ -3472,7 +3513,7 @@ void TickWorldDiagnostics(const Runtime& rt,Clock::time_point now){
                 actors[i+2]={peer.actor.entity,peer.actor.key,peer.generation};
         }
     }
-    hacReport=hac.Sample(rt,heap,actors,scope,stable?*map:0);
+    hacReport=EstusFrameDiagnostic(rt,heap)+"\n"+hac.Sample(rt,heap,actors,scope,stable?*map:0);
     const bool eligible=stable&&!netEnabled.load()&&netCount.load()==0&&actors[1].address&&
         active.role==invasion::Role::Offline&&active.worldValid&&!replayBotAttacks.load()&&
         active.death.since==Clock::time_point{}&&!combat::authority::MarkedTerminal(heap,active.entity)&&
