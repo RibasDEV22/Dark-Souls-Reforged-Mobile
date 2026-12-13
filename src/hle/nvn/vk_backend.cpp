@@ -7491,7 +7491,7 @@ private:
             !config.skip_prepass && !config.hole_test && !capture_active_ &&
             !debug_fx && !unlit_frame_ && !water_identified && !legacy_phantom_fs &&
             !dsr::IsGameMoviePlaying() && OccEligible(p, colors, depth, *vs, *fs, shader_depth_test) &&
-            OccTryKey(p, vin, *vs, colors, *depth, occ_ordinal, config.skip_hidden == 2, &occ_key, &occ_hot)) {
+            OccTryKey(p, vin, *vs, *fs, modes, colors, *depth, occ_ordinal, config.skip_hidden == 2, &occ_key, &occ_hot)) {
             ++occ_judged_;
             const auto act = OccDecide(occ_key, occ_hot);
             using dsr::hle::nvn::enhanced_occlusion::Action;
@@ -10103,7 +10103,7 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
@@ -10117,13 +10117,16 @@ private:
                  (unsigned long long)occ_reset_calls_, (unsigned long long)occ_reset_slots_,
                  (unsigned long long)occ_early_collects_, (unsigned long long)occ_discovery_bypass_,
                  (unsigned long long)occ_stale_results_, (unsigned long long)occ_index_fallbacks_,
-                 (unsigned long long)occ_index_fallback_bytes_total_, (unsigned long long)occ_poll_misses_);
+                 (unsigned long long)occ_index_fallback_bytes_total_, (unsigned long long)occ_poll_misses_,
+                 (unsigned long long)occ_vertex_fallbacks_, (unsigned long long)occ_vertex_fallback_total_,
+                 (unsigned long long)occ_history_bypass_, occ_pressure_);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
         occ_reused_hashes_ = occ_reused_bytes_ = occ_route_bypass_ = occ_hot_keys_ = occ_watch_hits_ = 0;
         occ_memo_hits_ = occ_memo_bytes_ = 0;
         occ_reset_calls_=occ_reset_slots_=occ_early_collects_=occ_discovery_bypass_=occ_stale_results_=0;
         occ_index_fallbacks_=occ_index_fallback_bytes_total_=occ_poll_misses_=0;
+        occ_vertex_fallbacks_=occ_vertex_fallback_total_=occ_history_bypass_=0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -11561,7 +11564,9 @@ private:
     uint64_t occ_reset_calls_=0, occ_reset_slots_=0, occ_early_collects_=0;
     uint64_t occ_discovery_bypass_=0, occ_stale_results_=0;
     uint64_t occ_index_fallbacks_=0, occ_index_fallback_bytes_total_=0, occ_poll_misses_=0;
-    size_t occ_index_fallback_bytes_=0;
+    size_t occ_index_fallback_bytes_=0, occ_vertex_fallback_bytes_=0;
+    uint32_t occ_pressure_=0;
+    uint64_t occ_vertex_fallbacks_=0, occ_vertex_fallback_total_=0, occ_history_bypass_=0;
     uint32_t occ_poll_cursor_=0;
     std::array<uint64_t,kOccQueries*2> occ_results_{};
     // Also used by the independent coarse shading policy.
@@ -11603,16 +11608,21 @@ private:
     void OccFrameEnd() {
         namespace eo = dsr::hle::nvn::enhanced_occlusion;
         const auto mode = uint32_t(dsr::GetRuntime().config.skip_hidden);
+        const uint32_t cap=std::min(occ_budget_,eo::MaxQueries(mode==2,occ_query_tier_));
+        occ_pressure_=eo::DiscoveryPressure(occ_pressure_,
+            mode && (occ_attempts_>=eo::AttemptLimit(mode==2) ||
+                     occ_route_checks_>=eo::RouteLimit(mode==2) ||
+                     (cap && occ_frame_queries_>=cap)));
         occ_frame_queries_ = occ_draw_ordinal_ = occ_attempts_ = occ_cold_attempts_ = occ_route_checks_ = 0;
         occ_prev_hot_ = occ_hot_candidates_;
         occ_hot_candidates_ = occ_hot_queries_ = 0;
-        occ_hash_bytes_ = occ_index_fallback_bytes_ = 0;
+        occ_hash_bytes_ = occ_index_fallback_bytes_ = occ_vertex_fallback_bytes_ = 0;
         occ_key_ns_ = 0;
         if (mode != occ_mode_) {
             occ_mode_ = mode;
             occ_state_.Clear();
             occ_routes_.fill(OccRoute{});
-            occ_poor_windows_ = occ_prev_hot_ = occ_query_tier_ = occ_good_windows_ = 0;
+            occ_poor_windows_ = occ_prev_hot_ = occ_query_tier_ = occ_good_windows_ = occ_pressure_ = 0;
             occ_window_indices_ = occ_window_key_ns_ = 0;
             occ_pause_frames_ = occ_window_frames_ = 0;
             occ_window_attempts_ = occ_window_probes_ = occ_window_skips_ = 0;
@@ -11665,11 +11675,12 @@ private:
     }
     // Cheap routing is a scheduling hint ONLY: never omit a draw on the basis
     // of this tag. The full key still validates geometry, state and VS constants.
-    uint64_t OccRouteTag(const DrawParams& p,const VertexInput& vin,
+    uint64_t OccRouteTag(const DrawParams& p,const VertexInput& vin,const Shader& vs,const Shader& fs,
                          const std::vector<Image*>& colors,const Image& depth,uint32_t ordinal) {
         uint64_t h=0xcbf29ce484222325ull;
         const auto mix=[&h](uint64_t v){ h=(h^v)*0x100000001b3ull; };
         mix(st_.program[0]->hash);mix(st_.program[1]->hash);
+        mix(reinterpret_cast<uintptr_t>(&vs));mix(reinterpret_cast<uintptr_t>(&fs));
         mix(depth.serial);mix(colors[0]->serial);mix(ordinal);
         mix(p.index_address);mix(p.count);mix(p.base_vertex);mix(p.index_type);
         for(const auto& b:vin.bindings) {
@@ -11679,13 +11690,13 @@ private:
         h ^= h>>33;h *= 0xff51afd7ed558ccdull;h ^= h>>33;
         return h ? h : 1u;
     }
-    bool OccTryKey(const DrawParams& p,const VertexInput& vin,const Shader& vs,
-                   const std::vector<Image*>& colors,const Image& depth,uint32_t ordinal,
+    bool OccTryKey(const DrawParams& p,const VertexInput& vin,const Shader& vs,const Shader& fs,
+                   const DeviceModes& modes,const std::vector<Image*>& colors,const Image& depth,uint32_t ordinal,
                    bool performance,uint64_t* out,bool* hot) {
         namespace eo = dsr::hle::nvn::enhanced_occlusion;
         using Clock = std::chrono::steady_clock;
         ++occ_route_checks_;
-        const uint64_t tag=OccRouteTag(p,vin,colors,depth,ordinal);
+        const uint64_t tag=OccRouteTag(p,vin,vs,fs,colors,depth,ordinal);
         if(!tag) return false;
         auto& route=occ_routes_[size_t(tag)&(occ_routes_.size()-1)];
         bool priority=false;
@@ -11706,7 +11717,7 @@ private:
         if(priority) ++occ_hot_candidates_;
         // Rotate cold discovery across the draw stream. Large meshes receive
         // more opportunities; proven hidden candidates are never sampled out.
-        if(!priority && !eo::DiscoveryEligible(tag,occ_frame_,uint32_t(p.count))) {
+        if(!priority && !eo::DiscoveryEligible(tag,occ_frame_,uint32_t(p.count),occ_pressure_)) {
             ++occ_discovery_bypass_;
             return false;
         }
@@ -11722,7 +11733,7 @@ private:
         ++occ_window_attempts_;
         const auto start=Clock::now();
         float sx,sy;
-        const bool ok=!Projection2D(&sx,&sy) && OccKey(p,vin,vs,colors,depth,ordinal,performance,out);
+        const bool ok=!Projection2D(&sx,&sy) && OccKey(p,vin,vs,fs,modes,colors,depth,ordinal,performance,out);
         const uint64_t ns=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count());
         occ_key_ns_+=ns;
         occ_total_key_ns_+=ns;
@@ -11838,8 +11849,21 @@ private:
         ++occ_index_fallbacks_;occ_index_fallback_bytes_total_+=n;
         return true;
     }
-    bool OccKey(const DrawParams& p,const VertexInput& vin,const Shader& vs,
-                const std::vector<Image*>& colors,const Image& depth,uint32_t ordinal,bool performance,uint64_t* out) {
+    bool OccVertexHash(uint64_t address,size_t n,bool performance,bool expensive,uint64_t* hash) {
+        namespace eo=dsr::hle::nvn::enhanced_occlusion;
+        if(OccCachedHash(address,n,performance,hash)) return true;
+        if(!expensive || !address || !n || n>4096u ||
+           !eo::FitsBudget(occ_vertex_fallback_bytes_,n,eo::VertexFallbackLimit(performance)) ||
+           !eo::FitsBudget(occ_hash_bytes_,n,eo::ByteLimit(performance)) ||
+           !GuestRangeValid(address,n)) return false;
+        occ_vertex_fallback_bytes_+=n;occ_hash_bytes_+=n;
+        *hash=GeoHash(reinterpret_cast<const uint8_t*>(address),n);
+        occ_geometry_memo_.Put(address,n,occ_memory_epoch_,*hash);
+        ++occ_vertex_fallbacks_;occ_vertex_fallback_total_+=n;
+        return true;
+    }
+    bool OccKey(const DrawParams& p,const VertexInput& vin,const Shader& vs,const Shader& fs,
+                const DeviceModes& modes,const std::vector<Image*>& colors,const Image& depth,uint32_t ordinal,bool performance,uint64_t* out) {
         if(vin.bindings.empty()) return false;
         uint64_t h=0xcbf29ce484222325ull;
         const auto mix=[&h](uint64_t v){ h=(h^v)*0x100000001b3ull; };
@@ -11861,6 +11885,9 @@ private:
             return true;
         };
         mix(st_.program[0]->hash); mix(st_.program[1]->hash);
+        // Translated variants can differ despite identical guest code.
+        mix(reinterpret_cast<uintptr_t>(&vs));mix(reinterpret_cast<uintptr_t>(&fs));
+        mix(modes.depth_mode);mix(modes.origin_mode);
         mix(generation_); mix(depth.serial); mix(colors[0]->serial);
         mix(uint64_t(depth.width)); mix(uint64_t(depth.height)); mix(ordinal);
         // RtSub uses logical slot 8 for depth, NOT the number of color targets.
@@ -11892,7 +11919,7 @@ private:
             const uint64_t size=uint64_t(hi-lo)*b.stride+vin.extent[b.binding];
             uint64_t vertex_hash=0;
             if(offset>r.size || size>r.size-offset || size>(512u<<10) ||
-               r.address>UINT64_MAX-offset || !OccCachedHash(r.address+offset,size_t(size),performance,&vertex_hash)) return false;
+               r.address>UINT64_MAX-offset || !OccVertexHash(r.address+offset,size_t(size),performance,p.count>=4096,&vertex_hash)) return false;
             mix(vertex_hash);mix(b.binding);mix(b.stride);mix(r.address);mix(offset);mix(size);
         }
         if(!dsr::hle::nvn::enhanced_occlusion::ValidConstantMask(vs.info.cbuf_mask,kCbufBase)) return false;
@@ -11909,12 +11936,18 @@ private:
     }
     dsr::hle::nvn::enhanced_occlusion::Action OccDecide(uint64_t key,bool hot) {
         namespace eo=dsr::hle::nvn::enhanced_occlusion;
-        auto* history=occ_state_.FindOrInsert(key,occ_frame_);
-        if(!history) return eo::Action::Draw;
+        auto* history=occ_state_.Find(key);
         const bool performance=dsr::GetRuntime().config.skip_hidden==2;
         const uint32_t cap=std::min(occ_budget_,eo::MaxQueries(performance,occ_query_tier_));
         const bool budget=occ_frame_queries_<cap &&
             (hot || eo::ColdAllowed(occ_frame_queries_-occ_hot_queries_,cap,occ_prev_hot_));
+        // A draw without evidence and without a query slot does not need a
+        // history allocation. Existing histories still get their exact check.
+        if(!history) {
+            if(!budget) {++occ_history_bypass_;return eo::Action::Draw;}
+            history=occ_state_.FindOrInsert(key,occ_frame_);
+            if(!history) return eo::Action::Draw;
+        }
         return eo::Decide(*history,occ_frame_,performance,budget);
     }
     void CollectOcclusion(Slot& sl) {

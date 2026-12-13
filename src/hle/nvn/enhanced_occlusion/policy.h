@@ -48,7 +48,8 @@ public:
             // Never replace recent or in-flight evidence. Expired probes
             // cannot authorize skips even if a late result subsequently arrives.
             const auto age=frame-e.history.last_seen;
-            if(age>40u && (!e.history.pending || frame-e.history.last_probe>kMaxAge) &&
+            const uint32_t expiry=e.history.probed?40u:8u;
+            if(age>expiry && (!e.history.pending || frame-e.history.last_probe>kMaxAge) &&
                 (!old || age>frame-old->history.last_seen)) old=&e;
         }
         auto* e=free?free:old;
@@ -111,9 +112,16 @@ inline constexpr uint32_t MaxQueries(bool performance,uint32_t tier=0) {
 }
 // Deterministic phase rotation; heavy draws are always discoverable, small
 // draws get one opportunity in four frames. The tag is never skip evidence.
-inline constexpr bool DiscoveryEligible(uint64_t tag,uint32_t frame,uint32_t indices) {
-    const uint32_t mask=indices>=4096u?0u:indices>=2048u?1u:3u;
-    return ((uint32_t(tag)+frame)&mask)==0;
+inline constexpr uint32_t DiscoveryPressure(uint32_t current,bool saturated) {
+    // Slow hysteresis: after 3/6 saturated frames rotate an additional
+    // discovery phase; a free frame reduces pressure.
+    return saturated?(current<6u?current+1u:6u):(current?current-1u:0u);
+}
+inline constexpr bool DiscoveryEligible(uint64_t tag,uint32_t frame,uint32_t indices,uint32_t pressure=0) {
+    const uint32_t base=indices>=4096u?0u:indices>=2048u?1u:2u;
+    const uint32_t extra=pressure>=6u?2u:pressure>=3u?1u:0u;
+    const uint32_t bits=base+extra;
+    return ((uint32_t(tag)+frame)&((1u<<bits)-1u))==0;
 }
 template<class T>
 inline bool ScanIndices(const uint8_t* data,uint32_t count,uint32_t* lo,uint32_t* hi) {
@@ -138,6 +146,7 @@ inline constexpr bool FitsBudget(uint64_t used,uint64_t bytes,uint64_t limit) {
     return used<=limit && bytes<=limit-used;
 }
 inline constexpr uint32_t IndexFallbackLimit(bool performance) {return (performance?32u:16u)<<10;}
+inline constexpr uint32_t VertexFallbackLimit(bool performance) {return (performance?16u:8u)<<10;}
 inline constexpr uint32_t RouteLimit(bool performance) { return performance?512u:256u; }
 inline constexpr uint32_t AttemptLimit(bool performance) { return performance?48u:24u; }
 inline constexpr uint32_t ByteLimit(bool performance) { return (performance?256u:128u)<<10; }

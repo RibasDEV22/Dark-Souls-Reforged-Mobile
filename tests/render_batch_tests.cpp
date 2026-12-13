@@ -1,6 +1,7 @@
 #include "hle/nvn/render_batch_policy.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
 #include "hle/nvn/enhanced_occlusion/hiz_reference.h"
+#include "hle/nvn/enhanced_occlusion/spatial_reference.h"
 #include <cassert>
 #include <cstdio>
 using namespace dsr::hle::nvn::render_batch;
@@ -165,5 +166,30 @@ int main() {
     assert(eo::ReduceDepth(z,D::Greater).values[0]==0.f);
     assert(!eo::RectangleOccluded(reduced,D::Less,0,0,3,3,.99f,0));
     assert(!eo::RectangleOccluded(reduced,D::Less,0,0,1,1,.99f,-.1f));
-        std::puts("Enhanced Occlusion temporal policy: PASS");
+    assert(eo::DiscoveryPressure(6,true)==6 && eo::DiscoveryPressure(0,false)==0);
+    assert(eo::DiscoveryPressure(5,true)==6 && eo::DiscoveryPressure(6,false)==5);
+    for(uint64_t tag=0;tag<32;++tag) {
+        unsigned count=0;
+        for(uint32_t f=0;f<16;++f) count+=eo::DiscoveryEligible(tag,f,4096,6);
+        assert(count==4);
+    }
+    assert(eo::VertexFallbackLimit(false)==8192 && eo::VertexFallbackLimit(true)==16384);
+    eo::HistoryCache<1,1> unprobed;
+    auto* u=unprobed.FindOrInsert(1,1);
+    assert(u && eo::Decide(*u,1,false,false)==A::Draw);
+    assert(!unprobed.FindOrInsert(2,9));
+    assert(unprobed.FindOrInsert(2,10));
+    std::array<eo::ClipCorner,8> corners{};
+    for(unsigned i=0;i<8;++i) corners[i]={i&1?.5:-.5,i&2?.5:-.5,i&4?.75:.25,1};
+    eo::ScreenBounds sb{};
+    assert(eo::ProjectBounds(corners,false,&sb)==eo::BoundsClass::Projected);
+    assert(sb.x0==.25 && sb.x1==.75 && sb.near_z==.25);
+    assert(eo::ProjectBounds(corners,true,&sb)==eo::BoundsClass::Projected && sb.near_z==.75);
+    corners[0].z=-.1;
+    assert(eo::ProjectBounds(corners,false,&sb)==eo::BoundsClass::Unknown);
+    for(auto& c:corners)c.x=2;
+    assert(eo::ProjectBounds(corners,false,&sb)==eo::BoundsClass::Outside);
+    corners[0].x=std::numeric_limits<double>::quiet_NaN();
+    assert(eo::ProjectBounds(corners,false,&sb)==eo::BoundsClass::Unknown);
+    std::puts("Enhanced Occlusion temporal policy: PASS");
 }
