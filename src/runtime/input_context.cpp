@@ -1,0 +1,138 @@
+#include "runtime/input_context.h"
+#include "runtime/runtime.h"
+#include "runtime/player_reader.h"
+#include "hle/os/heap.h"
+#include "common/log.h"
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <mutex>
+
+namespace dsr::input_context {
+namespace {
+std::atomic<bool> supported{false}, developer{false};
+std::atomic<uint64_t> publication{0};
+std::atomic_flag sampling=ATOMIC_FLAG_INIT;
+std::atomic<uint32_t> lastSample{0};
+uintptr_t moduleBase=0; size_t moduleSize=0;
+uint32_t serial=0, priorSignature=0;
+Kind priorKind=Kind::Unknown;
+unsigned priorReason=99;
+std::mutex regionMutex;
+Regions regionSnapshot{}, gameplayBaseline{};
+uint32_t regionToken=0, regionTime=0;
+bool baselineValid=false;
+uint32_t Now(){
+    using namespace std::chrono;
+    return uint32_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+bool InRange(uintptr_t base,size_t size,uintptr_t p,size_t n){
+    return p>=base && n<=size && p-base<=size-n;
+}
+template<class T> bool Read(uintptr_t base,size_t size,uintptr_t p,T& v) {
+    if(!InRange(base,size,p,sizeof(T)) || p%alignof(T))return false;
+    std::memcpy(&v,reinterpret_cast<const void*>(p),sizeof(T));
+    return true;
+}
+void Publish(Kind kind,uint32_t sig,unsigned reason,uint32_t now){
+    if(kind!=priorKind || sig!=priorSignature){
+        serial=(serial+1)&0x1fffffff;
+        if(!serial)serial=1;
+        priorKind=kind;priorSignature=sig;
+    }
+    uint32_t token=(serial<<2)|uint32_t(kind);
+    publication.store((uint64_t(now)<<32)|token,std::memory_order_release);
+    if(developer.load(std::memory_order_relaxed) && reason!=priorReason){
+        LOGI("input-context","native context=%u reason=%u (0 valid, 1 unsupported, 2 heap, 3 manager, 4 override, 5 changed)",unsigned(kind),reason);
+        priorReason=reason;
+    }
+}
+}
+void Configure(const Runtime& rt){
+    supported.store(false,std::memory_order_release);
+    publication.store(0,std::memory_order_release);
+    moduleBase=rt.main.base();moduleSize=rt.main.size();
+    serial=0;priorKind=Kind::Unknown;priorSignature=0;priorReason=99;
+    lastSample.store(0);
+    {std::lock_guard<std::mutex> lock(regionMutex);regionSnapshot={};gameplayBaseline={};regionToken=regionTime=0;baselineValid=false;}
+    // Exact disassembly profile; never reuse addresses on a different build.
+    supported.store(rt.main_nso.build_id_hex==player_reader::kSwitch100BuildId &&
+        InRange(0,moduleSize,0x2309700,sizeof(uintptr_t)),std::memory_order_release);
+}
+void SetDeveloperAccess(bool allowed){developer.store(allowed,std::memory_order_relaxed);}
+void Observe(){
+    uint32_t now=Now();
+    if(uint32_t(now-lastSample.load(std::memory_order_relaxed))<16)return;
+    if(sampling.test_and_set(std::memory_order_acquire))return;
+    struct Unlock{~Unlock(){sampling.clear(std::memory_order_release);}} unlock;
+    if(uint32_t(now-lastSample.load(std::memory_order_relaxed))<16)return;
+    lastSample.store(now,std::memory_order_relaxed);
+    if(!supported.load(std::memory_order_acquire)){Publish(Kind::Unknown,0,1,now);return;}
+    uintptr_t heap=0,manager=0,ov=0,again=0; size_t heapSize=0;
+    hle::os::GuestHeapRange(&heap,&heapSize);
+    if(!heap){Publish(Kind::Unknown,0,2,now);return;}
+    if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,manager) || !manager ||
+       !InRange(heap,heapSize,manager,0x11a8) || (manager&7)){
+        Publish(Kind::Unknown,0,3,now);return;
+    }
+    menu_swipe::State state{};
+    // Guest heap is already committed. No /proc reads or guest calls from Android.
+    // Only the relevant contiguous native table is copied, at most once per 16 ms.
+    std::memcpy(state.words.data(),reinterpret_cast<const void*>(manager+0x30),sizeof(state.words));
+    uint8_t dialog=0;
+    if(!Read(moduleBase,moduleSize,moduleBase+0x230656a,state.extra) ||
+       !Read(moduleBase,moduleSize,moduleBase+0x23050f8,dialog)){
+        Publish(Kind::Unknown,0,3,now);return;
+    }
+    bool overrideKnown=Read(moduleBase,moduleSize,moduleBase+0x2309700,ov)&&ov&&
+        InRange(heap,heapSize,ov,0x10)&&Read(heap,heapSize,ov+8,state.overrideValue);
+    if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,again)||again!=manager){
+        Publish(Kind::Unknown,0,5,now);return;
+    }
+    if(overrideKnown && (!Read(moduleBase,moduleSize,moduleBase+0x2309700,again)||again!=ov)){
+        Publish(Kind::Unknown,0,5,now);return;
+    }
+    Kind kind=Classify(state,overrideKnown,dialog!=0);
+    // Signature uses presence of distinct dialog families, not selection indices.
+    constexpr unsigned keys[]={2,3,0x15,0x13,0x165,0x3b,0x42,0x19,0x41,0x1a,0xb0,8,9,0x11,0x34};
+    uint32_t sig=0;
+    if(Menu(uint32_t(kind))){
+        for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)
+            if(state.words[keys[i]])sig|=1u<<i;
+        if(dialog)sig|=1u<<15;
+    }
+    if(developer.load(std::memory_order_relaxed) && (kind!=priorKind||sig!=priorSignature))
+        LOGI("input-context","focus=%u signature=%x start=%u talk=%u gesture=%u",unsigned(kind),sig,state.words[8],state.words[9],state.words[0x34]);
+    Publish(kind,sig,overrideKnown?0:4,now);
+}
+uint32_t Current(){
+    auto p=publication.load(std::memory_order_acquire);
+    return p && Fresh(Now(),uint32_t(p>>32))?uint32_t(p):0;
+}
+uint32_t Route(float x,float y){
+    if(!std::isfinite(x)||!std::isfinite(y)||x<0||y<0||x>1||y>1)return 0;
+    const uint32_t token=Current();
+    if(Type(token)==Kind::Fullscreen)return token;
+    if(Type(token)!=Kind::Partial)return 0;
+    std::lock_guard<std::mutex> lock(regionMutex);
+    if(Current()!=token)return 0;
+    if(regionToken==token && Fresh(Now(),regionTime) && regionSnapshot.count)
+        return regionSnapshot.Hit(x,y)?token:0;
+    // The native menu is positively known; a missing geometric sample must not
+    // make navigation unusable. Free-space fallback is temporary, never used
+    // for an unknown context.
+    return token;
+}
+void PublishRegions(uint32_t token,const Regions& regions){
+    if(!token || Current()!=token)return;
+    std::lock_guard<std::mutex> lock(regionMutex);
+    if(Current()!=token)return;
+    if(Type(token)==Kind::Gameplay){
+        if(regions.count){gameplayBaseline=regions;baselineValid=true;}
+        return;
+    }
+    if(Type(token)!=Kind::Partial)return;
+    regionSnapshot=baselineValid?Difference(regions,gameplayBaseline):regions;
+    regionToken=token;regionTime=Now();
+}
+}

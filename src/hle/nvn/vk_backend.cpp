@@ -77,6 +77,7 @@
 #include "hle/nvn/etc_encode.h"
 #include "hle/nvn/parallel.h"
 #include "runtime/runtime.h"
+#include "runtime/input_context.h"
 #include "hle/nvn/layout.h"
 #include "hle/os/os.h"
 #include "hle/os/heap.h"
@@ -1770,6 +1771,9 @@ public:
             SetWindowFrameRate();
         Image* src = tex.valid ? FindImage(tex) : nullptr;
         if (src && !(src->written && !IsDepthFormat(src->nvn_format))) src = nullptr;
+        if(src && input_surface_token_) dsr::input_context::PublishRegions(input_surface_token_,input_surfaces_);
+        input_surfaces_={}; input_surface_token_=0; input_surface_probes_=0;
+        ++input_surface_frame_;
         // sharp_hud: the frame shown is the sharp image (the HUD drawn into it, or at least the frame enlarged into
         // it), every frame, so the swapchain keeps one size.
         Image* sharp = nullptr;
@@ -8291,6 +8295,9 @@ private:
             sc.offset = {std::max(0, l), std::max(0, t)};
             sc.extent = {uint32_t(std::max(0, r - sc.offset.x)), uint32_t(std::max(0, b - sc.offset.y))};
         }
+        // Use the same layout projection and output box as HUD rendering.
+        // Only collect bounded panel candidates, never read GPU pixels.
+        CollectInputSurface(p,vin,colors,depth,dyn_extent);
         d.push[0] = st_.alpha_ref;
         if(fs->info.reforged_water_applied){
             // One phase per frame, shared by all water tiles and both stages.
@@ -10597,6 +10604,39 @@ private:
                  full ? "full screen, not boxed" : "in the 16:9 box", x0, x1, y0, y1);
         if (full) hud_full_screen_++;
         return !full;
+    }
+    dsr::input_context::Regions input_surfaces_{};
+    uint32_t input_surface_token_=0, input_surface_probes_=0, input_surface_frame_=0;
+    void CollectInputSurface(const DrawParams& p,const VertexInput& vin,
+                             const std::vector<Image*>& colors,Image* depth,VkExtent2D extent) {
+        using namespace dsr::input_context;
+        const uint32_t token=Current();
+        const Kind kind=Type(token);
+        // In gameplay sample a sparse HUD baseline; in partial menus collect
+        // at most 48 small candidate draws per frame. Fullscreen needs no geometry.
+        if(kind!=Kind::Partial && (kind!=Kind::Gameplay || input_surface_frame_%24))return;
+        if(input_surface_token_!=token){input_surface_token_=token;input_surfaces_={};input_surface_probes_=0;}
+        if(input_surface_probes_>=48 || p.count>96 || p.count<4 || p.instances!=1 ||
+           !(st_.color.blend_enable&1) || (depth&&(st_.depth.depth_test||st_.depth.depth_write||st_.depth.stencil_test)) ||
+           colors.empty()||!colors[0]||extent.width!=uint32_t(GetRuntime().config.render_width)||
+           extent.height!=uint32_t(GetRuntime().config.render_height))return;
+        for(size_t i=1;i<colors.size();i++)if(colors[i])return;
+        float sx,sy;
+        if(!Projection2D(&sx,&sy)||std::fabs(sx-2.f/1280)>1e-6f||std::fabs(sy+2.f/720)>1e-6f)return;
+        ++input_surface_probes_;
+        float l,r,t,b;
+        if(!DrawBounds(p,vin,&l,&r,&t,&b))return;
+        if(l<=2&&r>=1278&&t<=2&&b>=718)return;
+        if(st_.scissor_set && st_.scissor[2]>0 && st_.scissor[3]>0){
+            l=std::max(l,st_.scissor[0]);t=std::max(t,st_.scissor[1]);
+            if(st_.scissor[0]+st_.scissor[2]<float(extent.width)-.5f)r=std::min(r,st_.scissor[0]+st_.scissor[2]);
+            if(st_.scissor[1]+st_.scissor[3]<float(extent.height)-.5f)b=std::min(b,st_.scissor[1]+st_.scissor[3]);
+        }
+        if(r<=l||b<=t)return;
+        const float bw=hud_box_w_?float(hud_box_w_)/extent.width:1.f;
+        const float bh=hud_box_h_?float(hud_box_h_)/extent.height:1.f;
+        input_surfaces_.Add({(1-bw)*.5f+l/1280*bw,(1-bh)*.5f+t/720*bh,
+                             (1-bw)*.5f+r/1280*bw,(1-bh)*.5f+b/720*bh});
     }
     bool bc_patched_ = false, bc_forced_ = false;
     bool is_mali_ = false;       // a Mali GPU (vendor 0x13B5 or "Mali" in its name)

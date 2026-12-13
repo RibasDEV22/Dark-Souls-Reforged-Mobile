@@ -1,0 +1,26 @@
+#include "runtime/input_context_policy.h"
+#include <cassert>
+using namespace dsr::input_context;
+int main(){
+    dsr::menu_swipe::State s{};
+    assert(Classify(s,true,false)==Kind::Gameplay);
+    assert(Classify(s,false,false)==Kind::Unknown);
+    s.words[8]=8;assert(Classify(s,false,false)==Kind::Partial);
+    s.words[8]=3;assert(Classify(s,true,false)==Kind::Gameplay);
+    s.words[9]=2;assert(Classify(s,true,false)==Kind::Partial);
+    s={};s.words[0x34]=1;assert(Classify(s,true,false)==Kind::Partial);
+    s={};assert(Classify(s,true,true)==Kind::Partial);
+    s.words[2]=1;assert(Classify(s,false,false)==Kind::Fullscreen);
+    s={};s.overrideValue=1;assert(Classify(s,true,false)==Kind::Fullscreen);
+    uint32_t a=(10<<2)|2,b=(11<<2)|2,g=(12<<2)|1,f=(13<<2)|3;
+    assert(ValidGesture(a,a)&&!ValidGesture(b,a)&&!ValidGesture(g,a));
+    assert(SuppressCamera(a,a)&&!SuppressCamera(b,a)&&!SuppressCamera(g,0)&&SuppressCamera(f,0));
+    assert(Fresh(4,0xfffffffeu)&&!Fresh(251,0));
+    Regions hud,menu;
+    hud.Add({.01f,.01f,.30f,.07f});
+    menu.Add({.01f,.01f,.30f,.07f});menu.Add({.5f,.2f,.9f,.7f});
+    menu.Add({0,0,1,1});menu.Add({.1f,.1f,.11f,.11f});
+    auto filtered=Difference(menu,hud);
+    assert(filtered.count==1&&filtered.Hit(.7f,.4f)&&!filtered.Hit(.1f,.04f));
+    assert(!filtered.Hit(.95f,.4f));
+}

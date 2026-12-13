@@ -56,7 +56,7 @@
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "runtime/player_reader.h"
 #include "hle/os/heap.h"
-#include "runtime/menu_swipe_state.h"
+#include "runtime/input_context.h"
 #include "runtime/player_mimic.h"
 #include "runtime/ground_items/ground_item_sync.h"
 #include "runtime/cheats.h"
@@ -1193,47 +1193,21 @@ void CheckCaptureCombo(const char* source) {
 }
 
 // ---- touch controls (com.dsrnative.app.TouchControls) -------------------------------------------------------
-// Exact 1.0.0 native menu table. No input-button heuristics or guest writes.
-// Read through a kernel-mediated copy; stale or unsupported mappings fail closed.
-jboolean JNICALL TouchNativeGuestMenuActive(JNIEnv*, jclass) {
-    if (!g_game_started.load() || g_menu_open.load()) return JNI_FALSE;
-    const auto& rt=dsr::GetRuntime();
-    if (rt.main_nso.build_id_hex!=dsr::player_reader::kSwitch100BuildId) return JNI_FALSE;
-    constexpr uintptr_t slot=0x2309678, overrideSlot=0x2309700, flagSlot=0x230656a;
-    const auto inRange=[](uintptr_t base,size_t size,uintptr_t p,size_t len) {
-        return p>=base && len<=size && p-base<=size-len;
-    };
-    if (!rt.main.base() || !inRange(0,rt.main.size(),overrideSlot,sizeof(uintptr_t))
-            || !inRange(0,rt.main.size(),slot,sizeof(uintptr_t))
-            || !inRange(0,rt.main.size(),flagSlot,1)) return JNI_FALSE;
-    static const int fd=open("/proc/self/mem",O_RDONLY|O_CLOEXEC);
-    if (fd<0) return JNI_FALSE;
-    const auto read=[&](uintptr_t p,void* out,size_t len) {
-        return pread(fd,out,len,static_cast<off_t>(p))==static_cast<ssize_t>(len);
-    };
-    uintptr_t manager=0,overridePtr=0,heap=0; size_t heapSize=0;
-    dsr::hle::os::GuestHeapRange(&heap,&heapSize);
-    if (!heap || !read(rt.main.Addr(slot),&manager,sizeof(manager)) || !manager || (manager&7)
-        || !read(rt.main.Addr(overrideSlot),&overridePtr,sizeof(overridePtr))
-        || !inRange(heap,heapSize,manager,0x11a8)) return JNI_FALSE;
-    dsr::menu_swipe::State state{};
-    if (!read(manager+0x30,state.words.data(),sizeof(state.words))
-        || !read(rt.main.Addr(flagSlot),&state.extra,sizeof(state.extra))) return JNI_FALSE;
-    if (overridePtr) {
-        if (!inRange(heap,heapSize,overridePtr,0x10)
-            || !read(overridePtr+8,&state.overrideValue,sizeof(state.overrideValue))) return JNI_FALSE;
-    } else return JNI_FALSE; // native fullscreen predicate's context not initialized
-    uintptr_t check=0,overrideCheck=0;
-    if (!read(rt.main.Addr(slot),&check,sizeof(check)) || check!=manager
-        || !read(rt.main.Addr(overrideSlot),&overrideCheck,sizeof(overrideCheck))
-        || overrideCheck!=overridePtr) return JNI_FALSE;
-    return dsr::menu_swipe::Active(state)?JNI_TRUE:JNI_FALSE;
+// Context is published by the game's HID polling thread, not by Java.
+jint JNICALL TouchNativeContext(JNIEnv*,jclass) {
+    if(!g_game_started.load()||g_menu_open.load())return 0;
+    return jint(dsr::input_context::Current());
 }
-void JNICALL TouchNativeState(JNIEnv*, jclass, jint buttons, jfloat lx, jfloat ly, jfloat rx, jfloat ry) {
+jint JNICALL TouchNativeRoute(JNIEnv*,jclass,jfloat x,jfloat y) {
+    if(!g_game_started.load()||g_menu_open.load())return 0;
+    return jint(dsr::input_context::Route(x,y));
+}
+void JNICALL TouchNativeState(JNIEnv*, jclass, jint buttons, jfloat lx, jfloat ly, jfloat rx, jfloat ry, jint menuButtons, jint menuToken) {
     if (g_menu_open) return;
     g_touch_buttons = uint64_t(uint32_t(buttons));
     CheckCaptureCombo("touch");
-    dsr::input::SetTouch(uint64_t(uint32_t(buttons)), lx, ly, rx, g_touch.camera_invert ? -ry : ry);
+    dsr::input::SetTouch(uint64_t(uint32_t(buttons)), lx, ly, rx, g_touch.camera_invert ? -ry : ry,
+                         uint64_t(uint32_t(menuButtons)),uint32_t(menuToken));
 }
 void JNICALL TouchNativeVisible(JNIEnv*, jclass, jboolean visible) {
     g_touch_visible = visible != JNI_FALSE;
@@ -1282,8 +1256,9 @@ void StartTouchControls(android_app* app) {
         return;
     }
     const JNINativeMethod methods[] = {
-        {const_cast<char*>("nativeState"), const_cast<char*>("(IFFFF)V"), reinterpret_cast<void*>(&TouchNativeState)},
-        {const_cast<char*>("nativeGuestMenuActive"), const_cast<char*>("()Z"), reinterpret_cast<void*>(&TouchNativeGuestMenuActive)},
+        {const_cast<char*>("nativeState"), const_cast<char*>("(IFFFFII)V"), reinterpret_cast<void*>(&TouchNativeState)},
+        {const_cast<char*>("nativeContext"), const_cast<char*>("()I"), reinterpret_cast<void*>(&TouchNativeContext)},
+        {const_cast<char*>("nativeRoute"), const_cast<char*>("(FF)I"), reinterpret_cast<void*>(&TouchNativeRoute)},
         {const_cast<char*>("nativeVisible"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&TouchNativeVisible)},
         {const_cast<char*>("nativeLog"), const_cast<char*>("(Ljava/lang/String;)V"), reinterpret_cast<void*>(&TouchNativeLog)},
     };
@@ -1316,6 +1291,7 @@ std::string JString(JNIEnv* env, jstring js) {
 // next start. Returns whether it took effect now.
 void JNICALL MenuDeveloperAccess(JNIEnv*, jclass, jboolean allowed) {
     g_diagnostic_access.store(allowed == JNI_TRUE);
+    dsr::input_context::SetDeveloperAccess(allowed == JNI_TRUE);
     dsr::player_mimic::SetEnemyHealthAccess(allowed == JNI_TRUE);
     dsr::enhanced_rendering::SetDeveloperAccess(allowed == JNI_TRUE);
     dsr::enhanced_rendering::render_profiler::SetAccess(allowed == JNI_TRUE);

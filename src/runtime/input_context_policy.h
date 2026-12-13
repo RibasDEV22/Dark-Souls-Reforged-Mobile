@@ -1,0 +1,64 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <cstddef>
+#include <cmath>
+#include <algorithm>
+#include "runtime/menu_swipe_state.h"
+
+namespace dsr::input_context {
+enum class Kind : uint32_t { Unknown=0, Gameplay=1, Partial=2, Fullscreen=3 };
+constexpr Kind Classify(const menu_swipe::State& s, bool overrideKnown, bool dialogFlag) {
+    // Native fullscreen query main+0x5814bc; if the optional override
+    // object isn't initialized, positive table evidence remains useful.
+    if (menu_swipe::Fullscreen(s)) return Kind::Fullscreen;
+    const auto& w=s.words;
+    // StartTab (8), Talk (9), YesNoMsgbox (0x11), Gesture (0x34).
+    if (w[8]==8 || (w[9]>=1 && w[9]<=4) || w[0x11] || dialogFlag || w[0x34])
+        return Kind::Partial;
+    return overrideKnown ? Kind::Gameplay : Kind::Unknown;
+}
+constexpr Kind Type(uint32_t token) { return Kind(token&3); }
+constexpr bool Menu(uint32_t token) { return Type(token)==Kind::Partial || Type(token)==Kind::Fullscreen; }
+constexpr bool Fresh(uint32_t now,uint32_t then) { return uint32_t(now-then)<=250; }
+constexpr bool ValidGesture(uint32_t token,uint32_t owner) { return Menu(token)&&token==owner; }
+constexpr bool SuppressCamera(uint32_t token,uint32_t owner) {
+    return Type(token)==Kind::Fullscreen || ValidGesture(token,owner);
+}
+struct Rect { float l=0,t=0,r=0,b=0;
+    bool Contains(float x,float y) const { return x>=l && x<=r && y>=t && y<=b; }
+};
+struct Regions {
+    std::array<Rect,32> rects{};
+    size_t count=0;
+    void Add(Rect a) {
+        if (!std::isfinite(a.l)||!std::isfinite(a.t)||!std::isfinite(a.r)||!std::isfinite(a.b)) return;
+        a.l=std::clamp(a.l,0.f,1.f); a.r=std::clamp(a.r,0.f,1.f);
+        a.t=std::clamp(a.t,0.f,1.f); a.b=std::clamp(a.b,0.f,1.f);
+        float w=a.r-a.l,h=a.b-a.t;
+        // Panel candidates only: ignore tiny glyphs, narrow bars and fullscreen fades.
+        if(w<.075f || h<.033f || w*h<.004f || w*h>.82f) return;
+        for(size_t i=0;i<count;i++){
+            const Rect& q=rects[i];
+            if(std::abs(q.l-a.l)+std::abs(q.r-a.r)+std::abs(q.t-a.t)+std::abs(q.b-a.b)<.025f) return;
+        }
+        if(count<rects.size()) rects[count++]=a;
+    }
+    bool Hit(float x,float y) const {
+        for(size_t i=0;i<count;i++) if(rects[i].Contains(x,y)) return true;
+        return false;
+    }
+};
+inline Regions Difference(const Regions& current,const Regions& baseline) {
+    Regions out;
+    for(size_t i=0;i<current.count;i++){
+        const auto& a=current.rects[i]; bool same=false;
+        for(size_t j=0;j<baseline.count;j++){
+            const auto& b=baseline.rects[j];
+            if(std::abs(a.l-b.l)+std::abs(a.r-b.r)+std::abs(a.t-b.t)+std::abs(a.b-b.b)<.035f){same=true;break;}
+        }
+        if(!same)out.Add(a);
+    }
+    return out;
+}
+}

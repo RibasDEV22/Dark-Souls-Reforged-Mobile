@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "hle/input.h"
+#include "runtime/input_context.h"
 #include "hle/os/os.h"
 #include "hle/registry.h"
 
@@ -16,7 +17,8 @@ namespace dsr::input {
 namespace {
 std::mutex g_mutex;
 PadState g_state;
-uint64_t g_touch_buttons = 0;
+uint64_t g_touch_buttons = 0, g_menu_buttons = 0;
+uint32_t g_menu_token=0;
 float g_touch_lx = 0, g_touch_ly = 0, g_touch_rx = 0, g_touch_ry = 0;
 int32_t ToStick(float v) { return int32_t(std::lround(std::max(-1.0f, std::min(1.0f, v)) * 32767.0f)); }
 // Touch camera (swipe mode): the game's pad code turns a stick into value * 2 / 65535 with no limit (main+0x81a698,
@@ -30,9 +32,11 @@ void SetPad(const PadState& s) {
     std::lock_guard<std::mutex> lk(g_mutex);
     g_state = s;
 }
-void SetTouch(uint64_t buttons, float lx, float ly, float rx, float ry) {
+void SetTouch(uint64_t buttons, float lx, float ly, float rx, float ry, uint64_t menuButtons, uint32_t menuToken) {
     std::lock_guard<std::mutex> lk(g_mutex);
     g_touch_buttons = buttons;
+    g_menu_buttons=menuButtons & (kUp|kDown|kLeft|kRight);
+    g_menu_token=menuToken;
     g_touch_lx = lx;
     g_touch_ly = ly;
     g_touch_rx = rx;
@@ -43,18 +47,21 @@ void SetTouchSwipe(bool on) { g_touch_swipe = on; }
 bool TouchSwipeActive() {
     if (!g_touch_swipe.load(std::memory_order_relaxed)) return false;
     std::lock_guard<std::mutex> lk(g_mutex);
-    return g_touch_rx != 0.0f || g_touch_ry != 0.0f;
+    return !input_context::SuppressCamera(input_context::Current(),g_menu_token) &&
+           (g_touch_rx != 0.0f || g_touch_ry != 0.0f);
 }
 PadState GetPad(int64_t* sampling) {
     if (sampling) *sampling = dsr::hle::os::NowNs() / 4'000'000;  // ~250 Hz sampling counter
     std::lock_guard<std::mutex> lk(g_mutex);
     PadState s = g_state;
     s.buttons |= g_touch_buttons;
+    const auto context=input_context::Current();
+    if(input_context::ValidGesture(context,g_menu_token) && !(s.buttons&(kUp|kDown|kLeft|kRight))) s.buttons|=g_menu_buttons;
     if (g_touch_lx != 0 || g_touch_ly != 0) {
         s.lx = ToStick(g_touch_lx);
         s.ly = ToStick(g_touch_ly);
     }
-    if (g_touch_rx != 0 || g_touch_ry != 0) {
+    if (!input_context::SuppressCamera(context,g_menu_token) && (g_touch_rx != 0 || g_touch_ry != 0)) {
         s.rx = ToStickWide(g_touch_rx);
         s.ry = ToStickWide(g_touch_ry);
     }
@@ -80,6 +87,7 @@ static_assert(sizeof(NpadState) == 0x28, "NpadState layout");
 void FillNpad(NpadState* out, uint32_t id) {
     memset(out, 0, sizeof(*out));
     if (id != kNpadNo1 && id != kNpadHandheld) return;
+    dsr::input_context::Observe();
     dsr::input::PadState s = dsr::input::GetPad(&out->sampling_number);
     // Diagnostics: first poll, and button changes as the game sees them (first 40).
     static std::atomic<bool> first{true};

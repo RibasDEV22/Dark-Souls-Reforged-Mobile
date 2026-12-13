@@ -1,4 +1,5 @@
 #include "runtime/runtime.h"
+#include "runtime/input_context.h"
 #include "runtime/player_reader.h"
 #include "runtime/player_mimic.h"
 #include "runtime/cheats.h"
@@ -104,6 +105,7 @@ bool LoadGame(const RuntimeConfig& cfg, std::string* err) {
         *err = "main does not export malloc/free/aligned_alloc";
         return false;
     }
+    input_context::Configure(rt);
     InstallGameHooks();
     player_mimic::Install(rt);
     if (!rt.config.dry_run) cheats::Start(rt.config.cheats_dir);
