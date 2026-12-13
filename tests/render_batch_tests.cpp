@@ -362,5 +362,16 @@ int main() {
     assert(eo::AuditFresh(1,1,10,14) && !eo::AuditFresh(1,1,10,15));
     assert(!eo::AuditFresh(1,2,10,10));
     assert(eo::AuditFresh(2,2,UINT32_MAX-1u,2));
+    const uint16_t ix16[]={7,1,65535,9};
+    const uint32_t ix32[]={42,3,UINT32_MAX,10};
+    uint8_t unaligned16[sizeof(ix16)+1],unaligned32[sizeof(ix32)+1];
+    std::memcpy(unaligned16+1,ix16,sizeof(ix16));
+    std::memcpy(unaligned32+1,ix32,sizeof(ix32));
+    uint32_t normal_lo=0,normal_hi=0;
+    assert(dsr::hle::nvn::render_batch::IndexExtrema<uint16_t>(unaligned16+1,4,&normal_lo,&normal_hi));
+    assert(normal_lo==1 && normal_hi==65535);
+    assert(dsr::hle::nvn::render_batch::IndexExtrema<uint32_t>(unaligned32+1,4,&normal_lo,&normal_hi));
+    assert(normal_lo==3 && normal_hi==UINT32_MAX);
+    assert(!dsr::hle::nvn::render_batch::IndexExtrema<uint32_t>(unaligned32+1,0,&normal_lo,&normal_hi));
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }

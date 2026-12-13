@@ -51,5 +51,25 @@ int main() {
     s.Reset();
     assert(!s.Generated(t,t,8333333,true,4,1).accept);
     assert(!s.Generated(t,t,16666667,true,4,0).accept);
+    s.Reset();
+    multi=s.Generated(t,t,8333333,true,4,0);
+    assert(multi.accept);s.AcceptedGenerated(multi.desired);
+    assert(!s.Generated(t+1000000,t,8333333,true,4,2).accept);
+    s.Reset();
+    multi=s.Generated(t,t,8333333,true,4,0);
+    assert(multi.accept);s.AcceptedGenerated(multi.desired);
+    assert(s.Real(t+1000000,true,true)==0); // partial sequence: no hold
+    s.Reset();
+    multi=s.Generated(t,t,8333333,true,4,0);
+    assert(multi.accept);s.AcceptedGenerated(multi.desired);
+    second=s.Generated(t+1000000,t,8333333,true,4,1);
+    assert(second.accept);s.AcceptedGenerated(second.desired);
+    assert(!s.Generated(t+2000000,t,8333333,true,4,1).accept);
+    s.Reset();
+    auto triple=s.Generated(t,t,11111111,true,3,0);
+    assert(triple.accept);s.AcceptedGenerated(triple.desired);
+    auto triple2=s.Generated(t+1000000,t,11111111,true,3,1);
+    assert(triple2.accept);s.AcceptedGenerated(triple2.desired);
+    assert(s.Real(t+2000000,true,true)==triple2.desired+PeriodFor(3));
     std::puts("Enhanced Frame Generation scheduler: PASS");
 }

@@ -312,7 +312,10 @@ public:
         }
     }
     V& Insert(uint64_t key, const V& v) {
-        if ((count_ + 1) * 2 > slots_.size()) Rehash(slots_.size() * 2);
+        if ((count_ + 1) * 2 > slots_.size()) {
+            if(V* existing=Find(key)) {*existing=v;return *existing;}
+            Rehash(slots_.size() * 2);
+        }
         for (size_t i = Index(key);; i = (i + 1) & mask_) {
             Slot& s = slots_[i];
             if (s.gen != gen_) {
@@ -9463,9 +9466,11 @@ private:
     // Smallest and largest index of an index buffer. Scanned once and remembered across frames: index
     // buffers are almost always static. The key includes a sparse checksum so a rewritten buffer is rescanned.
     void IndexRange(uint64_t addr, uint32_t count, uint32_t isz, uint32_t* lo, uint32_t* hi) {
+        if(!count) {*lo=*hi=0;return;}
         const uint8_t* ib = reinterpret_cast<const uint8_t*>(addr);
         auto at = [&](uint32_t i) -> uint32_t {
-            return isz == 2 ? reinterpret_cast<const uint16_t*>(ib)[i] : reinterpret_cast<const uint32_t*>(ib)[i];
+            if(isz==2) {uint16_t v;memcpy(&v,ib+size_t(i)*2,2);return v;}
+            uint32_t v;memcpy(&v,ib+size_t(i)*4,4);return v;
         };
         uint64_t key = (addr * 0x9E3779B97F4A7C15ull) ^ (uint64_t(count) << 32) ^ isz;
         // Within one list (one token: memory the list draws from does not change while it runs) the same index
@@ -9487,12 +9492,9 @@ private:
             index_memo_.Insert(memo_key, {r->first, r->second, geo_token_});
             return;
         }
-        uint32_t mn = UINT32_MAX, mx = 0;
-        for (uint32_t i = 0; i < count; i++) {
-            const uint32_t v = at(i);
-            mn = std::min(mn, v);
-            mx = std::max(mx, v);
-        }
+        uint32_t mn=0,mx=0;
+        if(isz==2) render_batch::IndexExtrema<uint16_t>(ib,count,&mn,&mx);
+        else render_batch::IndexExtrema<uint32_t>(ib,count,&mn,&mx);
         if (index_ranges_.size() > 200000) index_ranges_.Clear();
         index_ranges_.Insert(key, {mn, mx});
         if (index_memo_.size() > 100000) index_memo_.Clear();
@@ -9662,7 +9664,7 @@ private:
         size_t count = 0;
         for (uint64_t key : geo_used_prev_) {
             const GeoEntry* e = geo_.Find(key);
-            if (!e || e->changes >= 2 || !e->src) continue;
+            if (!e || e->changes >= 2 || !e->src || e->watch || prehash_index_.Find(key)) continue;
             PrehashJob& j = prehash_jobs_[count];
             j.key = key;
             j.src = e->src;
@@ -9677,7 +9679,7 @@ private:
             std::lock_guard<std::mutex> lk(prehash_mutex_);
             prehash_generation_++;
         }
-        prehash_cv_.notify_all();
+        if(count) prehash_cv_.notify_all();
     }
     FlatMap<GeoEntry> geo_;
     // Geometry content is checked once per token: a new token with each list, and whenever the list itself
@@ -9829,6 +9831,8 @@ private:
         if (size == 0 || size > (16u << 20) || !EnsureGeo()) return VK_WHOLE_SIZE;
         const uint64_t key = (uint64_t(reinterpret_cast<uintptr_t>(src)) * 0x9E3779B97F4A7C15ull) ^ uint64_t(size);
         GeoEntry* it = geo_.Find(key);
+        // A mixed-key collision must never reuse a different guest range.
+        if(it && (it->src!=src || it->size!=size)) return VK_WHOLE_SIZE;
         if (it && it->changes >= 2) {
             geo_volatile_++;
             return VK_WHOLE_SIZE;  // rewritten every frame or so: streamed with the list
@@ -9868,7 +9872,7 @@ private:
         uint64_t h;
         const size_t* pre = prehash_index_.Find(key);
         if (pre && geo_token_ == geo_token_list_ && prehash_jobs_[*pre].done.load(std::memory_order_acquire) &&
-            prehash_jobs_[*pre].src == src) {
+            prehash_jobs_[*pre].src == src && prehash_jobs_[*pre].size == size) {
             h = prehash_jobs_[*pre].hash;
             prehash_used_++;
         } else {

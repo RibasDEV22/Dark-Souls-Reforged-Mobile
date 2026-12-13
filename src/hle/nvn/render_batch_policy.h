@@ -1,6 +1,9 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <cstring>
+#include <algorithm>
+#include <limits>
 
 namespace dsr::hle::nvn::render_batch {
 // Vulkan supports up to 8 color views and one depth/stencil view here.
@@ -18,6 +21,19 @@ inline bool UsesView(const FramebufferKey& key, uint64_t view) {
     for (uint32_t i = 0; i < key[2]; ++i)
         if (key[3 + i] == view) return true;
     return false;
+}
+// Full min/max scan for the normal renderer (restart values are kept,
+// matching existing behavior). memcpy supports unaligned guest buffers.
+template<class T>
+inline bool IndexExtrema(const uint8_t* data,uint32_t count,uint32_t* lo,uint32_t* hi) {
+    static_assert(sizeof(T)==2 || sizeof(T)==4);
+    if(!data || !count || !lo || !hi) return false;
+    T mn=std::numeric_limits<T>::max(),mx=0;
+    for(uint32_t i=0;i<count;++i) {
+        T v;std::memcpy(&v,data+size_t(i)*sizeof(T),sizeof(T));
+        mn=std::min(mn,v);mx=std::max(mx,v);
+    }
+    *lo=mn;*hi=mx;return true;
 }
 template<class Fn>
 inline void ForBindingRuns(uint32_t mask, Fn&& fn) {

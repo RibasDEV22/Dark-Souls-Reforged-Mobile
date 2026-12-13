@@ -34,18 +34,18 @@ inline bool CompatibleRefresh(Ns refresh) {
 // change. Never delay a real image just to recover an already missed slot.
 class Scheduler {
 public:
-    void Reset() { last_=0; first_=0; interval_=kOutputPeriod; }
+    void Reset() { last_=0; first_=0; interval_=kOutputPeriod; multiplier_=2; accepted_=0; }
     Plan Generated(Ns now,Ns queued,Ns refresh,bool timed,int multiplier=2,int index=0) {
         multiplier=RequestedMultiplier(multiplier);
         if(!Fresh(now,queued)||index<0||index>=multiplier-1) {Reset();return {};}
         if(index>0) {
             // No later optional phase may survive a dropped earlier phase.
-            if(!timed||!first_||!RefreshSupports(multiplier,refresh)) {Reset();return {};}
+            if(!timed||!first_||multiplier!=multiplier_||index!=accepted_||!RefreshSupports(multiplier,refresh)) {Reset();return {};}
             const Ns target=first_+interval_;
-            if(target<now-kLead||target>now+2*interval_) {Reset();return {};}
+            if(target<now-kLead||target>now+Ns(index+1)*interval_) {Reset();return {};}
             return {true,std::max(now+kLead,target)};
         }
-        first_=0;
+        first_=0;accepted_=0;multiplier_=multiplier;
         if(multiplier>2&&(!timed||!RefreshSupports(multiplier,refresh))) {Reset();return {};}
         interval_=multiplier==2?OutputPeriod(refresh):PeriodFor(multiplier);
         if(!timed) return {true,0};
@@ -58,17 +58,18 @@ public:
         }
         return {true,target};
     }
-    void AcceptedGenerated(Ns desired) {first_=desired;}
+    void AcceptedGenerated(Ns desired) {first_=desired;++accepted_;}
     Ns Real(Ns now,bool paired,bool timed) {
-        if(!timed || !paired || !first_) {Reset();return 0;}
+        if(!timed || !paired || !first_ || accepted_!=multiplier_-1) {Reset();return 0;}
         const Ns next=first_+interval_;
         first_=0;
-        if(next<=now || next>now+2*interval_) {Reset();return 0;}
+        if(next<=now || next>now+Ns(multiplier_)*interval_) {Reset();return 0;}
         return next;
     }
-    void AcceptedReal(Ns desired) {last_=desired;first_=0;}
+    void AcceptedReal(Ns desired) {last_=desired;first_=0;accepted_=0;}
     Ns Interval() const {return interval_;}
 private:
     Ns last_=0,first_=0,interval_=kOutputPeriod;
+    int multiplier_=2,accepted_=0;
 };
 } // namespace dsr::hle::nvn::efg
