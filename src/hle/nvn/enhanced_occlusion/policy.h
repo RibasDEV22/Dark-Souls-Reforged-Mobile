@@ -128,6 +128,45 @@ enum class AuditResult { Unavailable, Hidden, Visible };
 inline constexpr AuditResult ClassifyAudit(bool available,uint64_t samples) {
     return !available?AuditResult::Unavailable:samples?AuditResult::Visible:AuditResult::Hidden;
 }
+// Negative evidence only: a positive audit may protect a shader pair,
+// never authorize a skip. Bounded session-local cache, no allocations.
+// On saturation keep existing protections and decline new insertions.
+template<std::size_t Capacity=64>
+class AuditProtection {
+    static_assert(Capacity>0);
+    struct Entry {uint64_t vs=0,fs=0;uint32_t frame=0;bool valid=false;};
+    std::array<Entry,Capacity> entries_{};
+    uint32_t latest_=0;
+    bool any_=false;
+public:
+    static constexpr uint32_t Duration=600;
+    bool Active(uint32_t frame) const {return any_ && frame-latest_<Duration;}
+    bool Contains(uint64_t vs,uint64_t fs,uint32_t frame) const {
+        if(!Active(frame)) return false;
+        for(const auto& e:entries_)
+            if(e.valid && e.vs==vs && e.fs==fs && frame-e.frame<Duration) return true;
+        return false;
+    }
+    bool Protect(uint64_t vs,uint64_t fs,uint32_t frame) {
+        Entry* free=nullptr;
+        for(auto& e:entries_) {
+            if(e.valid && e.vs==vs && e.fs==fs) {
+                e.frame=frame;latest_=frame;any_=true;return true;
+            }
+            if(!free && (!e.valid || frame-e.frame>=Duration)) free=&e;
+        }
+        if(!free) return false;
+        *free={vs,fs,frame,true};latest_=frame;any_=true;return true;
+    }
+    void Expire(uint32_t frame) {if(any_ && !Active(frame)){entries_.fill(Entry{});any_=false;}}
+};
+// Mix all bits before indexing a power-of-two table; low address bits
+// alone cluster aligned buffers.
+inline constexpr uint64_t MixIndexMemo(uint64_t hash,uint64_t address,uint32_t count,uint32_t stride) {
+    uint64_t k=hash^(address*0x9e3779b97f4a7c15ull)^(uint64_t(count)<<32)^stride;
+    k^=k>>33;k*=0xff51afd7ed558ccdull;k^=k>>33;k*=0xc4ceb9fe1a85ec53ull;k^=k>>33;
+    return k;
+}
 inline constexpr uint32_t DiscoveryCost(uint32_t indices,uint32_t fragment_ops,uint32_t texture_mask) {
     // Proxy only: static shader complexity is not measured GPU time.
     const uint32_t factor=fragment_ops>=256u?4u:fragment_ops>=96u||texture_mask?2u:1u;

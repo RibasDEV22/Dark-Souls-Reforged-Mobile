@@ -98,7 +98,7 @@ class BoundsTree {
     struct Node { RawBounds bounds{};uint32_t left=0,right=0,id=0;bool leaf=false; };
     std::array<Node,2*Capacity-1> nodes_{};
     std::array<uint32_t,Capacity> ids_{};
-    uint32_t used_=0;
+    uint32_t used_=0,leaves_=0;
     uint32_t BuildRange(const RawBounds* input,uint32_t first,uint32_t last) {
         const uint32_t index=used_++;
         auto& node=nodes_[index];
@@ -124,17 +124,35 @@ class BoundsTree {
     }
 public:
     bool Build(const RawBounds* input,uint32_t count) {
-        used_=0;
+        used_=leaves_=0;
         if(!input || !count || count>Capacity) return false;
         for(uint32_t i=0;i<count;++i) {
             RawBounds valid{};
             if(!MergeBounds(input[i],input[i],&valid)) return false;
             ids_[i]=i;
         }
-        BuildRange(input,0,count);
+        BuildRange(input,0,count);leaves_=count;
         return true;
     }
     uint32_t Size() const {return used_;}
+    // Refit existing topology in reverse preorder (children follow parents).
+    // Invalid input invalidates the tree; never keep stale parent bounds.
+    // Intended for verified dynamic bounds in the same coordinate space.
+    bool Refit(const RawBounds* input,uint32_t count) {
+        if(!used_ || !input || count!=leaves_) {used_=leaves_=0;return false;}
+        for(uint32_t i=0;i<count;++i) {
+            RawBounds valid{};
+            if(!MergeBounds(input[i],input[i],&valid)){used_=leaves_=0;return false;}
+        }
+        for(uint32_t i=used_;i>0;--i) {
+            auto& n=nodes_[i-1];
+            if(n.leaf)n.bounds=input[n.id];
+            else if(!MergeBounds(nodes_[n.left].bounds,nodes_[n.right].bounds,&n.bounds)){
+                used_=leaves_=0;return false;
+            }
+        }
+        return true;
+    }
     // Project verified parent bounds. Outside nodes may be rejected; unknown
     // projection must visit descendants. The callback may return true ONLY
     // with current-frame conservative depth proof. A false callback yields

@@ -324,5 +324,28 @@ int main() {
     assert(large_tree.Visit(invalid,false,[](const eo::ScreenBounds&){return false;},
         [&](uint32_t){++large_visited;}));
     assert(large_visited==4096u);
+    eo::AuditProtection<2> protect;
+    assert(!protect.Contains(1,2,10));
+    assert(protect.Protect(1,2,10) && protect.Contains(1,2,10));
+    assert(!protect.Contains(2,1,10));
+    assert(protect.Protect(3,4,11) && !protect.Protect(5,6,12));
+    assert(protect.Contains(1,2,609) && !protect.Contains(1,2,610));
+    assert(protect.Protect(5,6,610) && protect.Contains(5,6,610));
+    protect.Expire(1210);assert(!protect.Active(1210));
+    assert(protect.Protect(7,8,UINT32_MAX-2u) && protect.Contains(7,8,1));
+    assert(!protect.Contains(7,8,597));
+    assert(eo::MixIndexMemo(1,4096,384,2)!=eo::MixIndexMemo(1,8192,384,2));
+    assert(eo::MixIndexMemo(1,4096,384,2)!=eo::MixIndexMemo(1,4096,384,4));
+    eo::BoundsTree<4> refit;
+    eo::RawBounds moving[]={aabb,aabb};
+    assert(refit.Build(moving,2));
+    moving[1]={{2.f,0.f,.25f},{3.f,.5f,.75f}};
+    assert(refit.Refit(moving,2));
+    uint32_t refit_seen=0;
+    assert(refit.Visit(identity,false,[](const eo::ScreenBounds&){return false;},
+        [&](uint32_t i){refit_seen|=1u<<i;}));
+    assert(refit_seen==1u);
+    moving[1].min[0]=4.f;
+    assert(!refit.Refit(moving,2) && refit.Size()==0);
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }
