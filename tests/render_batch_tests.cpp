@@ -1,5 +1,6 @@
 #include "hle/nvn/render_batch_policy.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
+#include "hle/nvn/enhanced_occlusion/hiz_reference.h"
 #include <cassert>
 #include <cstdio>
 using namespace dsr::hle::nvn::render_batch;
@@ -140,5 +141,29 @@ int main() {
     eo::Submitted(feedback,8);
     assert(eo::Observe(feedback,8,9,true,false)&&feedback.zeros==1);
     assert(!eo::Observe(feedback,8,9,true,false)&&feedback.zeros==1);
+        assert(eo::ValidConstantMask((1u<<1)|(1u<<3),3));
+    assert(!eo::ValidConstantMask(1u<<1,3));
+    assert(!eo::ValidConstantMask((1u<<2)|(1u<<3),3));
+    assert(!eo::ValidConstantMask((1u<<18)|(1u<<3),3));
+    assert(eo::FitsBudget(8,8,16)&&!eo::FitsBudget(17,0,16)&&!eo::FitsBudget(8,9,16));
+    assert(eo::IndexFallbackLimit(false)==16384 && eo::IndexFallbackLimit(true)==32768);
+    using D=eo::DepthDirection;
+    eo::DepthLevel z{3,3,{.1f,.2f,.3f,.4f,.5f,.6f,.7f,.8f,.9f}};
+    auto reduced=eo::ReduceDepth(z,D::Less);
+    assert(reduced.width==2&&reduced.height==2);
+    assert(reduced.values[0]==.5f&&reduced.values[1]==.6f&&reduced.values[2]==.8f&&reduced.values[3]==.9f);
+    assert(eo::ReduceDepth(reduced,D::Less).values[0]==.9f);
+    assert(eo::RectangleOccluded(reduced,D::Less,0,0,1,1,.6f,.01f));
+    assert(!eo::RectangleOccluded(reduced,D::Less,0,0,2,2,.6f,.01f));
+    assert(!eo::RectangleOccluded(reduced,D::Less,0,0,1,1,.5f,0));
+    auto rev=eo::ReduceDepth(z,D::Greater);
+    assert(rev.values[0]==.1f&&rev.values[3]==.9f);
+    assert(eo::RectangleOccluded(rev,D::Greater,1,1,2,2,.8f,.01f));
+    assert(!eo::RectangleOccluded(rev,D::Greater,0,0,2,2,.8f,.01f));
+    z.values[0]=std::numeric_limits<float>::quiet_NaN();
+    assert(eo::ReduceDepth(z,D::Less).values[0]==1.f);
+    assert(eo::ReduceDepth(z,D::Greater).values[0]==0.f);
+    assert(!eo::RectangleOccluded(reduced,D::Less,0,0,3,3,.99f,0));
+    assert(!eo::RectangleOccluded(reduced,D::Less,0,0,1,1,.99f,-.1f));
         std::puts("Enhanced Occlusion temporal policy: PASS");
 }

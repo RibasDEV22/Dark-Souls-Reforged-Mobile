@@ -653,6 +653,8 @@ struct Image {
     uint64_t water_last_color_writer = 0; // last queued color-producing native shader
     uint64_t water_color_writer_frame = UINT64_MAX;
     uint64_t water_depth_revision = 0; // content revision, independent of unrelated depth targets
+    uint32_t occ_clear_frame=UINT32_MAX, occ_clear_count=0;
+    uint64_t occ_clear_signature=0; // per-frame clear context; never a proof of identical depth
     uint64_t water_snapshot_source = 0, water_snapshot_revision = 0, water_snapshot_frame = UINT64_MAX;
     uint64_t upload_gen = 0;  // uploads so far (a conversion for an older upload is dropped)
     bool presented = false;   // has been shown as the game's frame (Present): see sharp_hud
@@ -5136,13 +5138,25 @@ private:
         // occlusion slot per presented frame. No waits, no extra submissions.
         const bool poll_occ=occ_polled_frame_!=occ_frame_;
         if(poll_occ) occ_polled_frame_=occ_frame_;
-        bool checked_occ=false;
+        Slot* extra_slot=nullptr;
+        if(poll_occ) {
+            // Round-robin between completed submissions; avoid repeatedly
+            // spending the sole extra poll on the same busy slot.
+            for(uint32_t i=0;i<kSlots;++i) {
+                auto& sl=slots_[(occ_poll_cursor_+i)%kSlots];
+                if(sl.pending && sl.occ_used && sl.readbacks.empty() &&
+                   sl.submits_done.load(std::memory_order_acquire)==sl.submits_queued) {
+                    extra_slot=&sl;occ_poll_cursor_=(occ_poll_cursor_+i+1)%kSlots;break;
+                }
+            }
+        }
         for (Slot& sl : slots_) {
-            const bool extra=poll_occ && !checked_occ && sl.occ_used!=0;
-            if(!sl.pending || (sl.readbacks.empty() && !extra) ||
+            if(!sl.pending || (sl.readbacks.empty() && &sl!=extra_slot) ||
                sl.submits_done.load(std::memory_order_acquire)!=sl.submits_queued) continue;
-            if(extra) checked_occ=true;
-            if(vkGetFenceStatus(device_,sl.fence)!=VK_SUCCESS) continue;
+            if(vkGetFenceStatus(device_,sl.fence)!=VK_SUCCESS) {
+                if(&sl==extra_slot) ++occ_poll_misses_;
+                continue;
+            }
             if(!sl.readbacks.empty()) DeliverReadbacks(sl);
             if(sl.occ_used) {
                 ++occ_early_collects_;
@@ -5492,6 +5506,18 @@ private:
         if (c.stencil_mask && HasStencil(img->nvn_format)) a |= VK_IMAGE_ASPECT_STENCIL_BIT;
         a &= img->aspect;
         if (!a) return;
+        if ((a&VK_IMAGE_ASPECT_DEPTH_BIT) && dsr::GetRuntime().config.skip_hidden) {
+            const auto sub=RtSub(8);
+            if(img->occ_clear_frame!=occ_frame_) {
+                img->occ_clear_frame=occ_frame_;img->occ_clear_count=0;
+                img->occ_clear_signature=0xcbf29ce484222325ull;
+            }
+            auto& sig=img->occ_clear_signature;
+            sig=(sig^FloatBits(std::clamp(c.depth,0.0f,1.0f)))*0x100000001b3ull;
+            sig=(sig^uint32_t(sub.first))*0x100000001b3ull;
+            sig=(sig^uint32_t(sub.second))*0x100000001b3ull;
+            ++img->occ_clear_count;
+        }
         Begin();
         const TexRef& rr = st_.rts[size_t(st_.num_rt)];
         if (a == img->aspect && !capture_active_) {  // every aspect cleared: deferred, or inside the open pass
@@ -10077,7 +10103,7 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
@@ -10090,12 +10116,14 @@ private:
                  (unsigned long long)occ_memo_bytes_, occ_query_tier_,
                  (unsigned long long)occ_reset_calls_, (unsigned long long)occ_reset_slots_,
                  (unsigned long long)occ_early_collects_, (unsigned long long)occ_discovery_bypass_,
-                 (unsigned long long)occ_stale_results_);
+                 (unsigned long long)occ_stale_results_, (unsigned long long)occ_index_fallbacks_,
+                 (unsigned long long)occ_index_fallback_bytes_total_, (unsigned long long)occ_poll_misses_);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
         occ_reused_hashes_ = occ_reused_bytes_ = occ_route_bypass_ = occ_hot_keys_ = occ_watch_hits_ = 0;
         occ_memo_hits_ = occ_memo_bytes_ = 0;
         occ_reset_calls_=occ_reset_slots_=occ_early_collects_=occ_discovery_bypass_=occ_stale_results_=0;
+        occ_index_fallbacks_=occ_index_fallback_bytes_total_=occ_poll_misses_=0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -11532,6 +11560,9 @@ private:
     uint32_t occ_polled_frame_=UINT32_MAX;
     uint64_t occ_reset_calls_=0, occ_reset_slots_=0, occ_early_collects_=0;
     uint64_t occ_discovery_bypass_=0, occ_stale_results_=0;
+    uint64_t occ_index_fallbacks_=0, occ_index_fallback_bytes_total_=0, occ_poll_misses_=0;
+    size_t occ_index_fallback_bytes_=0;
+    uint32_t occ_poll_cursor_=0;
     std::array<uint64_t,kOccQueries*2> occ_results_{};
     // Also used by the independent coarse shading policy.
     bool OccCandidate(const DrawParams& p, const std::vector<Image*>& colors, const Image* depth, bool shader_depth_test) {
@@ -11553,6 +11584,15 @@ private:
             vs.info.texture_mask || vs.info.shadow_mask || fs.info.phantom_emission_applied ||
             fs.info.reforged_water_applied || vs.info.vesper_vertex_waves_applied ||
             fs.info.unlit_applied) return false;
+        // Reject shaders whose position dependencies cannot be fully hashed,
+        // before doing any route/cache/geometry work.
+        if(!dsr::hle::nvn::enhanced_occlusion::ValidConstantMask(vs.info.cbuf_mask,kCbufBase)) return false;
+        for(uint32_t n=kCbufBase;n<18;++n) {
+            if(!(vs.info.cbuf_mask&(1u<<n))) continue;
+            const auto& r=st_.uniforms[0][n-kCbufBase];
+            const auto used=vs.info.cbuf_bytes[n];
+            if(!r.address || !used || used>2048u || used>r.size) return false;
+        }
         if (colors.empty() || !colors[0] || fs.info.output_mask!=1u || (st_.channel.mask&15u)!=15u ||
             colors[0]->width!=depth->width || colors[0]->height!=depth->height ||
             depth->width!=dsr::GetRuntime().config.render_width ||
@@ -11566,7 +11606,7 @@ private:
         occ_frame_queries_ = occ_draw_ordinal_ = occ_attempts_ = occ_cold_attempts_ = occ_route_checks_ = 0;
         occ_prev_hot_ = occ_hot_candidates_;
         occ_hot_candidates_ = occ_hot_queries_ = 0;
-        occ_hash_bytes_ = 0;
+        occ_hash_bytes_ = occ_index_fallback_bytes_ = 0;
         occ_key_ns_ = 0;
         if (mode != occ_mode_) {
             occ_mode_ = mode;
@@ -11781,6 +11821,23 @@ private:
         m={p.index_address,hash,uint32_t(p.count),uint32_t(isz),mn,mx,true};
         *lo=mn;*hi=mx;return true;
     }
+    // The index range may not be available in the shared geometry cache yet.
+    // Allow a small exact fallback for costly draws only; never duplicate
+    // full vertex-buffer hashing. A failed budget or range check draws normally.
+    bool OccIndexHash(const DrawParams& p,size_t isz,bool performance,uint64_t* hash) {
+        namespace eo=dsr::hle::nvn::enhanced_occlusion;
+        const size_t n=size_t(p.count)*isz;
+        if(OccCachedHash(p.index_address,n,performance,hash)) return true;
+        if(p.count<2048 || !p.index_address ||
+           !eo::FitsBudget(occ_index_fallback_bytes_,n,eo::IndexFallbackLimit(performance)) ||
+           !eo::FitsBudget(occ_hash_bytes_,n,eo::ByteLimit(performance)) ||
+           !GuestRangeValid(p.index_address,n)) return false;
+        occ_index_fallback_bytes_+=n;occ_hash_bytes_+=n;
+        *hash=GeoHash(reinterpret_cast<const uint8_t*>(p.index_address),n);
+        occ_geometry_memo_.Put(p.index_address,n,occ_memory_epoch_,*hash);
+        ++occ_index_fallbacks_;occ_index_fallback_bytes_total_+=n;
+        return true;
+    }
     bool OccKey(const DrawParams& p,const VertexInput& vin,const Shader& vs,
                 const std::vector<Image*>& colors,const Image& depth,uint32_t ordinal,bool performance,uint64_t* out) {
         if(vin.bindings.empty()) return false;
@@ -11806,9 +11863,12 @@ private:
         mix(st_.program[0]->hash); mix(st_.program[1]->hash);
         mix(generation_); mix(depth.serial); mix(colors[0]->serial);
         mix(uint64_t(depth.width)); mix(uint64_t(depth.height)); mix(ordinal);
-        for(size_t i : {size_t(0),size_t(st_.num_rt)}) {
+        // RtSub uses logical slot 8 for depth, NOT the number of color targets.
+        for(size_t i : {size_t(0),size_t(8)}) {
             const auto sub=RtSub(i); mix(uint64_t(sub.first)); mix(uint64_t(sub.second));
         }
+        mix(depth.occ_clear_frame==occ_frame_?depth.occ_clear_count:0);
+        mix(depth.occ_clear_frame==occ_frame_?depth.occ_clear_signature:0);
         mix(p.index_type); mix(p.count); mix(p.index_address); mix(p.base_vertex); mix(p.first);
         mix(st_.depth.depth_func); mix(st_.polygon.cull); mix(st_.polygon.front_face);
         mix(st_.viewport_set); mix(st_.scissor_set);
@@ -11817,7 +11877,7 @@ private:
         for(float f:st_.depth_range) mix(FloatBits(f));
         const size_t isz=p.index_type==1?2u:4u;
         uint64_t index_hash=0;
-        if(!OccCachedHash(p.index_address,size_t(p.count)*isz,performance,&index_hash)) return false;
+        if(!OccIndexHash(p,isz,performance,&index_hash)) return false;
         mix(index_hash);
         uint32_t lo=0,hi=0;
         if(!OccIndexBounds(p,isz,index_hash,performance,&lo,&hi)) return false;
@@ -11835,8 +11895,7 @@ private:
                r.address>UINT64_MAX-offset || !OccCachedHash(r.address+offset,size_t(size),performance,&vertex_hash)) return false;
             mix(vertex_hash);mix(b.binding);mix(b.stride);mix(r.address);mix(offset);mix(size);
         }
-        if(vs.info.cbuf_mask & ~((1u<<18)-1u)) return false;
-        if(vs.info.cbuf_mask & ((1u<<0)|(1u<<2))) return false;
+        if(!dsr::hle::nvn::enhanced_occlusion::ValidConstantMask(vs.info.cbuf_mask,kCbufBase)) return false;
         bool transform=false;
         for(uint32_t n=kCbufBase;n<18;++n) {
             if(!(vs.info.cbuf_mask&(1u<<n))) continue;

@@ -1,0 +1,53 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <vector>
+namespace dsr::hle::nvn::enhanced_occlusion {
+// CPU reference for a future GPU depth pyramid. Not called by the renderer.
+// Invalid/unknown depth uses far-plane values, so it cannot prove occlusion.
+enum class DepthDirection { Less, Greater };
+struct DepthLevel {
+    uint32_t width=0,height=0;
+    std::vector<float> values;
+};
+inline float FarDepth(DepthDirection dir) {return dir==DepthDirection::Less?1.f:0.f;}
+inline float ValidDepth(float v,DepthDirection dir) {
+    return std::isfinite(v)&&v>=0.f&&v<=1.f?v:FarDepth(dir);
+}
+inline float Farthest(float a,float b,DepthDirection dir) {
+    return dir==DepthDirection::Less?std::max(a,b):std::min(a,b);
+}
+inline DepthLevel ReduceDepth(const DepthLevel& src,DepthDirection dir) {
+    if(!src.width||!src.height||uint64_t(src.width)*src.height!=src.values.size()) return {};
+    DepthLevel dst;
+    dst.width=src.width/2+src.width%2;dst.height=src.height/2+src.height%2;
+    dst.values.resize(std::size_t(dst.width)*dst.height);
+    for(uint32_t y=0;y<dst.height;++y) for(uint32_t x=0;x<dst.width;++x) {
+        float v=ValidDepth(src.values[std::size_t(y*2)*src.width+x*2],dir);
+        for(uint32_t dy=0;dy<2;++dy) for(uint32_t dx=0;dx<2;++dx) {
+            if(x*2+dx<src.width && y*2+dy<src.height)
+                v=Farthest(v,ValidDepth(src.values[std::size_t(y*2+dy)*src.width+x*2+dx],dir),dir);
+        }
+        dst.values[std::size_t(y)*dst.width+x]=v;
+    }
+    return dst;
+}
+// Rectangle in the chosen level, half-open. Caller must conservatively
+// project bounds and expand to complete covered texels. Equality is visible.
+inline bool RectangleOccluded(const DepthLevel& level,DepthDirection dir,
+                              uint32_t x0,uint32_t y0,uint32_t x1,uint32_t y1,
+                              float nearest,float margin) {
+    if(!level.width||!level.height||uint64_t(level.width)*level.height!=level.values.size()||
+       x0>=x1||y0>=y1||x1>level.width||y1>level.height||
+       !std::isfinite(nearest)||nearest<0.f||nearest>1.f||
+       !std::isfinite(margin)||margin<0.f) return false;
+    for(uint32_t y=y0;y<y1;++y) for(uint32_t x=x0;x<x1;++x) {
+        const float v=ValidDepth(level.values[std::size_t(y)*level.width+x],dir);
+        if(dir==DepthDirection::Less?!(nearest>v+margin):!(nearest<v-margin)) return false;
+    }
+    return true;
+}
+}

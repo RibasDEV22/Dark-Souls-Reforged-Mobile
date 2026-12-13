@@ -128,6 +128,16 @@ inline bool ScanIndices(const uint8_t* data,uint32_t count,uint32_t* lo,uint32_t
     if(mx==std::numeric_limits<T>::max()) return false;
     *lo=mn;*hi=mx;return true;
 }
+inline constexpr bool ValidConstantMask(uint32_t mask,uint32_t base) {
+    if(base>=18u || (mask&~((1u<<18)-1u))) return false;
+    // c[1] contains compiler literal constants, all other low slots unsupported.
+    const uint32_t dynamic=mask&~((1u<<base)-1u);
+    return dynamic && !(mask&((1u<<base)-1u)&~(1u<<1));
+}
+inline constexpr bool FitsBudget(uint64_t used,uint64_t bytes,uint64_t limit) {
+    return used<=limit && bytes<=limit-used;
+}
+inline constexpr uint32_t IndexFallbackLimit(bool performance) {return (performance?32u:16u)<<10;}
 inline constexpr uint32_t RouteLimit(bool performance) { return performance?512u:256u; }
 inline constexpr uint32_t AttemptLimit(bool performance) { return performance?48u:24u; }
 inline constexpr uint32_t ByteLimit(bool performance) { return (performance?256u:128u)<<10; }
