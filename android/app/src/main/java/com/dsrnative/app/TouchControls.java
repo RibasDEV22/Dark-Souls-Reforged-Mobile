@@ -470,6 +470,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         @Override
         public void doFrame(long frameNs) {
             if (mRStickPointer < 0) return;
+            if (redirectCameraToMenu()) { sendState(); requestVisualFrame(); return; }
             float dt = mRLastFrameNs == 0 ? 0.016f : Math.min(0.05f, (frameNs - mRLastFrameNs) / 1e9f);
             mRLastFrameNs = frameNs;
             float still = (android.os.SystemClock.uptimeMillis() - mRLastMove) / 1000f;
@@ -519,6 +520,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private final android.view.Choreographer.FrameCallback mSwipeFrame = new android.view.Choreographer.FrameCallback() {
         @Override
         public void doFrame(long frameNs) {
+            if (redirectCameraToMenu()) { sendState(); requestVisualFrame(); return; }
             float dt = mSwipeLastNs == 0 ? 0.016f : Math.max(0.004f, Math.min(0.05f, (frameNs - mSwipeLastNs) / 1e9f));
             mSwipeLastNs = frameNs;
             float k = 1f - (float) Math.exp(-dt / SWIPE_SMOOTH_S);
@@ -722,9 +724,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         }
         for (Button b : mButtons) b.pressCount = 0;
         mStickPointer = -1;
-        mRStickPointer = -1;
-        mSwipeAccX = mSwipeAccY = mSwipeVelX = mSwipeVelY = mSwipeRX = mSwipeRY = 0;
-        mSwipeDebtX = mSwipeDebtY = 0;
+        clearCameraTouchInput();
         sendState();
         if (mShown && !mEditing) requestVisualFrame();
         else resetVisuals();
@@ -1136,7 +1136,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private int mMenuFinger=-1, mMenuAxis, mMenuHeld, mMenuDirection;
     private float mMenuX,mMenuY,mMenuStartX,mMenuStartY,mMenuDistance,mMenuSpeed,mMenuSpeedTarget;
     private long mMenuLastEvent,mMenuFrameNs,mMenuReleaseAt,mMenuNextAt;
-    private boolean mMenuFramePending;
+    private boolean mMenuFramePending, mMenuFingerCancelled;
     private static final int MENU_DPAD=LEFT|UP|RIGHT|DOWN;
 
     private boolean guestMenuActive() {
@@ -1148,7 +1148,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         if (mMenuFramePending)
             android.view.Choreographer.getInstance().removeFrameCallback(mMenuFrame);
         mMenuFramePending=false;
-        mMenuFinger=-1; mMenuAxis=mMenuHeld=mMenuDirection=0;
+        mMenuFinger=-1; mMenuFingerCancelled=false; mMenuAxis=mMenuHeld=mMenuDirection=0;
         mMenuSteps.clear();
         mMenuDistance=mMenuSpeed=mMenuSpeedTarget=0;
         mMenuLastEvent=mMenuFrameNs=mMenuReleaseAt=mMenuNextAt=0;
@@ -1167,20 +1167,54 @@ public final class TouchControls extends View implements InputManager.InputDevic
         }
     }
 
-    private boolean startMenuSwipe(int id,float x,float y,long now) {
-        // Leave all visible controls, the stick, and the settings edge alone.
-        if (id<0 || id>=16 || mMenuFinger>=0 || x<=EDGE_DP*mDensity
-                || hit(x,y)!=null || onStick(x,y) || !guestMenuActive()) return false;
+    // Input ownership only: do not write camera orientation, lock-on, follow
+    // state or game simulation. The game receives a neutral right stick and
+    // keeps its own ordinary camera behavior.
+    private void clearCameraTouchInput() {
+        if (mRStickPointer>=0 && mRStickPointer<16) {
+            mKind[mRStickPointer]=K_NONE;
+            mFresh[mRStickPointer]=false;
+        }
+        mRStickPointer=-1;
+        mSwipeAccX=mSwipeAccY=mSwipeVelX=mSwipeVelY=mSwipeRX=mSwipeRY=0;
+        mSwipeDebtX=mSwipeDebtY=mSwipeDirX=mSwipeDirY=0;
+        mSwipeLastNs=mRLastFrameNs=mRLastMove=0;
+        android.view.Choreographer choreographer=android.view.Choreographer.getInstance();
+        choreographer.removeFrameCallback(mSwipeFrame);
+        choreographer.removeFrameCallback(mRecenter);
+    }
+
+    private void beginMenuSwipe(int id,float x,float y,long now) {
         cancelMenuCommands();
-        mMenuFinger=id; mMenuX=mMenuStartX=x; mMenuY=mMenuStartY=y;
+        mMenuFinger=id; mMenuFingerCancelled=false;
+        mFresh[id]=false;
+        mKind[id]=K_NONE;
+        mOn[id]=null;
+        mMenuX=mMenuStartX=x; mMenuY=mMenuStartY=y;
         mMenuLastEvent=now;
+    }
+
+    private boolean redirectCameraToMenu() {
+        if (mRStickPointer<0 && mSwipeRX==0 && mSwipeRY==0
+                && mSwipeVelX==0 && mSwipeVelY==0 && mSwipeAccX==0 && mSwipeAccY==0
+                && mSwipeDebtX==0 && mSwipeDebtY==0) return false;
+        if (!guestMenuActive()) return false;
+        int id=mRStickPointer;
+        float x=mRX,y=mRY;
+        clearCameraTouchInput();
+        // Rebase at the current touch position. Camera travel before the menu
+        // appeared must never count as a menu step.
+        if (id>=0 && id<16 && mMenuFinger<0)
+            beginMenuSwipe(id,x,y,android.os.SystemClock.uptimeMillis());
         return true;
     }
 
     private void moveMenuSwipe(float x,float y,long now) {
+        if (mMenuFingerCancelled) return;
         if (!guestMenuActive()) {
             cancelMenuCommands();
-            return; // keep ownership until release; never turn this into camera movement
+            mMenuFingerCancelled=true;
+            return; // no delayed camera jump or stale menu gesture
         }
         float dx=(x-mMenuStartX)/mDensity,dy=(y-mMenuStartY)/mDensity;
         float delta=0;
@@ -1213,6 +1247,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mMenuFramePending=false;
             if (!mShown || mEditing || !isAttachedToWindow() || !guestMenuActive()) {
                 cancelMenuCommands();
+                if (mMenuFinger>=0) mMenuFingerCancelled=true;
                 sendState();
                 mMenuFrameNs=0;
                 return;
@@ -1254,6 +1289,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             return true;
         }
         snapshot();
+        redirectCameraToMenu();
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
@@ -1268,7 +1304,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     x = t[0];
                     y = t[1];
                 }
-                if (!startMenuSwipe(id,x,y,e.getEventTime())) down(id, x, y);
+                down(id, x, y);
                 logTouch(e, i, "down");
                 break;
             }
@@ -1289,7 +1325,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 if (id==mMenuFinger) {
                     if ((e.getFlags()&0x20)==0) moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime());
                     else cancelMenuCommands();
-                    mMenuFinger=-1; mMenuDistance=0;
+                    mMenuFinger=-1; mMenuFingerCancelled=false; mMenuDistance=0;
                     break;
                 }
                 Button actionButton = id >= 0 && id < 16 && mKind[id] == K_ACTION ? mOn[id] : null;
@@ -1452,6 +1488,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mStickPointer = id;
             mStickX = x;
             mStickY = y;
+        } else if (guestMenuActive()) {
+            // Every free finger is routed to the native menu while it is open.
+            // A second free finger cannot fall through to the camera.
+            mKind[id]=K_NONE;
+            if (mMenuFinger<0 && x>EDGE_DP*mDensity && !onStick(x,y))
+                beginMenuSwipe(id,x,y,android.os.SystemClock.uptimeMillis());
         } else if (mRStickPointer < 0 && x > getWidth() * 0.5f) {
             mKind[id] = K_RSTICK;
             mRStickPointer = id;
@@ -1531,6 +1573,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private void sendState() {
+        redirectCameraToMenu();
         int bits = mLatched;
         for (Button b : mButtons)
             if (b.pressCount > 0 && !isToggle(sLayout, b.group)) bits |= b.bit;
@@ -1563,9 +1606,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
             if (Math.abs(rx) < 0.06f && Math.abs(ry) < 0.06f) rx = ry = 0;
         }
         // Physical on-screen D-pad takes precedence over generated steps.
-        if ((bits & MENU_DPAD)==0 && mMenuHeld!=0) {
-            if (guestMenuActive()) bits |= mMenuHeld;
-            else cancelMenuCommands();
+        if (mMenuHeld!=0) {
+            if (!guestMenuActive()) {
+                cancelMenuCommands();
+                if (mMenuFinger>=0) mMenuFingerCancelled=true;
+            } else if ((bits & MENU_DPAD)==0) bits |= mMenuHeld;
         }
         nativeState(bits, lx, ly, rx, ry);
     }
