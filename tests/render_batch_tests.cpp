@@ -222,5 +222,28 @@ int main() {
     assert(!eo::ScanPositionBounds(reinterpret_cast<const uint8_t*>(positions),43,16,3,&raw));
     positions[4]=std::numeric_limits<float>::infinity();
     assert(!eo::ScanPositionBounds(reinterpret_cast<const uint8_t*>(positions),44,16,3,&raw));
+    assert(eo::CpuHeavyNoYield(false,60,0,0,600000,600000));
+    assert(!eo::CpuHeavyNoYield(false,60,0,0,600000,599999));
+    assert(!eo::CpuHeavyNoYield(true,60,0,0,600000,600000));
+    assert(!eo::CpuHeavyNoYield(false,60,4,0,2000000,0));
+    assert(!eo::CpuHeavyNoYield(false,60,1,8192,2000000,0));
+    assert(!eo::CpuHeavyNoYield(false,59,0,0,2000000,0));
+    eo::DepthLevel odd{5,3,std::vector<float>(15,.25f)};
+    std::vector<eo::DepthLevel> pyramid{odd};
+    for(unsigned i=0;i<3;++i) pyramid.push_back(eo::ReduceDepth(pyramid.back(),D::Less));
+    assert(eo::PyramidRectangleOccluded(pyramid,D::Less,0,0,5,3,.5f,.01f));
+    assert(!eo::PyramidRectangleOccluded(pyramid,D::Less,0,0,6,3,.5f,.01f));
+    assert(!eo::PyramidRectangleOccluded(pyramid,D::Less,0,0,5,3,.25f,0));
+    assert(!eo::PyramidRectangleOccluded({odd},D::Less,0,0,5,3,.5f,0));
+    odd.values[14]=1.f;
+    pyramid={odd};for(unsigned i=0;i<3;++i) pyramid.push_back(eo::ReduceDepth(pyramid.back(),D::Less));
+    assert(!eo::PyramidRectangleOccluded(pyramid,D::Less,0,0,5,3,.5f,0));
+    assert(eo::PyramidRectangleOccluded(pyramid,D::Less,0,0,2,2,.5f,0));
+    pyramid[1].width=2;
+    assert(!eo::PyramidRectangleOccluded(pyramid,D::Less,0,0,5,3,.5f,0));
+    odd.values.assign(15,.75f);
+    pyramid={odd};for(unsigned i=0;i<3;++i) pyramid.push_back(eo::ReduceDepth(pyramid.back(),D::Greater));
+    assert(eo::PyramidRectangleOccluded(pyramid,D::Greater,0,0,5,3,.5f,.01f));
+    assert(!eo::PyramidRectangleOccluded(pyramid,D::Greater,0,0,5,3,.75f,0));
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }

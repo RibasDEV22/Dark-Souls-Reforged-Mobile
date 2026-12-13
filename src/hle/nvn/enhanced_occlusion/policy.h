@@ -178,6 +178,14 @@ inline constexpr bool PoorYield(uint32_t attempts,uint32_t probes,uint32_t skips
 }
 // A handful of very expensive hidden meshes can justify continued testing
 // even when draw-count yield is low. Do not let tiny skips defeat suspension.
+// Back off even when expensive route discovery rejects nearly everything
+// before it becomes a key attempt. This is a CPU heuristic, not GPU timing.
+inline constexpr bool CpuHeavyNoYield(bool performance,uint32_t frames,uint32_t skips,
+                                     uint64_t indices,uint64_t key_ns,uint64_t route_ns) {
+    if(frames<kWindowFrames || skips>=4u || indices>=8192u) return false;
+    const uint64_t threshold=uint64_t(frames)*(performance?35000u:20000u);
+    return key_ns>=threshold || route_ns>=threshold-key_ns;
+}
 inline constexpr bool PoorYieldWeighted(uint32_t attempts,uint32_t probes,uint32_t skips,uint64_t saved_indices) {
     if(skips>=4u && probes>=16u && saved_indices>=uint64_t(probes)*2048u) return false;
     return PoorYield(attempts,probes,skips);

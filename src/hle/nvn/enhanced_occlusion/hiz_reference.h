@@ -101,4 +101,28 @@ inline bool RectangleOccluded(const DepthLevel& level,DepthDirection dir,
     }
     return true;
 }
+// CPU reference: map a half-open base-level rectangle to complete texels at
+// a coarser level. Extra covered pixels can only make the test more conservative.
+// The caller must supply a trusted, consistently reduced pyramid of current depth.
+inline bool PyramidRectangleOccluded(const std::vector<DepthLevel>& levels,DepthDirection dir,
+                                     uint32_t x0,uint32_t y0,uint32_t x1,uint32_t y1,
+                                     float nearest,float margin) {
+    if(levels.empty() || levels.size()>33 || x0>=x1 || y0>=y1 ||
+       x1>levels.front().width || y1>levels.front().height) return false;
+    uint32_t w=levels.front().width,h=levels.front().height;
+    for(const auto& level:levels) {
+        if(!w || !h || level.width!=w || level.height!=h ||
+           uint64_t(w)*h!=level.values.size()) return false;
+        w=w/2+w%2;h=h/2+h%2;
+    }
+    std::size_t mip=0;
+    // At most four depth fetches when enough levels exist. Never round the
+    // upper edge inward; odd extents and thin rectangles retain coverage.
+    while(mip+1<levels.size() && (x1-x0>2u || y1-y0>2u)) {
+        x0/=2;y0/=2;x1=x1/2+x1%2;y1=y1/2+y1%2;++mip;
+    }
+    if(x1-x0>2u || y1-y0>2u) return false;
+    return RectangleOccluded(levels[mip],dir,x0,y0,x1,y1,nearest,margin);
+}
+
 }

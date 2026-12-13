@@ -10134,7 +10134,7 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u route_cpu_est_ms=%.3f churn_bypass=%llu restart_memo_hits=%llu",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u route_cpu_est_ms=%.3f churn_bypass=%llu restart_memo_hits=%llu cpu_suspensions=%llu",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
@@ -10151,7 +10151,8 @@ private:
                  (unsigned long long)occ_index_fallback_bytes_total_, (unsigned long long)occ_poll_misses_,
                  (unsigned long long)occ_vertex_fallbacks_, (unsigned long long)occ_vertex_fallback_total_,
                  (unsigned long long)occ_history_bypass_, occ_pressure_,double(occ_total_route_ns_)/1e6,
-                 (unsigned long long)occ_churn_bypass_,(unsigned long long)occ_restart_memo_hits_);
+                 (unsigned long long)occ_churn_bypass_,(unsigned long long)occ_restart_memo_hits_,
+                 (unsigned long long)occ_cpu_suspensions_);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
         occ_reused_hashes_ = occ_reused_bytes_ = occ_route_bypass_ = occ_hot_keys_ = occ_watch_hits_ = 0;
@@ -10160,7 +10161,7 @@ private:
         occ_index_fallbacks_=occ_index_fallback_bytes_total_=occ_poll_misses_=0;
         occ_vertex_fallbacks_=occ_vertex_fallback_total_=occ_history_bypass_=0;
         occ_total_route_ns_=0;
-        occ_churn_bypass_=occ_restart_memo_hits_=0;
+        occ_churn_bypass_=occ_restart_memo_hits_=occ_cpu_suspensions_=0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -11754,7 +11755,8 @@ private:
     uint32_t occ_cold_attempts_=0, occ_hot_queries_=0, occ_hot_candidates_=0, occ_prev_hot_=0;
     uint32_t occ_poor_windows_=0, occ_query_tier_=0, occ_good_windows_=0;
     uint32_t occ_route_checks_=0;
-    uint64_t occ_window_indices_=0, occ_window_key_ns_=0;
+    uint64_t occ_window_indices_=0, occ_window_key_ns_=0, occ_window_route_ns_=0;
+    uint64_t occ_cpu_suspensions_=0;
     uint64_t occ_route_ns_=0, occ_total_route_ns_=0;
     uint64_t occ_memory_epoch_=1;
     bool occ_list_wrote_=false;
@@ -11826,7 +11828,11 @@ private:
         occ_pressure_=eo::DiscoveryPressure(occ_pressure_,
             mode && (occ_attempts_>=eo::AttemptLimit(mode==2) ||
                      occ_route_checks_>=eo::RouteLimit(mode==2) ||
-                     (cap && occ_frame_queries_>=cap)));
+                     (cap && occ_frame_queries_>=cap) ||
+                      occ_hash_bytes_>=eo::ByteLimit(mode==2) ||
+                      occ_key_ns_>=eo::TimeLimitNs(mode==2) ||
+                      occ_route_ns_>=eo::RouteTimeLimitNs(mode==2)));
+        if(mode && !occ_pause_frames_) occ_window_route_ns_+=occ_route_ns_;
         occ_frame_queries_ = occ_draw_ordinal_ = occ_attempts_ = occ_cold_attempts_ = occ_route_checks_ = 0;
         occ_prev_hot_ = occ_hot_candidates_;
         occ_hot_candidates_ = occ_hot_queries_ = 0;
@@ -11837,16 +11843,26 @@ private:
             occ_state_.Clear();
             occ_routes_.fill(OccRoute{});
             occ_poor_windows_ = occ_prev_hot_ = occ_query_tier_ = occ_good_windows_ = occ_pressure_ = 0;
-            occ_window_indices_ = occ_window_key_ns_ = 0;
+            occ_window_indices_ = occ_window_key_ns_ = occ_window_route_ns_ = 0;
             occ_pause_frames_ = occ_window_frames_ = 0;
             occ_window_attempts_ = occ_window_probes_ = occ_window_skips_ = 0;
             occ_feedback_total_ = occ_feedback_empty_ = 0;
             occ_budget_ = eo::QueryBudget(mode == 2, 0, 0);
         }
         if (!mode) return;
-        if (occ_pause_frames_) { --occ_pause_frames_; return; }
+        if (occ_pause_frames_) {
+            if(--occ_pause_frames_==0) {
+                // Retry with fresh feedback, not the previous low-yield cap.
+                occ_feedback_total_=occ_feedback_empty_=0;
+                occ_budget_=eo::QueryBudget(mode==2,0,0);
+            }
+            return;
+        }
         if (++occ_window_frames_ >= eo::kWindowFrames) {
-            if (eo::PoorYieldWeighted(occ_window_attempts_, occ_window_probes_, occ_window_skips_,occ_window_indices_)) {
+            const bool cpu_poor=eo::CpuHeavyNoYield(mode==2,occ_window_frames_,occ_window_skips_,
+                occ_window_indices_,occ_window_key_ns_,occ_window_route_ns_);
+            if (cpu_poor || eo::PoorYieldWeighted(occ_window_attempts_, occ_window_probes_, occ_window_skips_,occ_window_indices_)) {
+                if(cpu_poor) ++occ_cpu_suspensions_;
                 occ_pause_frames_ = eo::RetryPause(occ_poor_windows_);
                 if (occ_poor_windows_ < 3u) ++occ_poor_windows_;
                 ++occ_suspensions_;
@@ -11854,10 +11870,11 @@ private:
                 occ_routes_.fill(OccRoute{});
                 occ_prev_hot_ = 0;
                 occ_query_tier_ = occ_good_windows_ = 0;
+                occ_feedback_total_=occ_feedback_empty_=0;
             } else {
                 occ_poor_windows_ = 0;
                 const bool productive=eo::CanExpand(mode==2,occ_window_frames_,occ_window_probes_,
-                    occ_window_skips_,occ_window_indices_,occ_window_key_ns_);
+                    occ_window_skips_,occ_window_indices_,occ_window_key_ns_+occ_window_route_ns_);
                 if(productive) {
                     if(++occ_good_windows_ >= 2u) {
                         if(occ_query_tier_<2u) ++occ_query_tier_;
@@ -11870,7 +11887,7 @@ private:
             }
             // A tier change takes effect immediately, never exceeds the pool.
             occ_budget_ = eo::QueryBudget(mode==2,occ_feedback_total_,occ_feedback_empty_,occ_query_tier_);
-            occ_window_indices_ = occ_window_key_ns_ = 0;
+            occ_window_indices_ = occ_window_key_ns_ = occ_window_route_ns_ = 0;
             occ_window_frames_ = occ_window_attempts_ = occ_window_probes_ = occ_window_skips_ = 0;
         }
         if ((occ_frame_ % 30u) == 0u) {
@@ -12198,10 +12215,9 @@ private:
         if(first<0) return false;
         if(render_trace_.Active()) TraceOcclusionBounds(vin,vs,first,hi-lo+1u);
         for(const auto& a:vin.attributes){mix(a.location);mix(a.binding);mix(a.format);mix(a.offset);}
+        // All stream descriptors were validated before reading index data.
         for(const auto& b:vin.bindings) {
-            if(b.binding>=16 || !b.stride || b.stride>4096u || b.inputRate!=VK_VERTEX_INPUT_RATE_VERTEX) return false;
             const auto& r=st_.vertex_buffers[b.binding];
-            if(!r.address || !vin.extent[b.binding] || vin.extent[b.binding]>b.stride) return false;
             const uint64_t offset=uint64_t(first)*b.stride;
             const uint64_t size=uint64_t(hi-lo)*b.stride+vin.extent[b.binding];
             uint64_t vertex_hash=0;
