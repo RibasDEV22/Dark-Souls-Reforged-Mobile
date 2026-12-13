@@ -2131,6 +2131,8 @@ private:
             sl.pool = VK_NULL_HANDLE;
             sl.fence = VK_NULL_HANDLE;
             sl.ts = sl.occ = VK_NULL_HANDLE;
+            sl.occ_used=sl.occ_reset_count=0;
+            sl.occ_keys.clear();sl.occ_water.clear();
             sl.stream = VK_NULL_HANDLE;
             sl.mem = VK_NULL_HANDLE;
             sl.ptr = nullptr;
@@ -2786,6 +2788,8 @@ private:
                 oi.queryType = VK_QUERY_TYPE_OCCLUSION;
                 oi.queryCount = kOccQueries;
                 if (vkCreateQueryPool(device_, &oi, nullptr, &sl.occ) != VK_SUCCESS) sl.occ = VK_NULL_HANDLE;
+                sl.occ_reset_count=sl.occ?kOccQueries:0;
+                if(sl.occ){sl.occ_keys.reserve(kOccQueries);sl.occ_water.reserve(kOccQueries);}
             }
             desc_pool_ = MakeDescriptorPool();
             if (!desc_pool_) return false;
@@ -4869,14 +4873,22 @@ private:
     }
     // Starts the current slot's command buffer (on the recorder: cmd_ is the recorder's).
     void BeginCommands() {
-        Rec([this, i = slot_](VkCommandBuffer) {
+        // Every slot is initially reset in full. Later only reset the prefix
+        // actually used by its last submission. Capture on the render thread;
+        // the recorder may execute after the next draw has allocated a query.
+        auto& sl=slots_[slot_];
+        const uint32_t occ_reset=sl.occ ? sl.occ_reset_count : 0;
+        sl.occ_reset_count=0;
+        if(occ_reset) {++occ_reset_calls_;occ_reset_slots_+=occ_reset;}
+        Rec([this, i = slot_, occ_reset](VkCommandBuffer) {
             cmd_ = slots_[i].cmd;
             InvalidateBoundState();
             vkResetCommandBuffer(cmd_, 0);
             VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             vkBeginCommandBuffer(cmd_, &bi);
-            if (VkQueryPool occ = slots_[i].occ) vkCmdResetQueryPool(cmd_, occ, 0, kOccQueries);
+            if (occ_reset && slots_[i].occ)
+                vkCmdResetQueryPool(cmd_, slots_[i].occ, 0, occ_reset);
             if (VkQueryPool ts = slots_[i].ts) {
                 vkCmdResetQueryPool(cmd_, ts, 0, 2);
                 vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ts, 0);
@@ -5063,12 +5075,14 @@ private:
                 if (!GuestRangeValid(rb.dst, rb.report ? 16 : 4)) continue;
                 if (rb.report == 0) {
                     memcpy(reinterpret_cast<void*>(rb.dst), &rb.value, 4);
+                    MemoryWrittenInList(rb.dst,4);
                 } else if (rb.value == 0) {
                     // Timestamp counter. NVNcounterData: the counter, then a timestamp (GPU ticks, 19.2 MHz like
                     // the CPU's). Other counters (samples passed, ...) are left alone, as before.
                     const int64_t ticks = hle::os::NowTicks();
                     const uint64_t data[2] = {uint64_t(ticks), uint64_t(ticks)};
                     memcpy(reinterpret_cast<void*>(rb.dst), data, 16);
+                    MemoryWrittenInList(rb.dst,16);
                 }
                 reports_done_++;
                 continue;
@@ -5089,6 +5103,7 @@ private:
                 WriteLevelRegion(reinterpret_cast<uint8_t*>(rb.dst) + layout.levels[0].offset, layout.levels[0],
                                  layout.linear, 0, 0, 0, uint32_t(rb.row), uint32_t(rb.rows), 1, sl.ptr + rb.off, rb.row,
                                  rb.row * rb.rows);
+                MemoryWrittenInList(rb.dst,layout.levels[0].offset+layout.levels[0].size);
                 rt_writebacks_++;
                 if (rb.tex.format == 10 && rb.row * rb.rows <= 4096) {  // R32F luminance / exposure (diagnostics)
                     static std::chrono::steady_clock::time_point last;
@@ -5110,17 +5125,30 @@ private:
             for (size_t z = 0; z < rb.depth; z++)
                 for (size_t y = 0; y < rb.rows; y++)
                     memcpy(dst + z * rb.dst_image_stride + y * rb.dst_stride, src + (z * rb.rows + y) * rb.row, rb.row);
+            MemoryWrittenInList(rb.dst,span);
             readbacks_done_++;
         }
         sl.readbacks.clear();
     }
     // Slots whose work has finished deliver their readbacks without waiting (called once per list).
     void PollReadbacks() {
-        for (Slot& sl : slots_)
-            if (sl.pending && !sl.readbacks.empty() &&
-                sl.submits_done.load(std::memory_order_acquire) == sl.submits_queued &&
-                vkGetFenceStatus(device_, sl.fence) == VK_SUCCESS)
-                DeliverReadbacks(sl);
+        // Piggyback on readback fence checks; additionally sample one pending
+        // occlusion slot per presented frame. No waits, no extra submissions.
+        const bool poll_occ=occ_polled_frame_!=occ_frame_;
+        if(poll_occ) occ_polled_frame_=occ_frame_;
+        bool checked_occ=false;
+        for (Slot& sl : slots_) {
+            const bool extra=poll_occ && !checked_occ && sl.occ_used!=0;
+            if(!sl.pending || (sl.readbacks.empty() && !extra) ||
+               sl.submits_done.load(std::memory_order_acquire)!=sl.submits_queued) continue;
+            if(extra) checked_occ=true;
+            if(vkGetFenceStatus(device_,sl.fence)!=VK_SUCCESS) continue;
+            if(!sl.readbacks.empty()) DeliverReadbacks(sl);
+            if(sl.occ_used) {
+                ++occ_early_collects_;
+                CollectOcclusion(sl);
+            }
+        }
     }
     // Waits until the slot's submission has finished on the GPU. The slot's command buffer, stream memory and
     // descriptor sets are reused right after, so going on while the GPU still runs it overwrites what it is reading:
@@ -8247,6 +8275,7 @@ private:
             if (osl.occ && osl.occ_used < kOccQueries) {
                 d.occ_pool = osl.occ;
                 d.occ_q = osl.occ_used++;
+                osl.occ_reset_count=std::max(osl.occ_reset_count,osl.occ_used);
                 osl.occ_keys.push_back(occ_key);
                 osl.occ_water.push_back({water_probe,shader_depth_test,occ_frame_});
                 if (water_probe) water_queries_this_frame_ |= water_query_bit;
@@ -10048,7 +10077,7 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
@@ -10058,11 +10087,15 @@ private:
                  (unsigned long long)occ_reused_hashes_, (unsigned long long)occ_reused_bytes_,
                  (unsigned long long)occ_route_bypass_, (unsigned long long)occ_hot_keys_,
                  (unsigned long long)occ_watch_hits_, (unsigned long long)occ_memo_hits_,
-                 (unsigned long long)occ_memo_bytes_, occ_query_tier_);
+                 (unsigned long long)occ_memo_bytes_, occ_query_tier_,
+                 (unsigned long long)occ_reset_calls_, (unsigned long long)occ_reset_slots_,
+                 (unsigned long long)occ_early_collects_, (unsigned long long)occ_discovery_bypass_,
+                 (unsigned long long)occ_stale_results_);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
         occ_reused_hashes_ = occ_reused_bytes_ = occ_route_bypass_ = occ_hot_keys_ = occ_watch_hits_ = 0;
         occ_memo_hits_ = occ_memo_bytes_ = 0;
+        occ_reset_calls_=occ_reset_slots_=occ_early_collects_=occ_discovery_bypass_=occ_stale_results_=0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -11496,7 +11529,10 @@ private:
     uint64_t occ_key_ns_=0, occ_total_key_ns_=0, occ_budget_hits_=0, occ_suspensions_=0;
     uint64_t occ_reused_hashes_=0, occ_reused_bytes_=0, occ_watch_hits_=0;
     uint64_t occ_skipped_=0, occ_queried_=0, occ_judged_=0, occ_indices_saved_=0, occ_unknown_=0;
-    std::vector<uint64_t> occ_results_;
+    uint32_t occ_polled_frame_=UINT32_MAX;
+    uint64_t occ_reset_calls_=0, occ_reset_slots_=0, occ_early_collects_=0;
+    uint64_t occ_discovery_bypass_=0, occ_stale_results_=0;
+    std::array<uint64_t,kOccQueries*2> occ_results_{};
     // Also used by the independent coarse shading policy.
     bool OccCandidate(const DrawParams& p, const std::vector<Image*>& colors, const Image* depth, bool shader_depth_test) {
         if (shader_depth_test || p.index_type < 0 || (p.mode != 4 && p.mode != 5) || p.count < 3) return false;
@@ -11522,8 +11558,7 @@ private:
             depth->width!=dsr::GetRuntime().config.render_width ||
             depth->height!=dsr::GetRuntime().config.render_height) return false;
         for(size_t i=1;i<colors.size();++i) if(colors[i]) return false;
-        float sx,sy;
-        return !Projection2D(&sx,&sy);
+        return true;
     }
     void OccFrameEnd() {
         namespace eo = dsr::hle::nvn::enhanced_occlusion;
@@ -11629,6 +11664,12 @@ private:
             }
         }
         if(priority) ++occ_hot_candidates_;
+        // Rotate cold discovery across the draw stream. Large meshes receive
+        // more opportunities; proven hidden candidates are never sampled out.
+        if(!priority && !eo::DiscoveryEligible(tag,occ_frame_,uint32_t(p.count))) {
+            ++occ_discovery_bypass_;
+            return false;
+        }
         const uint32_t cap=std::min(occ_budget_,eo::MaxQueries(performance,occ_query_tier_));
         if(!priority && (!eo::ColdAllowed(occ_cold_attempts_,eo::AttemptLimit(performance),occ_prev_hot_) ||
                          !eo::ColdAllowed(occ_frame_queries_-occ_hot_queries_,cap,occ_prev_hot_) ||
@@ -11640,7 +11681,8 @@ private:
         if(!priority) ++occ_cold_attempts_;
         ++occ_window_attempts_;
         const auto start=Clock::now();
-        const bool ok=OccKey(p,vin,vs,colors,depth,ordinal,performance,out);
+        float sx,sy;
+        const bool ok=!Projection2D(&sx,&sy) && OccKey(p,vin,vs,colors,depth,ordinal,performance,out);
         const uint64_t ns=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count());
         occ_key_ns_+=ns;
         occ_total_key_ns_+=ns;
@@ -11694,7 +11736,10 @@ private:
                     edge_bytes <= eo::ByteLimit(performance)-occ_hash_bytes_ &&
                     os::WatchClean(src,n,entry->watch)) {
                     occ_hash_bytes_+=edge_bytes;
-                    verified=EdgeHash(src,n)==entry->edge_hash;
+                    uint64_t edge_hash=0x84222325cbf29ce4ull;
+                    for(int i=0;i<count;++i)
+                        edge_hash=(edge_hash^GeoHash(src+edges[i].off,edges[i].len))*0x100000001B3ull;
+                    verified=edge_hash==entry->edge_hash;
                     if(verified) ++occ_watch_hits_;
                 }
             }
@@ -11729,14 +11774,10 @@ private:
         // Count even unsuccessful scans against the same CPU-work byte budget.
         occ_hash_bytes_+=n;
         const auto* indices=reinterpret_cast<const uint8_t*>(p.index_address);
-        uint32_t mn=UINT32_MAX,mx=0;
-        for(int i=0;i<p.count;++i) {
-            uint32_t v=0;
-            if(isz==2u){uint16_t u;memcpy(&u,indices+size_t(i)*isz,2);v=u;}
-            else memcpy(&v,indices+size_t(i)*isz,4);
-            if(v==(isz==2u?0xffffu:UINT32_MAX)) return false;
-            mn=std::min(mn,v);mx=std::max(mx,v);
-        }
+        uint32_t mn=0,mx=0;
+        const bool valid=isz==2u?eo::ScanIndices<uint16_t>(indices,uint32_t(p.count),&mn,&mx):
+                                  eo::ScanIndices<uint32_t>(indices,uint32_t(p.count),&mn,&mx);
+        if(!valid) return false;
         m={p.index_address,hash,uint32_t(p.count),uint32_t(isz),mn,mx,true};
         *lo=mn;*hi=mx;return true;
     }
@@ -11818,12 +11859,12 @@ private:
         return eo::Decide(*history,occ_frame_,performance,budget);
     }
     void CollectOcclusion(Slot& sl) {
-        const uint32_t n=std::min<uint32_t>(sl.occ_used,uint32_t(sl.occ_keys.size()));
+        const uint32_t n=std::min(kOccQueries,std::min<uint32_t>(sl.occ_used,uint32_t(sl.occ_keys.size())));
         sl.occ_used=0;
         if(!sl.occ || !n){sl.occ_water.clear();sl.occ_keys.clear();return;}
         auto& res=occ_results_;
-        res.assign(size_t(n)*2,0);
-        const VkResult r=vkGetQueryPoolResults(device_,sl.occ,0,n,res.size()*8,res.data(),16,
+        std::fill_n(res.begin(),size_t(n)*2,0);
+        const VkResult r=vkGetQueryPoolResults(device_,sl.occ,0,n,size_t(n)*16,res.data(),16,
                          VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
         const bool readable=r==VK_SUCCESS || r==VK_NOT_READY;
         if(!readable) std::fill(res.begin(),res.end(),uint64_t(0));
@@ -11846,10 +11887,10 @@ private:
             if(!history || i>=sl.occ_water.size()) continue;
             const bool available=readable && res[size_t(i)*2+1]!=0;
             const bool visible=res[size_t(i)*2]!=0;
-            dsr::hle::nvn::enhanced_occlusion::Observe(*history,uint32_t(sl.occ_water[i].frame),
+            const bool accepted=dsr::hle::nvn::enhanced_occlusion::Observe(*history,uint32_t(sl.occ_water[i].frame),
                                                        occ_frame_,available,visible);
-            if(available){++occ_feedback_total_;if(!visible)++occ_feedback_empty_;}
-            else ++occ_unknown_;
+            if(accepted){++occ_feedback_total_;if(!visible)++occ_feedback_empty_;}
+            else {++occ_unknown_;if(available)++occ_stale_results_;}
         }
         sl.occ_water.clear();sl.occ_keys.clear();
     }
@@ -11990,7 +12031,7 @@ private:
         std::vector<Readback> readbacks;
         VkQueryPool ts = VK_NULL_HANDLE;  // GPU time of the submission (start, end)
         VkQueryPool occ = VK_NULL_HANDLE;  // skip_hidden: occlusion queries of the submission's draws
-        uint32_t occ_used = 0;
+        uint32_t occ_used = 0, occ_reset_count = 0;
         std::vector<uint64_t> occ_keys;    // the draw key of each query
         std::vector<WaterVisibilityQuery> occ_water;
         bool ts_written = false;

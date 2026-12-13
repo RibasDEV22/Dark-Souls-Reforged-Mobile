@@ -2,6 +2,8 @@
 #include <cstdint>
 #include <array>
 #include <cstddef>
+#include <cstring>
+#include <limits>
 namespace dsr::hle::nvn::enhanced_occlusion {
 enum class Action { Draw, Probe, Skip };
 struct History {
@@ -107,6 +109,25 @@ inline constexpr uint32_t MaxQueries(bool performance,uint32_t tier=0) {
     const uint32_t step=tier>2u?2u:tier;
     return (performance?8u:4u)+(performance?4u:2u)*step;
 }
+// Deterministic phase rotation; heavy draws are always discoverable, small
+// draws get one opportunity in four frames. The tag is never skip evidence.
+inline constexpr bool DiscoveryEligible(uint64_t tag,uint32_t frame,uint32_t indices) {
+    const uint32_t mask=indices>=4096u?0u:indices>=2048u?1u:3u;
+    return ((uint32_t(tag)+frame)&mask)==0;
+}
+template<class T>
+inline bool ScanIndices(const uint8_t* data,uint32_t count,uint32_t* lo,uint32_t* hi) {
+    static_assert(sizeof(T)==2 || sizeof(T)==4);
+    if(!count) return false;
+    uint32_t mn=UINT32_MAX,mx=0;
+    for(uint32_t i=0;i<count;++i) {
+        T v;std::memcpy(&v,data+std::size_t(i)*sizeof(T),sizeof(T));
+        const uint32_t x=v;
+        mn=x<mn?x:mn;mx=x>mx?x:mx;
+    }
+    if(mx==std::numeric_limits<T>::max()) return false;
+    *lo=mn;*hi=mx;return true;
+}
 inline constexpr uint32_t RouteLimit(bool performance) { return performance?512u:256u; }
 inline constexpr uint32_t AttemptLimit(bool performance) { return performance?48u:24u; }
 inline constexpr uint32_t ByteLimit(bool performance) { return (performance?256u:128u)<<10; }
@@ -144,16 +165,17 @@ inline Action Decide(History& h,uint32_t frame,bool performance,bool budget) {
 inline void Submitted(History& h,uint32_t frame) {
     h.last_probe=frame; h.probed=h.pending=true;
 }
-inline void Observe(History& h,uint32_t source,uint32_t now,bool available,bool visible) {
-    if(!h.pending || h.last_probe!=source) return;
+inline bool Observe(History& h,uint32_t source,uint32_t now,bool available,bool visible) {
+    if(!h.pending || h.last_probe!=source) return false;
     h.pending=false;
-    if(!available || now-source>kMaxAge) { h.ready=false; h.zeros=0; h.consumed=true; return; }
+    if(!available || now-source>kMaxAge) { h.ready=false; h.zeros=0; h.consumed=true; return false; }
     if(visible) h.zeros=0;
     else {
         if(!h.ready || source-h.result_frame>kMaxAge) h.zeros=0;
         if(h.zeros<255) ++h.zeros;
     }
     h.ready=true; h.result_frame=source; h.consumed=visible;
+    return true;
 }
 inline uint32_t QueryBudget(bool performance,uint32_t total,uint32_t empty,uint32_t tier=0) {
     const uint32_t max=MaxQueries(performance,tier);

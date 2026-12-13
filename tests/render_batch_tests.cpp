@@ -115,5 +115,30 @@ int main() {
     assert(!eo::CanExpand(true,60,20,12,32768,1000));
     assert(!eo::CanExpand(true,60,20,16,32767,1000));
     assert(!eo::CanExpand(true,59,20,16,32768,1000));
-    std::puts("Enhanced Occlusion temporal policy: PASS");
+    for(uint64_t tag=0;tag<64;++tag) {
+        unsigned small=0,medium=0,large=0;
+        for(uint32_t f=0;f<4;++f) {
+            small+=eo::DiscoveryEligible(tag,f,384);
+            medium+=eo::DiscoveryEligible(tag,f,2048);
+            large+=eo::DiscoveryEligible(tag,f,4096);
+        }
+        assert(small==1 && medium==2 && large==4);
+    }
+    uint16_t i16[]={6,2,7,3};
+    uint32_t i32[]={60000,90000,10,42000};
+    uint32_t lo=0,hi=0;
+    assert(eo::ScanIndices<uint16_t>(reinterpret_cast<const uint8_t*>(i16),4,&lo,&hi)&&lo==2&&hi==7);
+    assert(eo::ScanIndices<uint32_t>(reinterpret_cast<const uint8_t*>(i32),4,&lo,&hi)&&lo==10&&hi==90000);
+    i16[2]=UINT16_MAX;i32[2]=UINT32_MAX;
+    assert(!eo::ScanIndices<uint16_t>(reinterpret_cast<const uint8_t*>(i16),4,&lo,&hi));
+    assert(!eo::ScanIndices<uint32_t>(reinterpret_cast<const uint8_t*>(i32),4,&lo,&hi));
+    assert(!eo::ScanIndices<uint16_t>(reinterpret_cast<const uint8_t*>(i16),0,&lo,&hi));
+    eo::History feedback{};
+    eo::Submitted(feedback,2);
+    assert(!eo::Observe(feedback,1,2,true,false)&&feedback.pending);
+    assert(!eo::Observe(feedback,2,7,true,false)&&!feedback.ready);
+    eo::Submitted(feedback,8);
+    assert(eo::Observe(feedback,8,9,true,false)&&feedback.zeros==1);
+    assert(!eo::Observe(feedback,8,9,true,false)&&feedback.zeros==1);
+        std::puts("Enhanced Occlusion temporal policy: PASS");
 }
