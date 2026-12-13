@@ -45,6 +45,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private static final int TOGGLE_MODE = 3;  // index of the mode in a layout entry
 
     static native void nativeState(int buttons, float lx, float ly, float rx, float ry);
+    static native boolean nativeGuestMenuActive();
     static native void nativeVisible(boolean visible);
     static native void nativeLog(String text);  // a line for our log (diagnostics)
 
@@ -712,7 +713,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private void releaseAll() {
-        resetMenuNavigation();
+        resetMenuSwipe();
         mLatched = 0;
         for (int i = 0; i < 16; i++) {
             mKind[i] = K_NONE;
@@ -734,7 +735,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
-        if (mMenuMode) { setMenuNavigation(false); }
+        if (mMenuFinger>=0 || mMenuHeld!=0 || !mMenuSteps.isEmpty()) releaseAll();
         layout(w, h);
     }
 
@@ -1126,258 +1127,117 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mText.setTextSize(size);
     }
 
+    // ---- additive guest menu swipe -------------------------------------------------------------------------
+    // Never changes the layout, button bindings or menu visibility. The guest's
+    // actual menu state decides whether a free finger is a menu swipe or camera.
+    private static final float MENU_SLOP_DP=12f, MENU_STEP_DP=32f;
+    private static final int MENU_QUEUE_MAX=4;
+    private final java.util.ArrayDeque<Integer> mMenuSteps=new java.util.ArrayDeque<>(MENU_QUEUE_MAX);
+    private int mMenuFinger=-1, mMenuAxis, mMenuHeld, mMenuDirection;
+    private float mMenuX,mMenuY,mMenuStartX,mMenuStartY,mMenuDistance,mMenuSpeed,mMenuSpeedTarget;
+    private long mMenuLastEvent,mMenuFrameNs,mMenuReleaseAt,mMenuNextAt;
+    private boolean mMenuFramePending;
+    private static final int MENU_DPAD=LEFT|UP|RIGHT|DOWN;
 
-    // Explicit guest-menu input ownership. The guest does not expose a reliable
-    // menu/focus hit-test API yet, so never infer a menu from camera gestures.
-    private static final float MENU_STEP_DP = 30f, MENU_SLOP_DP = 12f;
-    private static final long MENU_PULSE_MS = 100, MENU_GAP_MS = 65;
-    private static final int MENU_QUEUE_LIMIT = 5;
-    private final java.util.ArrayDeque<Integer> mMenuQueue = new java.util.ArrayDeque<>(MENU_QUEUE_LIMIT);
-    private boolean mMenuMode, mMenuFramePending, mMenuToggleValid, mMenuFinger;
-    private int mMenuTogglePointer = -1, mMenuPointer = -1, mMenuAxis, mMenuAction;
-    private int mMenuPulse, mMenuDirection;
-    private long mMenuToggleAt, mMenuDownAt, mMenuPulseUntil, mMenuNextAt, mMenuFrameNs;
-    private int mOpenMenuPointer=-1;
-    private long mOpenMenuAt;
-    private float mMenuStartX, mMenuStartY, mMenuLastX, mMenuLastY;
-    private float mMenuTarget, mMenuSmooth, mMenuVisualX, mMenuVisualY, mMenuAlpha;
-    private final Paint mMenuPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF mMenuRect = new RectF();
-    private static final int[] MENU_ACTIONS = {L, R, X, Y, PLUS, B, A};
-    private static final String[] MENU_LABELS = {"L", "R", "X", "Y", "+", "B  Back", "A  OK"};
-
-    private boolean menuToggleHit(float x, float y) {
-        return Math.abs(x - getWidth() * .5f) <= 64 * mDensity
-                && y >= 12 * mDensity && y <= 48 * mDensity;
+    private boolean guestMenuActive() {
+        try { return nativeGuestMenuActive(); }
+        catch (UnsatisfiedLinkError ignored) { return false; }
     }
 
-    private int menuActionAt(float x, float y) {
-        if (menuToggleHit(x,y)) return -1;
-        if (y < getHeight() - 58 * mDensity || y > getHeight() - 10 * mDensity) return 0;
-        float w = Math.min(getWidth() - 24 * mDensity, 480 * mDensity);
-        if (w <= 0) return 0;
-        float local = x - (getWidth() - w) * .5f;
-        if (local < 0 || local >= w) return 0;
-        return MENU_ACTIONS[Math.min(MENU_ACTIONS.length - 1, (int)(local / (w / MENU_ACTIONS.length)))];
-    }
-
-    private void resetMenuNavigation() {
+    private void resetMenuSwipe() {
         if (mMenuFramePending)
             android.view.Choreographer.getInstance().removeFrameCallback(mMenuFrame);
-        mMenuFramePending = false;
-        mMenuMode = mMenuFinger = mMenuToggleValid = false;
-        mMenuPointer = mMenuTogglePointer = mOpenMenuPointer = -1;
-        mMenuAxis = mMenuAction = mMenuPulse = mMenuDirection = 0;
-        mMenuQueue.clear();
-        mMenuTarget = mMenuSmooth = mMenuAlpha = 0;
-        mMenuFrameNs = mMenuPulseUntil = mMenuNextAt = 0;
+        mMenuFramePending=false;
+        mMenuFinger=-1; mMenuAxis=mMenuHeld=mMenuDirection=0;
+        mMenuSteps.clear();
+        mMenuDistance=mMenuSpeed=mMenuSpeedTarget=0;
+        mMenuLastEvent=mMenuFrameNs=mMenuReleaseAt=mMenuNextAt=0;
     }
 
-    private void setMenuNavigation(boolean active) {
-        releaseAll(); // also stops the previous mode's pending pulses
-        resetVisuals();
-        mMenuMode = active;
-        invalidate();
+    private void cancelMenuCommands() {
+        mMenuSteps.clear(); mMenuHeld=0; mMenuDistance=0;
+        mMenuSpeed=mMenuSpeedTarget=0; mMenuAxis=mMenuDirection=0;
+        mMenuReleaseAt=mMenuNextAt=0;
     }
 
-    // The visible top-centre chip owns its hit area and toggles on tap.
-    private boolean menuToggleEvent(MotionEvent e) {
-        int action = e.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) {
-            float x=e.getX(), y=e.getY();
-            if (!menuToggleHit(x,y)) return false;
-            mMenuTogglePointer=e.getPointerId(0);
-            mMenuToggleAt=e.getEventTime();
-            mMenuToggleValid=true;
-            return true;
-        }
-        if (mMenuTogglePointer < 0) return false;
-        if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_CANCEL)
-            mMenuToggleValid=false;
-        if (action == MotionEvent.ACTION_MOVE) {
-            int index=e.findPointerIndex(mMenuTogglePointer);
-            if (index<0 || !menuToggleHit(e.getX(index),e.getY(index))) mMenuToggleValid=false;
-        }
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            boolean activate=action==MotionEvent.ACTION_UP && mMenuToggleValid
-                    && e.getPointerId(e.getActionIndex())==mMenuTogglePointer
-                    && menuToggleHit(e.getX(),e.getY())
-                    && e.getEventTime()-mMenuToggleAt<1500;
-            mMenuTogglePointer=-1;
-            mMenuToggleValid=false;
-            if (activate) setMenuNavigation(true);
-        }
-        return true;
-    }
-
-    private void requestMenuFrame() {
-        if (!mMenuFramePending && mMenuMode && mShown && isAttachedToWindow()) {
+    private void requestMenuSwipeFrame() {
+        if (!mMenuFramePending && mShown && !mEditing && isAttachedToWindow()) {
             mMenuFramePending=true;
             android.view.Choreographer.getInstance().postFrameCallback(mMenuFrame);
         }
     }
 
-    private void queueMenuAction(int action) {
-        if (mMenuQueue.size() < MENU_QUEUE_LIMIT) mMenuQueue.addLast(action);
-        requestMenuFrame();
-    }
-
-    private static boolean menuDirection(int action) {
-        return action==UP || action==DOWN || action==LEFT || action==RIGHT;
-    }
-
-    private void menuMove(float x,float y) {
-        float dx=(x-mMenuStartX)/mDensity, dy=(y-mMenuStartY)/mDensity;
-        if (mMenuAxis==0 && Math.max(Math.abs(dx),Math.abs(dy))>=MENU_SLOP_DP) {
-            mMenuAxis=Math.abs(dx)>Math.abs(dy)?1:2;
-            mMenuTarget=mMenuAxis==1?dx:dy;
-        } else if (mMenuAxis!=0) {
-            mMenuTarget+=mMenuAxis==1?(x-mMenuLastX)/mDensity:(y-mMenuLastY)/mDensity;
-        }
-        mMenuLastX=x; mMenuLastY=y;
-        if (mMenuAxis!=0) {
-            // Quantize actual finger travel immediately, never wait for a lerp
-            // to cross a threshold. Visual smoothing is independent of input.
-            float threshold=mMenuDirection==0?MENU_SLOP_DP:MENU_STEP_DP;
-            if (Math.abs(mMenuTarget)>=threshold) {
-                int sign=mMenuTarget>0?1:-1;
-                int direction=mMenuAxis==1?(sign>0?RIGHT:LEFT):(sign>0?DOWN:UP);
-                if (mMenuDirection!=0 && direction!=mMenuDirection) {
-                    java.util.Iterator<Integer> it=mMenuQueue.iterator();
-                    while(it.hasNext()) if(menuDirection(it.next())) it.remove();
-                }
-                mMenuDirection=direction;
-                int steps=Math.min(MENU_QUEUE_LIMIT,1+(int)((Math.abs(mMenuTarget)-threshold)/MENU_STEP_DP));
-                for(int i=0;i<steps;i++) queueMenuAction(direction);
-                mMenuTarget=sign*Math.min(MENU_STEP_DP-.01f, Math.max(0f,Math.abs(mMenuTarget)-threshold-(steps-1)*MENU_STEP_DP));
-            }
-        }
-        requestMenuFrame();
-    }
-
-    private boolean menuTouch(MotionEvent e) {
-        int action=e.getActionMasked();
-        if (action==MotionEvent.ACTION_DOWN) {
-            mMenuPointer=e.getPointerId(0);
-            mMenuStartX=mMenuLastX=mMenuVisualX=e.getX();
-            mMenuStartY=mMenuLastY=mMenuVisualY=e.getY();
-            mMenuDownAt=e.getEventTime();
-            mMenuAxis=0; mMenuTarget=mMenuSmooth=0; mMenuDirection=0;
-            mMenuAction=menuActionAt(e.getX(),e.getY());
-            mMenuFinger=mMenuAction==0;
-            requestMenuFrame();
-        } else if (action==MotionEvent.ACTION_POINTER_DOWN || action==MotionEvent.ACTION_CANCEL) {
-            // Ignore multi-finger gestures, cancel queued commands, neutralize pad.
-            mMenuPointer=-1; mMenuFinger=false; mMenuAction=mMenuAxis=mMenuDirection=mMenuPulse=0;
-            mMenuQueue.clear();
-            mMenuTarget=mMenuSmooth=0;
-            nativeState(0,0,0,0,0);
-            mMenuNextAt=android.os.SystemClock.uptimeMillis()+MENU_GAP_MS;
-            requestMenuFrame();
-        } else if (action==MotionEvent.ACTION_MOVE && mMenuPointer>=0) {
-            int i=e.findPointerIndex(mMenuPointer);
-            if (i>=0 && mMenuAction==0) menuMove(e.getX(i),e.getY(i));
-        } else if ((action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_POINTER_UP)
-                && mMenuPointer==e.getPointerId(e.getActionIndex())) {
-            int i=e.getActionIndex();
-            float x=e.getX(i), y=e.getY(i);
-            if (mMenuAction==0) menuMove(x,y);
-            boolean tap=Math.max(Math.abs(x-mMenuStartX),Math.abs(y-mMenuStartY))<MENU_SLOP_DP*mDensity
-                    && e.getEventTime()-mMenuDownAt<450;
-            if (tap && mMenuAction==-1 && menuToggleHit(x,y)) {
-                setMenuNavigation(false);
-                return true;
-            }
-            if (tap && mMenuAxis==0 && mMenuAction==0 && menuActionAt(x,y)==0) queueMenuAction(A);
-            else if (tap && mMenuAction>0 && menuActionAt(x,y)==mMenuAction) queueMenuAction(mMenuAction);
-            // Retain all earned bounded steps; no synthetic fling.
-            mMenuTarget=mMenuSmooth=0;
-            mMenuFinger=false; mMenuPointer=-1; mMenuAction=0;
-            requestMenuFrame();
-        }
+    private boolean startMenuSwipe(int id,float x,float y,long now) {
+        // Leave all visible controls, the stick, and the settings edge alone.
+        if (id<0 || id>=16 || mMenuFinger>=0 || x<=EDGE_DP*mDensity
+                || hit(x,y)!=null || onStick(x,y) || !guestMenuActive()) return false;
+        cancelMenuCommands();
+        mMenuFinger=id; mMenuX=mMenuStartX=x; mMenuY=mMenuStartY=y;
+        mMenuLastEvent=now;
         return true;
     }
 
-    private final android.view.Choreographer.FrameCallback mMenuFrame = new android.view.Choreographer.FrameCallback() {
+    private void moveMenuSwipe(float x,float y,long now) {
+        if (!guestMenuActive()) {
+            cancelMenuCommands();
+            return; // keep ownership until release; never turn this into camera movement
+        }
+        float dx=(x-mMenuStartX)/mDensity,dy=(y-mMenuStartY)/mDensity;
+        float delta=0;
+        if (mMenuAxis==0 && Math.max(Math.abs(dx),Math.abs(dy))>=MENU_SLOP_DP) {
+            mMenuAxis=Math.abs(dx)>Math.abs(dy)?1:2;
+            delta=mMenuAxis==1?dx:dy;
+        } else if (mMenuAxis!=0) delta=mMenuAxis==1?(x-mMenuX)/mDensity:(y-mMenuY)/mDensity;
+        long elapsed=Math.max(8,now-mMenuLastEvent);
+        mMenuSpeedTarget=Math.min(1800f,Math.abs(delta)*1000f/elapsed);
+        mMenuLastEvent=now; mMenuX=x; mMenuY=y;
+        if (mMenuAxis!=0) {
+            mMenuDistance+=delta;
+            float threshold=mMenuDirection==0?MENU_SLOP_DP:MENU_STEP_DP;
+            if (Math.abs(mMenuDistance)>=threshold) {
+                int sign=mMenuDistance>0?1:-1;
+                int direction=mMenuAxis==1?(sign>0?RIGHT:LEFT):(sign>0?DOWN:UP);
+                if (mMenuDirection!=0 && direction!=mMenuDirection) mMenuSteps.clear();
+                mMenuDirection=direction;
+                int count=Math.min(MENU_QUEUE_MAX,1+(int)((Math.abs(mMenuDistance)-threshold)/MENU_STEP_DP));
+                for(int i=0;i<count && mMenuSteps.size()<MENU_QUEUE_MAX;i++) mMenuSteps.addLast(direction);
+                mMenuDistance=sign*Math.max(0,Math.min(MENU_STEP_DP-.01f,
+                        Math.abs(mMenuDistance)-threshold-(count-1)*MENU_STEP_DP));
+            }
+        }
+        if (!mMenuSteps.isEmpty() || mMenuHeld!=0) requestMenuSwipeFrame();
+    }
+
+    private final android.view.Choreographer.FrameCallback mMenuFrame=new android.view.Choreographer.FrameCallback() {
         @Override public void doFrame(long ns) {
             mMenuFramePending=false;
-            if (!mMenuMode || !mShown || mEditing || !isAttachedToWindow()) {
-                resetMenuNavigation();
-                nativeState(0,0,0,0,0);
+            if (!mShown || mEditing || !isAttachedToWindow() || !guestMenuActive()) {
+                cancelMenuCommands();
+                sendState();
+                mMenuFrameNs=0;
                 return;
             }
             long now=android.os.SystemClock.uptimeMillis();
             float dt=mMenuFrameNs==0?.016f:Math.max(.001f,Math.min(.05f,(ns-mMenuFrameNs)*1e-9f));
             mMenuFrameNs=ns;
-            float k=1f-(float)Math.exp(-dt/.045f);
-            if (mMenuPulse!=0 && now>=mMenuPulseUntil) {
-                mMenuPulse=0;
-                nativeState(0,0,0,0,0);
-                mMenuNextAt=now+MENU_GAP_MS;
+            // Lerp only the repeat cadence, not the recognition threshold.
+            // Every earned step survives until it is sent or the real menu closes.
+            if (now-mMenuLastEvent>80) mMenuSpeedTarget=0;
+            mMenuSpeed+=(mMenuSpeedTarget-mMenuSpeed)*(1f-(float)Math.exp(-dt/.045f));
+            if (mMenuHeld!=0 && now>=mMenuReleaseAt) {
+                mMenuHeld=0;
+                mMenuNextAt=now+(long)(95f-50f*Math.min(1f,mMenuSpeed/900f));
+                sendState();
             }
-            if (mMenuPulse==0 && now>=mMenuNextAt) {
-                Integer queued=mMenuQueue.pollFirst();
-                int next=queued==null?0:queued;
-                if (next!=0) {
-                    mMenuPulse=next; mMenuPulseUntil=now+MENU_PULSE_MS;
-                    nativeState(next,0,0,0,0);
-                }
+            if (mMenuHeld==0 && now>=mMenuNextAt && !mMenuSteps.isEmpty()) {
+                mMenuHeld=mMenuSteps.removeFirst();
+                mMenuReleaseAt=now+85;
+                sendState();
             }
-            float ox=mMenuVisualX, oy=mMenuVisualY, oa=mMenuAlpha;
-            mMenuVisualX+=(mMenuLastX-mMenuVisualX)*k;
-            mMenuVisualY+=(mMenuLastY-mMenuVisualY)*k;
-            mMenuAlpha+=((mMenuFinger?1f:0f)-mMenuAlpha)*k;
-            if (mMenuAlpha<.015f && !mMenuFinger) mMenuAlpha=0;
-            if (mMenuAlpha>.985f && mMenuFinger) mMenuAlpha=1;
-            if (Math.abs(mMenuLastX-mMenuVisualX)<.5f) mMenuVisualX=mMenuLastX;
-            if (Math.abs(mMenuLastY-mMenuVisualY)<.5f) mMenuVisualY=mMenuLastY;
-            if (oa!=mMenuAlpha || ox!=mMenuVisualX || oy!=mMenuVisualY) {
-                int r=(int)(25*mDensity+4);
-                invalidate((int)Math.min(ox,mMenuVisualX)-r,(int)Math.min(oy,mMenuVisualY)-r,
-                        (int)Math.max(ox,mMenuVisualX)+r,(int)Math.max(oy,mMenuVisualY)+r);
-            }
-            if (mMenuPulse!=0 || !mMenuQueue.isEmpty()
-                    || mMenuVisualX!=mMenuLastX || mMenuVisualY!=mMenuLastY
-                    || mMenuAlpha!=(mMenuFinger?1f:0f)) requestMenuFrame();
+            if (mMenuHeld!=0 || !mMenuSteps.isEmpty()) requestMenuSwipeFrame();
             else mMenuFrameNs=0;
         }
     };
-
-    private void drawMenuChip(Canvas c) {
-        float cx=getWidth()*.5f, y=30*mDensity;
-        mMenuRect.set(cx-64*mDensity,y-18*mDensity,cx+64*mDensity,y+18*mDensity);
-        mMenuPaint.setStyle(Paint.Style.FILL);
-        mMenuPaint.setColor(mMenuMode?0xE04A315F:0x88231C2B);
-        c.drawRoundRect(mMenuRect,11*mDensity,11*mDensity,mMenuPaint);
-        mMenuPaint.setColor(0xFFE6D5F7);
-        mMenuPaint.setTextAlign(Paint.Align.CENTER);
-        mMenuPaint.setTextSize(11*mDensity);
-        c.drawText(mMenuMode?"Exit touch mode":"Touch menu",cx,y+4*mDensity,mMenuPaint);
-    }
-
-    private void drawMenuNavigation(Canvas c) {
-        drawMenuChip(c);
-        float w=Math.min(getWidth()-24*mDensity,480*mDensity);
-        if (w<=0) return;
-        float cell=w/MENU_ACTIONS.length, left=(getWidth()-w)*.5f;
-        float y=getHeight()-34*mDensity;
-        for (int i=0;i<MENU_ACTIONS.length;i++) {
-            float x=left+(i+.5f)*cell;
-            mMenuRect.set(x-cell*.46f,y-21*mDensity,x+cell*.46f,y+21*mDensity);
-            mMenuPaint.setColor(0xD5282035);
-            c.drawRoundRect(mMenuRect,8*mDensity,8*mDensity,mMenuPaint);
-            mMenuPaint.setColor(0xFFF0E5F7);
-            mMenuPaint.setTextSize(12*mDensity);
-            c.drawText(MENU_LABELS[i],x,y+4*mDensity,mMenuPaint);
-        }
-        if (mMenuAlpha>0) {
-            mMenuPaint.setStyle(Paint.Style.STROKE);
-            mMenuPaint.setStrokeWidth(2*mDensity);
-            mMenuPaint.setColor((Math.round(150*mMenuAlpha)<<24)|0xD6B5FF);
-            c.drawCircle(mMenuVisualX,mMenuVisualY,18*mDensity,mMenuPaint);
-            mMenuPaint.setStyle(Paint.Style.FILL);
-        }
-    }
 
     // ---- touch ----------------------------------------------------------------------------------------------
 
@@ -1388,8 +1248,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
             return true;
         }
         final int action = e.getActionMasked();
-        if (mShown && mMenuMode) return menuTouch(e);
-        if (mShown && menuToggleEvent(e)) return true;
         if (edgeSwipe(e)) return true;
         if (!mShown) {
             if (action == MotionEvent.ACTION_DOWN) checkDoubleTap(e.getX(), e.getY());
@@ -1410,17 +1268,14 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     x = t[0];
                     y = t[1];
                 }
-                down(id, x, y);
-                if (action==MotionEvent.ACTION_DOWN && id>=0 && id<16 && mKind[id]==K_BUTTON
-                        && mOn[id]!=null && mOn[id].bit==PLUS && mLatched==0) {
-                    mOpenMenuPointer=id; mOpenMenuAt=e.getEventTime();
-                } else mOpenMenuPointer=-1;
+                if (!startMenuSwipe(id,x,y,e.getEventTime())) down(id, x, y);
                 logTouch(e, i, "down");
                 break;
             }
             case MotionEvent.ACTION_MOVE:
                 for (int i = 0; i < e.getPointerCount(); i++) {
                     int id = e.getPointerId(i);
+                    if (id==mMenuFinger) { moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime()); continue; }
                     if (checkFreshPointer(id, e.getX(i), e.getY(i))) continue;
                     move(id, e.getX(i), e.getY(i));
                 }
@@ -1431,18 +1286,18 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 logTouch(e, i, "up");
                 if (e.getPointerId(i) >= 0 && e.getPointerId(i) < 16) mFresh[e.getPointerId(i)] = false;
                 int id = e.getPointerId(i);
-                boolean openTouchMenu=action==MotionEvent.ACTION_UP && id==mOpenMenuPointer
-                        && id>=0 && id<16 && mKind[id]==K_BUTTON && mOn[id]!=null
-                        && mOn[id].bit==PLUS && hit(e.getX(i),e.getY(i))==mOn[id]
-                        && e.getEventTime()-mOpenMenuAt<500 && (e.getFlags()&0x20)==0;
-                mOpenMenuPointer=-1;
+                if (id==mMenuFinger) {
+                    if ((e.getFlags()&0x20)==0) moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime());
+                    else cancelMenuCommands();
+                    mMenuFinger=-1; mMenuDistance=0;
+                    break;
+                }
                 Button actionButton = id >= 0 && id < 16 && mKind[id] == K_ACTION ? mOn[id] : null;
                 up(id);
                 if (actionButton != null && (e.getFlags() & 0x20) == 0
                         && hit(e.getX(i), e.getY(i)) == actionButton) {
                     mLatched ^= actionButton.bit;
                 }
-                if (openTouchMenu) { setMenuNavigation(true); return true; }
                 break;
             }
             case MotionEvent.ACTION_CANCEL:
@@ -1676,7 +1531,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private void sendState() {
-        if (mMenuMode) return; // only the gesture scheduler owns the guest pad
         int bits = mLatched;
         for (Button b : mButtons)
             if (b.pressCount > 0 && !isToggle(sLayout, b.group)) bits |= b.bit;
@@ -1707,6 +1561,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 ry /= rl;
             }
             if (Math.abs(rx) < 0.06f && Math.abs(ry) < 0.06f) rx = ry = 0;
+        }
+        // Physical on-screen D-pad takes precedence over generated steps.
+        if ((bits & MENU_DPAD)==0 && mMenuHeld!=0) {
+            if (guestMenuActive()) bits |= mMenuHeld;
+            else cancelMenuCommands();
         }
         nativeState(bits, lx, ly, rx, ry);
     }
@@ -1765,7 +1624,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     @Override
     protected void onDetachedFromWindow() {
-        if (mMenuMode) { resetMenuNavigation(); nativeState(0,0,0,0,0); }
+        releaseAll();
         resetVisuals();
         super.onDetachedFromWindow();
     }
@@ -1946,14 +1805,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
     @Override
     protected void onDraw(Canvas c) {
         if (!mShown) return;
-        if (mMenuMode && !mEditing) { drawMenuNavigation(c); return; }
         // The opacity, over the redrawn area only.
         final int sc = mOpacity < 0.999f
                 ? c.saveLayerAlpha(new RectF(c.getClipBounds()), Math.round(255 * mOpacity))
                 : -1;
         drawControls(c);
         if (sc >= 0) c.restoreToCount(sc);
-        if (!mEditing) drawMenuChip(c);
     }
 
     private void drawControls(Canvas c) {
