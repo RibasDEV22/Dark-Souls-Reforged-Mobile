@@ -1117,6 +1117,7 @@ void ReportPresentSlack(double ms) {
 void SetThermalStatus(int status) {
     thermal_cap.store(status >= 3 ? 30 : status >= 2 ? 45 : 144, std::memory_order_relaxed);
 }
+int ThermalFrameRateCeiling() { return thermal_cap.load(std::memory_order_relaxed); }
 void SetAndroidBatteryGameMode(bool enabled) { android_battery_game_mode.store(enabled, std::memory_order_relaxed); }
 float GpuFrameMs() {
     const auto sampled = g_gpu_sample_at.load(std::memory_order_acquire);

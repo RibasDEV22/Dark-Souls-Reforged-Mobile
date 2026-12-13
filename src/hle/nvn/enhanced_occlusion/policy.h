@@ -88,6 +88,38 @@ public:
     }
 };
 inline constexpr uint32_t kWindowFrames=60, kPauseFrames=300;
+// Mobile pressure affects discovery only. Freshly verified hidden candidates
+// retain the original hard budgets; no pressure signal authorizes a skip.
+struct MobilePressure {
+    uint32_t tier=0, slow=0, fast=0;
+    void Update(bool severe,bool strained,bool calm) {
+        if(severe) {tier=2;slow=fast=0;return;}
+        if(strained) {
+            fast=0;
+            if(++slow>=8u) {if(tier<2u) ++tier;slow=0;}
+        } else if(calm) {
+            slow=0;
+            if(++fast>=60u) {if(tier) --tier;fast=0;}
+        } else {slow=fast=0;}
+    }
+};
+inline constexpr uint32_t ColdCap(uint32_t cap,uint32_t pressure,bool tile) {
+    if(!cap || !pressure) return cap;
+    const uint32_t divisor=pressure>=2u?4u:(tile?3u:2u);
+    const uint32_t reduced=cap/divisor;
+    return reduced?reduced:1u;
+}
+inline constexpr uint32_t DiscoveryCost(uint32_t indices,uint32_t fragment_ops,uint32_t texture_mask) {
+    // Proxy only: static shader complexity is not measured GPU time.
+    const uint32_t factor=fragment_ops>=256u?4u:fragment_ops>=96u||texture_mask?2u:1u;
+    return indices>UINT32_MAX/factor?UINT32_MAX:indices*factor;
+}
+inline constexpr uint32_t StableRoute(uint32_t previous,uint32_t age,bool same) {
+    return !same||age>4u?0u:previous<8u?previous+1u:8u;
+}
+inline constexpr bool StableDiscovery(uint32_t stable,uint64_t tag,uint32_t frame) {
+    return stable>=3u && ((uint32_t(tag)+frame)&1u)==0u;
+}
 inline constexpr uint32_t kDrawBytes=64u<<10;
 inline constexpr uint32_t kMissCooldown=4, kVisibleCooldown=32;
 inline constexpr uint32_t RetryPause(uint32_t poor) {

@@ -245,5 +245,28 @@ int main() {
     pyramid={odd};for(unsigned i=0;i<3;++i) pyramid.push_back(eo::ReduceDepth(pyramid.back(),D::Greater));
     assert(eo::PyramidRectangleOccluded(pyramid,D::Greater,0,0,5,3,.5f,.01f));
     assert(!eo::PyramidRectangleOccluded(pyramid,D::Greater,0,0,5,3,.75f,0));
+    eo::MobilePressure mobile;
+    for(int i=0;i<7;++i)mobile.Update(false,true,false);
+    assert(mobile.tier==0);
+    mobile.Update(false,true,false);assert(mobile.tier==1);
+    mobile.Update(true,false,false);assert(mobile.tier==2);
+    for(int i=0;i<59;++i)mobile.Update(false,false,true);
+    assert(mobile.tier==2);
+    mobile.Update(false,false,true);assert(mobile.tier==1);
+    assert(eo::ColdCap(24,0,true)==24 && eo::ColdCap(24,1,true)==8);
+    assert(eo::ColdCap(24,1,false)==12 && eo::ColdCap(24,2,false)==6);
+    assert(eo::ColdCap(1,2,true)==1 && eo::ColdCap(0,2,true)==0);
+    assert(eo::DiscoveryCost(1024,256,0)==4096 && eo::DiscoveryCost(1024,12,1)==2048);
+    assert(eo::DiscoveryCost(UINT32_MAX,256,0)==UINT32_MAX);
+    assert(eo::StableRoute(2,1,true)==3 && eo::StableRoute(8,1,true)==8);
+    assert(eo::StableRoute(8,5,true)==0 && eo::StableRoute(8,1,false)==0);
+    assert(eo::StableDiscovery(3,0,2) && !eo::StableDiscovery(3,0,3));
+    eo::RawBounds aabb{{-.5f,-.5f,.25f},{.5f,.5f,.75f}},other{{.2f,-.8f,.1f},{.9f,.1f,.8f}},merged{};
+    const std::array<double,16> identity{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    assert(eo::TransformBounds(aabb,identity,false,&sb)==eo::BoundsClass::Projected && sb.near_z==.25);
+    assert(eo::MergeBounds(aabb,other,&merged) && merged.min[1]==-.8f && merged.max[0]==.9f);
+    auto invalid=identity;invalid[0]=std::numeric_limits<double>::infinity();
+    assert(eo::TransformBounds(aabb,invalid,false,&sb)==eo::BoundsClass::Unknown);
+    other.min[0]=2.f;assert(!eo::MergeBounds(aabb,other,&merged));
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }

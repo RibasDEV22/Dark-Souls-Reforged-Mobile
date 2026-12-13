@@ -7523,7 +7523,11 @@ private:
             ++occ_judged_;
             const auto act = OccDecide(occ_key, occ_hot);
             using dsr::hle::nvn::enhanced_occlusion::Action;
-            if (act == Action::Skip) {
+            if (act == Action::Skip && render_trace_.Active()) {
+                // Explicit developer trace is a draw-all baseline for visibility;
+                // record hypothetical skips but do not omit the draw.
+                ++occ_trace_would_skip_;
+            } else if (act == Action::Skip) {
                 ++occ_skipped_;
                 ++occ_window_skips_;
                 occ_window_indices_ += uint64_t(p.count);
@@ -10134,7 +10138,7 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u route_cpu_est_ms=%.3f churn_bypass=%llu restart_memo_hits=%llu cpu_suspensions=%llu",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u route_cpu_est_ms=%.3f churn_bypass=%llu restart_memo_hits=%llu cpu_suspensions=%llu mobile_tier=%u guard_resets=%llu cold_throttled=%llu stable_routes=%llu trace_would_skip=%llu",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
@@ -10152,7 +10156,9 @@ private:
                  (unsigned long long)occ_vertex_fallbacks_, (unsigned long long)occ_vertex_fallback_total_,
                  (unsigned long long)occ_history_bypass_, occ_pressure_,double(occ_total_route_ns_)/1e6,
                  (unsigned long long)occ_churn_bypass_,(unsigned long long)occ_restart_memo_hits_,
-                 (unsigned long long)occ_cpu_suspensions_);
+                 (unsigned long long)occ_cpu_suspensions_,occ_mobile_.tier,
+                 (unsigned long long)occ_guard_resets_,(unsigned long long)occ_cold_throttled_,
+                 (unsigned long long)occ_stable_routes_,(unsigned long long)occ_trace_would_skip_);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
         occ_reused_hashes_ = occ_reused_bytes_ = occ_route_bypass_ = occ_hot_keys_ = occ_watch_hits_ = 0;
@@ -10162,6 +10168,7 @@ private:
         occ_vertex_fallbacks_=occ_vertex_fallback_total_=occ_history_bypass_=0;
         occ_total_route_ns_=0;
         occ_churn_bypass_=occ_restart_memo_hits_=occ_cpu_suspensions_=0;
+        occ_guard_resets_=occ_cold_throttled_=occ_stable_routes_=occ_trace_would_skip_=0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -11757,6 +11764,15 @@ private:
     uint32_t occ_route_checks_=0;
     uint64_t occ_window_indices_=0, occ_window_key_ns_=0, occ_window_route_ns_=0;
     uint64_t occ_cpu_suspensions_=0;
+    dsr::hle::nvn::enhanced_occlusion::MobilePressure occ_mobile_;
+    std::chrono::steady_clock::time_point occ_present_at_{};
+    bool occ_transition_=false;
+    uint64_t occ_guard_resets_=0,occ_cold_throttled_=0,occ_stable_routes_=0,occ_trace_would_skip_=0;
+    uint64_t occ_memory_generation_=0;
+    uint32_t occ_camera_frame_=UINT32_MAX;
+    uint64_t occ_camera_shader_=0;
+    dsr::enhanced_rendering::MotionCamera occ_camera_{};
+    bool occ_camera_cut_=false;
     uint64_t occ_route_ns_=0, occ_total_route_ns_=0;
     uint64_t occ_memory_epoch_=1;
     bool occ_list_wrote_=false;
@@ -11767,7 +11783,7 @@ private:
         uint64_t tag=0, exact=0;
         uint32_t failed_frame=0;
         bool valid=false, failed=false;
-        uint32_t seen_frame=0, churn=0, cooldown=0;
+        uint32_t seen_frame=0, churn=0, cooldown=0, stable=0;
     };
     std::array<OccRoute,2048> occ_routes_{};
     uint64_t occ_route_bypass_=0, occ_hot_keys_=0;
@@ -11821,6 +11837,41 @@ private:
         for(size_t i=1;i<colors.size();++i) if(colors[i]) return false;
         return true;
     }
+    void OccInvalidate() {
+        occ_state_.Clear();occ_routes_.fill(OccRoute{});
+        occ_prev_hot_=0;occ_feedback_total_=occ_feedback_empty_=0;
+        occ_query_tier_=occ_good_windows_=occ_poor_windows_=occ_pressure_=0;
+        occ_pause_frames_=occ_window_frames_=occ_window_attempts_=occ_window_probes_=occ_window_skips_=0;
+        occ_window_indices_=occ_window_key_ns_=occ_window_route_ns_=0;
+        occ_budget_=dsr::hle::nvn::enhanced_occlusion::QueryBudget(occ_mode_==2,0,0);
+        ++occ_guard_resets_;
+    }
+    bool OccTileSensitive() const {return is_mali_ || props_.vendorID==0x1010;}
+    // Heuristic camera-cut detector, restricted to the layout already used
+    // by motion blur on the verified build. Never used as occlusion proof.
+    bool OccCameraGuard(const Shader& vs) {
+        if(occ_camera_frame_==occ_frame_) return occ_camera_cut_;
+        const char* version=dsr::GameVersion();
+        if(!version || strcmp(version,"1.0.0")!=0 || !(vs.info.cbuf_mask&(1u<<kCbufBase)) ||
+           vs.info.cbuf_bytes[kCbufBase]<64u) return false;
+        const auto& r=st_.uniforms[0][0];
+        if(!r.address || r.size<64u || !GuestRangeValid(r.address,64)) return false;
+        float m[16];memcpy(m,reinterpret_cast<const void*>(r.address),sizeof(m));
+        namespace er=dsr::enhanced_rendering;
+        const auto camera=er::ReadMotionCamera(m);
+        if(!camera.valid) return false;
+        const uint64_t shader=st_.program[0]->hash;
+        const bool comparable=occ_camera_frame_!=UINT32_MAX && occ_frame_-occ_camera_frame_==1u &&
+            occ_camera_shader_==shader && occ_camera_.valid;
+        occ_camera_cut_=comparable && (er::MotionDot(occ_camera_.forward,camera.forward)<.975f ||
+            er::MotionDot(occ_camera_.right,camera.right)<.975f ||
+            er::MotionDot(occ_camera_.up,camera.up)<.975f ||
+            std::fabs(camera.sx/occ_camera_.sx-1.f)>.035f ||
+            std::fabs(camera.sy/occ_camera_.sy-1.f)>.035f);
+        occ_camera_=camera;occ_camera_frame_=occ_frame_;occ_camera_shader_=shader;
+        if(occ_camera_cut_) OccInvalidate();
+        return occ_camera_cut_;
+    }
     void OccFrameEnd() {
         namespace eo = dsr::hle::nvn::enhanced_occlusion;
         const auto mode = uint32_t(dsr::GetRuntime().config.skip_hidden);
@@ -11849,7 +11900,32 @@ private:
             occ_feedback_total_ = occ_feedback_empty_ = 0;
             occ_budget_ = eo::QueryBudget(mode == 2, 0, 0);
         }
-        if (!mode) return;
+        if (!mode) {
+            occ_present_at_={};occ_mobile_={};occ_transition_=false;
+            occ_camera_frame_=UINT32_MAX;occ_camera_cut_=false;
+            return;
+        }
+        const auto now=std::chrono::steady_clock::now();
+        const double ms=occ_present_at_.time_since_epoch().count()?
+            std::chrono::duration<double,std::milli>(now-occ_present_at_).count():0.0;
+        occ_present_at_=now;
+        const auto memory=dsr::platform::MemoryPressureGeneration();
+        const bool transition=dsr::performance::WorldTransition() || dsr::platform::IsPaused() ||
+            dsr::IsGameMoviePlaying();
+        if((transition&&!occ_transition_) || ms>250.0 || memory!=occ_memory_generation_) {
+            OccInvalidate();
+            occ_camera_frame_=UINT32_MAX;occ_camera_cut_=false;
+        }
+        occ_transition_=transition;occ_memory_generation_=memory;
+        const double target=1000.0/std::max(1,dsr::FrameRateNow());
+        const float gpu=dsr::GpuFrameMs();
+        const int thermal=dsr::ThermalFrameRateCeiling();
+        const bool severe=thermal<=30 || dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed)<=24;
+        const bool valid=ms>0.0 && ms<=250.0 && !transition;
+        const bool strained=thermal<=45 || (valid && (ms>target*1.20 || gpu>target*.95));
+        const bool calm=valid && ms<=target*1.08 && (gpu<=0.f || gpu<target*.80) && thermal>45;
+        occ_mobile_.Update(severe,strained,calm);
+        if(transition) return;
         if (occ_pause_frames_) {
             if(--occ_pause_frames_==0) {
                 // Retry with fresh feedback, not the previous low-yield cap.
@@ -11875,7 +11951,7 @@ private:
                 occ_poor_windows_ = 0;
                 const bool productive=eo::CanExpand(mode==2,occ_window_frames_,occ_window_probes_,
                     occ_window_skips_,occ_window_indices_,occ_window_key_ns_+occ_window_route_ns_);
-                if(productive) {
+                if(productive && !occ_mobile_.tier) {
                     if(++occ_good_windows_ >= 2u) {
                         if(occ_query_tier_<2u) ++occ_query_tier_;
                         occ_good_windows_=0;
@@ -11898,7 +11974,8 @@ private:
     }
     bool OccCanWork(bool performance) const {
         namespace eo = dsr::hle::nvn::enhanced_occlusion;
-        return !occ_pause_frames_ && occ_mode_ != 0 &&
+        return !occ_pause_frames_ && !occ_transition_ && occ_mode_ == (performance?2u:1u) &&
+               !(occ_camera_frame_==occ_frame_ && occ_camera_cut_) &&
                occ_route_checks_ < eo::RouteLimit(performance) &&
                occ_attempts_ < eo::AttemptLimit(performance) &&
                occ_hash_bytes_ < eo::ByteLimit(performance) &&
@@ -11927,6 +12004,7 @@ private:
                    bool performance,uint64_t* out,bool* hot) {
         namespace eo = dsr::hle::nvn::enhanced_occlusion;
         using Clock = std::chrono::steady_clock;
+        if(OccCameraGuard(vs)) return false;
         ++occ_route_checks_;
         // Sample the tag computation, rather than timing every cheap routing
         // call. This estimate is a soft cap, not a GPU timing measurement.
@@ -11943,7 +12021,9 @@ private:
         if(!tag) {finish_route();return false;}
         auto& route=occ_routes_[size_t(tag)&(occ_routes_.size()-1)];
         bool priority=false;
+        uint32_t stable=0;
         if(route.valid && route.tag==tag) {
+            if(occ_frame_-route.seen_frame<=4u) stable=route.stable;
             if(route.cooldown && occ_frame_-route.seen_frame<route.cooldown) {
                 ++occ_churn_bypass_;
                 finish_route();return false;
@@ -11964,11 +12044,21 @@ private:
         if(priority) ++occ_hot_candidates_;
         // Rotate cold discovery across the draw stream. Large meshes receive
         // more opportunities; proven hidden candidates are never sampled out.
-        if(!priority && !eo::DiscoveryEligible(tag,occ_frame_,uint32_t(p.count),occ_pressure_)) {
+        const uint32_t cost=eo::DiscoveryCost(uint32_t(p.count),fs.info.instruction_count,fs.info.texture_mask|fs.info.shadow_mask);
+        const uint32_t pressure=std::min(6u,occ_pressure_+occ_mobile_.tier);
+        if(!priority && !eo::DiscoveryEligible(tag,occ_frame_,cost,pressure) &&
+           !(occ_mobile_.tier==0 && eo::StableDiscovery(stable,tag,occ_frame_))) {
             ++occ_discovery_bypass_;
             finish_route();return false;
         }
         const uint32_t cap=std::min(occ_budget_,eo::MaxQueries(performance,occ_query_tier_));
+        const uint32_t cold_attempt_cap=eo::ColdCap(eo::AttemptLimit(performance),occ_mobile_.tier,OccTileSensitive());
+        const uint32_t cold_query_cap=eo::ColdCap(cap,occ_mobile_.tier,OccTileSensitive());
+        if(!priority && (occ_cold_attempts_>=cold_attempt_cap ||
+                         occ_frame_queries_-occ_hot_queries_>=cold_query_cap)) {
+            if(occ_mobile_.tier) ++occ_cold_throttled_;
+            finish_route();return false;
+        }
         if(!priority && (!eo::ColdAllowed(occ_cold_attempts_,eo::AttemptLimit(performance),occ_prev_hot_) ||
                          !eo::ColdAllowed(occ_frame_queries_-occ_hot_queries_,cap,occ_prev_hot_) ||
                          occ_frame_queries_>=cap)) {
@@ -11999,7 +12089,9 @@ private:
         const bool same_route=route.valid && route.tag==tag && !route.failed;
         const uint32_t churn=same_route?eo::NextChurn(route.churn,occ_frame_-route.seen_frame,
                                                      route.exact!=*out):0u;
-        route={tag,*out,0,true,false,occ_frame_,churn,*hot?0u:eo::ChurnCooldown(churn)};
+        const uint32_t unchanged=same_route?eo::StableRoute(route.stable,occ_frame_-route.seen_frame,route.exact==*out):0u;
+        route={tag,*out,0,true,false,occ_frame_,churn,*hot?0u:eo::ChurnCooldown(churn),unchanged};
+        if(unchanged>=3u) ++occ_stable_routes_;
         if(*hot) ++occ_hot_keys_;
         return true;
     }

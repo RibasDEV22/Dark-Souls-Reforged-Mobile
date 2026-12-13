@@ -245,6 +245,7 @@ int FrameRateNow();  // the rate the frame limiter paces to now (the cap, or the
 void ReportGpuFrameTime(double ms);
 float GpuFrameMs();
 void SetThermalStatus(int status);
+int ThermalFrameRateCeiling(); // existing OS thermal policy, not a new sensor poll
 void SetAndroidBatteryGameMode(bool enabled);
 // present_mode mailbox pacing (vk_backend.cpp, MailboxHold), once per frame: how much earlier than its aim (half a
 // refresh before the nearest refresh) the frame will finish, in ms, within half a refresh (negative: later). The

@@ -61,4 +61,32 @@ inline BoundsClass ProjectBounds(const std::array<ClipCorner,8>& c,bool reverse,
     if(b.x0>=b.x1||b.y0>=b.y1) return BoundsClass::Unknown;
     *out=b;return BoundsClass::Projected;
 }
+// Explicit row-major object-to-clip matrix supplied by a verified caller.
+// The renderer must NOT infer this layout from an arbitrary guest cbuffer.
+inline BoundsClass TransformBounds(const RawBounds& b,const std::array<double,16>& m,
+                                   bool reverse,ScreenBounds* out) {
+    for(unsigned i=0;i<3;++i)
+        if(!std::isfinite(b.min[i])||!std::isfinite(b.max[i])||b.min[i]>b.max[i])return BoundsClass::Unknown;
+    for(double v:m) if(!std::isfinite(v)) return BoundsClass::Unknown;
+    std::array<ClipCorner,8> corners{};
+    for(unsigned i=0;i<8;++i) {
+        const double x=i&1?b.max[0]:b.min[0],y=i&2?b.max[1]:b.min[1],z=i&4?b.max[2]:b.min[2];
+        const auto row=[&](unsigned k){return m[k]*x+m[k+1]*y+m[k+2]*z+m[k+3];};
+        corners[i]={row(0),row(4),row(8),row(12)};
+    }
+    return ProjectBounds(corners,reverse,out);
+}
+// Merge only independently verified, same-space bounds. Useful for BVH
+// parents; an invalid child invalidates the entire group instead of vanishing.
+inline bool MergeBounds(const RawBounds& a,const RawBounds& b,RawBounds* out) {
+    if(!out) return false;
+    RawBounds merged{};
+    for(unsigned i=0;i<3;++i) {
+        if(!std::isfinite(a.min[i])||!std::isfinite(a.max[i])||a.min[i]>a.max[i]||
+           !std::isfinite(b.min[i])||!std::isfinite(b.max[i])||b.min[i]>b.max[i]) return false;
+        merged.min[i]=std::min(a.min[i],b.min[i]);merged.max[i]=std::max(a.max[i],b.max[i]);
+    }
+    *out=merged;return true;
+}
+
 }
