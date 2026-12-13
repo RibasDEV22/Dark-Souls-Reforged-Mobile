@@ -61,6 +61,7 @@
 #include "hle/nvn/enhanced_rendering/policy.h"
 #include "hle/nvn/enhanced_rendering/camera_motion.h"
 #include "hle/nvn/enhanced_frame_generation/capture.h"
+#include "hle/nvn/enhanced_frame_generation/flow_policy.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
 #include "hle/nvn/enhanced_occlusion/hiz_reference.h"
@@ -1823,6 +1824,10 @@ public:
             frame_slow_count_ = frame_fast_count_ = 0;
             frame_flow_divisor_ = 8;
             frame_cadence_at_ = {};
+            if (!RepeatPresentationEnabled()) {
+                for (Image* scratch : {&efg_luma_, &efg_coarse_, &efg_forward_, &efg_reverse_})
+                    if (scratch->image) DestroyImage(*scratch);
+            }
         }
         // Only queue a second GPU presentation when a midpoint exists. Otherwise the
         // 60 Hz display naturally repeats the last image, without another GPU copy.
@@ -2106,6 +2111,8 @@ private:
         kill_image(frame_hud_composite_);
         kill_image(frame_history_);
         kill_image(frame_flow_);
+        kill_image(efg_luma_); kill_image(efg_coarse_);
+        kill_image(efg_forward_); kill_image(efg_reverse_);
         kill_image(frame_midpoint_);
         for (auto& img : post_exposure_) kill_image(img);
         exposure_index_ = -1; exposure_frame_ = UINT64_MAX; exposure_time_ = {};
@@ -9971,6 +9978,11 @@ private:
             LOGI(kTag, "Native Frame Generation: %llu paired real presents, %llu generated presents, %llu fallback frames, %llu HUD protected, %llu depth guided (last 10s), flow divisor=%d",
                  (unsigned long long)repeated, (unsigned long long)generated, (unsigned long long)fallback,
                  (unsigned long long)hud, (unsigned long long)depth, frame_flow_divisor_);
+        if (efg_hybrid_pairs_ || efg_legacy_pairs_) {
+            LOGI(kTag, "EFG optical flow: hybrid=%llu legacy=%llu (last 10s)",
+                 (unsigned long long)efg_hybrid_pairs_, (unsigned long long)efg_legacy_pairs_);
+            efg_hybrid_pairs_ = efg_legacy_pairs_ = 0;
+        }
         if (efg_pairs_) {
             LOGI(kTag, "EFG capture: %llu consecutive pairs, %llu rotation-seed candidates (last 10s)",
                  (unsigned long long)efg_pairs_, (unsigned long long)efg_camera_pairs_);
@@ -10807,7 +10819,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -10839,6 +10851,8 @@ private:
     std::array<Image,12> occ_hiz_levels_{};
     uint64_t occ_hiz_trace_token_=0;
     Image frame_history_, frame_flow_, frame_midpoint_, frame_clean_, frame_hud_composite_;
+    Image efg_luma_, efg_coarse_, efg_forward_, efg_reverse_;
+    uint64_t efg_hybrid_pairs_ = 0, efg_legacy_pairs_ = 0;
     uint64_t frame_clean_owner_ = 0; // sharp image serial, valid only for current guest frame
     bool frame_clean_ambiguous_ = false;
     efg::History efg_history_{};
@@ -10948,6 +10962,11 @@ private:
                 !module(kFrameInterpolateSpv, sizeof kFrameInterpolateSpv, &post_fs_[kPostFrameInterpolate]) ||
                 !module(kFrameHudSpv, sizeof kFrameHudSpv, &post_fs_[kPostFrameHud]))
                 LOGW(kTag, "Frame interpolation unavailable; using repetition");
+            const bool efg_luma_ok = module(kEfgLumaSpv, sizeof kEfgLumaSpv, &post_fs_[kPostEfgLuma]);
+            const bool efg_motion_ok = module(kEfgMotionSpv, sizeof kEfgMotionSpv, &post_fs_[kPostEfgMotion]);
+            const bool efg_check_ok = module(kEfgCheckSpv, sizeof kEfgCheckSpv, &post_fs_[kPostEfgCheck]);
+            if (!(efg_luma_ok && efg_motion_ok && efg_check_ok))
+                LOGW(kTag, "EFG hybrid flow unavailable; retaining legacy optical flow");
             if (module(kFsr1VertSpv, sizeof kFsr1VertSpv, &post_fsr_vs_)) {
                 fsr_ready_ = module(kFsr1EasuSpv, sizeof kFsr1EasuSpv, &post_fs_[kPostEasu]) &&
                              module(kFsr1RcasSpv, sizeof kFsr1RcasSpv, &post_fs_[kPostRcas]);
@@ -11185,8 +11204,9 @@ private:
         j.fb = fb;
         j.src_view = sv;
         j.binding_count = (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
-            kind == kPostFrameFlow || kind == kPostFrameHud) ? 3u :
-            (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostOcclusionReduce) ? 2u : 1u;
+            kind == kPostFrameFlow || kind == kPostFrameHud || kind == kPostEfgCheck) ? 3u :
+            (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostOcclusionReduce ||
+             kind == kPostEfgLuma || kind == kPostEfgMotion) ? 2u : 1u;
         j.aux_view = sv; j.exposure_view = sv;
         j.src_sampler=j.aux_sampler=j.exposure_sampler=post_sampler_;
         if(kind==kPostOcclusionReduce) {
@@ -11425,6 +11445,49 @@ private:
             frame_slow_count_ = frame_fast_count_ = 0;
         }
     }
+    bool EnsureEfgFlowImage(Image& img, uint32_t w, uint32_t h) {
+        // FP16 storage is not required: sampled color attachments suffice.
+        // Keep a successful RGBA8 fallback for the lifetime of this extent.
+        if (img.image && img.width == int(w) && img.height == int(h) &&
+            (img.vk_format == VK_FORMAT_R16G16B16A16_SFLOAT || img.vk_format == VK_FORMAT_R8G8B8A8_UNORM))
+            return true;
+        return EnhancedAuxImage(img, VK_FORMAT_R16G16B16A16_SFLOAT, 41, int(w), int(h)) ||
+               EnhancedAuxImage(img, VK_FORMAT_R8G8B8A8_UNORM, 37, int(w), int(h));
+    }
+    bool PrepareHybridFlow(Image& src, Image* depth, const efg::Pair& pair) {
+        if (!post_fs_[kPostEfgLuma] || !post_fs_[kPostEfgMotion] || !post_fs_[kPostEfgCheck])
+            return false;
+        const auto g=efg::FlowGeometry(uint32_t(src.width),uint32_t(src.height),frame_flow_divisor_);
+        const bool luma_ready = efg_luma_.image && efg_luma_.width == int(g.luma_w) &&
+            efg_luma_.height == int(g.luma_h);
+        if ((!luma_ready &&
+             !(EnhancedAuxImage(efg_luma_, VK_FORMAT_R8G8_UNORM, 13, int(g.luma_w), int(g.luma_h)) ||
+               EnhancedAuxImage(efg_luma_, VK_FORMAT_R8G8B8A8_UNORM, 37, int(g.luma_w), int(g.luma_h)))) ||
+            !EnsureEfgFlowImage(efg_coarse_,g.coarse_w,g.coarse_h) ||
+            !EnsureEfgFlowImage(efg_forward_,g.fine_w,g.fine_h) ||
+            (g.reverse && !EnsureEfgFlowImage(efg_reverse_,g.fine_w,g.fine_h)) ||
+            !EnsureEfgFlowImage(frame_flow_,g.fine_w,g.fine_h)) return false;
+        const float ix=1.f/src.width, iy=1.f/src.height;
+        const uint32_t luma[4]={FloatBits(1.f/g.luma_w),FloatBits(1.f/g.luma_h),FloatBits(ix),FloatBits(iy)};
+        if(!PostPass(kPostEfgLuma,src,efg_luma_,luma,4,&frame_history_)) return false;
+        const auto camera=efg::CameraMotionAtNdc(pair,0.f,0.f);
+        const float cx=std::clamp(camera.x*src.width*0.5f,-efg::kMotionRange,efg::kMotionRange);
+        const float cy=std::clamp(camera.y*src.height*0.5f,-efg::kMotionRange,efg::kMotionRange);
+        auto estimate=[&](bool reverse,Image& dst) {
+            const uint32_t coarse[9]={FloatBits(1.f/g.coarse_w),FloatBits(1.f/g.coarse_h),
+                FloatBits(ix),FloatBits(iy),FloatBits(cx),FloatBits(cy),uint32_t(reverse),0u,uint32_t(camera.valid)};
+            const uint32_t fine[9]={FloatBits(1.f/g.fine_w),FloatBits(1.f/g.fine_h),
+                FloatBits(ix),FloatBits(iy),FloatBits(cx),FloatBits(cy),uint32_t(reverse),1u,uint32_t(camera.valid)};
+            return PostPass(kPostEfgMotion,efg_luma_,efg_coarse_,coarse,9) &&
+                PostPass(kPostEfgMotion,efg_luma_,dst,fine,9,&efg_coarse_);
+        };
+        if(!estimate(false,efg_forward_)) return false;
+        if(g.reverse && !estimate(true,efg_reverse_)) return false;
+        const uint32_t check[6]={FloatBits(1.f/g.fine_w),FloatBits(1.f/g.fine_h),
+            FloatBits(ix),FloatBits(iy),uint32_t(g.reverse),uint32_t(depth!=nullptr)};
+        return PostPass(kPostEfgCheck,efg_forward_,frame_flow_,check,6,
+                        g.reverse?&efg_reverse_:nullptr,depth);
+    }
     Image* PrepareFrameInterpolation(Image& src, Image* composited, Image* depth) {
         const auto now = std::chrono::steady_clock::now();
         if (!PostFxUsable(src) || !post_fs_[kPostFrameFlow] || !post_fs_[kPostFrameInterpolate] ||
@@ -11455,7 +11518,6 @@ private:
         const efg::Pair pair = efg_history_.Inspect(frame);
         if (!PostEnsureImage(frame_history_, src, src.width, src.height) ||
             !PostEnsureImage(frame_midpoint_, src, src.width, src.height) ||
-            !EnhancedAuxImage(frame_flow_, VK_FORMAT_R8G8B8A8_UNORM, 37, fw, fh) ||
             (composited && !PostEnsureImage(frame_hud_composite_, src, src.width, src.height))) {
             efg_history_.Reset(); return nullptr;
         }
@@ -11463,12 +11525,22 @@ private:
         if (pair.valid()) {
             ++efg_pairs_;
             if (efg::CameraMotionAtNdc(pair, 0.f, 0.f).valid) ++efg_camera_pairs_;
-            const uint32_t flow[5] = {FloatBits(1.0f/fw), FloatBits(1.0f/fh),
-                                     FloatBits(1.0f/src.width), FloatBits(1.0f/src.height), guide ? 1u : 0u};
-            const uint32_t mid[4] = {FloatBits(1.0f/src.width), FloatBits(1.0f/src.height),
-                                    FloatBits(1.0f/fw), FloatBits(1.0f/fh)};
-            ready = PostPass(kPostFrameFlow, src, frame_flow_, flow, 5, &frame_history_, guide ? depth : nullptr) &&
-                PostPass(kPostFrameInterpolate, src, frame_midpoint_, mid, 4, &frame_history_, &frame_flow_);
+            const bool hybrid = PrepareHybridFlow(src, guide ? depth : nullptr, pair);
+            bool flow_ready = hybrid;
+            if (hybrid) ++efg_hybrid_pairs_;
+            else {
+                const uint32_t flow[5] = {FloatBits(1.0f/fw), FloatBits(1.0f/fh),
+                    FloatBits(1.0f/src.width), FloatBits(1.0f/src.height), guide ? 1u : 0u};
+                flow_ready = EnhancedAuxImage(frame_flow_, VK_FORMAT_R8G8B8A8_UNORM, 37, fw, fh) &&
+                    PostPass(kPostFrameFlow, src, frame_flow_, flow, 5, &frame_history_, guide ? depth : nullptr);
+                if (flow_ready) ++efg_legacy_pairs_;
+            }
+            const uint32_t mid[6] = {FloatBits(1.0f/src.width), FloatBits(1.0f/src.height),
+                FloatBits(1.0f/fw), FloatBits(1.0f/fh),
+                FloatBits(hybrid?efg::kMotionScale:efg::kLegacyScale),
+                FloatBits(hybrid?efg::kMotionBias:efg::kLegacyBias)};
+            ready = flow_ready &&
+                PostPass(kPostFrameInterpolate, src, frame_midpoint_, mid, 6, &frame_history_, &frame_flow_);
             if (ready && composited) {
                 const uint32_t hud[2] = {FloatBits(1.0f/src.width), FloatBits(1.0f/src.height)};
                 ready = PostPass(kPostFrameHud, frame_midpoint_, frame_hud_composite_, hud, 2, &src, composited);
