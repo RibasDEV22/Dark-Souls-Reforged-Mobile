@@ -275,6 +275,8 @@ jobs:
           "$RUNNER_TEMP/enhanced-phantom-registry-tests"
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/native_render_profiler_tests.cpp -o "$RUNNER_TEMP/native-render-profiler-tests"
           "$RUNNER_TEMP/native-render-profiler-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_frame_generation_capture_tests.cpp -o "$RUNNER_TEMP/efg-capture-tests"
+          "$RUNNER_TEMP/efg-capture-tests"
 
       - name: Bundle verified RADV Xclipse Android driver
         if: steps.reuse.outputs.reused != 'true'

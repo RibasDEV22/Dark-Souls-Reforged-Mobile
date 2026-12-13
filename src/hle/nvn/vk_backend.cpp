@@ -60,6 +60,7 @@
 #include "hle/nvn/postfx_spv.h"
 #include "hle/nvn/enhanced_rendering/policy.h"
 #include "hle/nvn/enhanced_rendering/camera_motion.h"
+#include "hle/nvn/enhanced_frame_generation/capture.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
 #include "hle/nvn/enhanced_occlusion/hiz_reference.h"
@@ -1816,7 +1817,7 @@ public:
         if (eligible && !frame_flow_overload_ && (clean || world_only))
             generated = PrepareFrameInterpolation(clean ? frame_clean_ : *src, clean ? src : nullptr,
                                                    VerifiedFrameDepth());
-        else frame_history_valid_ = false;
+        else efg_history_.Reset();
         if (!eligible) {
             frame_flow_overload_ = false;
             frame_slow_count_ = frame_fast_count_ = 0;
@@ -2085,7 +2086,7 @@ private:
         if (swapchain_) vkDestroySwapchainKHR(d, swapchain_, nullptr);
         swapchain_ = VK_NULL_HANDLE;
         DestroyRepeatSemaphores();
-        frame_history_valid_ = false;
+        efg_history_.Reset();
         frame_clean_owner_ = 0;
         frame_clean_ambiguous_ = false;
         sc_images_.clear();
@@ -3090,7 +3091,7 @@ private:
         if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
         swapchain_ = VK_NULL_HANDLE;
         DestroyRepeatSemaphores();
-        frame_history_valid_ = false;
+        efg_history_.Reset();
         frame_clean_owner_ = 0;
         frame_clean_ambiguous_ = false;
         sc_images_.clear();
@@ -8542,9 +8543,11 @@ private:
             float sx, sy;
             if (!Projection2D(&sx, &sy) && !dsr::IsGameMoviePlaying()) {
                 enhanced_world_seen_ = true;
-                if (EnhancedFinalBoundary() && dsr::GetRuntime().config.enhanced_motion_blur > 0 &&
-                    !dsr::GetRuntime().config.original_post_fx && !dsr::GetRuntime().config.enhanced_unlit_test &&
-                    !dsr::GetRuntime().config.enhanced_visual_test)
+                const bool blur_camera = EnhancedFinalBoundary() && config.enhanced_motion_blur > 0 &&
+                    !config.original_post_fx;
+                const bool fg_camera = RepeatPresentationEnabled() && VerifiedToneBoundary();
+                if ((blur_camera || fg_camera) && !config.enhanced_unlit_test &&
+                    !config.enhanced_visual_test)
                     SampleEnhancedMotionCamera();
                 if (!enhanced_depth_verified_ && HasDepth(depth->nvn_format) && depth->addr) {
                     enhanced_depth_addr_ = depth->addr;
@@ -9968,6 +9971,11 @@ private:
             LOGI(kTag, "Native Frame Generation: %llu paired real presents, %llu generated presents, %llu fallback frames, %llu HUD protected, %llu depth guided (last 10s), flow divisor=%d",
                  (unsigned long long)repeated, (unsigned long long)generated, (unsigned long long)fallback,
                  (unsigned long long)hud, (unsigned long long)depth, frame_flow_divisor_);
+        if (efg_pairs_) {
+            LOGI(kTag, "EFG capture: %llu consecutive pairs, %llu rotation-seed candidates (last 10s)",
+                 (unsigned long long)efg_pairs_, (unsigned long long)efg_camera_pairs_);
+            efg_pairs_ = efg_camera_pairs_ = 0;
+        }
         if (enhanced_enabled_frames_ || enhanced_queued_ || enhanced_presented_) {
             LOGI(kTag, "Enhanced FX: enabled frames=%llu world=%llu HUD=%llu queued=%llu recorded=%llu present-lineage=%llu skipped-format=%llu skipped-module=%llu skipped-pass=%llu (last 10s)",
                  (unsigned long long)enhanced_enabled_frames_, (unsigned long long)enhanced_world_frames_,
@@ -10833,12 +10841,12 @@ private:
     Image frame_history_, frame_flow_, frame_midpoint_, frame_clean_, frame_hud_composite_;
     uint64_t frame_clean_owner_ = 0; // sharp image serial, valid only for current guest frame
     bool frame_clean_ambiguous_ = false;
-    bool frame_history_clean_ = false;
+    efg::History efg_history_{};
+    uint64_t efg_pairs_ = 0, efg_camera_pairs_ = 0;
     int frame_slow_count_ = 0, frame_fast_count_ = 0;
     int frame_flow_divisor_ = 8;
     std::chrono::steady_clock::time_point frame_cadence_at_{};
-    bool frame_history_valid_ = false, frame_flow_overload_ = false;
-    std::chrono::steady_clock::time_point frame_history_at_{};
+    bool frame_flow_overload_ = false;
     uint64_t enhanced_depth_addr_ = 0, enhanced_depth_serial_ = 0;
     bool enhanced_depth_verified_ = false;
     uint32_t enhanced_depth_armed_ = 0, enhanced_depth_ready_ = 0, enhanced_depth_applied_ = 0;
@@ -11231,7 +11239,8 @@ private:
     // Capture the post-processed world at the recognized HUD boundary, before
     // the guest draws any interface. This is not a guessed screen rectangle.
     bool CopyFrameImage(Image& src, Image& dst) {
-        if (!PostFxUsable(src) || !PostEnsureImage(dst, src, src.width, src.height)) return false;
+        if (!src.image || !src.written || &src == &dst || !PostFxUsable(src) ||
+            !PostEnsureImage(dst, src, src.width, src.height)) return false;
         constexpr VkFormatFeatureFlags copy_features = VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
         if ((src.features & copy_features) != copy_features) return false;
         Transition(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -11398,7 +11407,7 @@ private:
         const double ms = frame_cadence_at_.time_since_epoch().count() ?
             std::chrono::duration<double,std::milli>(now-frame_cadence_at_).count() : 0.0;
         frame_cadence_at_ = now;
-        if (ms <= 0 || ms > 180.0) { frame_history_valid_ = false; frame_slow_count_ = frame_fast_count_ = 0; return; }
+        if (ms <= 0 || ms > 180.0) { efg_history_.Reset(); frame_slow_count_ = frame_fast_count_ = 0; return; }
         const float gpu = dsr::GpuFrameMs();
         const bool slow = ms > 42.0 || gpu > 31.0f;
         const bool fast = ms < 37.0 && gpu < 25.0f;
@@ -11421,24 +11430,39 @@ private:
         if (!PostFxUsable(src) || !post_fs_[kPostFrameFlow] || !post_fs_[kPostFrameInterpolate] ||
             (composited && (!post_fs_[kPostFrameHud] || !PostFxUsable(*composited))) ||
             src.width < 32 || src.height < 32) {
-            frame_history_valid_ = false;
+            efg_history_.Reset();
             return nullptr;
         }
         const int div = frame_flow_divisor_;
         const int fw = std::max(1, (src.width + div - 1) / div), fh = std::max(1, (src.height + div - 1) / div);
-        const bool same = frame_history_.image && frame_history_.width == src.width &&
-            frame_history_.height == src.height && frame_history_.vk_format == src.vk_format &&
-            frame_history_clean_ == (composited != nullptr);
-        if (!same || now - frame_history_at_ > std::chrono::milliseconds(100)) frame_history_valid_ = false;
+        const bool same = frame_history_.image && frame_history_.written &&
+            frame_history_.width == src.width && frame_history_.height == src.height &&
+            frame_history_.vk_format == src.vk_format;
+        if (!same) efg_history_.Reset();
+        const bool guide = depth && post_depth_sampler_;
+        efg::Frame frame{};
+        frame.id = occ_frame_;
+        frame.width = uint32_t(src.width);
+        frame.height = uint32_t(src.height);
+        frame.format = uint32_t(src.vk_format);
+        frame.clean_hud = composited != nullptr;
+        frame.current_depth_verified = guide;
+        frame.time = now;
+        // Present increments occ_frame_ before interpolation. Camera sampling
+        // happens during the preceding guest draw epoch; reject stale samples.
+        if (motion_frame_ + 1u == occ_frame_ && motion_camera_.valid)
+            frame.camera = motion_camera_;
+        const efg::Pair pair = efg_history_.Inspect(frame);
         if (!PostEnsureImage(frame_history_, src, src.width, src.height) ||
             !PostEnsureImage(frame_midpoint_, src, src.width, src.height) ||
             !EnhancedAuxImage(frame_flow_, VK_FORMAT_R8G8B8A8_UNORM, 37, fw, fh) ||
             (composited && !PostEnsureImage(frame_hud_composite_, src, src.width, src.height))) {
-            frame_history_valid_ = false; return nullptr;
+            efg_history_.Reset(); return nullptr;
         }
         bool ready = false;
-        const bool guide = depth && post_depth_sampler_;
-        if (frame_history_valid_) {
+        if (pair.valid()) {
+            ++efg_pairs_;
+            if (efg::CameraMotionAtNdc(pair, 0.f, 0.f).valid) ++efg_camera_pairs_;
             const uint32_t flow[5] = {FloatBits(1.0f/fw), FloatBits(1.0f/fh),
                                      FloatBits(1.0f/src.width), FloatBits(1.0f/src.height), guide ? 1u : 0u};
             const uint32_t mid[4] = {FloatBits(1.0f/src.width), FloatBits(1.0f/src.height),
@@ -11452,9 +11476,8 @@ private:
             if (ready && guide) ++flow_depth_;
             if (ready) Transition(composited ? frame_hud_composite_ : frame_midpoint_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         }
-        frame_history_valid_ = CopyFrameImage(src, frame_history_);
-        frame_history_clean_ = composited != nullptr;
-        frame_history_at_ = now;
+        if (CopyFrameImage(src, frame_history_)) efg_history_.Commit(frame);
+        else efg_history_.Reset();
         return ready ? (composited ? &frame_hud_composite_ : &frame_midpoint_) : nullptr;
     }
     Image* EnhancedBloom(Image& src) {
