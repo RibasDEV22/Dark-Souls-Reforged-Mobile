@@ -16,6 +16,12 @@ int main(){
     assert(ValidGesture(a,a)&&!ValidGesture(b,a)&&!ValidGesture(g,a));
     assert(SuppressCamera(a,a)&&!SuppressCamera(b,a)&&!SuppressCamera(g,0)&&SuppressCamera(f,0));
     assert(Fresh(4,0xfffffffeu)&&!Fresh(251,0));
+    s={};s.words[8]=8;assert(Profile(s,false)==Navigation::Tabs);
+    s.words[3]=1;assert(Profile(s,false)==Navigation::Grid);
+    s.words[9]=2;assert(Profile(s,false)==Navigation::Dialog);
+    auto encoded=Encode(23,Kind::Partial,Navigation::Dialog);
+    assert(Type(encoded)==Kind::Partial&&NavigationOf(encoded)==Navigation::Dialog);
+    assert(!ValidGesture(encoded,Encode(23,Kind::Partial,Navigation::Tabs)));
     Regions hud,menu;
     hud.Add({.01f,.01f,.30f,.07f});
     menu.Add({.01f,.01f,.30f,.07f});menu.Add({.5f,.2f,.9f,.7f});

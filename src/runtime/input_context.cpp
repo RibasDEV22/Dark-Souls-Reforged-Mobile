@@ -17,6 +17,7 @@ std::atomic<uint32_t> lastSample{0};
 uintptr_t moduleBase=0; size_t moduleSize=0;
 uint32_t serial=0, priorSignature=0;
 Kind priorKind=Kind::Unknown;
+Navigation priorNav=Navigation::Adaptive;
 unsigned priorReason=99;
 std::mutex regionMutex;
 Regions regionSnapshot{}, gameplayBaseline{};
@@ -34,13 +35,13 @@ template<class T> bool Read(uintptr_t base,size_t size,uintptr_t p,T& v) {
     std::memcpy(&v,reinterpret_cast<const void*>(p),sizeof(T));
     return true;
 }
-void Publish(Kind kind,uint32_t sig,unsigned reason,uint32_t now){
-    if(kind!=priorKind || sig!=priorSignature){
-        serial=(serial+1)&0x1fffffff;
+void Publish(Kind kind,uint32_t sig,unsigned reason,uint32_t now,Navigation nav=Navigation::Adaptive){
+    if(kind!=priorKind || sig!=priorSignature || nav!=priorNav){
+        serial=(serial+1)&0x07ffffff;
         if(!serial)serial=1;
-        priorKind=kind;priorSignature=sig;
+        priorKind=kind;priorSignature=sig;priorNav=nav;
     }
-    uint32_t token=(serial<<2)|uint32_t(kind);
+    uint32_t token=Encode(serial,kind,nav);
     publication.store((uint64_t(now)<<32)|token,std::memory_order_release);
     if(developer.load(std::memory_order_relaxed) && reason!=priorReason){
         LOGI("input-context","native context=%u reason=%u (0 valid, 1 unsupported, 2 heap, 3 manager, 4 override, 5 changed)",unsigned(kind),reason);
@@ -52,7 +53,7 @@ void Configure(const Runtime& rt){
     supported.store(false,std::memory_order_release);
     publication.store(0,std::memory_order_release);
     moduleBase=rt.main.base();moduleSize=rt.main.size();
-    serial=0;priorKind=Kind::Unknown;priorSignature=0;priorReason=99;
+    serial=0;priorKind=Kind::Unknown;priorNav=Navigation::Adaptive;priorSignature=0;priorReason=99;
     lastSample.store(0);
     {std::lock_guard<std::mutex> lock(regionMutex);regionSnapshot={};gameplayBaseline={};regionToken=regionTime=0;baselineValid=false;}
     // Exact disassembly profile; never reuse addresses on a different build.
@@ -103,7 +104,7 @@ void Observe(){
     }
     if(developer.load(std::memory_order_relaxed) && (kind!=priorKind||sig!=priorSignature))
         LOGI("input-context","focus=%u signature=%x start=%u talk=%u gesture=%u",unsigned(kind),sig,state.words[8],state.words[9],state.words[0x34]);
-    Publish(kind,sig,overrideKnown?0:4,now);
+    Publish(kind,sig,overrideKnown?0:4,now,Menu(uint32_t(kind))?Profile(state,dialog!=0):Navigation::Adaptive);
 }
 uint32_t Current(){
     auto p=publication.load(std::memory_order_acquire);

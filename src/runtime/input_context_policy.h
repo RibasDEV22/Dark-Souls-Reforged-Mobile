@@ -18,7 +18,20 @@ constexpr Kind Classify(const menu_swipe::State& s, bool overrideKnown, bool dia
         return Kind::Partial;
     return overrideKnown ? Kind::Gameplay : Kind::Unknown;
 }
+enum class Navigation : uint32_t { Adaptive=0, Tabs=1, Dialog=2, Grid=3 };
+constexpr Navigation Profile(const menu_swipe::State& s,bool dialogFlag){
+    const auto& w=s.words;
+    if(w[0x11]||dialogFlag||w[9])return Navigation::Dialog;
+    if(w[8]==8 && !menu_swipe::Fullscreen(s))return Navigation::Tabs;
+    // FrpgMenuDlgEquip owns menu table slot 3. Keep its two axes precise.
+    if(w[3])return Navigation::Grid;
+    return Navigation::Adaptive;
+}
 constexpr Kind Type(uint32_t token) { return Kind(token&3); }
+constexpr Navigation NavigationOf(uint32_t token){return Navigation((token>>2)&3);}
+constexpr uint32_t Encode(uint32_t serial,Kind kind,Navigation nav){
+    return ((serial&0x07ffffffu)<<4)|(uint32_t(nav)<<2)|uint32_t(kind);
+}
 constexpr bool Menu(uint32_t token) { return Type(token)==Kind::Partial || Type(token)==Kind::Fullscreen; }
 constexpr bool Fresh(uint32_t now,uint32_t then) { return uint32_t(now-then)<=250; }
 constexpr bool ValidGesture(uint32_t token,uint32_t owner) { return Menu(token)&&token==owner; }

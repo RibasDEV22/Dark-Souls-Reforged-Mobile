@@ -736,7 +736,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
-        if (mMenuFinger>=0 || mMenuHeld!=0 || !mMenuSteps.isEmpty()) releaseAll();
+        if (mMenuFinger>=0 || mMenuDynamics.active()) releaseAll();
         layout(w, h);
     }
 
@@ -1131,12 +1131,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
     // ---- additive guest menu swipe -------------------------------------------------------------------------
     // Never changes the layout, button bindings or menu visibility. The guest's
     // actual menu state decides whether a free finger is a menu swipe or camera.
-    private static final float MENU_SLOP_DP=12f, MENU_STEP_DP=32f;
-    private static final int MENU_QUEUE_MAX=4;
-    private final java.util.ArrayDeque<Integer> mMenuSteps=new java.util.ArrayDeque<>(MENU_QUEUE_MAX);
-    private int mMenuFinger=-1, mMenuAxis, mMenuHeld, mMenuDirection, mMenuToken;
-    private float mMenuX,mMenuY,mMenuStartX,mMenuStartY,mMenuDistance,mMenuSpeed,mMenuSpeedTarget;
-    private long mMenuLastEvent,mMenuFrameNs,mMenuReleaseAt,mMenuNextAt;
+    private final MenuNavigationDynamics mMenuDynamics=new MenuNavigationDynamics();
+    private int mMenuFinger=-1, mMenuToken;
     private boolean mMenuFramePending, mMenuFingerCancelled;
     private static final int MENU_DPAD=LEFT|UP|RIGHT|DOWN;
 
@@ -1157,16 +1153,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
         if (mMenuFramePending)
             android.view.Choreographer.getInstance().removeFrameCallback(mMenuFrame);
         mMenuFramePending=false;
-        mMenuFinger=-1; mMenuFingerCancelled=false; mMenuAxis=mMenuHeld=mMenuDirection=mMenuToken=0;
-        mMenuSteps.clear();
-        mMenuDistance=mMenuSpeed=mMenuSpeedTarget=0;
-        mMenuLastEvent=mMenuFrameNs=mMenuReleaseAt=mMenuNextAt=0;
+        mMenuFinger=-1; mMenuFingerCancelled=false; mMenuToken=0;
+        mMenuDynamics.cancel();
     }
 
     private void cancelMenuCommands() {
-        mMenuSteps.clear(); mMenuHeld=0; mMenuDistance=0;
-        mMenuSpeed=mMenuSpeedTarget=0; mMenuAxis=mMenuDirection=0;
-        mMenuReleaseAt=mMenuNextAt=0;
+        mMenuDynamics.cancel();
     }
 
     private void requestMenuSwipeFrame() {
@@ -1199,8 +1191,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mFresh[id]=false;
         mKind[id]=K_NONE;
         mOn[id]=null;
-        mMenuX=mMenuStartX=x; mMenuY=mMenuStartY=y;
-        mMenuLastEvent=now;
+        mMenuDynamics.begin(token,x/mDensity,y/mDensity,now);
     }
 
     private boolean redirectCameraToMenu() {
@@ -1225,68 +1216,29 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private void moveMenuSwipe(float x,float y,long now) {
         if (mMenuFingerCancelled) return;
         if (!menuGestureValid()) {
-            cancelMenuCommands();
-            mMenuFingerCancelled=true;
-            return; // no delayed camera jump or stale menu gesture
+            cancelMenuCommands(); mMenuFingerCancelled=true;
+            return;
         }
-        float dx=(x-mMenuStartX)/mDensity,dy=(y-mMenuStartY)/mDensity;
-        float delta=0;
-        if (mMenuAxis==0 && Math.max(Math.abs(dx),Math.abs(dy))>=MENU_SLOP_DP) {
-            mMenuAxis=Math.abs(dx)>Math.abs(dy)?1:2;
-            delta=mMenuAxis==1?dx:dy;
-        } else if (mMenuAxis!=0) delta=mMenuAxis==1?(x-mMenuX)/mDensity:(y-mMenuY)/mDensity;
-        long elapsed=Math.max(8,now-mMenuLastEvent);
-        mMenuSpeedTarget=Math.min(1800f,Math.abs(delta)*1000f/elapsed);
-        mMenuLastEvent=now; mMenuX=x; mMenuY=y;
-        if (mMenuAxis!=0) {
-            mMenuDistance+=delta;
-            float threshold=mMenuDirection==0?MENU_SLOP_DP:MENU_STEP_DP;
-            if (Math.abs(mMenuDistance)>=threshold) {
-                int sign=mMenuDistance>0?1:-1;
-                int direction=mMenuAxis==1?(sign>0?RIGHT:LEFT):(sign>0?DOWN:UP);
-                if (mMenuDirection!=0 && direction!=mMenuDirection) {
-                    mMenuSteps.clear();
-                    mMenuHeld=0; mMenuNextAt=android.os.SystemClock.uptimeMillis()+45;
-                }
-                mMenuDirection=direction;
-                int count=Math.min(MENU_QUEUE_MAX,1+(int)((Math.abs(mMenuDistance)-threshold)/MENU_STEP_DP));
-                for(int i=0;i<count && mMenuSteps.size()<MENU_QUEUE_MAX;i++) mMenuSteps.addLast(direction);
-                mMenuDistance=sign*Math.max(0,Math.min(MENU_STEP_DP-.01f,
-                        Math.abs(mMenuDistance)-threshold-(count-1)*MENU_STEP_DP));
-            }
-        }
-        if (!mMenuSteps.isEmpty() || mMenuHeld!=0) requestMenuSwipeFrame();
+        mMenuDynamics.move(x/mDensity,y/mDensity,now);
+        // First earned step is dispatched by the touch event itself rather
+        // than waiting for the next display frame.
+        mMenuDynamics.tick(android.os.SystemClock.uptimeMillis());
+        if(mMenuDynamics.active())requestMenuSwipeFrame();
     }
 
     private final android.view.Choreographer.FrameCallback mMenuFrame=new android.view.Choreographer.FrameCallback() {
         @Override public void doFrame(long ns) {
             mMenuFramePending=false;
-            if (!mShown || mEditing || !isAttachedToWindow() || !menuGestureValid()) {
+            if(!mShown||mEditing||!isAttachedToWindow()||!menuGestureValid()){
                 cancelMenuCommands();
-                if (mMenuFinger>=0) mMenuFingerCancelled=true;
+                if(mMenuFinger>=0)mMenuFingerCancelled=true;
                 sendState();
-                mMenuFrameNs=0;
                 return;
             }
-            long now=android.os.SystemClock.uptimeMillis();
-            float dt=mMenuFrameNs==0?.016f:Math.max(.001f,Math.min(.05f,(ns-mMenuFrameNs)*1e-9f));
-            mMenuFrameNs=ns;
-            // Lerp only the repeat cadence, not the recognition threshold.
-            // Every earned step survives until it is sent or the real menu closes.
-            if (now-mMenuLastEvent>80) mMenuSpeedTarget=0;
-            mMenuSpeed+=(mMenuSpeedTarget-mMenuSpeed)*(1f-(float)Math.exp(-dt/.045f));
-            if (mMenuHeld!=0 && now>=mMenuReleaseAt) {
-                mMenuHeld=0;
-                mMenuNextAt=now+(long)(95f-50f*Math.min(1f,mMenuSpeed/900f));
-                sendState();
-            }
-            if (mMenuHeld==0 && now>=mMenuNextAt && !mMenuSteps.isEmpty()) {
-                mMenuHeld=mMenuSteps.removeFirst();
-                mMenuReleaseAt=now+85;
-                sendState();
-            }
-            if (mMenuHeld!=0 || !mMenuSteps.isEmpty()) requestMenuSwipeFrame();
-            else mMenuFrameNs=0;
+            int before=mMenuDynamics.held();
+            int after=mMenuDynamics.tick(android.os.SystemClock.uptimeMillis());
+            if(before!=after)sendState();
+            if(mMenuDynamics.active())requestMenuSwipeFrame();
         }
     };
 
@@ -1341,7 +1293,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 if (id==mMenuFinger) {
                     if ((e.getFlags()&0x20)==0) moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime());
                     else cancelMenuCommands();
-                    mMenuFinger=-1; mMenuFingerCancelled=false; mMenuDistance=0;
+                    mMenuDynamics.end(android.os.SystemClock.uptimeMillis());
+                    mMenuFinger=-1; mMenuFingerCancelled=false;
                     break;
                 }
                 Button actionButton = id >= 0 && id < 16 && mKind[id] == K_ACTION ? mOn[id] : null;
@@ -1633,8 +1586,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
             if(mMenuFinger>=0)mMenuFingerCancelled=true;
             mMenuToken=0;
         }
-        int menuBits=(bits & MENU_DPAD)==0?mMenuHeld:0;
-        int token=(mMenuFinger>=0&&!mMenuFingerCancelled || menuBits!=0 || !mMenuSteps.isEmpty())?mMenuToken:0;
+        int menuBits=(bits & MENU_DPAD)==0?mMenuDynamics.held():0;
+        int token=(mMenuFinger>=0&&!mMenuFingerCancelled || mMenuDynamics.active())?mMenuToken:0;
         nativeState(bits, lx, ly, rx, ry, menuBits, token);
     }
 

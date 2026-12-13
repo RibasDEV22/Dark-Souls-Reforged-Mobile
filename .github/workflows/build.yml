@@ -242,6 +242,9 @@ jobs:
           "$RUNNER_TEMP/render-batch-tests"
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/input_context_tests.cpp -o "$RUNNER_TEMP/input-context-tests"
           "$RUNNER_TEMP/input-context-tests"
+          mkdir -p "$RUNNER_TEMP/menu-dynamics-tests"
+          javac -d "$RUNNER_TEMP/menu-dynamics-tests" android/app/src/main/java/com/dsrnative/app/MenuNavigationDynamics.java tests/java/MenuNavigationDynamicsTest.java
+          java -cp "$RUNNER_TEMP/menu-dynamics-tests" com.dsrnative.app.MenuNavigationDynamicsTest
 
       - name: Verify streaming memory policy
         if: steps.reuse.outputs.reused != 'true'
