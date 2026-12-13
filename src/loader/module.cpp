@@ -165,6 +165,47 @@ bool Module::ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t re
     return true;
 }
 
+bool Module::ConditionalEstusCase(uint64_t off,uint32_t expected,uint64_t alternate,
+                                  uint32_t scratch,uint32_t ownerReg,int32_t stateOffset,
+                                  std::string* err){
+    constexpr size_t stride=256;
+    if(!base_||off%4||alternate%4||off+4>nso_->text.size||alternate+4>nso_->text.size||
+       Patched(off,4)||Patched(alternate,4)||scratch%8||scratch>4088||
+       ownerReg>=31||ownerReg==16||ownerReg==17||stateOffset< -256||stateOffset>255||
+       conditional_veneer_count_>=host_page_/stride){
+        *err="invalid scoped Estus case";return false;
+    }
+    const uint64_t veneer=size_+2*host_page_+conditional_veneer_count_*stride;
+    auto branch=[](int64_t delta,uint32_t& out){
+        if(delta%4||delta<-(1ll<<27)||delta>=(1ll<<27))return false;
+        out=0x14000000u|(uint32_t(delta/4)&0x03ffffffu);return true;
+    };
+    uint32_t enter=0,alt=0,back=0;
+    if(!branch(int64_t(veneer)-int64_t(off),enter)||
+       !branch(int64_t(alternate)-int64_t(veneer+60),alt)||
+       !branch(int64_t(off+4)-int64_t(veneer+72),back)){
+        *err="Estus case veneer branch range";return false;
+    }
+    // Preserve IP registers and NZCV; compare owner pointer without setting flags.
+    // Only states 16,18,19 may take the alternate native event branch.
+    const uint32_t ins[]={
+        0xa9bf47f0u, EncodeAdrp(veneer+4,16,ScratchPage()),
+        0x91000210u|(scratch<<10),0xc8dffe11u,0xb4000191u,
+        0xcb000231u|(ownerReg<<16),0xb5000151u,
+        0xb8400011u|((uint32_t(stateOffset)&511u)<<12)|(ownerReg<<5),
+        0x51004231u,0x340000b1u,0x51000a31u,0x34000071u,
+        0x51000631u,0x35000071u,0xa8c147f0u,alt,
+        0xa8c147f0u,expected,back
+    };
+    auto* page=reinterpret_cast<void*>(base_+size_+2*host_page_);
+    auto* code=reinterpret_cast<void*>(base_+veneer);
+    if(mprotect(page,host_page_,PROT_READ|PROT_WRITE)!=0){*err="Estus veneer RW";return false;}
+    memcpy(code,ins,sizeof(ins));arch::FlushICache(code,sizeof(ins));
+    if(mprotect(page,host_page_,PROT_READ|PROT_EXEC)!=0){*err="Estus veneer RX";return false;}
+    if(!PatchInstruction(off,expected,enter,err))return false;
+    ++conditional_veneer_count_;return true;
+}
+
 bool Module::ObserveCall(uint64_t start,uint64_t end,uint64_t target,uint32_t scratch,
                          const std::vector<std::pair<uint32_t,uint32_t>>& fields,std::string* err) {
     constexpr size_t stride=256;

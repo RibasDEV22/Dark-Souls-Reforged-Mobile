@@ -103,6 +103,7 @@ public final class SettingsMenu {
     static native void nativeMemoryBudget(long avail,long threshold,long total,boolean low);
     static native int nativeWorldActivity();
     static native void nativeWorldDiagnostics(boolean enabled);
+    static native int nativeWalkingEstus(int action);
     static native void nativeHacTrial();
     static native byte[] nativePlayerSnapshot(boolean includeMimicDraft);
     static native void nativePlayerMimic(boolean enabled);

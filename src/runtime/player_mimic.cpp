@@ -4332,6 +4332,82 @@ void TickLiveWorld(const Runtime& rt,Clock::time_point now){
     liveWorldUnsafeTarget=unsafe;liveWorldBlockedIsolation=blocked;liveWorldNoTimeline=noLocal;liveWorldStatus=8;
 
 }
+// Experimental native TAE event substitution, scoped to the local actor.
+constexpr uint64_t kEstusLockCase=0x2ee8b0,kEstusSlowCase=0x2ee8bc;
+constexpr uint32_t kEstusScratch=768;
+std::atomic<bool> walkingEstusReady{false},walkingEstusRequested{false};
+std::atomic<uintptr_t*> walkingEstusOwner{nullptr};
+uint32_t walkingEstusOwnerBias=0;
+
+void ClearWalkingEstusOwner(){
+    if(auto* p=walkingEstusOwner.load(std::memory_order_acquire))
+        __atomic_store_n(p,uintptr_t(0),__ATOMIC_RELEASE);
+}
+void InstallWalkingEstus(Runtime& rt){
+    if(!TextTarget(rt,rt.main.Addr(kEstusSlowCase+8)))return;
+    auto instruction=[&](uint64_t pc){uint32_t x=0;memcpy(&x,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);return x;};
+    const uint32_t a=instruction(kEstusLockCase),b=instruction(kEstusSlowCase);
+    const uint32_t ao=instruction(kEstusLockCase+4),bo=instruction(kEstusSlowCase+4);
+    const uint32_t ab=instruction(kEstusLockCase+8),bb=instruction(kEstusSlowCase+8);
+    // XML identifies the adjacent cases 89 and 90 of the native jump table.
+    // Require matching load/ORR/branch form and shared store target.
+    const bool word=(a&0xffc00000u)==0xb9400000u;
+    const bool byte=(a&0xffc00000u)==0x39400000u;
+    const uint32_t owner=(a>>5)&31u;
+    const uint32_t offset=((a>>10)&4095u)*(word?4u:1u);
+    const auto target=[](uint64_t pc,uint32_t op){
+        int64_t d=int64_t(op&0x03ffffffu)*4;
+        if(d&(1ll<<27))d-=1ll<<28;
+        return int64_t(pc)+d;
+    };
+    const uint32_t reg=a&31u;
+    if(!(word||byte)||a!=b||owner==16||owner==17||owner==31||reg==31||
+       (ao&0xff800000u)!=0x32000000u||(bo&0xff800000u)!=0x32000000u||
+       (ao&1023u)!=(reg|(reg<<5))||(bo&1023u)!=(reg|(reg<<5))||ao==bo||
+       (ab&0xfc000000u)!=0x14000000u||(bb&0xfc000000u)!=0x14000000u||
+       target(kEstusLockCase+8,ab)!=target(kEstusSlowCase+8,bb)){
+        LOGW("Estus","case signature not validated: %08x %08x %08x / %08x %08x %08x",a,ao,ab,b,bo,bb);
+        return;
+    }
+    // Verify the common instruction stores the same modified flags register.
+    const auto store=target(kEstusLockCase+8,ab);
+    const uint32_t storeWord=word?0xb9000000u:0x39000000u;
+    if(store<0||!TextTarget(rt,rt.main.Addr(uint64_t(store)))||
+       instruction(uint64_t(store))!=((a&0x003fffffu)|storeWord)){
+        LOGW("Estus","shared store mismatch");return;
+    }
+    if(offset>=0x98&&offset<=0x9f)walkingEstusOwnerBias=0;
+    else if(offset>=8&&offset<=15)walkingEstusOwnerBias=0x90;
+    else {LOGW("Estus","unmapped flags offset %x",offset);return;}
+    auto* scratch=reinterpret_cast<uintptr_t*>(rt.main.ScratchPage()+kEstusScratch);
+    __atomic_store_n(scratch,uintptr_t(0),__ATOMIC_RELEASE);
+    std::string err;
+    if(!rt.main.ConditionalEstusCase(kEstusLockCase,a,kEstusSlowCase,kEstusScratch,owner,
+       0x54-int32_t(walkingEstusOwnerBias),&err)){
+        LOGW("Estus","walking event hook: %s",err.c_str());return;
+    }
+    walkingEstusOwner.store(scratch,std::memory_order_release);
+    walkingEstusReady.store(true,std::memory_order_release);
+    LOGI("Estus","walking event hook available (developer, offline, default off)");
+}
+void PrepareWalkingEstus(const Runtime& rt){
+    auto* p=walkingEstusOwner.load(std::memory_order_acquire);
+    if(!p)return;
+    uintptr_t owner=0;
+    if(walkingEstusRequested.load()&&!netEnabled.load()&&!joinWarpActive.load()&&!resetPending.load()&&
+       resetStage.load()<=0&&!hasInstance.load()&&!pending.load()){
+        Heap heap;const auto live=ReadLivePlayerTable(rt,heap);
+        if(live&&heap.Contains(live.manager,0x548)&&heap.Read<int32_t>(live.manager+0x544)==0&&
+           heap.Read<int32_t>(live.local+0x388)>0){
+            const auto c=Component(heap,live.local),ctrl=Controller(heap,live.local);
+            if(c&&ctrl&&heap.Read<uintptr_t>(ctrl+8)==c&&heap.Read<uint8_t>(ctrl+0x1d8)==0xff&&
+               heap.Contains(heap.Read<uintptr_t>(ctrl+0x48),0x30))
+                owner=ctrl+walkingEstusOwnerBias;
+        }
+    }
+    __atomic_store_n(p,owner,__ATOMIC_RELEASE);
+    if(!walkingEstusRequested.load()||netEnabled.load())ClearWalkingEstusOwner();
+}
 void FrameCall(uintptr_t object, float step) {
     const Runtime& runtime = GetRuntime();
     // A nested guest frame must not overwrite the outer frame's TLS feed
@@ -4395,7 +4471,9 @@ void FrameCall(uintptr_t object, float step) {
     };
     tickPhantom();
     PrepareRnmFrame(runtime);
+    PrepareWalkingEstus(runtime);
     Call(runtime, kOriginalFrameCall, object, step);
+    ClearWalkingEstusOwner();
     rnmFrameActive=false;
     Tick(runtime);
     // Run legacy residual recovery even on the first offline frame.
@@ -4532,6 +4610,7 @@ void Install(Runtime& runtime) {
         std::string restError;
         bonfireRestHook=runtime.main.HookCall(0x1861b8,0x94053442,reinterpret_cast<const void*>(&BonfireRestBody),&restError);
         LOGI("PlayerMimic","invasion bonfire gate hook=%d %s",int(bonfireRestHook.load()),restError.c_str());
+        InstallWalkingEstus(runtime);
         animation::InstallHooks(runtime);
     death::InstallResolver(runtime);
         combat::Install(runtime);
@@ -4542,6 +4621,15 @@ void Install(Runtime& runtime) {
     }
 }
 
+int WalkingEstusStatus(){
+    return !walkingEstusReady.load()?0:walkingEstusRequested.load()?2:1;
+}
+int SetWalkingEstus(bool enabled){
+    if(!enabled){walkingEstusRequested=false;ClearWalkingEstusOwner();return WalkingEstusStatus();}
+    if(walkingEstusReady.load()&&!netEnabled.load()&&!pending.load()&&!hasInstance.load())
+        walkingEstusRequested=true;
+    return WalkingEstusStatus();
+}
 bool SetWanted(bool enabled,bool invader,int palette) {
     if(!installed)return false;
     if(palette < -1||palette>21)return false;
@@ -4790,6 +4878,7 @@ int32_t ClientReturn(int32_t action){
     return clientReturnStage.load();
 }
 void SetNetwork(bool enabled){
+    if(enabled)SetWalkingEstus(false);
     if(!enabled){
         netHosting=false;
         netLocalRole=invasion::Role::Offline;

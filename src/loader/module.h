@@ -73,6 +73,11 @@ public:
                                 uint32_t scratch_offset, uint32_t* branch, std::string* err,
                                 uint32_t observe_offset = UINT32_MAX);
 
+    // Redirect a verified non-branch instruction to an alternate native case only
+    // for the published owner and Estus action states. Startup-only; no host call.
+    bool ConditionalEstusCase(uint64_t off,uint32_t expected,uint64_t alternate,
+                              uint32_t scratch,uint32_t ownerReg,int32_t stateOffset,
+                              std::string* err);
     // Snapshot arguments at a unique direct BL, then tail-branch to the untouched original.
     // Fields: X register and byte offset, or 32+S register and zero offset.
     bool ObserveCall(uint64_t start, uint64_t end, uint64_t target, uint32_t scratch,

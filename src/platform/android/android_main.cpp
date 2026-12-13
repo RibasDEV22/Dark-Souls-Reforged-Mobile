@@ -1293,6 +1293,7 @@ void JNICALL MenuDeveloperAccess(JNIEnv*, jclass, jboolean allowed) {
     g_diagnostic_access.store(allowed == JNI_TRUE);
     dsr::input_context::SetDeveloperAccess(allowed == JNI_TRUE);
     dsr::player_mimic::SetEnemyHealthAccess(allowed == JNI_TRUE);
+    if(allowed!=JNI_TRUE)dsr::player_mimic::SetWalkingEstus(false);
     dsr::enhanced_rendering::SetDeveloperAccess(allowed == JNI_TRUE);
     dsr::enhanced_rendering::render_profiler::SetAccess(allowed == JNI_TRUE);
 }
@@ -1416,6 +1417,10 @@ jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass, jboolean includeMimic
         (includeMimicDraft == JNI_TRUE ? "\n"+dsr::player_mimic::AnimationStatus() : std::string()));
 }
 
+jint JNICALL MenuWalkingEstus(JNIEnv*,jclass,jint action){
+    if(!g_diagnostic_access.load()){dsr::player_mimic::SetWalkingEstus(false);return 0;}
+    return action<0?dsr::player_mimic::WalkingEstusStatus():dsr::player_mimic::SetWalkingEstus(action!=0);
+}
 void JNICALL MenuWorldDiagnostics(JNIEnv*,jclass,jboolean enabled){dsr::player_mimic::SetWorldDiagnostics(enabled==JNI_TRUE && g_diagnostic_access.load());}
 void JNICALL MenuHacTrial(JNIEnv*,jclass){dsr::player_mimic::RequestHacTrial();}
 
@@ -1726,6 +1731,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeThermal"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuThermal)},
         {const_cast<char*>("nativeAndroidBatteryMode"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuAndroidBatteryMode)},
         {const_cast<char*>("nativeFrameSamples"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuFrameSamples)},
+        {const_cast<char*>("nativeWalkingEstus"), const_cast<char*>("(I)I"), reinterpret_cast<void*>(&MenuWalkingEstus)},
         {const_cast<char*>("nativeWorldDiagnostics"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuWorldDiagnostics)},
         {const_cast<char*>("nativeHacTrial"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuHacTrial)},
         {const_cast<char*>("nativePlayerSnapshot"), const_cast<char*>("(Z)[B"), reinterpret_cast<void*>(&MenuPlayerSnapshot)},

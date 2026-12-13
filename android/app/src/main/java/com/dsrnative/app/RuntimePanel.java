@@ -67,7 +67,17 @@ final class RuntimePanel {
         if (closed || !foreground || dialog != null || !activity.developerActive()) return;
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.addView(EnhancedDialog.text(activity, "Enhanced Estus · laboratório offline\nGameplay: BLOQUEADO — transições ESD/TAE não validadas. Os testes abaixo apenas observam o jogo; não alteram vida, itens, animações ou velocidade.", 13, 0xFFFFB49C));
+        body.addView(EnhancedDialog.text(activity, "Enhanced Estus · teste experimental offline. Walking Estus altera a restrição de movimento nativa durante o Estus. A escada ainda não foi implementada.", 13, 0xFFFFB49C));
+        LinearLayout gameplay=new LinearLayout(activity);body.addView(gameplay);
+        final TextView toggle=button(gameplay,walkingEstusLabel(SettingsMenu.nativeWalkingEstus(-1)),null);
+        toggle.setOnClickListener(v->{
+            if(!activity.developerActive()||activity.multiplayer().room!=null||mimicDraft)return;
+            SettingsMenu.refreshDeveloperAccess(activity);
+            final int old=SettingsMenu.nativeWalkingEstus(-1);
+            final int state=SettingsMenu.nativeWalkingEstus(old==2?0:1);
+            toggle.setText(walkingEstusLabel(state));
+            if(state==0)android.widget.Toast.makeText(activity,"Hook TAE indisponível nesta build; consulte o log Estus.",android.widget.Toast.LENGTH_LONG).show();
+        });
         LinearLayout modes = new LinearLayout(activity);
         body.addView(modes);
         button(modes, "Capturar caminhada", () -> beginEstusCapture("caminhada"));
@@ -95,6 +105,9 @@ final class RuntimePanel {
         render();
     }
 
+    private static String walkingEstusLabel(int state){
+        return state==2?"Walking Estus: ATIVO":state==1?"ATIVAR Walking Estus":"Walking Estus: hook indisponível";
+    }
     private void beginEstusCapture(String mode) {
         if (closed || !foreground || !activity.developerActive() || activity.multiplayer().room != null || mimicDraft) {
             android.widget.Toast.makeText(activity,"Teste offline: saia da sala e remova o bot.",android.widget.Toast.LENGTH_LONG).show();
@@ -255,7 +268,7 @@ final class RuntimePanel {
     void foreground(boolean active) {
         foreground = active;
         if (!active && uiLab != null) uiLab.clear();
-        if (!active) { setMimic(false); estusCapture.stop(); cancelEstusScan(); }
+        if (!active) { SettingsMenu.nativeWalkingEstus(0); setMimic(false); estusCapture.stop(); cancelEstusScan(); }
         updateOverlay();
         schedule();
     }
@@ -359,6 +372,7 @@ final class RuntimePanel {
     }
 
     void stopOfflineBot(){
+        SettingsMenu.nativeWalkingEstus(0);
         if(activity.multiplayer().room!=null) { if(estusCapture.active()) pinned=false; estusCapture.stop(); cancelEstusScan(); updateOverlay(); }
         try {setMimic(false);if(mimicAttacks)SettingsMenu.nativePlayerMimicAttacks(false);} catch(RuntimeException|UnsatisfiedLinkError ignored){}
         mimicDraft=false;mimicAttacks=false;
