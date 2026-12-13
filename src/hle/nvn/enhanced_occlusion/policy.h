@@ -119,6 +119,15 @@ inline constexpr bool QueryAdmitted(uint32_t total,uint32_t hot_used,uint32_t ca
     const uint32_t cold=total-hot_used;
     return cold<cold_cap && cold<cap-reserve;
 }
+// Audits share the existing submission pool, preserving water diagnostics
+// and ordinary visibility queries. No audit result can authorize a skip.
+inline constexpr bool AuditAdmitted(uint32_t frame_audits,uint32_t used,uint32_t capacity) {
+    return frame_audits<2u && capacity>2u && used<capacity-2u;
+}
+enum class AuditResult { Unavailable, Hidden, Visible };
+inline constexpr AuditResult ClassifyAudit(bool available,uint64_t samples) {
+    return !available?AuditResult::Unavailable:samples?AuditResult::Visible:AuditResult::Hidden;
+}
 inline constexpr uint32_t DiscoveryCost(uint32_t indices,uint32_t fragment_ops,uint32_t texture_mask) {
     // Proxy only: static shader complexity is not measured GPU time.
     const uint32_t factor=fragment_ops>=256u?4u:fragment_ops>=96u||texture_mask?2u:1u;

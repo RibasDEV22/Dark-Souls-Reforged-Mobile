@@ -1089,6 +1089,15 @@ public:
         ApplyDirtyMarks();
         CheckWatchedTextures();
         if (!watched_copies_.empty()) CheckWatchedCopies();
+        // A native loader may start between presents. Guard each top-level
+        // list before accepting any delayed occlusion evidence.
+        if(dsr::GetRuntime().config.skip_hidden && !occ_transition_ &&
+           (dsr::performance::WorldTransition() || dsr::platform::IsPaused() || dsr::IsGameMoviePlaying())) {
+            OccInvalidate();
+            occ_transition_=true;
+            occ_camera_frame_=UINT32_MAX;occ_camera_cut_=false;
+            ++occ_list_guard_resets_;
+        }
         PollReadbacks();
         geo_token_list_ = ++geo_token_;
         ++occ_memory_epoch_;
@@ -6859,7 +6868,12 @@ private:
     std::atomic<uint64_t> water_recorded_{0},water_recorder_dropped_{0};
     uint64_t water_query_frame_=UINT64_MAX, water_queries_visible_=0,water_queries_empty_=0,water_queries_unavailable_=0;
     unsigned water_queries_this_frame_=0;
-    struct WaterVisibilityQuery { bool water=false; bool software=false; uint64_t frame=UINT64_MAX; };
+    struct WaterVisibilityQuery {
+        bool water=false; bool software=false; uint64_t frame=UINT64_MAX;
+        uint64_t audit_token=0;
+        uint64_t audit_shader=0;
+        uint32_t audit_indices=0;
+    };
     struct WaterFrameStats {uint64_t frame=UINT64_MAX;unsigned queued=0,forced=0,reflection=0,hw_visible=0,hw_zero=0,sw_visible=0,sw_zero=0,unavailable=0;};
     std::array<WaterFrameStats,360> water_frames_{};
     WaterFrameStats& WaterFrame(uint64_t frame){auto& f=water_frames_[frame%water_frames_.size()];if(f.frame!=frame){f={};f.frame=frame;}return f;}
@@ -7584,6 +7598,7 @@ private:
         uint64_t occ_key = 0;
         bool occ_query = false;
         bool occ_hot = false;
+        uint64_t occ_audit_token=0;
         // Count every draw reaching this boundary, not only draws that fit the
         // budget. A rejected candidate must not renumber subsequent keys.
         const uint32_t occ_ordinal = config.skip_hidden ? ++occ_draw_ordinal_ : 0;
@@ -7599,6 +7614,7 @@ private:
                 // Explicit developer trace is a draw-all baseline for visibility;
                 // record hypothetical skips but do not omit the draw.
                 ++occ_trace_would_skip_;++occ_trace_would_skip_frame_;
+                occ_audit_token=render_trace_.Token();
             } else if (act == Action::Skip) {
                 ++occ_skipped_;
                 ++occ_window_skips_;
@@ -8403,15 +8419,19 @@ private:
         // Sample each depth route separately, at most twice per frame, without affecting skip_hidden.
         const unsigned water_query_bit=shader_depth_test?2u:1u;
         const bool water_probe=fs->info.reforged_water_applied&&!capture_active_&&!(water_queries_this_frame_&water_query_bit);
-        if ((occ_query || water_probe) && recording_) {
+        if ((occ_query || water_probe || occ_audit_token) && recording_) {
             Slot& osl = slots_[slot_];
-            if (osl.occ && osl.occ_used < kOccQueries) {
+            const bool audit=occ_audit_token && !water_probe &&
+                dsr::hle::nvn::enhanced_occlusion::AuditAdmitted(occ_audits_frame_,osl.occ_used,kOccQueries);
+            if (osl.occ && osl.occ_used < kOccQueries && (occ_query || water_probe || audit)) {
                 d.occ_pool = osl.occ;
                 d.occ_q = osl.occ_used++;
                 osl.occ_reset_count=std::max(osl.occ_reset_count,osl.occ_used);
                 osl.occ_keys.push_back(occ_key);
-                osl.occ_water.push_back({water_probe,shader_depth_test,occ_frame_});
+                osl.occ_water.push_back({water_probe,shader_depth_test,occ_frame_,
+                    audit?occ_audit_token:0u,audit?st_.program[0]->hash:0u,audit?uint32_t(p.count):0u});
                 if (water_probe) water_queries_this_frame_ |= water_query_bit;
+                else if(audit) {++occ_audits_frame_;++occ_audit_queued_;}
                 else {
                     if (auto* history = occ_state_.Find(occ_key))
                         dsr::hle::nvn::enhanced_occlusion::Submitted(*history, occ_frame_);
@@ -10233,7 +10253,7 @@ private:
                  (unsigned long long)prepass_unmatched_, prepass_.size());
         prepass_skipped_ = prepass_converted_ = prepass_unmatched_ = prepass_kept_ = 0;
         if (dsr::GetRuntime().config.skip_hidden)
-            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u route_cpu_est_ms=%.3f churn_bypass=%llu restart_memo_hits=%llu cpu_suspensions=%llu mobile_tier=%u guard_resets=%llu cold_throttled=%llu stable_routes=%llu trace_would_skip=%llu orphan_results=%llu final_cold_denied=%llu",
+            LOGI(kTag, "Enhanced Occlusion %s: judged=%llu skipped=%llu probes=%llu indices_saved=%llu unknown=%llu budget=%u tracked=%zu key_cpu_ms=%.3f budget_hits=%llu suspensions=%llu pause=%u reused_hashes=%llu reused_bytes=%llu route_bypass=%llu hot_keys=%llu watch_hits=%llu memo_hits=%llu memo_bytes=%llu tier=%u reset_calls=%llu reset_slots=%llu early_collects=%llu discovery_bypass=%llu stale_results=%llu index_fallbacks=%llu index_fallback_bytes=%llu poll_misses=%llu vertex_fallbacks=%llu vertex_fallback_bytes=%llu history_bypass=%llu discovery_pressure=%u route_cpu_est_ms=%.3f churn_bypass=%llu restart_memo_hits=%llu cpu_suspensions=%llu mobile_tier=%u guard_resets=%llu cold_throttled=%llu stable_routes=%llu trace_would_skip=%llu orphan_results=%llu final_cold_denied=%llu audit_queued=%llu audit_hidden=%llu audit_visible=%llu audit_unknown=%llu list_guard_resets=%llu",
                  dsr::GetRuntime().config.skip_hidden == 2 ? "performance" : "adaptive",
                  (unsigned long long)occ_judged_, (unsigned long long)occ_skipped_,
                  (unsigned long long)occ_queried_, (unsigned long long)occ_indices_saved_,
@@ -10254,7 +10274,10 @@ private:
                  (unsigned long long)occ_cpu_suspensions_,occ_mobile_.tier,
                  (unsigned long long)occ_guard_resets_,(unsigned long long)occ_cold_throttled_,
                  (unsigned long long)occ_stable_routes_,(unsigned long long)occ_trace_would_skip_,
-                 (unsigned long long)occ_late_epoch_,(unsigned long long)occ_final_cold_denied_);
+                 (unsigned long long)occ_late_epoch_,(unsigned long long)occ_final_cold_denied_,
+                 (unsigned long long)occ_audit_queued_,(unsigned long long)occ_audit_hidden_,
+                 (unsigned long long)occ_audit_visible_,(unsigned long long)occ_audit_unknown_,
+                 (unsigned long long)occ_list_guard_resets_);
         occ_judged_ = occ_skipped_ = occ_queried_ = occ_indices_saved_ = occ_unknown_ = 0;
         occ_total_key_ns_ = occ_budget_hits_ = occ_suspensions_ = 0;
         occ_reused_hashes_ = occ_reused_bytes_ = occ_route_bypass_ = occ_hot_keys_ = occ_watch_hits_ = 0;
@@ -10266,6 +10289,7 @@ private:
         occ_churn_bypass_=occ_restart_memo_hits_=occ_cpu_suspensions_=0;
         occ_guard_resets_=occ_cold_throttled_=occ_stable_routes_=occ_trace_would_skip_=0;
         occ_late_epoch_=occ_final_cold_denied_=0;
+        occ_audit_queued_=occ_audit_hidden_=occ_audit_visible_=occ_audit_unknown_=occ_list_guard_resets_=0;
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
@@ -11969,7 +11993,8 @@ private:
     uint64_t occ_guard_resets_=0,occ_cold_throttled_=0,occ_stable_routes_=0,occ_trace_would_skip_=0;
     uint64_t occ_memory_generation_=0;
     uint32_t occ_camera_frame_=UINT32_MAX,occ_camera_attempt_frame_=UINT32_MAX,occ_camera_attempts_=0;
-    uint32_t occ_trace_would_skip_frame_=0;
+    uint32_t occ_trace_would_skip_frame_=0,occ_audits_frame_=0;
+    uint64_t occ_audit_queued_=0,occ_audit_hidden_=0,occ_audit_visible_=0,occ_audit_unknown_=0,occ_list_guard_resets_=0;
     uint64_t occ_camera_shader_=0;
     dsr::enhanced_rendering::MotionCamera occ_camera_{};
     bool occ_camera_cut_=false;
@@ -12027,8 +12052,8 @@ private:
         // Reject shaders whose position dependencies cannot be fully hashed,
         // before doing any route/cache/geometry work.
         if(!dsr::hle::nvn::enhanced_occlusion::ValidConstantMask(vs.info.cbuf_mask,kCbufBase)) return false;
-        for(uint32_t n=kCbufBase;n<18;++n) {
-            if(!(vs.info.cbuf_mask&(1u<<n))) continue;
+        for(uint32_t mask=vs.info.cbuf_mask&~((1u<<kCbufBase)-1u);mask;mask&=mask-1u) {
+            const uint32_t n=uint32_t(__builtin_ctz(mask));
             const auto& r=st_.uniforms[0][n-kCbufBase];
             const auto used=vs.info.cbuf_bytes[n];
             if(!r.address || !used || used>2048u || used>r.size) return false;
@@ -12097,6 +12122,7 @@ private:
                 " key_attempts="+std::to_string(occ_attempts_)+
                 " queries="+std::to_string(occ_frame_queries_)+
                 " hypothetical_skips="+std::to_string(occ_trace_would_skip_frame_)+
+                " audits_queued="+std::to_string(occ_audits_frame_)+
                 " hash_bytes="+std::to_string(occ_hash_bytes_)+
                 " key_cpu_ns="+std::to_string(occ_key_ns_)+
                 " route_cpu_est_ns="+std::to_string(occ_route_ns_)+
@@ -12106,7 +12132,7 @@ private:
                 " camera_cut="+std::to_string(occ_camera_cut_)+
                 " gpu_savings=unmeasured",true);
         }
-        occ_trace_would_skip_frame_=0;
+        occ_trace_would_skip_frame_=occ_audits_frame_=0;
         occ_pressure_=eo::DiscoveryPressure(occ_pressure_,
             mode && (occ_attempts_>=eo::AttemptLimit(mode==2) ||
                      occ_route_checks_>=eo::RouteLimit(mode==2) ||
@@ -12549,8 +12575,8 @@ private:
         }
         if(!dsr::hle::nvn::enhanced_occlusion::ValidConstantMask(vs.info.cbuf_mask,kCbufBase)) return false;
         bool transform=false;
-        for(uint32_t n=kCbufBase;n<18;++n) {
-            if(!(vs.info.cbuf_mask&(1u<<n))) continue;
+        for(uint32_t mask=vs.info.cbuf_mask&~((1u<<kCbufBase)-1u);mask;mask&=mask-1u) {
+            const uint32_t n=uint32_t(__builtin_ctz(mask));
             const auto& r=st_.uniforms[0][n-kCbufBase];
             const size_t used=vs.info.cbuf_bytes[n];
             if(!used || used>2048u || used>r.size || !hash_range(r.address,used)) return false;
@@ -12602,6 +12628,21 @@ private:
                 }
 
             if(i>=sl.occ_water.size()) continue;
+            const auto& meta=sl.occ_water[i];
+            if(meta.audit_token) {
+                namespace eo=dsr::hle::nvn::enhanced_occlusion;
+                const auto result=eo::ClassifyAudit(readable && res[size_t(i)*2+1]!=0,res[size_t(i)*2]);
+                const char* status="unavailable";
+                if(result==eo::AuditResult::Visible){++occ_audit_visible_;status="visible";}
+                else if(result==eo::AuditResult::Hidden){++occ_audit_hidden_;status="zero_samples";}
+                else ++occ_audit_unknown_;
+                // Results may arrive after the one-frame trace has finished.
+                // Use its token for correlation and never change learning state.
+                LOGI(kTag,"visibility_audit token=%llu frame=%llu vs=%016llx indices=%u result=%s",
+                     (unsigned long long)meta.audit_token,(unsigned long long)meta.frame,
+                     (unsigned long long)meta.audit_shader,meta.audit_indices,status);
+                continue;
+            }
             auto* history=occ_state_.Find(sl.occ_keys[i]);
             if(!history) {++occ_late_epoch_;continue;}
             const bool available=readable && res[size_t(i)*2+1]!=0;

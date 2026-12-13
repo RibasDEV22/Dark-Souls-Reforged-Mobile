@@ -142,7 +142,9 @@ public:
     template<class Occluded,class Visible>
     bool Visit(const std::array<double,16>& matrix,bool reverse,Occluded occluded,Visible visible) const {
         if(!used_) return false;
-        std::array<uint32_t,2*Capacity-1> stack{};
+        // Median splitting bounds the depth to ceil(log2(Capacity)).
+        // DFS stores only one sibling per level, not every node.
+        std::array<uint32_t,14> stack;
         uint32_t top=0;stack[top++]=0;
         while(top) {
             const auto& node=nodes_[stack[--top]];

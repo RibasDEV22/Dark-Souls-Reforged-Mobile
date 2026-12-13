@@ -308,5 +308,21 @@ int main() {
     assert(!eo::HotCandidate(pending,15));
     pending.last_probe=UINT32_MAX-1u;
     assert(eo::FreshPending(pending,2u) && !eo::FreshPending(pending,3u));
+    assert(eo::AuditAdmitted(0,0,32) && eo::AuditAdmitted(1,29,32));
+    assert(!eo::AuditAdmitted(2,0,32) && !eo::AuditAdmitted(0,30,32));
+    assert(!eo::AuditAdmitted(0,0,2));
+    assert(eo::ClassifyAudit(false,99)==eo::AuditResult::Unavailable);
+    assert(eo::ClassifyAudit(true,0)==eo::AuditResult::Hidden);
+    assert(eo::ClassifyAudit(true,1)==eo::AuditResult::Visible);
+    // Worst supported BVH capacity: visit every leaf with unknown projection.
+    static eo::BoundsTree<4096> large_tree;
+    static std::array<eo::RawBounds,4096> large_boxes;
+    large_boxes.fill(aabb);
+    assert(large_tree.Build(large_boxes.data(),uint32_t(large_boxes.size())));
+    assert(large_tree.Size()==8191u);
+    uint32_t large_visited=0;
+    assert(large_tree.Visit(invalid,false,[](const eo::ScreenBounds&){return false;},
+        [&](uint32_t){++large_visited;}));
+    assert(large_visited==4096u);
     std::puts("Enhanced Occlusion temporal policy: PASS");
 }
