@@ -36,9 +36,8 @@ void main(){
     highp vec4 flow=textureLod(checkedFlow,uv,0.0);
     if(any(isnan(flow))||any(isinf(flow)))return;
     highp vec2 mv=(flow.rg-BIAS)*SCALE;
-    // Require validated moving correspondence; stationary fallback is
-    // intentionally omitted because EFG's confidence is zero in flat areas.
-    highp float confidence=smoothstep(0.12,0.55,flow.b);
+    // ESR-specific validation includes conservative static matches.
+    highp float confidence=smoothstep(0.08,0.55,flow.b)*(1.0-clamp(flow.a,0.0,1.0));
     if(confidence<=0.0)return;
     highp vec2 prev=uv-mv*pc.invSource;
     highp vec2 margin=pc.invOutput*0.5;
@@ -47,7 +46,18 @@ void main(){
     if(!validZ(z)||!validZ(oldZ))return;
     highp float depthWeight=1.0-smoothstep(0.025,0.12,gap(z,oldZ));
     if(depthWeight<=0.0)return;
+    // Reject coarse flow leaking across a silhouette: inspect the
+    // current source cell's other depths only after the cheap gates.
+    highp vec2 texel=pc.invSource;
+    highp float zx=depthAt(currentDepth,uv+vec2(texel.x,0)),
+                zy=depthAt(currentDepth,uv+vec2(0,texel.y)),
+                zn=depthAt(currentDepth,uv-vec2(texel.x,0)),
+                zw=depthAt(currentDepth,uv-vec2(0,texel.y));
+    if(!validZ(zx)||!validZ(zy)||!validZ(zn)||!validZ(zw))return;
+    highp float edge=max(max(gap(z,zx),gap(z,zy)),max(gap(z,zn),gap(z,zw)));
+    depthWeight*=1.0-0.85*smoothstep(0.035,0.25,edge);
     vec3 history=textureLod(historyColor,prev,0.0).rgb;
+    if(any(isnan(history))||any(isinf(history)))return;
     highp float photometric=1.0-smoothstep(0.035,0.16,colorGap(current.rgb,history));
     if(photometric<=0.0)return;
     // Cross-neighborhood envelope in output space; keeps recursive history
@@ -58,9 +68,18 @@ void main(){
     vec3 e=textureLod(spatialColor,uv+vec2(pc.invOutput.x,0),0.0).rgb;
     vec3 lo=min(current.rgb,min(min(n,s),min(w,e)));
     vec3 hi=max(current.rgb,max(max(n,s),max(w,e)));
-    vec3 clipped=clamp(history,lo,hi);
-    highp float clampWeight=1.0-smoothstep(0.01,0.10,colorGap(history,clipped));
+    // Variance-assisted envelope, restricted to observed current extrema.
+    // No moment buffers or color-space conversion of the stored history.
+    highp vec3 mean=(current.rgb+n+s+w+e)*0.2;
+    highp vec3 v0=current.rgb-mean,v1=n-mean,v2=s-mean,v3=w-mean,v4=e-mean;
+    highp vec3 sigma=sqrt(max((v0*v0+v1*v1+v2*v2+v3*v3+v4*v4)*0.2,vec3(0)));
+    highp vec3 lower=max(lo,mean-1.25*sigma),upper=min(hi,mean+1.25*sigma);
+    vec3 clipped=clamp(history,lower,upper);
+    highp float clampWeight=1.0-smoothstep(0.008,0.07,colorGap(history,clipped));
     highp float motionWeight=1.0-0.6*smoothstep(4.0,32.0,length(mv));
     highp float weight=0.55*clamp(pc.strength,0.0,1.0)*confidence*depthWeight*photometric*clampWeight*motionWeight;
+    // A low-displacement match is deliberately capped below moving
+    // confidence, since no native velocity or jitter is available.
+    if(length(mv)<=0.8)weight=min(weight,0.30);
     outColor=vec4(mix(current.rgb,clipped,weight),current.a);
 }

@@ -10991,7 +10991,7 @@ private:
             swap |= effect == dsr::enhanced_rendering::Change::Swapchain;
         }
         if(changes.count("esr_quality")||changes.count("esr_precision")||changes.count("esr_adaptive")) {
-            esr_budget_.Reset();esr_budget_at_={};esr_effective_quality_=0;
+            esr_budget_.Reset();esr_temporal_budget_.Reset();esr_budget_at_={};esr_effective_quality_=0;
         }
         // Any live graphics change can alter the history's color domain.
         if(!c.esr_capture&&!(c.esr_temporal>0&&c.esr_quality>=2)) ReleaseEsrInputs();
@@ -11098,7 +11098,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostEfgScene, kPostEfgReconstruct, kPostEsrDepthCapture, kPostEsrSpatial, kPostEsrSpatialFull, kPostEsrTemporal, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostEfgScene, kPostEfgReconstruct, kPostEsrDepthCapture, kPostEsrSpatial, kPostEsrSpatialFull, kPostEsrTemporal, kPostEsrFlowValidate, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -11157,9 +11157,11 @@ private:
     uint64_t esr_input_epoch_=0,esr_pending_epoch_=0;
     bool EsrTemporalRequested() const {
         const auto& c=dsr::GetRuntime().config;
-        return c.esr_temporal>0&&esr_budget_.Effective(esr::Quality(c.esr_quality),c.esr_adaptive)>=2;
+        return c.esr_temporal>0&&esr_budget_.Effective(esr::Quality(c.esr_quality),c.esr_adaptive)>=2&&
+            (!c.esr_adaptive||esr_temporal_budget_.Allowed())&&dsr::ThermalFrameRateCeiling()>30;
     }
     esr::MobileBudget esr_budget_{};
+    esr::TemporalBudget esr_temporal_budget_{};
     std::chrono::steady_clock::time_point esr_budget_at_{};
     uint32_t esr_effective_quality_=0;
     std::array<Image,2> esr_color_{}, esr_depth_{};
@@ -11281,6 +11283,8 @@ private:
                 LOGW(kTag,"ESR relaxed variant unavailable");
             if (!module(kEsrSpatialFullSpv,sizeof kEsrSpatialFullSpv,&post_fs_[kPostEsrSpatialFull]))
                 LOGW(kTag,"ESR FP32 variant unavailable");
+            if (!module(kEsrFlowValidateSpv,sizeof kEsrFlowValidateSpv,&post_fs_[kPostEsrFlowValidate]))
+                LOGW(kTag,"ESR flow validation unavailable; using Spatial");
             if (!module(kEsrTemporalSpv,sizeof kEsrTemporalSpv,&post_fs_[kPostEsrTemporal]))
                 LOGW(kTag,"ESR temporal unavailable; using Spatial");
             if (!module(kEsrDepthCaptureSpv,sizeof kEsrDepthCaptureSpv,&post_fs_[kPostEsrDepthCapture]))
@@ -11543,7 +11547,7 @@ private:
         j.fb = fb;
         j.src_view = sv;
         j.binding_count = (kind == kPostEfgReconstruct || kind == kPostEsrTemporal) ? 5u : EsrSpatialKind(kind) ? 4u : (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
-            kind == kPostFrameFlow || kind == kPostFrameHud || kind == kPostEfgCheck || kind == kPostEfgLuma) ? 3u :
+            kind == kPostFrameFlow || kind == kPostFrameHud || kind == kPostEfgCheck || kind == kPostEfgLuma || kind==kPostEsrFlowValidate) ? 3u :
             (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostOcclusionReduce ||
              kind == kPostEfgMotion || kind == kPostEfgScene || kind == kPostEsrDepthCapture) ? 2u : 1u;
         j.aux_view = j.exposure_view = j.fourth_view = j.fifth_view = sv;
@@ -11577,7 +11581,7 @@ private:
         j.temporal = kind==kPostFrameFlow || kind==kPostFrameInterpolate || kind==kPostFrameHud ||
             kind==kPostEfgLuma || kind==kPostEfgMotion || kind==kPostEfgCheck ||
             kind==kPostEfgScene || kind==kPostEfgReconstruct || kind==kPostEsrDepthCapture ||
-            kind==kPostEsrTemporal || EsrSpatialKind(kind);
+            kind==kPostEsrTemporal || kind==kPostEsrFlowValidate || EsrSpatialKind(kind);
         j.esr_resolve=kind==kPostEsrTemporal;j.esr_epoch=esr_input_epoch_;
         memcpy(j.push, push, push_words * 4);
         Rec([this, j](VkCommandBuffer cb) { RecordPostPass(cb, j); });
@@ -11680,8 +11684,10 @@ private:
         // R32F requires no linear filtering; later consumers must use texelFetch.
         return (spec.features&need)==need && PostEnsureImage(target,spec,w,h);
     }
-    bool CaptureEsrFlow(Image& current,Image& previous,Image* depth,const temporal::Pair& pair) {
-        if(!post_fs_[kPostEfgLuma]||!post_fs_[kPostEfgMotion]||!post_fs_[kPostEfgCheck]) return false;
+    bool CaptureEsrFlow(Image& current,Image& previous,const temporal::Pair& pair) {
+        if(!post_fs_[kPostEfgLuma]||!post_fs_[kPostEfgMotion]||!post_fs_[kPostEsrFlowValidate]) return false;
+        if(temporal::ValidCamera(pair.previous.camera)&&temporal::ValidCamera(pair.current.camera)&&
+           !temporal::RotationCompatible(pair))return false;
         const auto g=temporal::FlowGeometry(uint32_t(current.width),uint32_t(current.height),12);
         if(!(EnhancedAuxImage(esr_luma_,VK_FORMAT_R8G8_UNORM,13,int(g.luma_w),int(g.luma_h))||
              EnhancedAuxImage(esr_luma_,VK_FORMAT_R8G8B8A8_UNORM,37,int(g.luma_w),int(g.luma_h)))||
@@ -11706,9 +11712,8 @@ private:
                 PostPass(kPostEfgMotion,esr_luma_,out,fine,10,&esr_coarse_);
         };
         if(!estimate(false,esr_forward_)||!estimate(true,esr_reverse_)) return false;
-        const uint32_t check[6]={FloatBits(1.f/g.fine_w),FloatBits(1.f/g.fine_h),
-            FloatBits(ix),FloatBits(iy),1u,uint32_t(depth!=nullptr)};
-        return PostPass(kPostEfgCheck,esr_forward_,esr_checked_,check,6,&esr_reverse_,depth)&&
+        const uint32_t check[4]={FloatBits(1.f/g.fine_w),FloatBits(1.f/g.fine_h),FloatBits(ix),FloatBits(iy)};
+        return PostPass(kPostEsrFlowValidate,esr_forward_,esr_checked_,check,4,&esr_reverse_,&esr_luma_)&&
             esr_capture_.Products().PublishFlow(true);
     }
     void CaptureEsrInputs(Image& src,Image& owner) {
@@ -11754,10 +11759,9 @@ private:
         // Source-space flow is estimated, not a native velocity G-buffer.
         // Keep both depth snapshots separate; no full camera translation or
         // jitter is inferred from the rotation-only seed.
-        const auto depth_layout=depth?depth->layout:VK_IMAGE_LAYOUT_UNDEFINED;
         const bool flow=pair.valid()&&prev>=0&&esr_color_[prev].written&&
-            CaptureEsrFlow(esr_color_[next],esr_color_[prev],depth_recorded?depth:nullptr,pair);
-        if(depth&&depth_layout!=VK_IMAGE_LAYOUT_UNDEFINED) Transition(*depth,depth_layout);
+            (c.esr_capture||(depth_recorded&&pair.previous.current_depth_verified))&&
+            CaptureEsrFlow(esr_color_[next],esr_color_[prev],pair);
         if(!flow) esr_capture_.Products().InvalidateFlow();
         if(render_trace_.Active()) render_trace_.Event("esr_inputs color=1 depth="+
             std::to_string(depth_recorded)+" previous_depth="+std::to_string(pair.valid()&&pair.previous.current_depth_verified)+
@@ -11777,7 +11781,8 @@ private:
         const esr::ResolveKey key{uint32_t(dst.width),uint32_t(dst.height),uint32_t(dst.vk_format),
             q,effects,uint32_t(kind),guide};
         const auto epoch=esr_input_epoch_;
-        if(!CopyFrameImage(dst,esr_output_[next]))return;
+        constexpr VkFormatFeatureFlags transfer=VK_FORMAT_FEATURE_TRANSFER_SRC_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        if((dst.features&transfer)!=transfer||!PostEnsureImage(esr_output_[next],dst,dst.width,dst.height))return;
         bool blended=false;
         if(prev>=0&&esr_capture_.PreviousDepth()&&
            esr_capture_.Products().Has(temporal::Product::Reverse)&&esr_checked_.written&&
@@ -11787,12 +11792,28 @@ private:
             const uint32_t push[6]={FloatBits(1.f/dst.width),FloatBits(1.f/dst.height),
                 FloatBits(1.f/source.width),FloatBits(1.f/source.height),
                 FloatBits(esr::TemporalStrength(c.esr_temporal)),PostPerceptual(dst.vk_format)?1u:0u};
-            blended=PostPass(kPostEsrTemporal,esr_output_[next],dst,push,6,
+            // Resolve directly into next history; retain the spatial frame
+            // in dst until the recorder confirms its producer was recorded.
+            blended=PostPass(kPostEsrTemporal,dst,esr_output_[next],push,6,
                 &esr_output_[prev],&esr_checked_,&esr_depth_[next],&esr_depth_[prev]);
-            // The resolve reads the current slot before this ordered copy
-            // replaces it. If recorder skips the resolve, dst stays Spatial.
-            if(blended&&!CopyFrameImage(dst,esr_output_[next]))return;
+            if(blended){
+                Image& resolved=esr_output_[next];
+                Transition(resolved,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                Transition(dst,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                VkImageCopy copy{};
+                copy.srcSubresource=copy.dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+                copy.extent={uint32_t(dst.width),uint32_t(dst.height),1};
+                Rec([this,copy,a=resolved.image,b=dst.image,epoch](VkCommandBuffer cb){
+                    if(epoch!=efg_record_epoch_.load(std::memory_order_acquire))return;
+                    vkCmdCopyImage(cb,a,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,b,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+                });
+                Transition(resolved,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                // dst remains the real presentation image, including if
+                // the conditional copy was skipped. HUD transitions it.
+            }
         }
+        if(!blended&&!CopyFrameImage(dst,esr_output_[next]))return;
         esr_pending_key_=key;esr_pending_epoch_=epoch;esr_output_pending_=true;
         if(render_trace_.Active())render_trace_.Event(std::string("esr temporal queued=")+
             std::to_string(blended)+" history_slot="+std::to_string(next),true);
@@ -12326,7 +12347,7 @@ private:
     }
     void UpdateEsrBudget() {
         const auto& c=dsr::GetRuntime().config;
-        if(!c.esr_quality||!c.esr_adaptive){esr_budget_.Reset();esr_budget_at_={};esr_effective_quality_=0;return;}
+        if(!c.esr_quality||!c.esr_adaptive){esr_budget_.Reset();esr_temporal_budget_.Reset();esr_budget_at_={};esr_effective_quality_=0;return;}
         const auto now=std::chrono::steady_clock::now();
         const double dt=esr_budget_at_.time_since_epoch().count()?std::chrono::duration<double>(now-esr_budget_at_).count():0.0;
         esr_budget_at_=now;
@@ -12334,7 +12355,9 @@ private:
         const bool severe=dsr::ThermalFrameRateCeiling()<=30||
             dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed)<=24;
         const auto cap=esr::Quality(c.esr_quality);
-        esr_budget_.Update(cap,true,dt,dsr::GpuFrameMs(),1000.0/std::max(1,dsr::FrameRateNow()),severe,valid);
+        const double gpu=dsr::GpuFrameMs(),target=1000.0/std::max(1,dsr::FrameRateNow());
+        esr_budget_.Update(cap,true,dt,gpu,target,severe,valid);
+        esr_temporal_budget_.Update(c.esr_temporal>0,dt,gpu,target,valid);
         const auto effective=esr_budget_.Effective(cap,true);
         if(effective!=esr_effective_quality_){
             esr_effective_quality_=effective;

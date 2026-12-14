@@ -9,7 +9,7 @@ using temporal::Pair;
 // Metadata never owns a Vulkan handle or makes GPU completion claims.
 class Capture {
 public:
-    void Reset() { core_.Reset(); pending_=false; owner_=0; previous_=-1; depth_=false; }
+    void Reset() { core_.Reset(); pending_=false; owner_=0; previous_=-1; depth_=previous_depth_=false; }
     Pair Begin(const Frame& frame,uint64_t owner,bool depth) {
         if(pending_ || !owner) { Reset(); return {}; }
         pending_=true;owner_=owner;id_=frame.id;depth_=depth;

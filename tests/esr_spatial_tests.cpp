@@ -101,5 +101,13 @@ int main(){
     auto changed=key;changed.quality=2;assert(!history.CanRead(0,11,1,changed));
     history.Commit(1,UINT32_MAX,2,key);assert(history.CanRead(1,0,2,key));
     history.Reset();assert(!history.CanRead(1,0,2,key));
-    std::puts("ESR spatial, depth, budget and temporal lineage: PASS");
+    TemporalBudget tb;
+    for(int k=0;k<11;++k)tb.Update(true,0.1,20,16.67,true);
+    assert(!tb.Allowed());
+    for(int k=0;k<60;++k)tb.Update(true,0.1,0,16.67,true);
+    assert(!tb.Allowed());
+    for(int k=0;k<52;++k)tb.Update(true,0.1,9,16.67,true);
+    assert(tb.Allowed());
+    tb.Update(false,0.1,20,16.67,true);assert(tb.Allowed());
+    std::puts("ESR spatial, depth, budget and temporal stability: PASS");
 }
