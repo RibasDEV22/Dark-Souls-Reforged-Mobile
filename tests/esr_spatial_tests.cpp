@@ -96,6 +96,9 @@ int main(){
     assert(!history.CanRead(0,10,1,key));
     history.Commit(0,10,1,key);
     assert(history.CanRead(0,11,1,key));
+    assert(history.HasPrevious(0,11,1));
+    assert(!history.HasPrevious(1,11,1)&&!history.HasPrevious(0,11,2));
+    assert(!history.HasPrevious(0,12,1));
     assert(!history.CanRead(1,11,1,key)&&!history.CanRead(0,12,1,key));
     assert(!history.CanRead(0,11,2,key));
     auto changed=key;changed.quality=2;assert(!history.CanRead(0,11,1,changed));
@@ -109,5 +112,16 @@ int main(){
     for(int k=0;k<52;++k)tb.Update(true,0.1,9,16.67,true);
     assert(tb.Allowed());
     tb.Update(false,0.1,20,16.67,true);assert(tb.Allowed());
-    std::puts("ESR spatial, depth, budget and temporal stability: PASS");
+    MemoryRecovery recovery;
+    using namespace std::chrono_literals;
+    const MemoryRecovery::Time start{};
+    assert(recovery.Observe(start,false,false));
+    assert(!recovery.Observe(start,true,false));
+    assert(!recovery.Allowed(start+4s));
+    assert(!recovery.Observe(start+4s,false,true));
+    assert(!recovery.Observe(start+8s,false,false));
+    assert(recovery.Observe(start+9s,false,false));
+    assert(!recovery.Observe(start+10s,false,true));
+    assert(recovery.Observe(start+15s,false,false));
+    std::puts("ESR spatial, depth, budget, temporal stability and recovery: PASS");
 }

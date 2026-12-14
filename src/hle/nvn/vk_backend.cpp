@@ -1829,8 +1829,8 @@ public:
         }
         const int64_t pair_queued_ns = SteadyNs();
         const auto memory=dsr::platform::MemoryPressureGeneration();
-        if(memory!=esr_memory_epoch_){ReleaseEsrInputs();esr_memory_epoch_=memory;}
-        if(!EsrTemporalRequested()&&!dsr::GetRuntime().config.esr_capture&&esr_output_[0].image)ReleaseEsrInputs();
+        UpdateEsrMemoryPressure(memory);
+        if(!EsrTemporalRequested()&&!dsr::GetRuntime().config.esr_capture&&EsrHasInputs())ReleaseEsrInputs();
         if(memory!=efg_memory_epoch_) {
             efg_memory_epoch_=memory;
             efg_recovery_.Trim(pair_queued_ns);
@@ -11158,8 +11158,11 @@ private:
     bool EsrTemporalRequested() const {
         const auto& c=dsr::GetRuntime().config;
         return c.esr_temporal>0&&esr_budget_.Effective(esr::Quality(c.esr_quality),c.esr_adaptive)>=2&&
-            (!c.esr_adaptive||esr_temporal_budget_.Allowed())&&dsr::ThermalFrameRateCeiling()>30;
+            (!c.esr_adaptive||esr_temporal_budget_.Allowed())&&dsr::ThermalFrameRateCeiling()>30&&
+            dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed)>24&&
+            esr_memory_recovery_.Allowed(esr::MemoryRecovery::Clock::now());
     }
+    esr::MemoryRecovery esr_memory_recovery_{};
     esr::MobileBudget esr_budget_{};
     esr::TemporalBudget esr_temporal_budget_{};
     std::chrono::steady_clock::time_point esr_budget_at_{};
@@ -11664,12 +11667,28 @@ private:
     }
     // Source-domain capture is intentionally separate from EFG's display-domain
     // history. It reuses the same validated flow shaders, not its image objects.
+    bool EsrHasInputs()const {
+        for(const auto& img:esr_color_)if(img.image)return true;
+        for(const auto& img:esr_depth_)if(img.image)return true;
+        for(const auto& img:esr_output_)if(img.image)return true;
+        return esr_luma_.image||esr_coarse_.image||esr_forward_.image||esr_reverse_.image||esr_checked_.image;
+    }
+    bool UpdateEsrMemoryPressure(uint64_t generation){
+        const bool trim=generation!=esr_memory_epoch_;
+        esr_memory_epoch_=generation;
+        const bool severe=dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed)<=24;
+        const bool allowed=esr_memory_recovery_.Observe(esr::MemoryRecovery::Clock::now(),trim,severe);
+        if(!allowed&&EsrHasInputs()){
+            ReleaseEsrInputs();
+            if(render_trace_.Active())render_trace_.Event("esr temporal resources released: memory pressure",true);
+        }
+        return allowed;
+    }
     void ReleaseEsrInputs() {
         esr_capture_.Reset();esr_resolve_history_.Reset();esr_output_pending_=false;esr_recorded_=esr_ambiguous_=false;
         for(auto& img:esr_color_) if(img.image) DestroyImage(img);
         for(auto& img:esr_depth_) if(img.image) DestroyImage(img);
         for(auto& img:esr_output_) if(img.image) DestroyImage(img);
-        esr_resolve_history_.Reset();esr_output_pending_=false;
         for(auto* img:{&esr_luma_,&esr_coarse_,&esr_forward_,&esr_reverse_,&esr_checked_})
             if(img->image) DestroyImage(*img);
     }
@@ -11723,12 +11742,13 @@ private:
         }
         const auto& c=dsr::GetRuntime().config;
         const auto memory=dsr::platform::MemoryPressureGeneration();
-        if(memory!=esr_memory_epoch_) {
-            ReleaseEsrInputs();esr_memory_epoch_=memory;return;
-        }
+        if(!UpdateEsrMemoryPressure(memory))return;
         const bool temporal=EsrTemporalRequested()&&esr::TemporalExtent(src.width,src.height,owner.width,owner.height)&&
-            dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed)>24;
-        if(!c.esr_capture&&!temporal){ReleaseEsrInputs();return;}
+            post_fs_[kPostEsrTemporal]&&post_fs_[kPostEsrDepthCapture]&&post_depth_sampler_;
+        if(!c.esr_capture&&!temporal){
+            if(EsrHasInputs())ReleaseEsrInputs();
+            return;
+        }
         const uint64_t epoch=efg_record_epoch_.load(std::memory_order_acquire);
         if(epoch!=esr_input_epoch_){esr_capture_.Reset();esr_resolve_history_.Reset();}
         esr_input_epoch_=epoch;
@@ -11738,6 +11758,13 @@ private:
             !esr::EligibleExtent(uint32_t(src.width),uint32_t(src.height))||
             !src.written||!PostFxUsable(src)) {esr_capture_.Reset();return;}
         Image* depth=VerifiedEsrDepth();
+        // A source without certified depth cannot resolve temporal output.
+        // Diagnostics are explicitly allowed to inspect color-only pairs.
+        if(!depth&&!c.esr_capture){
+            esr_capture_.Reset();esr_resolve_history_.Reset();esr_recorded_=false;
+            if(render_trace_.Active())render_trace_.Event("esr temporal skip=unverified_depth",true);
+            return;
+        }
         const int next=esr_capture_.Next(),prev=esr_capture_.Previous();
         temporal::Frame frame{};
         frame.id=occ_frame_;frame.width=uint32_t(src.width);frame.height=uint32_t(src.height);
@@ -11752,6 +11779,10 @@ private:
             depth_recorded=PostPass(kPostEsrDepthCapture,src,esr_depth_[next],push,1,depth);
             if(old!=VK_IMAGE_LAYOUT_UNDEFINED) Transition(*depth,old);
         }
+        if(!depth_recorded&&!c.esr_capture){
+            esr_capture_.Reset();esr_resolve_history_.Reset();esr_recorded_=false;
+            return;
+        }
         frame.current_depth_verified=depth_recorded;
         const auto pair=esr_capture_.Begin(frame,owner.serial,depth_recorded);
         esr_recorded_=CopyFrameImage(src,esr_color_[next]);
@@ -11760,7 +11791,8 @@ private:
         // Keep both depth snapshots separate; no full camera translation or
         // jitter is inferred from the rotation-only seed.
         const bool flow=pair.valid()&&prev>=0&&esr_color_[prev].written&&
-            (c.esr_capture||(depth_recorded&&pair.previous.current_depth_verified))&&
+            (c.esr_capture||(depth_recorded&&pair.previous.current_depth_verified&&
+                esr_resolve_history_.HasPrevious(prev,occ_frame_,epoch)))&&
             CaptureEsrFlow(esr_color_[next],esr_color_[prev],pair);
         if(!flow) esr_capture_.Products().InvalidateFlow();
         if(render_trace_.Active()) render_trace_.Event("esr_inputs color=1 depth="+
@@ -11821,8 +11853,11 @@ private:
     void FinishEsrInputs(uint64_t owner) {
         if(esr_capture_.Pending()) {
             const int next=esr_capture_.Next();
-            const bool ok=esr_capture_.Finish(occ_frame_-1u,owner,esr_recorded_&&!esr_ambiguous_);
-            if(ok&&esr_output_pending_)esr_resolve_history_.Commit(next,occ_frame_-1u,esr_pending_epoch_,esr_pending_key_);
+            const uint64_t recorded_epoch=efg_record_epoch_.load(std::memory_order_acquire);
+            const bool ok=esr_capture_.Finish(occ_frame_-1u,owner,
+                esr_recorded_&&!esr_ambiguous_&&esr_input_epoch_==recorded_epoch);
+            if(ok&&esr_output_pending_&&esr_pending_epoch_==recorded_epoch)
+                esr_resolve_history_.Commit(next,occ_frame_-1u,esr_pending_epoch_,esr_pending_key_);
             else esr_resolve_history_.Reset();
             if(render_trace_.Active()) render_trace_.Event("esr_inputs committed="+std::to_string(ok),true);
         } else {

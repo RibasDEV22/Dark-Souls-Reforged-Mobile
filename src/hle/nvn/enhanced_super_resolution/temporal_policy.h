@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cmath>
+#include <chrono>
 namespace dsr::hle::nvn::esr {
 // Two source color/depth pairs and two output history images; conservative
 // 8 bytes per color pixel and 4 per depth, plus reserve for flow and alignment.
@@ -21,8 +22,11 @@ struct ResolveKey {
 class ResolveHistory {
 public:
     void Reset(){*this={};}
+    bool HasPrevious(int slot,uint32_t frame,uint64_t epoch)const{
+        return valid_&&slot==slot_&&uint32_t(frame-frame_)==1u&&epoch==epoch_;
+    }
     bool CanRead(int slot,uint32_t frame,uint64_t epoch,const ResolveKey& key)const{
-        return valid_&&slot==slot_&&uint32_t(frame-frame_)==1u&&epoch==epoch_&&key==key_;
+        return HasPrevious(slot,frame,epoch)&&key==key_;
     }
     void Commit(int slot,uint32_t frame,uint64_t epoch,const ResolveKey& key){
         valid_=slot>=0&&slot<=1;slot_=slot;frame_=frame;epoch_=epoch;key_=key;
@@ -47,6 +51,25 @@ public:
     }
 private:
     bool blocked_=false;double evidence_=0;
+};
+// A trim or sustained severe pressure must not immediately recreate GPU images.
+// The render thread owns this policy; the clock is injectable for CPU tests.
+class MemoryRecovery {
+public:
+    using Clock=std::chrono::steady_clock;
+    using Time=Clock::time_point;
+    bool Observe(Time now,bool trim,bool severe){
+        if(trim||severe){
+            until_=std::max(until_,now+std::chrono::seconds(5));
+            blocked_=true;
+        }
+        if(blocked_&&now>=until_)blocked_=false;
+        return !blocked_;
+    }
+    bool Allowed(Time now)const{return !blocked_||now>=until_;}
+private:
+    Time until_{};
+    bool blocked_=false;
 };
 constexpr float TemporalStrength(int v){return float(std::clamp(v,0,100))*0.01f;}
 }

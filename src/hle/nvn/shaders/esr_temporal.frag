@@ -33,11 +33,20 @@ void main(){
     highp vec2 uv=gl_FragCoord.xy*pc.invOutput;
     vec4 current=textureLod(spatialColor,uv,0.0);
     outColor=current;
+    // Confidence belongs to a validated cell, not a bilinear mixture of
+    // valid and rejected cells. Reject disagreement with interpolated motion.
+    highp ivec2 flowSize=textureSize(checkedFlow,0);
+    highp ivec2 cell=clamp(ivec2(floor(uv*vec2(flowSize))),ivec2(0),flowSize-1);
+    highp vec4 verified=texelFetch(checkedFlow,cell,0);
+    if(any(isnan(verified))||any(isinf(verified)))return;
+    highp float confidence=smoothstep(0.08,0.55,verified.b)*(1.0-clamp(verified.a,0.0,1.0));
+    if(confidence<=0.0)return;
     highp vec4 flow=textureLod(checkedFlow,uv,0.0);
     if(any(isnan(flow))||any(isinf(flow)))return;
     highp vec2 mv=(flow.rg-BIAS)*SCALE;
-    // ESR-specific validation includes conservative static matches.
-    highp float confidence=smoothstep(0.08,0.55,flow.b)*(1.0-clamp(flow.a,0.0,1.0));
+    highp float disagreement=length((flow.rg-verified.rg)*SCALE);
+    confidence=min(confidence,smoothstep(0.08,0.55,flow.b)*(1.0-clamp(flow.a,0.0,1.0)));
+    confidence*=1.0-smoothstep(0.8,2.5,disagreement);
     if(confidence<=0.0)return;
     highp vec2 prev=uv-mv*pc.invSource;
     highp vec2 margin=pc.invOutput*0.5;
