@@ -69,9 +69,10 @@ public final class FpsCounter {
             fontScale=getResources().getDisplayMetrics().scaledDensity/density;
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
-        void compact(String value){if(!value.equals(rate)){rate=value;invalidate();}}
-        void update(String value,String low,String frame,String cpu,String gpu,String rss,String output,String power,int[] samples){
-            this.rate=value;this.low=low;this.frame=frame;this.cpu=cpu;this.gpu=gpu;
+        private String fg="DSRM";
+        void compact(String value,String status){if(!value.equals(rate)||!status.equals(fg)){rate=value;fg=status;invalidate();}}
+        void update(String value,String status,String low,String frame,String cpu,String gpu,String rss,String output,String power,int[] samples){
+            this.rate=value;this.fg=status;this.low=low;this.frame=frame;this.cpu=cpu;this.gpu=gpu;
             this.rss=rss;this.output=output;this.power=power;this.samples=samples;
             invalidate();
         }
@@ -110,13 +111,13 @@ public final class FpsCounter {
             if(!expanded){
                 text(c,rate,12,27,25,AmethystUi.TEXT,number,49);
                 text(c,"FPS",65,16,9,AmethystUi.ACCENT,label,w-69);
-                text(c,"DSRM",65,29,8,AmethystUi.DIM,label,w-69);
+                text(c,fg,65,29,8,AmethystUi.DIM,label,w-69);
             }else{
                 text(c,rate,12,33,29,AmethystUi.TEXT,number,57);
                 text(c,"FPS",72,18,10,AmethystUi.ACCENT,label,42);
-                text(c,"REFORGED",72,31,8,AmethystUi.DIM,label,63);
-                metric(c,"1% LOW",low,146,13,50);
-                metric(c,"FRAME",frame,208,13,w-215);
+                text(c,fg,72,31,8,AmethystUi.DIM,label,63);
+                metric(c,"REAL 1%",low,146,13,50);
+                metric(c,"REAL FRAME",frame,208,13,w-215);
                 rule(c,12,41,w-12,41,EDGE,.7f);
                 metric(c,"CPU",cpu,12,53,74);
                 metric(c,"GPU",gpu,101,53,74);
@@ -147,7 +148,7 @@ public final class FpsCounter {
     private static String time(int us) {
         return us > 0 ? String.format(Locale.ROOT, "%.1f", us / 1000.0) : "—";
     }
-    private static long sLastFrames, sLastNs;
+    private static long sLastFrames, sLastGenerated, sLastNs;
     private static boolean sWanted, detailed;
     private static int temperature = -1, battery = -1;
 
@@ -155,11 +156,15 @@ public final class FpsCounter {
         @Override
         public void run() {
             if (sView == null) return;
-            long frames = SettingsMenu.nativeFrames();
+            long frames = SettingsMenu.nativePresentedFrames();
+            long generated = SettingsMenu.nativeGeneratedFrames();
             long now = SystemClock.elapsedRealtimeNanos();
             double rate = sLastNs > 0 && now > sLastNs ? (frames - sLastFrames) * 1e9 / (now - sLastNs) : 0;
+            double fgRate = sLastNs > 0 && now > sLastNs ? (generated - sLastGenerated) * 1e9 / (now - sLastNs) : 0;
+            String fgStatus=String.format(Locale.ROOT,"FG +%.0f",Math.max(0,fgRate));
             if (!detailed) {
-                sView.compact(String.format(Locale.ROOT, "%.0f", Math.max(0,rate)));
+                sView.compact(String.format(Locale.ROOT, "%.0f", Math.max(0,rate)),fgStatus);
+                sLastGenerated = generated;
                 sLastFrames = frames;
                 sLastNs = now;
                 sHandler.postDelayed(this, 500);
@@ -208,9 +213,10 @@ public final class FpsCounter {
                 int size = SettingsMenu.nativeOutputSize();
                 String power = battery < 0 ? "—" : battery + "%";
                 if (temperature >= 0) power += String.format(Locale.ROOT, " %.1f°C", temperature / 10.0);
-                sView.update(String.format(Locale.ROOT,"%.0f",Math.max(0,fps)),low,frame,cpu,gpu,
+                sView.update(String.format(Locale.ROOT,"%.0f",Math.max(0,fps)),fgStatus,low,frame,cpu,gpu,
                         memoryMb>0?memoryMb+" MiB":"—",size==0?"—":(size>>>16)+" × "+(size&65535),power,data);
             }
+            sLastGenerated = generated;
             sLastFrames = frames;
             sLastNs = now;
             sHandler.postDelayed(this, 500);

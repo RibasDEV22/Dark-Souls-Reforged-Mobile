@@ -2642,6 +2642,7 @@ private:
         t_present_.Add(tp);
         NoteLost(r, "vkQueuePresentKHR");
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+            if (pj.src) dsr::platform::CountFramePresented(pj.generated);
             if (pj.enhanced) ++enhanced_presented_;
             if (pj.generated) {
                 ++flow_presented_;

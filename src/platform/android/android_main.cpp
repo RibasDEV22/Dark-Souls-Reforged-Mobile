@@ -1393,6 +1393,8 @@ void JNICALL MenuState(JNIEnv*, jclass, jboolean open, jboolean hold) {
 
 // Frames shown so far, for the FPS counter (SettingsMenu polls it twice a second).
 jlong JNICALL MenuFrames(JNIEnv*, jclass) { return jlong(dsr::platform::FramesShown()); }
+jlong JNICALL MenuPresentedFrames(JNIEnv*, jclass) {return jlong(dsr::platform::FramesPresented());}
+jlong JNICALL MenuGeneratedFrames(JNIEnv*, jclass) {return jlong(dsr::platform::GeneratedFramesPresented());}
 void JNICALL MenuMemoryPressure(JNIEnv*, jclass) { dsr::platform::NotifyMemoryPressure(); }
 void JNICALL MenuMemoryBudget(JNIEnv*,jclass,jlong avail,jlong threshold,jlong total,jboolean low) {
     dsr::performance::SetMemoryBudget(avail,threshold,total,low==JNI_TRUE);
@@ -1791,6 +1793,8 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeWorldProbe"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuWorldProbe)},
         {const_cast<char*>("nativeNetworkSubmit"), const_cast<char*>("([I)V"), reinterpret_cast<void*>(&MenuNetworkSubmit)},
         {const_cast<char*>("nativeFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuFrames)},
+        {const_cast<char*>("nativePresentedFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuPresentedFrames)},
+        {const_cast<char*>("nativeGeneratedFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuGeneratedFrames)},
         {const_cast<char*>("nativeMemoryPressure"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuMemoryPressure)},
         {const_cast<char*>("nativeMemoryBudget"), const_cast<char*>("(JJJZ)V"), reinterpret_cast<void*>(&MenuMemoryBudget)},
         {const_cast<char*>("nativeWorldActivity"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuWorldActivity)},

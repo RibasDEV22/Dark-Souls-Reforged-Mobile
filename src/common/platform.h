@@ -51,6 +51,10 @@ uint32_t OutputSize();
 // GPU and render thread CPU microseconds, followed by frame intervals from oldest to newest.
 int ReadFrameHistory(int* out, int capacity);
 uint64_t FramesShown();
+// Successful Vulkan presentation requests, not measured panel scanouts.
+void CountFramePresented(bool generated);
+uint64_t FramesPresented();
+uint64_t GeneratedFramesPresented();
 
 void SetPaused(bool paused);
 bool IsPaused();
