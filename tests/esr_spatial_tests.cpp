@@ -2,6 +2,7 @@
 #include "hle/nvn/enhanced_super_resolution/spatial_math.h"
 #include "hle/nvn/enhanced_super_resolution/mobile_policy.h"
 #include "hle/nvn/enhanced_super_resolution/depth_math.h"
+#include "hle/nvn/enhanced_super_resolution/temporal_policy.h"
 #include <limits>
 #include <cassert>
 #include <cstdio>
@@ -86,5 +87,19 @@ int main(){
     assert(near(left[1],right[0])&&near(left[3],right[2]));
     const auto edge=LayerWeights(BilinearWeights(0,0.3),other,0.85);
     assert(edge[0]>right[0]&&edge[2]<right[2]);
-    std::puts("ESR spatial, mobile budget and depth reconstruction: PASS");
+    static_assert(TemporalExtent(640,360,1280,720));
+    static_assert(!TemporalExtent(1280,720,1280,720));
+    static_assert(!TemporalExtent(1920,1080,3840,2160));
+    static_assert(TemporalStrength(120)==1.f&&TemporalStrength(-1)==0.f);
+    ResolveHistory history;
+    ResolveKey key{1280,720,37,3,0,1,true};
+    assert(!history.CanRead(0,10,1,key));
+    history.Commit(0,10,1,key);
+    assert(history.CanRead(0,11,1,key));
+    assert(!history.CanRead(1,11,1,key)&&!history.CanRead(0,12,1,key));
+    assert(!history.CanRead(0,11,2,key));
+    auto changed=key;changed.quality=2;assert(!history.CanRead(0,11,1,changed));
+    history.Commit(1,UINT32_MAX,2,key);assert(history.CanRead(1,0,2,key));
+    history.Reset();assert(!history.CanRead(1,0,2,key));
+    std::puts("ESR spatial, depth, budget and temporal lineage: PASS");
 }

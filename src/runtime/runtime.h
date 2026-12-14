@@ -28,6 +28,7 @@ struct RuntimeConfig {
     int esr_depth = 65; // 0-100, spatial layer separation on High/Ultra
     int esr_aa = 75; // diagonal coverage strength, 0-100
     int esr_sharpness = 45; // 0-100, bounded contrast-adaptive sharpening
+    int esr_temporal = 0; // opt-in temporal accumulation strength (0-100)
     bool esr_capture = false; // experimental low-resolution temporal input capture
     bool native_frame_repeat = false; // experimental real-frame interpolation
     int efg_quality = 0; // adaptive, eco, performance, quality, legacy

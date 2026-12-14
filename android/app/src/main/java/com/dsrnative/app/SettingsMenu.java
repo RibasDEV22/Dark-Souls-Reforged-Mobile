@@ -841,6 +841,8 @@ public final class SettingsMenu {
                 new String[]{"0","25","50","75","100"},new String[]{"0%","25%","50%","75%","100%"}, "75");
         choice("esr_sharpness", Strings.t("esr_sharpness_t"), Strings.t("graphics_live_note"),
                 new String[]{"0","25","45","60","80","100"},new String[]{"0%","25%","45%","60%","80%","100%"}, "45");
+        choice("esr_temporal", Strings.t("esr_temporal_t"), Strings.t("esr_temporal_n")+" "+Strings.t("graphics_live_note"),
+                new String[]{"0","25","50","75","100"},new String[]{Strings.t("off"),"25%","50%","75%","100%"}, "0");
         toggle("esr_capture", Strings.t("esr_capture_t"), Strings.t("esr_capture_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
         section("Reforged Post-processing");
         choice("fxaa", Strings.t("enhanced_aa_t"), Strings.t("enhanced_aa_n") + " " + Strings.t("graphics_live_note"),
@@ -2201,6 +2203,7 @@ public final class SettingsMenu {
             case "esr_depth":
             case "esr_precision":
             case "esr_adaptive":
+            case "esr_temporal":
             case "esr_capture":
             case "native_frame_repeat":
             case "efg_quality":

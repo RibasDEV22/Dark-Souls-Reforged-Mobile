@@ -560,6 +560,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "enhanced_dof = 1\n"
                     "enhanced_dof_focus = 1\n"
                     "esr_capture = 0\n"
+                    "esr_temporal = 0\n"
                     "esr_quality = 0\n"
                     "esr_sharpness = 45\n"
                     "esr_aa = 75\n"
@@ -745,6 +746,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "esr_depth")) cfg->esr_depth = std::clamp(v,0,100);
             else if (!strcmp(key, "esr_aa")) cfg->esr_aa = std::clamp(v,0,100);
             else if (!strcmp(key, "esr_sharpness")) cfg->esr_sharpness = std::clamp(v,0,100);
+            else if (!strcmp(key, "esr_temporal")) cfg->esr_temporal = std::clamp(v,0,100);
             else if (!strcmp(key, "esr_capture")) cfg->esr_capture = v == 1;
             else if (!strcmp(key, "native_frame_repeat")) cfg->native_frame_repeat = v == 1;
             else if (!strcmp(key, "efg_quality")) cfg->efg_quality = std::clamp(v,0,4);
@@ -2100,6 +2102,7 @@ void StartGame(android_app* app) {
             cfg.lighter_post_fx = cfg.enhanced_post_fx = false;
             cfg.enhanced_water = false;
             cfg.esr_capture = false;
+            cfg.esr_temporal = 0;
             cfg.esr_quality = 0;
             cfg.render_pass_objects = true;
             cfg.present_mode = "fifo";

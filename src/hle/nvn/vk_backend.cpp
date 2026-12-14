@@ -69,6 +69,7 @@
 #include "hle/nvn/enhanced_super_resolution/capture.h"
 #include "hle/nvn/enhanced_super_resolution/spatial_policy.h"
 #include "hle/nvn/enhanced_super_resolution/mobile_policy.h"
+#include "hle/nvn/enhanced_super_resolution/temporal_policy.h"
 #include "hle/nvn/enhanced_frame_generation/mobile_budget.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
@@ -1828,6 +1829,8 @@ public:
         }
         const int64_t pair_queued_ns = SteadyNs();
         const auto memory=dsr::platform::MemoryPressureGeneration();
+        if(memory!=esr_memory_epoch_){ReleaseEsrInputs();esr_memory_epoch_=memory;}
+        if(!EsrTemporalRequested()&&!dsr::GetRuntime().config.esr_capture&&esr_output_[0].image)ReleaseEsrInputs();
         if(memory!=efg_memory_epoch_) {
             efg_memory_epoch_=memory;
             efg_recovery_.Trim(pair_queued_ns);
@@ -2140,7 +2143,7 @@ private:
         ResetEfgBudget();
         frame_cadence_at_ = {};
         efg_history_.Reset();
-        esr_capture_.Reset();esr_recorded_=esr_ambiguous_=false;
+        esr_capture_.Reset();esr_resolve_history_.Reset();esr_output_pending_=false;esr_recorded_=esr_ambiguous_=false;
         frame_clean_owner_ = 0;
         frame_clean_ambiguous_ = false;
         sc_images_.clear();
@@ -2156,9 +2159,10 @@ private:
         kill_image(post_depth_full_);
         for(auto& level:occ_hiz_levels_) kill_image(level);
         occ_hiz_trace_token_=0;
-        esr_capture_.Reset();esr_recorded_=esr_ambiguous_=false;
+        esr_capture_.Reset();esr_resolve_history_.Reset();esr_output_pending_=false;esr_recorded_=esr_ambiguous_=false;
         for(auto& img:esr_color_) kill_image(img);
         for(auto& img:esr_depth_) kill_image(img);
+        for(auto& img:esr_output_) kill_image(img);
         for(auto* img:{&esr_luma_,&esr_coarse_,&esr_forward_,&esr_reverse_,&esr_checked_}) kill_image(*img);
         kill_image(frame_clean_);
         kill_image(frame_hud_composite_);
@@ -3240,7 +3244,7 @@ private:
         ResetEfgBudget();
         frame_cadence_at_ = {};
         efg_history_.Reset();
-        esr_capture_.Reset();esr_recorded_=esr_ambiguous_=false;
+        esr_capture_.Reset();esr_resolve_history_.Reset();esr_output_pending_=false;esr_recorded_=esr_ambiguous_=false;
         frame_clean_owner_ = 0;
         frame_clean_ambiguous_ = false;
         sc_images_.clear();
@@ -8737,7 +8741,7 @@ private:
                 enhanced_world_seen_ = true;
                 const bool blur_camera = EnhancedFinalBoundary() && config.enhanced_motion_blur > 0 &&
                     !config.original_post_fx;
-                const bool fg_camera = (RepeatPresentationEnabled() || config.esr_capture) && VerifiedToneBoundary();
+                const bool fg_camera = (RepeatPresentationEnabled() || config.esr_capture || config.esr_temporal>0) && VerifiedToneBoundary();
                 if ((blur_camera || fg_camera) && !config.enhanced_unlit_test &&
                     !config.enhanced_visual_test)
                     SampleEnhancedMotionCamera();
@@ -10967,8 +10971,9 @@ private:
         if(changes.count("esr_quality")||changes.count("esr_precision")||changes.count("esr_adaptive")) {
             esr_budget_.Reset();esr_budget_at_={};esr_effective_quality_=0;
         }
-        if(!c.esr_capture) ReleaseEsrInputs();
-        else if(changes.count("esr_capture") || changes.count("enhanced_post_fx")) { esr_capture_.Reset(); esr_recorded_=false; }
+        // Any live graphics change can alter the history's color domain.
+        if(!c.esr_capture&&!(c.esr_temporal>0&&c.esr_quality>=2)) ReleaseEsrInputs();
+        else { esr_capture_.Reset();esr_resolve_history_.Reset();esr_recorded_=esr_output_pending_=false; }
         UpdateBloomPolicy();
         // Device feature flags stay fixed; only switch runtime policy on resources already supported.
         mip_skip_ = c.texture_mip_skip > 0;
@@ -11057,7 +11062,7 @@ private:
         Image* sh = SharpImage(src);
         if (!sh) return nullptr;
         if (InOpenPass(&src) || InOpenPass(sh)) EndRendering();
-        if (post && dsr::GetRuntime().config.esr_capture && VerifiedToneBoundary() &&
+        if (post && (dsr::GetRuntime().config.esr_capture||EsrTemporalRequested()) && VerifiedToneBoundary() &&
             enhanced_world_seen_ && enhanced_tone_target_==src.serial) CaptureEsrInputs(src,*sh);
         SharpEnlarge(src, *sh, post, enhanced);
         SharpEntry& e = sharp_imgs_[src.serial];
@@ -11071,7 +11076,7 @@ private:
     // replaces the bilinear blit. Fragment passes over a full-screen triangle in render pass objects (every driver has
     // them): no compute, no storage images. FXAA's SPIR-V is checked in (postfx_spv.h); FSR's is compiled from
     // src/hle/nvn/shaders at build time (DSR_HAVE_FSR1; without glslc the build leaves FSR out).
-    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostEfgScene, kPostEfgReconstruct, kPostEsrDepthCapture, kPostEsrSpatial, kPostEsrSpatialFull, kPostKinds };
+    enum PostKind { kPostFxaaFast, kPostFxaaQuality, kPostEasu, kPostRcas, kPostEnhanced, kPostEasuFull, kPostRcasFull, kPostBloom, kPostExposure, kPostDepthPrepare, kPostDepthComposite, kPostFrameFlow, kPostFrameInterpolate, kPostFrameHud, kPostOcclusionReduce, kPostEfgLuma, kPostEfgMotion, kPostEfgCheck, kPostEfgScene, kPostEfgReconstruct, kPostEsrDepthCapture, kPostEsrSpatial, kPostEsrSpatialFull, kPostEsrTemporal, kPostKinds };
     struct PostPipe {
         VkPipeline pipe = VK_NULL_HANDLE;
         VkRenderPass rp = VK_NULL_HANDLE;
@@ -11088,7 +11093,8 @@ private:
         VkSampler src_sampler, aux_sampler, exposure_sampler, fourth_sampler, fifth_sampler;
         uint32_t w, h, push_size;
         uint32_t binding_count;
-        bool enhanced, hiz, temporal;
+        bool enhanced, hiz, temporal, esr_resolve;
+        uint64_t esr_epoch;
         uint32_t push[20];
     };
     VkShaderModule post_vs_ = VK_NULL_HANDLE, post_fsr_vs_ = VK_NULL_HANDLE, post_fs_[kPostKinds] = {};
@@ -11120,6 +11126,15 @@ private:
     uint64_t efg_eligible_frames_=0, efg_clean_frames_=0, efg_color_frames_=0, efg_budget_blocked_frames_=0;
     temporal::Core efg_history_{};
     esr::Capture esr_capture_{};
+    esr::ResolveHistory esr_resolve_history_{};
+    std::array<Image,2> esr_output_{};
+    esr::ResolveKey esr_pending_key_{};
+    bool esr_output_pending_=false;
+    uint64_t esr_input_epoch_=0,esr_pending_epoch_=0;
+    bool EsrTemporalRequested() const {
+        const auto& c=dsr::GetRuntime().config;
+        return c.esr_temporal>0&&esr_budget_.Effective(esr::Quality(c.esr_quality),c.esr_adaptive)>=2;
+    }
     esr::MobileBudget esr_budget_{};
     std::chrono::steady_clock::time_point esr_budget_at_{};
     uint32_t esr_effective_quality_=0;
@@ -11242,6 +11257,8 @@ private:
                 LOGW(kTag,"ESR relaxed variant unavailable");
             if (!module(kEsrSpatialFullSpv,sizeof kEsrSpatialFullSpv,&post_fs_[kPostEsrSpatialFull]))
                 LOGW(kTag,"ESR FP32 variant unavailable");
+            if (!module(kEsrTemporalSpv,sizeof kEsrTemporalSpv,&post_fs_[kPostEsrTemporal]))
+                LOGW(kTag,"ESR temporal unavailable; using Spatial");
             if (!module(kEsrDepthCaptureSpv,sizeof kEsrDepthCaptureSpv,&post_fs_[kPostEsrDepthCapture]))
                 LOGW(kTag,"ESR depth capture unavailable");
             const bool efg_luma_ok = module(kEfgLumaSpv, sizeof kEfgLumaSpv, &post_fs_[kPostEfgLuma]);
@@ -11438,6 +11455,9 @@ private:
     }
     // Recorder thread: one full-target pass sampling job.src_view.
     void RecordPostPass(VkCommandBuffer cb, const PostJob& j) {
+        // Spatial has already populated the real destination. A failed
+        // earlier flow/depth producer must not overwrite it with stale data.
+        if(j.esr_resolve&&j.esr_epoch!=efg_record_epoch_.load(std::memory_order_acquire))return;
         VkDescriptorSet set = VK_NULL_HANDLE;
         if (!AllocPostSet(&set)) {
             LogOnce("postfx_set", "post-processing: no descriptor set");
@@ -11498,7 +11518,7 @@ private:
         j.rp = rp;
         j.fb = fb;
         j.src_view = sv;
-        j.binding_count = kind == kPostEfgReconstruct ? 5u : EsrSpatialKind(kind) ? 4u : (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
+        j.binding_count = (kind == kPostEfgReconstruct || kind == kPostEsrTemporal) ? 5u : EsrSpatialKind(kind) ? 4u : (kind == kPostEnhanced || kind == kPostDepthComposite || kind == kPostFrameInterpolate ||
             kind == kPostFrameFlow || kind == kPostFrameHud || kind == kPostEfgCheck || kind == kPostEfgLuma) ? 3u :
             (kind == kPostExposure || kind == kPostDepthPrepare || kind == kPostOcclusionReduce ||
              kind == kPostEfgMotion || kind == kPostEfgScene || kind == kPostEsrDepthCapture) ? 2u : 1u;
@@ -11522,13 +11542,19 @@ private:
         };
         if (!input(aux, j.aux_view, j.aux_sampler) || !input(exposure, j.exposure_view, j.exposure_sampler) ||
             !input(fourth, j.fourth_view, j.fourth_sampler) || !input(fifth, j.fifth_view, j.fifth_sampler)) return false;
+        if(kind==kPostEsrTemporal){
+            if(!post_depth_sampler_||!fourth||!fifth)return false;
+            j.fourth_sampler=j.fifth_sampler=post_depth_sampler_;
+        }
         j.w = uint32_t(dst.width);
         j.h = uint32_t(dst.height);
         j.push_size = push_words * 4;
         j.enhanced = kind == kPostEnhanced || EsrSpatialKind(kind);
         j.temporal = kind==kPostFrameFlow || kind==kPostFrameInterpolate || kind==kPostFrameHud ||
             kind==kPostEfgLuma || kind==kPostEfgMotion || kind==kPostEfgCheck ||
-            kind==kPostEfgScene || kind==kPostEfgReconstruct || kind==kPostEsrDepthCapture;
+            kind==kPostEfgScene || kind==kPostEfgReconstruct || kind==kPostEsrDepthCapture ||
+            kind==kPostEsrTemporal || EsrSpatialKind(kind);
+        j.esr_resolve=kind==kPostEsrTemporal;j.esr_epoch=esr_input_epoch_;
         memcpy(j.push, push, push_words * 4);
         Rec([this, j](VkCommandBuffer cb) { RecordPostPass(cb, j); });
         if (render_trace_.Active())
@@ -11611,9 +11637,11 @@ private:
     // Source-domain capture is intentionally separate from EFG's display-domain
     // history. It reuses the same validated flow shaders, not its image objects.
     void ReleaseEsrInputs() {
-        esr_capture_.Reset();esr_recorded_=esr_ambiguous_=false;
+        esr_capture_.Reset();esr_resolve_history_.Reset();esr_output_pending_=false;esr_recorded_=esr_ambiguous_=false;
         for(auto& img:esr_color_) if(img.image) DestroyImage(img);
         for(auto& img:esr_depth_) if(img.image) DestroyImage(img);
+        for(auto& img:esr_output_) if(img.image) DestroyImage(img);
+        esr_resolve_history_.Reset();esr_output_pending_=false;
         for(auto* img:{&esr_luma_,&esr_coarse_,&esr_forward_,&esr_reverse_,&esr_checked_})
             if(img->image) DestroyImage(*img);
     }
@@ -11669,7 +11697,14 @@ private:
         if(memory!=esr_memory_epoch_) {
             ReleaseEsrInputs();esr_memory_epoch_=memory;return;
         }
-        if(!c.esr_capture||dsr::IsGameMoviePlaying()||dsr::platform::IsPaused()||
+        const bool temporal=EsrTemporalRequested()&&esr::TemporalExtent(src.width,src.height,owner.width,owner.height)&&
+            dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed)>24;
+        if(!c.esr_capture&&!temporal){ReleaseEsrInputs();return;}
+        const uint64_t epoch=efg_record_epoch_.load(std::memory_order_acquire);
+        if(epoch!=esr_input_epoch_){esr_capture_.Reset();esr_resolve_history_.Reset();}
+        esr_input_epoch_=epoch;
+        esr_output_pending_=false;
+        if(dsr::IsGameMoviePlaying()||dsr::platform::IsPaused()||
             dsr::performance::WorldTransition()||c.enhanced_visual_test||c.enhanced_unlit_test||
             !esr::EligibleExtent(uint32_t(src.width),uint32_t(src.height))||
             !src.written||!PostFxUsable(src)) {esr_capture_.Reset();return;}
@@ -11704,13 +11739,51 @@ private:
             std::to_string(depth_recorded)+" previous_depth="+std::to_string(pair.valid()&&pair.previous.current_depth_verified)+
             " estimated_flow="+std::to_string(flow)+" source="+TraceImage(&src),true);
     }
+    // Called after spatial rendering, before HUD composition. The real
+    // destination already contains a valid spatial frame. Copies and resolve
+    // share the ordered graphics queue; no waits or CPU readbacks.
+    void ResolveEsrTemporal(Image& dst,uint32_t q,uint32_t effects,int kind,bool guide) {
+        if(!EsrTemporalRequested()||!post_fs_[kPostEsrTemporal]||
+           !esr_capture_.Matches(occ_frame_,dst.serial)||!esr_recorded_||esr_ambiguous_||
+           !esr_capture_.Depth()||(effects&uint32_t(dsr::enhanced_rendering::MotionBlur)))return;
+        const int next=esr_capture_.Next(),prev=esr_capture_.Previous();
+        const auto& source=esr_color_[next];
+        if(!esr::TemporalExtent(source.width,source.height,dst.width,dst.height)||
+           dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed)<=24)return;
+        const esr::ResolveKey key{uint32_t(dst.width),uint32_t(dst.height),uint32_t(dst.vk_format),
+            q,effects,uint32_t(kind),guide};
+        const auto epoch=esr_input_epoch_;
+        if(!CopyFrameImage(dst,esr_output_[next]))return;
+        bool blended=false;
+        if(prev>=0&&esr_capture_.PreviousDepth()&&
+           esr_capture_.Products().Has(temporal::Product::Reverse)&&esr_checked_.written&&
+           esr_resolve_history_.CanRead(prev,occ_frame_,epoch,key)&&esr_output_[prev].written&&
+           esr_depth_[prev].written&&esr_depth_[next].written){
+            const auto& c=dsr::GetRuntime().config;
+            const uint32_t push[6]={FloatBits(1.f/dst.width),FloatBits(1.f/dst.height),
+                FloatBits(1.f/source.width),FloatBits(1.f/source.height),
+                FloatBits(esr::TemporalStrength(c.esr_temporal)),PostPerceptual(dst.vk_format)?1u:0u};
+            blended=PostPass(kPostEsrTemporal,esr_output_[next],dst,push,6,
+                &esr_output_[prev],&esr_checked_,&esr_depth_[next],&esr_depth_[prev]);
+            // The resolve reads the current slot before this ordered copy
+            // replaces it. If recorder skips the resolve, dst stays Spatial.
+            if(blended&&!CopyFrameImage(dst,esr_output_[next]))return;
+        }
+        esr_pending_key_=key;esr_pending_epoch_=epoch;esr_output_pending_=true;
+        if(render_trace_.Active())render_trace_.Event(std::string("esr temporal queued=")+
+            std::to_string(blended)+" history_slot="+std::to_string(next),true);
+    }
     void FinishEsrInputs(uint64_t owner) {
         if(esr_capture_.Pending()) {
-            // Present advances the guest epoch before submitting the real image.
+            const int next=esr_capture_.Next();
             const bool ok=esr_capture_.Finish(occ_frame_-1u,owner,esr_recorded_&&!esr_ambiguous_);
+            if(ok&&esr_output_pending_)esr_resolve_history_.Commit(next,occ_frame_-1u,esr_pending_epoch_,esr_pending_key_);
+            else esr_resolve_history_.Reset();
             if(render_trace_.Active()) render_trace_.Event("esr_inputs committed="+std::to_string(ok),true);
-        } else if(dsr::GetRuntime().config.esr_capture) esr_capture_.Reset();
-        esr_recorded_=esr_ambiguous_=false;
+        } else {
+            esr_capture_.Reset();esr_resolve_history_.Reset();
+        }
+        esr_output_pending_=false;esr_recorded_=esr_ambiguous_=false;
     }
     // This is deliberately restricted to an explicit render-profiler trace.
     // It executes actual Vulkan reduction passes, but never authorizes a skip:
@@ -12340,6 +12413,7 @@ private:
                 }
             }
             if(done) {
+                if(!blurred)ResolveEsrTemporal(dst,q,esr_fx,kind,guide!=nullptr);
                 ++enhanced_queued_;
                 if(render_trace_.Active())render_trace_.Event("esr spatial quality="+std::to_string(q)+" precision="+(kind==kPostEsrSpatialFull?"full":"relaxed")+
                     " depth="+std::to_string(guide!=nullptr)+" source="+TraceImage(in)+" output="+TraceImage(&dst),true);
@@ -13254,7 +13328,7 @@ private:
         if (img->serial == enhanced_tone_target_) enhanced_tone_target_ = 0;
         auto it = sharp_imgs_.find(img->serial);
         if (it != sharp_imgs_.end()) {
-            if(esr_capture_.Matches(occ_frame_,it->second.img.serial)) {esr_capture_.Reset();esr_recorded_=false;esr_ambiguous_=true;}
+            if(esr_capture_.Matches(occ_frame_,it->second.img.serial)) {esr_capture_.Reset();esr_resolve_history_.Reset();esr_output_pending_=false;esr_recorded_=false;esr_ambiguous_=true;}
             if (frame_clean_owner_ == it->second.img.serial) frame_clean_owner_ = 0;
             it->second.active = false; it->second.img.enhanced_frame = 0;
         }
