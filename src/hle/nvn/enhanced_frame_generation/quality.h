@@ -26,6 +26,11 @@ inline bool RefreshSupports(int multiplier,int64_t refresh) {
     const int64_t n=std::max<int64_t>(1,(period+refresh/2)/refresh);
     return std::llabs(n*refresh-period)<=350'000;
 }
+// Plain FIFO can present one phase per refresh without the optional timing extension.
+inline bool FifoRefreshSupports(int multiplier,int64_t refresh) {
+    return refresh>=2'000'000&&refresh<=40'000'000&&
+        std::llabs(refresh-PeriodFor(multiplier))<=350'000;
+}
 struct Headroom {
     bool timed=false;
     int64_t refresh=0;
@@ -36,13 +41,13 @@ struct Headroom {
 // conservative projected GPU headroom. Hold hysteresis outside this function.
 inline int AdmitMultiplier(int requested, Quality q, const Headroom& h) {
     requested=RequestedMultiplier(requested);
-    if(requested==2||q==Quality::Legacy||!h.timed||h.samples<8||
+    if(requested==2||q==Quality::Legacy||h.samples<8||
        !std::isfinite(h.total_gpu_ms)||!std::isfinite(h.resolve_ms)||!std::isfinite(h.hud_ms)||
        h.total_gpu_ms<=0||h.resolve_ms<0||h.hud_ms<0)return 2;
     // Current aggregate can already include extra phases. Conservative
     // overestimation is preferable to oversubscribing the mobile GPU.
     for(int n=requested;n>=3;--n) {
-        if(!RefreshSupports(n,h.refresh))continue;
+        if(!(h.timed?RefreshSupports(n,h.refresh):FifoRefreshSupports(n,h.refresh)))continue;
         const double extra=std::max(0.75,h.resolve_ms+h.hud_ms);
         if(h.total_gpu_ms+(n-2)*extra<=27.0)return n;
     }

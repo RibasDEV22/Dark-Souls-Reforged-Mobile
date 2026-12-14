@@ -5,8 +5,8 @@ using namespace dsr::hle::nvn::efg;
 int main() {
     constexpr Ns t=1'000'000'000;
     Scheduler s;
-    assert(AcquireBudget(2)==8'000'000);
-    assert(AcquireBudget(3)==kAcquireBudget && AcquireBudget(4)==kAcquireBudget);
+    assert(AcquireBudget(2)==16'000'000);
+    assert(AcquireBudget(3)==10'000'000 && AcquireBudget(4)==PeriodFor(4));
     assert(CompatibleRefresh(16'666'667));
     assert(CompatibleRefresh(8'333'333));
     assert(!CompatibleRefresh(11'111'111));
@@ -73,5 +73,20 @@ int main() {
     auto triple2=s.Generated(t+1000000,t,11111111,true,3,1);
     assert(triple2.accept);s.AcceptedGenerated(triple2.desired);
     assert(s.Real(t+2000000,true,true)==triple2.desired+PeriodFor(3));
+    s.Reset();
+    auto fifo=s.Generated(t,t,8333333,false,4,0);
+    assert(fifo.accept && fifo.desired==0);s.AcceptedGenerated(0);
+    assert(s.Generated(t+8000000,t,8333333,false,4,1).accept);s.AcceptedGenerated(0);
+    assert(s.Generated(t+16000000,t,8333333,false,4,2).accept);
+    s.Reset();
+    assert(!s.Generated(t,t,16666667,false,4,0).accept);
+    DeliveryGate delivery;
+    for(int i=0;i<89;++i)assert(delivery.Update(true,0));
+    assert(!delivery.Update(true,0));
+    for(int i=0;i<180;++i)assert(!delivery.Update(true,0));
+    assert(delivery.Update(true,0));
+    for(uint64_t i=1;i<200;++i)assert(delivery.Update(true,i));
+    assert(!delivery.Update(false,200));
+    assert(delivery.Update(true,200));
     std::puts("Enhanced Frame Generation scheduler: PASS");
 }

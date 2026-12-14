@@ -37,6 +37,7 @@
 namespace dsr {
 namespace {
 float* g_game_step = nullptr;  // the game's per-frame time step (scratch page), when patched
+std::atomic<bool> g_efg_cap_active{false};
 uint32_t* g_post_bypass = nullptr; // four independent words: AO, DOF, camera blur, shafts
 uint32_t* g_post_observed = nullptr; // two separate words: original AO and DOF bytes + 1
 const uint32_t *g_native_ao=nullptr,*g_native_dof=nullptr,*g_native_bloom=nullptr,
@@ -838,7 +839,7 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
     const bool transition_edge=transition||was_transition;
     was_transition=transition;
     const bool valid_work = last.time_since_epoch().count() != 0 && performance::ValidWork(work_ns) && !MoviePlaying() && !transition_edge;
-    if (rt.config.dynamic_fps && !NativeFrameRepeatRequested(rt.config) && valid_work)
+    if (rt.config.dynamic_fps && !FrameGenerationCapActive() && valid_work)
         DynamicStep(double(work_ns) / 1e6);
     else if (!rt.config.dynamic_fps)
         g_dyn = {};
@@ -943,11 +944,11 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
     // the moment the game thread passes here varies by a few ms (it waits for the render thread, the deadline
     // moves): a time step of exactly what each frame is shown for keeps motion even (the measured one made the
     // game move unevenly against even frames: micro stutter).
-    if (LimiterPacedRecently() && !MoviePlaying() && !NativeFrameRepeatRequested(rt.config)) {
+    if (LimiterPacedRecently() && !MoviePlaying() && !FrameGenerationCapActive()) {
         const double p = 1.0 / fps;
         seconds = std::max(1.0, std::round(seconds / p)) * p;
     }
-    const bool frame_gen = NativeFrameRepeatRequested(rt.config) && !MoviePlaying() && FrameRateAdjustable();
+    const bool frame_gen = FrameGenerationCapActive() && !MoviePlaying();
     // Do not try to catch up after loading, suspension or a debugger stop.
     if (frame_gen && (seconds > 0.25 || seconds <= 0.0)) seconds = 1.0 / fps;
     last = now;
@@ -1147,6 +1148,11 @@ void SetMoviePlaying(bool playing) {
     LOGI("hooks", "movie %s: frame rate %d fps", playing ? "started" : "ended", FrameRateNow());
 }
 bool FrameRateAdjustable() { return g_game_step != nullptr; }
+void SetFrameGenerationCapActive(bool active) {g_efg_cap_active.store(active,std::memory_order_release);}
+bool FrameGenerationCapActive() {
+    return g_efg_cap_active.load(std::memory_order_acquire) &&
+        NativeFrameRepeatRequested(GetRuntime().config) && FrameRateAdjustable();
+}
 namespace {
 std::atomic<int> g_gpu_has_bc{-1};
 }
@@ -1156,7 +1162,7 @@ int FrameRateNow() {
     if (MoviePlaying()) return MovieFps();
     const RuntimeConfig& c = GetRuntime().config;
     return std::min(thermal_cap.load(std::memory_order_relaxed),
-                    NativeFrameRepeatRequested(c) && FrameRateAdjustable() ? 30 :
+                    FrameGenerationCapActive() ? 30 :
                     c.dynamic_fps ? performance::EffectiveAutoRate(g_cap_fps.load(std::memory_order_relaxed), thermal_cap.load(std::memory_order_relaxed), android_battery_game_mode.load(std::memory_order_relaxed)) : FixedFps(c));
 }
 

@@ -298,6 +298,8 @@ inline bool NativeFrameRepeatRequested(const RuntimeConfig& c) {
     return __atomic_load_n(&c.native_frame_repeat, __ATOMIC_ACQUIRE);
 }
 bool FrameRateAdjustable();  // the frame rate patches are in: config.target_fps may change while the game runs
+void SetFrameGenerationCapActive(bool active);
+bool FrameGenerationCapActive();
 // The rate a fixed cap paces at: target_fps (30..60), or with fps = unlocked the screen's refresh rate (60..144).
 inline int FixedFps(const RuntimeConfig& c) {
     if (c.unlocked_fps) return c.display_hz < 60 ? 60 : (c.display_hz > 144 ? 144 : c.display_hz);

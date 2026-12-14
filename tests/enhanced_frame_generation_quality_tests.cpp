@@ -14,6 +14,11 @@ int main(){
     assert(!RefreshSupports(3,0));
     Headroom h{true,8333333,10,18,1.5,0.4};
     assert(AdmitMultiplier(4,Quality::Adaptive,h)==4);
+    h.timed=false;
+    assert(AdmitMultiplier(4,Quality::Adaptive,h)==4);
+    assert(!FifoRefreshSupports(2,8333333));
+    assert(AdmitMultiplier(3,Quality::Adaptive,h)==2);
+    h.timed=true;
     assert(AdmitMultiplier(3,Quality::Adaptive,h)==2);
     h.refresh=11111111;
     assert(AdmitMultiplier(4,Quality::Adaptive,h)==3);
