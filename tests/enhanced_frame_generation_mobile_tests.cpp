@@ -19,7 +19,9 @@ int main(){
     assert(b.Divisor()==16&&!b.Suspended());
     for(int i=0;i<8;++i)b.Update(43,32,0,false);
     assert(b.Suspended());
-    for(int i=0;i<45;++i)b.Update(33,20,0,false);
+    for(int i=0;i<44;++i)b.Update(33,28,0,false);
+    assert(b.Suspended());
+    b.Update(33,28,0,false);
     assert(!b.Suspended()&&b.Divisor()==16);
     for(int i=0;i<90;++i)b.Update(33,20,1,true);
     assert(b.Divisor()==8);

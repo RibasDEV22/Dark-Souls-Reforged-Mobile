@@ -1841,24 +1841,41 @@ public:
         }
         pj.temporal_epoch=recording;
         efg_drop_cooldown_.Observe(efg_multi_drop_serial_.load(std::memory_order_relaxed));
-        const bool eligible = RepeatPresentationEnabled() && !repeat_render_sems_.empty() && src &&
+        const bool requested = dsr::NativeFrameRepeatRequested(dsr::GetRuntime().config);
+        const bool enabled = RepeatPresentationEnabled();
+        const bool eligible = enabled && !repeat_render_sems_.empty() && src &&
                             !dsr::IsGameMoviePlaying() && !dsr::platform::IsPaused() &&
                             !dsr::performance::WorldTransition() && !efg_recovery_.Blocked(pair_queued_ns);
         pj.fg_active = eligible;
-        pj.queued_ns = pair_queued_ns;
-        if (eligible) UpdateFrameInterpolationBudget();
-        const bool clean = eligible && !frame_clean_ambiguous_ && frame_clean_owner_ == src->serial &&
-            frame_clean_.image && frame_clean_.width == src->width && frame_clean_.height == src->height &&
-            frame_clean_.vk_format == src->vk_format;
-        // Do not estimate motion from a menu or a composited HUD with unknown lineage.
+        if (requested) {
+            ++efg_requested_frames_;
+            if (!enabled) ++efg_unadjustable_frames_;
+            else if (repeat_render_sems_.empty()) ++efg_sync_missing_frames_;
+        }
+        if (eligible) { ++efg_eligible_frames_; UpdateFrameInterpolationBudget(); }
+        const bool captured_clean = eligible && !frame_clean_ambiguous_ && frame_clean_owner_ == src->serial &&
+            frame_clean_.image && frame_clean_.written && frame_clean_.width == src->width &&
+            frame_clean_.height == src->height && frame_clean_.vk_format == src->vk_format;
+        // A missing HUD boundary must not silently disable all interpolation.
+        // Require a short stable run before changing history source; otherwise
+        // alternating recognized/unrecognized HUD frames can never form a pair.
+        efg_clean_run_ = captured_clean && !frame_flow_overload_ ? std::min(efg_clean_run_+1,3) : 0;
+        const bool clean = captured_clean && efg_clean_run_>=3;
         const bool world_only = eligible && enhanced_world_seen_ && !enhanced_hud_seen_ &&
             (!sharp || !SharpActive(*game_frame));
         std::array<Image*,3> generated{};
         int generated_count=0;
-        if (eligible && !frame_flow_overload_ && (clean || world_only))
+        if (eligible && !frame_flow_overload_) {
+            // The actual final presented image is always a valid candidate for
+            // optical flow. Without verified HUD/depth lineage, use color only.
+            if (clean) ++efg_clean_frames_;
+            else ++efg_color_frames_;
             generated_count = PrepareFrameInterpolation(clean ? frame_clean_ : *src, clean ? src : nullptr,
-                                                        VerifiedFrameDepth(), SelectEfgMultiplier(), generated);
-        else efg_history_.Reset();
+                (clean || world_only) ? VerifiedFrameDepth() : nullptr, SelectEfgMultiplier(), generated);
+        } else {
+            if (eligible) ++efg_budget_blocked_frames_;
+            efg_history_.Reset();
+        }
         if (!eligible) {
             if (frame_cadence_at_.time_since_epoch().count()) ResetEfgBudget();
             frame_cadence_at_ = {};
@@ -1893,6 +1910,8 @@ public:
         ProfPresentEnd();
         FinishRenderTrace(game_frame, src);
         prof_frame_start_ = true;
+        // The deadline measures recorder queue age, not CPU-side synthesis recording.
+        pj.queued_ns = SteadyNs();
         // Every generated phase is earlier than the current real image.
         // All synthesis is recorded before the real history is overwritten.
         // Each phase receives its own slot/fence/acquisition, in queue order.
@@ -2475,7 +2494,7 @@ private:
         // Discard an optional intermediate before acquiring a WSI image.
         // Still submit the recorded commands: history writes, fences, and
         // resource retirement must remain in their original queue order.
-        if ((pj.generated || pj.duplicate) && (Lost() || swapchain_dirty_)) {
+        if (pj.generated && (Lost() || swapchain_dirty_)) {
             efg_scheduler_.Reset();
             SubmitSlot(i, VK_NULL_HANDLE, VK_NULL_HANDLE);
             return;
@@ -2509,7 +2528,7 @@ private:
         VkSemaphore acquire = repeat_sync ? repeat_acquire_sems_[i] : acquire_sem_;
         uint32_t idx = 0;
         const auto ta = std::chrono::steady_clock::now();
-        const uint64_t timeout = pj.generated ? uint64_t(efg::kAcquireBudget) : 1000000000ull;
+        const uint64_t timeout = pj.generated ? uint64_t(efg::AcquireBudget(pj.multiplier)) : 1000000000ull;
         VkResult r = vkAcquireNextImageKHR(device_, swapchain_, timeout, acquire, VK_NULL_HANDLE, &idx);
         t_acquire_.Add(ta);
         NoteLost(r, "vkAcquireNextImageKHR");
@@ -10151,6 +10170,15 @@ private:
         if (now - last_report_ < std::chrono::seconds(10)) return;
         last_report_ = now;
         Drain();  // the recorder's counters below
+        if (efg_requested_frames_) {
+            LOGI(kTag,"EFG input: requested=%llu eligible=%llu clean=%llu final-color=%llu budget-blocked=%llu unadjustable=%llu sync-missing=%llu (last 10s)",
+                (unsigned long long)efg_requested_frames_,(unsigned long long)efg_eligible_frames_,
+                (unsigned long long)efg_clean_frames_,(unsigned long long)efg_color_frames_,
+                (unsigned long long)efg_budget_blocked_frames_,(unsigned long long)efg_unadjustable_frames_,
+                (unsigned long long)efg_sync_missing_frames_);
+            efg_requested_frames_=efg_eligible_frames_=efg_clean_frames_=efg_color_frames_=0;
+            efg_budget_blocked_frames_=efg_unadjustable_frames_=efg_sync_missing_frames_=0;
+        }
         const auto generated = flow_presented_.exchange(0);
         const auto fallback = flow_fallback_.exchange(0), hud = flow_hud_.exchange(0), depth = flow_depth_.exchange(0);
         if (const auto repeated = repeat_presented_.exchange(0); repeated || generated || fallback)
@@ -11087,6 +11115,9 @@ private:
     uint64_t efg_hybrid_pairs_ = 0, efg_legacy_pairs_ = 0;
     uint64_t frame_clean_owner_ = 0; // sharp image serial, valid only for current guest frame
     bool frame_clean_ambiguous_ = false;
+    int efg_clean_run_ = 0;
+    uint64_t efg_requested_frames_=0, efg_unadjustable_frames_=0, efg_sync_missing_frames_=0;
+    uint64_t efg_eligible_frames_=0, efg_clean_frames_=0, efg_color_frames_=0, efg_budget_blocked_frames_=0;
     temporal::Core efg_history_{};
     esr::Capture esr_capture_{};
     esr::MobileBudget esr_budget_{};
@@ -11817,6 +11848,7 @@ private:
     }
     void ResetEfgBudget() {
         efg_budget_.Reset();
+        efg_clean_run_=0;
         ResetEfgProfile();
         frame_flow_divisor_=efg::MinimumDivisor(efg::Preset(dsr::GetRuntime().config.efg_quality));
         frame_flow_overload_=false;
@@ -11965,10 +11997,12 @@ private:
         output.fill(nullptr);
         int count=0;
         const auto now = std::chrono::steady_clock::now();
+        // Initialize the post pipeline before testing its shader module handles.
+        if (!PostFxUsable(src)) { efg_history_.Reset(); return 0; }
         const bool legacy_ready=post_fs_[kPostFrameFlow] && post_fs_[kPostFrameInterpolate];
         const bool hybrid_ready=post_fs_[kPostEfgLuma] && post_fs_[kPostEfgMotion] &&
             post_fs_[kPostEfgCheck] && (post_fs_[kPostEfgReconstruct] || post_fs_[kPostFrameInterpolate]);
-        if (!PostFxUsable(src) || (!legacy_ready && !hybrid_ready) ||
+        if ((!legacy_ready && !hybrid_ready) ||
             (composited && (!post_fs_[kPostFrameHud] || !PostFxUsable(*composited))) ||
             src.width < 32 || src.height < 32) {
             efg_history_.Reset();

@@ -8,6 +8,12 @@ inline constexpr Ns kOutputPeriod=16'666'667;
 inline constexpr Ns kLead=2'000'000;
 inline constexpr Ns kMaxAge=20'000'000;
 inline constexpr Ns kAcquireBudget=2'000'000;
+// A 2x FIFO surface can briefly have all images owned by the compositor.
+// Allow a bounded half-refresh wait for the midpoint; higher phase counts
+// retain the shorter budget to protect the real-frame deadline.
+inline Ns AcquireBudget(int multiplier) {
+    return RequestedMultiplier(multiplier)==2 ? 8'000'000 : kAcquireBudget;
+}
 struct Plan {
     bool accept=false;
     Ns desired=0;

@@ -5,6 +5,8 @@ using namespace dsr::hle::nvn::efg;
 int main() {
     constexpr Ns t=1'000'000'000;
     Scheduler s;
+    assert(AcquireBudget(2)==8'000'000);
+    assert(AcquireBudget(3)==kAcquireBudget && AcquireBudget(4)==kAcquireBudget);
     assert(CompatibleRefresh(16'666'667));
     assert(CompatibleRefresh(8'333'333));
     assert(!CompatibleRefresh(11'111'111));

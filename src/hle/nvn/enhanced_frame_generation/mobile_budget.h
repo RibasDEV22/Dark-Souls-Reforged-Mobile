@@ -24,8 +24,12 @@ public:
             have_cost_=true;
         }
         const bool slow=cadence>42||gpu>31;
-        const bool fast=cadence<37&&gpu>0&&gpu<25&&
-            (Suspended()||!have_cost_||cost_fast_);
+        // While suspended no interpolation timings arrive. Allow a bounded
+        // low-resolution retry on a stable near-30fps GPU, rather than requiring
+        // <25ms forever (which can lock FG off even after load has subsided).
+        const bool retry=Suspended()&&cadence<37&&gpu>0&&gpu<30;
+        const bool fast=retry||(!Suspended()&&cadence<37&&gpu>0&&gpu<25&&
+            (!have_cost_||cost_fast_));
         bad_=slow?std::min(bad_+1,120):0;
         good_=fast?std::min(good_+1,120):0;
         if(bad_>=8||cost_bad_>=8) {
