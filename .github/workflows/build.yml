@@ -139,6 +139,13 @@ jobs:
           javac -d "$RUNNER_TEMP/nexus-handshake-tests" android/app/src/main/java/com/dsrnative/app/NexusHandshake.java tests/java/NexusHandshakeTest.java
           java -cp "$RUNNER_TEMP/nexus-handshake-tests" com.dsrnative.app.NexusHandshakeTest
 
+      - name: Verify Nexus packet AEAD and replay window
+        if: steps.reuse.outputs.reused != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/nexus-packet-tests"
+          javac -d "$RUNNER_TEMP/nexus-packet-tests" android/app/src/main/java/com/dsrnative/app/NexusPacketCipher.java tests/java/NexusPacketCipherTest.java
+          java -cp "$RUNNER_TEMP/nexus-packet-tests" com.dsrnative.app.NexusPacketCipherTest
+
       - name: Verify dynamic achievement catalog parser
         if: steps.reuse.outputs.reused != 'true'
         run: |
