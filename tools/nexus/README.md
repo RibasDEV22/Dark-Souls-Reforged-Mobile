@@ -175,3 +175,21 @@ issued. The test deliberately closes its socket and node on completion.
 Physical device and live-controller execution are still pending; no APK
 or native binary is attached to CI artifacts. The UDP test mode remains
 separate and requires a fresh synthetic grant on both devices.
+
+### Automated two-device room diagnostic (API 33+)
+
+On a reviewed private build and separately configured isolated WSS server
+(see docs/NEXUS_SDK_COMPATIBILITY.md), both explicitly approved devices
+enter the private network ID, trusted WSS lobby URL, same test-room
+password and their own UDP listening port (1024–65535); select opposite
+Host/Guest roles. Host starts "Test authenticated room + UDP" and shares
+only its displayed test room ID through a trusted channel. Guest enters
+that room ID and starts the same mode. The server checks the existing
+two-player diagnostic room/link, verifies fresh controller-bound
+identity and exchanges ephemeral X25519 public keys and controller IPv4
+endpoints. The client derives the shared secret locally, with no manual
+grant or peer IP entry. Existing identity-only and manual UDP diagnostics
+remain separate. Both devices must report all three frame types received
+and sent. The test lease is deliberately short and terminal, and the
+native process must be restarted before retry. On Android below API 33 the
+new mode fails closed. This is not a production multiplayer migration.

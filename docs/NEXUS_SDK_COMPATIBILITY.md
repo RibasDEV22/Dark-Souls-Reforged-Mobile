@@ -94,3 +94,50 @@ server-side; the diagnostic app receives only the network ID and trusted
 WSS URL. The private node identity stays in no-backup app storage.
 No physical device execution, live controller proof or license clearance
 has been performed. No new infrastructure or paid resources used.
+
+## Room-bound ephemeral diagnostic — 2026-12-15
+
+Prior Core main/foundation a97d6eccf44088f1ff04fff74a3d4a988f3a4caa
+passed normal Build 49642761713 plus experimental 49642110734 and
+candidate 49642110661. Server main 3184befb480a025d94733bad12c5ca2ed127f5eb
+passed CI 49646161493 (actual loopback WebSocket room/identity/ephemeral
+exchange, mocked controller and legacy signal regression).
+
+The private diagnostic app now has a third mode: create/join a two-device
+diagnostic lobby room, wait for a current host/ally generation, complete
+native identity proof, independently generate an ephemeral X25519 key
+with JCA, exchange only public keys through the trusted TLS master, check
+the server-echoed room/link/role/identity/IP/key/nonce fields, and feed the
+shared secret into the existing HKDF/HMAC + AEAD UDP diagnostic link.
+The server does not receive the traffic key. Trust is placed in the
+master's authenticated WSS key distribution, not protection against a
+compromised master. Android API 33+ is required for this mode (platform
+XDH support: https://developer.android.com/reference/javax/crypto/KeyAgreement
+and https://developer.android.com/reference/java/security/KeyPairGenerator).
+No new cryptographic dependency or game APK change; existing diagnostics
+remain available on their previous API level. JCA private-key destruction
+is best-effort; no private-key export. Test uses a short local deadline
+anchored to offer send (not ready arrival), bounded by the server lease.
+Room generation/state changes, revoke, WSS failure, native state loss,
+stop or expiry stop UDP; a silent control outage is bounded by the
+conservative lease, not guaranteed immediate detection. No automatic
+migration, renewal or gameplay grants. Both devices must independently
+report test success. Test ports and generated keys are not logged.
+
+Local JVM: X25519 shared secret -> authenticated actual loopback UDP in
+both directions for all three frame kinds; invalid/self/reused keys
+rejected. Node/OpenSSL ↔ Java/JCA ephemeral key and HKDF/HMAC proof
+interop passed. Prior identity, UDP and server-issued reference grant
+regression also passed. CI compiles the private Android app and runs
+these JVM and Node/Java tests. Physical Android/ZeroTier execution not
+performed; no binary redistribution, legal clearance or production
+enablement. No changes to current WebRTC/developer auth or infrastructure.
+
+For the isolated server ONLY, opt in with `NEXUS_ROOM_DIAGNOSTICS=1`
+(default absent/0) along with `NEXUS_IDENTITY_DIAGNOSTICS=1`,
+`NEXUS_MODE=single`, `NEXUS_ZEROTIER_NETWORK_ID`,
+`NEXUS_ZEROTIER_CONTROLLER` and `NEXUS_ZEROTIER_CONTROLLER_TOKEN`.
+Read token remains server-side. Explicitly approve only the two known
+test devices; never expose this diagnostic setting on the public master.
+New Core ARM64 and APK CI pending. Full gameplay integration, TCP,
+congestion control and real RNM/voice/text still require validation.
