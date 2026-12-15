@@ -37,7 +37,7 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "ndk;$NDK_VERSION"
+          "$SDKMANAGER" --install "ndk;$NDK_VERSION" "cmake;3.22.1"
           test -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake"
           printf 'NEXUS_NDK=%s\n' "$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - name: Fetch pinned SDK and recursive dependency revisions
@@ -57,14 +57,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S "$RUNNER_TEMP/libzt" -B "$RUNNER_TEMP/libzt-build" -G Ninja \
+          CMAKE="$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          test -x "$CMAKE"
+          "$CMAKE" -S "$RUNNER_TEMP/libzt" -B "$RUNNER_TEMP/libzt-build" -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$NEXUS_NDK/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
             -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release \
             -DZTS_NDK_ONLY=ON -DZTS_DISABLE_CENTRAL_API=ON \
             -DBUILD_SHARED_LIB=ON -DBUILD_STATIC_LIB=OFF \
             -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
-          cmake --build "$RUNNER_TEMP/libzt-build" --target zt-shared --parallel 2
+          "$CMAKE" --build "$RUNNER_TEMP/libzt-build" --target zt-shared --parallel 2
       - name: Validate architecture, ELF alignment and C API exports
         shell: bash
         run: |
