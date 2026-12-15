@@ -193,3 +193,15 @@ remain separate. Both devices must report all three frame types received
 and sent. The test lease is deliberately short and terminal, and the
 native process must be restarted before retry. On Android below API 33 the
 new mode fails closed. This is not a production multiplayer migration.
+
+### Adaptive UDP v2
+
+Room diagnostics now negotiate adaptive UDP when both clients advertise
+version 2; mixed or old peers remain v1. For v2, the app reports ACK
+count, timeout count and the smoothed round-trip estimate after sending
+and receiving the three diagnostic frame kinds. The feedback itself
+is authenticated, rate-limited, and never sent to the Server. Missing
+ACKs reduce send pressure; three separate feedback-loss rounds stop
+the link. No game traffic, media capture or production enablement.
+See docs/NEXUS_SDK_COMPATIBILITY.md for the bound packet format, limits
+and remaining validation. Tests run on the host JVM and CI, not on phones.

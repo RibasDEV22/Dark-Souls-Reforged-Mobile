@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
+import java.util.function.LongSupplier;
+import java.nio.ByteBuffer;
 
 /**
  * Experimental worker-owned authenticated datagram link. The caller must deliver
@@ -34,16 +36,32 @@ final class NexusDatagramLink implements AutoCloseable {
     private final NexusPacketCipher cipher;
     private final byte[] ownProof, peerProof, receiveBuffer = new byte[NexusPacketCipher.MAX_PACKET + 1];
     private final long started;
+    private final LongSupplier clock;
+    private final NexusUdpCongestion congestion;
+    private final NexusUdpCongestion.Receiver feedback;
+    private final double burst;
     private long lastRefill, nextProof;
-    private double tokens = BURST;
+    private double tokens;
     private boolean ready, closed;
 
     /** Consumes and erases the supplied grant secret, including on failure. Never reuse it. */
     static NexusDatagramLink open(Datagram socket, byte[] oneUseKey, NexusHandshake.Context context,
                                   NexusHandshake.Role role) throws GeneralSecurityException {
+        return open(socket,oneUseKey,context,role,false,System::nanoTime);
+    }
+
+    /** Only negotiated v2 pairs use feedback; manual diagnostics stay v1. */
+    static NexusDatagramLink openAdaptive(Datagram socket, byte[] oneUseKey, NexusHandshake.Context context,
+                                           NexusHandshake.Role role) throws GeneralSecurityException {
+        return open(socket,oneUseKey,context,role,true,System::nanoTime);
+    }
+
+    // Clock injection is limited to package-local deterministic transport tests.
+    static NexusDatagramLink open(Datagram socket, byte[] oneUseKey, NexusHandshake.Context context,
+                                  NexusHandshake.Role role, boolean adaptive, LongSupplier clock) throws GeneralSecurityException {
         byte[] tx = null, rx = null, hp = null, gp = null;
         try {
-            if (socket == null || role == null) throw new IllegalArgumentException("invalid link");
+            if (socket == null || role == null || clock == null) throw new IllegalArgumentException("invalid link");
             tx = NexusHandshake.derive(oneUseKey, context, role == NexusHandshake.Role.HOST
                     ? NexusHandshake.Purpose.HOST_TX : NexusHandshake.Purpose.GUEST_TX);
             rx = NexusHandshake.derive(oneUseKey, context, role == NexusHandshake.Role.HOST
@@ -56,7 +74,7 @@ final class NexusDatagramLink implements AutoCloseable {
                     .getBytes(StandardCharsets.US_ASCII);
             return new NexusDatagramLink(socket, new NexusPacketCipher(tx, rx),
                     role == NexusHandshake.Role.HOST ? host : guest,
-                    role == NexusHandshake.Role.HOST ? guest : host);
+                    role == NexusHandshake.Role.HOST ? guest : host, adaptive, clock);
         } catch (GeneralSecurityException | RuntimeException e) {
             if (socket != null) socket.close();
             throw e;
@@ -65,11 +83,18 @@ final class NexusDatagramLink implements AutoCloseable {
                 if (key != null) Arrays.fill(key, (byte) 0);
         }
     }
-    private NexusDatagramLink(Datagram socket, NexusPacketCipher cipher, byte[] ownProof, byte[] peerProof) {
-        this.socket = socket; this.cipher = cipher; this.ownProof = ownProof; this.peerProof = peerProof;
-        started = lastRefill = nextProof = System.nanoTime();
+    private NexusDatagramLink(Datagram socket, NexusPacketCipher cipher, byte[] ownProof, byte[] peerProof,
+                              boolean adaptive, LongSupplier clock) {
+        this.socket=socket;this.cipher=cipher;this.ownProof=ownProof;this.peerProof=peerProof;this.clock=clock;
+        started=lastRefill=nextProof=clock.getAsLong();
+        burst=adaptive?2:BURST;tokens=burst;
+        congestion=adaptive?new NexusUdpCongestion(started):null;
+        feedback=adaptive?new NexusUdpCongestion.Receiver(started):null;
     }
     boolean isReady() { return ready && !closed; }
+    long feedbackCount(){return congestion==null?0:congestion.acked();}
+    long lossCount(){return congestion==null?0:congestion.lost();}
+    long rttMillis(){return congestion==null?0:congestion.rttNs()/1_000_000L;}
 
     private void check(long now) throws IOException {
         if (closed) throw new IOException("Nexus link closed");
@@ -79,20 +104,27 @@ final class NexusDatagramLink implements AutoCloseable {
         }
     }
     private boolean sendPacket(int kind, byte[] payload, long now) throws IOException, GeneralSecurityException {
-        tokens = Math.min(BURST, tokens + Math.max(0, now - lastRefill) * RATE / 1_000_000_000d);
+        tokens = Math.min(burst, tokens + Math.max(0, now - lastRefill) * RATE / 1_000_000_000d);
         lastRefill = now;
         if (tokens < 1) return false; // no unbounded waiting/queue
         tokens--;
         byte[] wire = cipher.seal(kind, payload);
         int n = socket.send(wire);
-        if (n == wire.length) return true;
-        if (n == 0) return false; // never retransmit an AEAD nonce; next attempt seals anew
+        if (n == wire.length) {
+            if(congestion!=null&&kind!=NexusPacketCipher.CONTROL)
+                congestion.sent(ByteBuffer.wrap(wire).getLong(2),now);
+            return true;
+        }
+        if (n == 0) {
+            if(congestion!=null&&kind!=NexusPacketCipher.CONTROL)congestion.localBlocked(now);
+            return false; // never retransmit an AEAD nonce; next attempt seals anew
+        }
         throw new IOException("Nexus datagram send failed");
     }
 
-    /** Worker ticks this even when idle. At most one read and one proof write per call. */
+    /** Worker ticks even when idle. One bounded read, proof write and coalesced ACK per call. */
     NexusPacketCipher.Packet poll() throws IOException, GeneralSecurityException {
-        long now = System.nanoTime();
+        long now = clock.getAsLong();
         try {
             check(now);
             if (now - started < HANDSHAKE_NS && now - nextProof >= 0) {
@@ -101,16 +133,23 @@ final class NexusDatagramLink implements AutoCloseable {
             }
             int n = socket.receive(receiveBuffer);
             if (n < 0) throw new IOException("Nexus datagram receive failed");
-            if (n < NexusPacketCipher.HEADER + NexusPacketCipher.TAG || n > NexusPacketCipher.MAX_PACKET)
-                return null;
-            NexusPacketCipher.Packet packet = cipher.open(Arrays.copyOf(receiveBuffer, n));
-            if (packet == null) return null;
-            if (packet.kind == NexusPacketCipher.CONTROL) {
-                if (java.security.MessageDigest.isEqual(peerProof, packet.payload)) ready = true;
-                Arrays.fill(packet.payload, (byte)0);
-                return null;
+            NexusPacketCipher.Packet packet=null;
+            if(n>=NexusPacketCipher.HEADER+NexusPacketCipher.TAG&&n<=NexusPacketCipher.MAX_PACKET)
+                packet=cipher.open(Arrays.copyOf(receiveBuffer,n));
+            if(packet!=null&&packet.kind==NexusPacketCipher.CONTROL){
+                if(java.security.MessageDigest.isEqual(peerProof,packet.payload))ready=true;
+                else if(ready&&congestion!=null)congestion.feedback(packet.payload,now);
+                Arrays.fill(packet.payload,(byte)0);packet=null;
             }
-            return ready ? packet : null; // reject application data before peer proof
+            if(packet!=null&&!ready){Arrays.fill(packet.payload,(byte)0);packet=null;}
+            if(congestion!=null){
+                congestion.tick(now);
+                if(congestion.failed())throw new IOException("UDP peer feedback lost");
+                if(packet!=null)feedback.received(packet.sequence);
+                byte[] ack=ready?feedback.due(now):null;
+                if(ack!=null)feedback.attempted(now,sendPacket(NexusPacketCipher.CONTROL,ack,now));
+            }
+            return packet;
         } catch (IOException | GeneralSecurityException | RuntimeException e) {
             close(); throw e;
         }
@@ -120,10 +159,10 @@ final class NexusDatagramLink implements AutoCloseable {
         if (kind < NexusPacketCipher.GAMEPLAY || kind > NexusPacketCipher.TEXT ||
                 payload == null || payload.length > NexusPacketCipher.MAX_PAYLOAD)
             throw new IllegalArgumentException("invalid user datagram");
-        long now = System.nanoTime();
+        long now = clock.getAsLong();
         try {
             check(now);
-            return ready && sendPacket(kind, payload, now);
+            return ready && (congestion==null||congestion.canSend(now)) && sendPacket(kind, payload, now);
         } catch (IOException | GeneralSecurityException | RuntimeException e) {
             close(); throw e;
         }

@@ -141,3 +141,57 @@ Read token remains server-side. Explicitly approve only the two known
 test devices; never expose this diagnostic setting on the public master.
 New Core ARM64 and APK CI pending. Full gameplay integration, TCP,
 congestion control and real RNM/voice/text still require validation.
+
+## Negotiated adaptive UDP feedback — 2026-12-15
+
+Baseline Core main/foundation fc6c67e1468d0b318a6455d9260a5adae7384e9e:
+CI 49647261369 and 49646706210 passed. Server main
+b1ab37e61b59c39bdc2f9dc3fd3ecb08a92a9dc6, CI 49654782101: 66 tests
+passed, no failures, including real lobby WebSocket version negotiation,
+all old/new version combinations and malformed version rejection.
+
+`nexus_pair_offer.udpVersion=2` is advertised by the new private room
+diagnostic; the trusted master selects 2 only if both offers opt in.
+Absent/1 remains old v1; unknown values fail. The selected v2 binds a
+separate HKDF/proof context by appending ASCII `:udp2` to the fresh context
+link ID; a mismatched v1/v2 handshake fails rather than silently accepting
+traffic. No server grant, key or packet traffic is introduced. WebRTC,
+manual UDP v1, directory and developer auth unchanged.
+
+V2 keeps the existing encrypted packet header and AEAD/replay rules.
+After mutual proof, a CONTROL payload of exactly 17 bytes (0xA2,
+big-endian largest application-frame sequence u64, then u64 bitmap with
+bit 0 representing largest) reports successful authenticated data
+receipts. Never ACK proof/feedback frames; reject malformed/future,
+duplicate, stale and non-ledger ACKs. 64-bit receiver window, fixed
+16-slot sent ledger, no payload resend or queue. ACKs coalesced to at
+most 20/s and both directions have independent congestion state.
+Aggregate token bucket still 60 packets/s, v2 burst 2; data paced
+at least 28ms apart (~35.7/s), initially 1 unacknowledged data packet,
+up to 16 in flight. Additive increase on newly acknowledged packets
+only; smoothed RTT and variance set pacing/timeout (initial 1s,
+adaptive base 250ms–4s). Timeout halves the window once per flight,
+doubles timeout up to 4s, and pauses new sends. Native local
+backpressure reduces the window and adds retry delay. Three distinct
+unacknowledged loss rounds stop data and close link on poll; no
+retransmission with old nonces. The room's short WSS/controller lease
+still provides an independent hard deadline. All packets are at most
+1180 bytes at this codec layer, excluding overlay/underlay overhead.
+
+This is a conservative low-volume experimental feedback algorithm, not
+QUIC, standardized transport congestion control, a fairness claim or
+a measured mobile performance result. Design reference: RFC 8085
+https://www.rfc-editor.org/rfc/rfc8085.html (loss feedback and pacing).
+CI runs actual host localhost UDP and deterministic in-memory
+delay/reordering/loss using the real encrypted codec. Local JDK21 tests
+passed 3 consecutive times (v2 including selective ACK, stale/malformed
+ACK, no-feedback circuit breaker, recovery, real bidirectional UDP,
+asymmetric mode failure). Existing v1 UDP, identity transcript and
+Node/Java X25519 tests also passed. First impairment test caught multiple
+reductions of one flight; corrected epoch accounting before commit.
+The room diagnostic only reports v2 success if it receives authenticated
+feedback and all three test-frame kinds. CI ARM64/diagnostic APK pending.
+No real phones/controller, public binary distribution or game migration.
+No new configuration, credentials or authorization changes. Still
+required: physical-device validation, TCP, real gameplay/voice/text
+and RNM integration, further WAN fairness/latency and license review.

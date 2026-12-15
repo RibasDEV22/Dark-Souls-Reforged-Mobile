@@ -84,9 +84,13 @@ final class NexusRoomDiagnostic {
             String nonce=NexusHandshake.newNonce(),role=host?"host":"guest";
             long offered=System.nanoTime();
             ctl.send(new JSONObject().put("type","nexus_pair_offer").put("room",room).put("link",pair.link)
-                    .put("to",pair.peer).put("nonce",nonce).put("publicKey",exchange.publicKey()).put("port",localPort));
+                    .put("to",pair.peer).put("nonce",nonce).put("publicKey",exchange.publicKey()).put("port",localPort).put("udpVersion",2));
             JSONObject ready=ctl.await("nexus_pair_ready",stop),ctx=ready.getJSONObject("context");
             JSONObject own=ready.getJSONObject(role),other=ready.getJSONObject(host?"guest":"host");
+            Object version=ready.opt("udpVersion");
+            if(version!=null&&(!(version instanceof Number)||(((Number)version).doubleValue()!=1&&((Number)version).doubleValue()!=2)))
+                throw new IllegalStateException("invalid UDP version");
+            boolean adaptive=version!=null&&((Number)version).doubleValue()==2;
             if(!role.equals(ready.getString("role"))||!network.equals(ready.getString("networkId"))||
                     !pair.link.equals(ready.getString("generation"))||!room.equals(ctx.getString("room"))||
                     !self.equals(ctx.getString(role))||!pair.peer.equals(ctx.getString(host?"guest":"host"))||
@@ -104,7 +108,7 @@ final class NexusRoomDiagnostic {
             // received READY; transport never outlives the declared server lease.
             long deadline=offered+ttl*1_000_000L;
             if(deadline-System.nanoTime()<500_000_000L)throw new IllegalStateException("lease too short");
-            var context=new NexusHandshake.Context(room,ctx.getString("link"),ctx.getString("host"),ctx.getString("guest"),
+            var context=new NexusHandshake.Context(room,NexusUdpCongestion.boundLink(ctx.getString("link"),adaptive),ctx.getString("host"),ctx.getString("guest"),
                     ctx.getString("hostNonce"),ctx.getString("guestNonce"));
             byte[] address=ipv4(other.getString("ipv4"));
             int remote=port(other);
@@ -113,8 +117,10 @@ final class NexusRoomDiagnostic {
             long completedAt=0;
             try{
                 if(!ctl.alive(stop))throw new IllegalStateException("control lost");
-                try(var link=NexusDatagramLink.open(NexusDatagramLink.openNative(address,localPort,remote),shared,context,
-                        host?NexusHandshake.Role.HOST:NexusHandshake.Role.GUEST)){
+                NexusDatagramLink.Datagram datagram=NexusDatagramLink.openNative(address,localPort,remote);
+                NexusHandshake.Role peerRole=host?NexusHandshake.Role.HOST:NexusHandshake.Role.GUEST;
+                try(var link=adaptive?NexusDatagramLink.openAdaptive(datagram,shared,context,peerRole):
+                        NexusDatagramLink.open(datagram,shared,context,peerRole)){
                     int kind=1;long next=0;
                     while(ctl.alive(stop)&&pair.same(roster(ctl.session(),room,self,host))&&System.nanoTime()-deadline<0){
                         var packet=link.poll();
@@ -124,17 +130,19 @@ final class NexusRoomDiagnostic {
                             if(link.send(kind,PAYLOAD)){sent[kind]++;kind=kind%3+1;}
                             next=now+100_000_000L;
                         }
-                        if(counts[1]>0&&counts[2]>0&&counts[3]>0&&sent[1]>1&&sent[2]>1&&sent[3]>1){
+                        if(counts[1]>0&&counts[2]>0&&counts[3]>0&&sent[1]>1&&sent[2]>1&&sent[3]>1&&(!adaptive||link.feedbackCount()>0)){
                             if(completedAt==0)completedAt=now;
                             // Allow the other device to finish receiving its frames.
                             if(now-completedAt>=750_000_000L)break;
                         }
                         Thread.sleep(10);
                     }
+                    if(completedAt!=0)status.accept("Authenticated private UDP v"+(adaptive?2:1)+
+                            ": all three frame types received and sent."+(adaptive?" ACKs: "+link.feedbackCount()+
+                            ", timeouts: "+link.lossCount()+", RTT estimate: "+link.rttMillis()+" ms.":"")+" Test lease closed.");
                 }
             }finally{Arrays.fill(shared,(byte)0);}
             if(completedAt==0)throw new IllegalStateException("incomplete transport test");
-            status.accept("Authenticated private UDP: all three frame types received and sent. Test lease closed.");
             // Report on both devices separately; a successful local receive is
             // not proof that the other device also completed its test.
         }
