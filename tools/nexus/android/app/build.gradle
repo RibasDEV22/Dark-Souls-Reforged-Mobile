@@ -1,0 +1,41 @@
+plugins {
+    id 'com.android.application' version '8.5.2'
+}
+def nativePath = providers.gradleProperty('nexusNativeDir').orNull
+if (nativePath == null) throw new GradleException('Set nexusNativeDir to a private directory containing arm64-v8a/libzt.so and libnexus_jni.so')
+def nativeRoot = file(nativePath)
+for (name in ['libzt.so', 'libnexus_jni.so']) {
+    if (!new File(nativeRoot, "arm64-v8a/${name}").isFile()) throw new GradleException("Missing ARM64 diagnostic library: ${name}")
+}
+def shared = tasks.register('syncNexusSources', Sync) {
+    from('../../') {
+        include 'NativeNode.java', 'NexusDatagramLink.java'
+    }
+    from('../../../../android/app/src/main/java/com/dsrnative/app') {
+        include 'NexusHandshake.java', 'NexusPacketCipher.java'
+    }
+    into(layout.buildDirectory.dir('generated/nexus-sources'))
+}
+android {
+    namespace 'com.dsrnative.app'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.dsrnative.nexus.diagnostic'
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName 'private-diagnostic'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    sourceSets.main.java.srcDir(layout.buildDirectory.dir('generated/nexus-sources'))
+    sourceSets.main.jniLibs.srcDirs = [nativeRoot]
+    packagingOptions { jniLibs { useLegacyPackaging true } }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+androidComponents {
+    beforeVariants(selector().withBuildType('release')) { it.enable = false }
+}
+tasks.named('preBuild').configure { dependsOn(shared) }

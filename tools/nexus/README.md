@@ -89,3 +89,31 @@ active revocation. Server settings (server environment only):
 Local controller provider expects 127.0.0.1:9993 on the server itself.
 Leave production unset; no live network credential used. TCP, congestion control,
 RNM binding, reliable text and real-device test remain unvalidated.
+
+## Private Android diagnostic APK
+
+The branch integration 12ded8128e225fc0db5f91f0b234ae5b8e1da2e5 passed all
+ARM64 CI steps (run 49637955000), including the host JVM UDP test and JNI export
+verification. This follow-up builds a separate debug-only application
+`com.dsrnative.nexus.diagnostic`, not the game APK. It uses the exact same
+NativeNode, NexusDatagramLink, NexusHandshake and NexusPacketCipher sources.
+The private identity directory is under Android no-backup app storage (0700).
+Manually supplied private network ID, controller-assigned peer IPv4 and UDP
+ports are used; only synthetic gameplay/voice/text frame kinds are exchanged.
+The input grant is runtime-only; the UI does not save its fields, accepts no
+intent-supplied credentials, and never logs the secret. Two approved devices
+must use opposite roles and matching fresh test grant context; no live server
+grant endpoint or identity proof is implied. Enter separate device-local ports
+and the other device's port; the same port on both devices is also valid.
+The test waits for network readiness, exchanges encrypted proof and reports
+received frame counts; it shuts down on stop, timeout or activity destruction.
+Restart the process before another test with a fresh grant.
+
+CI compiles the debug APK with Gradle 8.7 and validates package ID, exact ARM64
+libraries and DEX. It uploads metadata only; no APK or SDK binary is uploaded
+until the license audit is completed. Local compilation after review uses
+`gradle -p tools/nexus/android :app:assembleDebug -PnexusNativeDir=/private/native-dir`
+where that directory contains `arm64-v8a/libzt.so` and `arm64-v8a/libnexus_jni.so`
+from the pinned cross-build. No release variant is enabled. New APK build CI
+pending at this update; no device runtime test claimed. Production Core and
+server retain their established multiplayer and developer auth paths.

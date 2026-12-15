@@ -50,7 +50,7 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "ndk;$NDK_VERSION" "cmake;3.22.1"
+          "$SDKMANAGER" --install "ndk;$NDK_VERSION" "cmake;3.22.1" "platforms;android-34" "build-tools;34.0.0"
           test -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake"
           printf 'NEXUS_NDK=%s\n' "$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - name: Fetch pinned SDK and recursive dependency revisions
@@ -149,6 +149,36 @@ jobs:
           for s in segments:
               assert int(s[-1],16)>=16384 and int(s[1],16)%16384==int(s[2],16)%16384, s
           PY
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build private diagnostic APK (never upload binaries)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t libs < <(find "$RUNNER_TEMP/libzt-build" -type f -name libzt.so)
+          test "${#libs[@]}" -eq 1
+          native="$RUNNER_TEMP/nexus-native"
+          mkdir -p "$native/arm64-v8a"
+          cp "${libs[0]}" "$native/arm64-v8a/libzt.so"
+          cp "$RUNNER_TEMP/nexus-jni-build/libnexus_jni.so" "$native/arm64-v8a/"
+          gradle -p tools/nexus/android :app:assembleDebug "-PnexusNativeDir=$native" --no-daemon
+          apk=tools/nexus/android/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          python3 - "$apk" <<'PYAPK'
+          import sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              names=apk.namelist()
+              assert sorted(n for n in names if n.startswith("lib/") and n.endswith(".so")) == [
+                  "lib/arm64-v8a/libnexus_jni.so","lib/arm64-v8a/libzt.so"]
+              assert "classes.dex" in names
+          PYAPK
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/nexus-report/diagnostic-apk.txt"
+          grep -q "package: name='com.dsrnative.nexus.diagnostic'" "$RUNNER_TEMP/nexus-report/diagnostic-apk.txt"
+          sha256sum "$apk" > "$RUNNER_TEMP/nexus-report/diagnostic-apk.sha256"
+          stat -c '%s' "$apk" > "$RUNNER_TEMP/nexus-report/diagnostic-apk-size.txt"
+          # Only metadata is uploaded. No APK, libzt or JNI binaries distributed.
 
       - name: Save audit and build metadata (no SDK binary distribution)
         if: always()

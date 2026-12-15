@@ -1,0 +1,149 @@
+package com.dsrnative.app;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.system.Os;
+import android.text.InputType;
+import android.view.WindowManager;
+import android.widget.*;
+import com.dsrnative.nexus.NativeNode;
+import java.io.File;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Private test-only app: no game code, no login/control API, no input from intents. */
+public final class NexusDiagnosticActivity extends Activity {
+    private LinearLayout form;
+    private EditText network, endpoint, localPort, remotePort, context, secret;
+    private RadioButton host;
+    private TextView status;
+    private Button start;
+    private final AtomicBoolean stop = new AtomicBoolean();
+    private volatile boolean destroyed;
+    private static final byte[] PAYLOAD = {'N','X',1};
+
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        ScrollView scroll = new ScrollView(this);
+        form = new LinearLayout(this); form.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int)(16*getResources().getDisplayMetrics().density);
+        form.setPadding(pad,pad,pad,pad); scroll.addView(form); setContentView(scroll);
+        label("Private Nexus diagnostic — only two explicitly approved test devices. This is not game multiplayer.");
+        network = field("Private network ID (16 hex)",false);
+        endpoint = field("Other device's assigned private IPv4",false);
+        localPort = field("Local UDP port",false);
+        remotePort = field("Peer UDP port",false);
+        context = field("Room / link / host / guest / host nonce / guest nonce (six lines)",false);
+        context.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        context.setSingleLine(false); context.setMinLines(6);
+        secret = field("Fresh test grant key (base64url, 32 bytes)",true);
+        RadioGroup roles = new RadioGroup(this);
+        host = new RadioButton(this); host.setText("Host"); host.setId(1);
+        RadioButton guest = new RadioButton(this); guest.setText("Guest"); guest.setId(2);
+        roles.addView(host); roles.addView(guest); roles.check(1); form.addView(roles);
+        start = new Button(this); start.setText("Start private test"); form.addView(start);
+        start.setOnClickListener(v -> begin());
+        Button cancel = new Button(this); cancel.setText("Stop"); form.addView(cancel);
+        cancel.setOnClickListener(v -> stop.set(true));
+        status = label("Enter the same fresh test grant context on both devices, with opposite roles. No input is saved.");
+    }
+    private TextView label(String s) {
+        TextView view = new TextView(this); view.setText(s); form.addView(view); return view;
+    }
+    private EditText field(String hint, boolean password) {
+        EditText view=new EditText(this); view.setHint(hint); view.setSaveEnabled(false);
+        view.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+        view.setInputType(InputType.TYPE_CLASS_TEXT | (password ? InputType.TYPE_TEXT_VARIATION_PASSWORD :
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
+        form.addView(view); return view;
+    }
+    private static byte[] ipv4(String value) {
+        String[] pieces=value.split("\\.",-1);
+        if(pieces.length!=4) throw new IllegalArgumentException();
+        byte[] b=new byte[4];
+        for(int i=0;i<4;i++) {
+            if(!pieces[i].matches("0|[1-9][0-9]{0,2}")) throw new IllegalArgumentException();
+            int n=Integer.parseInt(pieces[i]); if(n>255) throw new IllegalArgumentException(); b[i]=(byte)n;
+        }
+        int a=b[0]&255, c=b[1]&255;
+        if(!(a==10 || a==172 && c>=16 && c<=31 || a==192 && c==168)) throw new IllegalArgumentException();
+        return b;
+    }
+    private void begin() {
+        byte[] key=null;
+        try {
+            String networkId=network.getText().toString().trim();
+            if(!networkId.matches("[0-9a-fA-F]{16}") || networkId.equals("0000000000000000")) throw new IllegalArgumentException();
+            byte[] peer=ipv4(endpoint.getText().toString().trim());
+            int local=Integer.parseInt(localPort.getText().toString().trim()),
+                remote=Integer.parseInt(remotePort.getText().toString().trim());
+            if(local<1 || local>65535 || remote<1 || remote>65535) throw new IllegalArgumentException();
+            String[] ctx=context.getText().toString().split("\\r?\\n",-1);
+            if(ctx.length!=6) throw new IllegalArgumentException();
+            NexusHandshake.Context grant=new NexusHandshake.Context(ctx[0],ctx[1],ctx[2],ctx[3],ctx[4],ctx[5]);
+            String encoded=secret.getText().toString();
+            key=Base64.getUrlDecoder().decode(encoded);
+            if(key.length!=32 || !Base64.getUrlEncoder().withoutPadding().encodeToString(key).equals(encoded))
+                throw new IllegalArgumentException();
+            secret.getText().clear();
+            NexusHandshake.Role role=host.isChecked()?NexusHandshake.Role.HOST:NexusHandshake.Role.GUEST;
+            start.setEnabled(false);
+            stop.set(false);
+            byte[] transfer=key; key=null;
+            new Thread(() -> runTest(networkId,peer,local,remote,grant,role,transfer),"nexus-worker").start();
+        } catch (RuntimeException e) { update("Invalid test configuration; check the input fields."); }
+        finally { if(key!=null) Arrays.fill(key,(byte)0); }
+    }
+    private void update(String message) { runOnUiThread(() -> { if(!destroyed) status.setText(message); }); }
+
+    private void runTest(String id,byte[] peer,int local,int remote,NexusHandshake.Context grant,NexusHandshake.Role role,byte[] key) {
+        boolean loaded=false;
+        try {
+            File directory=new File(getNoBackupFilesDir(),"nexus-identity");
+            if(!directory.isDirectory() && !directory.mkdir()) throw new IllegalStateException();
+            Os.chmod(directory.getAbsolutePath(),0700);
+            NativeNode.load(); loaded=true;
+            int state=NativeNode.start(directory.getAbsolutePath(),id);
+            while(!stop.get() && (state==NativeNode.STARTING || state==NativeNode.JOINING)) {
+                long node=NativeNode.publicNodeId();
+                update(node==0?"Connecting node…":"Public node ID: "+String.format(java.util.Locale.ROOT,"%010x",node)+" — waiting for private network approval");
+                Thread.sleep(150); state=NativeNode.poll();
+            }
+            if(stop.get()) { update("Stopped."); return; }
+            if(state!=NativeNode.READY) { update("Network unavailable. Check controller approval, then restart the app process."); return; }
+            String address=NativeNode.virtualIpv4();
+            update("Private IPv4: "+address+" — waiting for authenticated peer");
+            try(var link=NexusDatagramLink.open(NexusDatagramLink.openNative(peer,local,remote),key,grant,role)) {
+                int[] counts=new int[4];
+                long started=System.nanoTime(), next=started, lastStatus=started-500_000_000L;
+                int kind=1;
+                while(!stop.get() && System.nanoTime()-started<45_000_000_000L) {
+                    if(NativeNode.poll()!=NativeNode.READY) throw new IllegalStateException();
+                    var packet=link.poll();
+                    if(packet!=null && packet.kind>=1 && packet.kind<=3 && Arrays.equals(packet.payload,PAYLOAD)) counts[packet.kind]++;
+                    long now=System.nanoTime();
+                    if(link.isReady() && now-next>=0) {
+                        if(link.send(kind,PAYLOAD)) kind=kind%3+1;
+                        next=now+250_000_000L;
+                    }
+                    if(now-lastStatus>=500_000_000L) {
+                        update("IPv4: "+address+" | "+(link.isReady()?"Peer proof passed":"Awaiting peer proof")+
+                                "\nReceived gameplay / voice / text test frames: "+counts[1]+" / "+counts[2]+" / "+counts[3]);
+                        lastStatus=now;
+                    }
+                    Thread.sleep(20);
+                }
+                update("Test ended. Received gameplay / voice / text: "+counts[1]+" / "+counts[2]+" / "+counts[3]+
+                        "\n"+(counts[1]>0 && counts[2]>0 && counts[3]>0?"All frame types received. Verify both devices.":"Incomplete test.")+
+                        "\nRestart the app process before another test with a fresh grant.");
+            }
+        } catch(Exception | LinkageError e) { update("Diagnostic failed or disconnected; restart the app process. No credentials logged."); }
+        finally {
+            Arrays.fill(key,(byte)0);
+            if(loaded) NativeNode.shutdown();
+        }
+    }
+    @Override public void onDestroy() { destroyed=true; stop.set(true); super.onDestroy(); }
+}
