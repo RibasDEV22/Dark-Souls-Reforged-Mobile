@@ -190,8 +190,14 @@ asymmetric mode failure). Existing v1 UDP, identity transcript and
 Node/Java X25519 tests also passed. First impairment test caught multiple
 reductions of one flight; corrected epoch accounting before commit.
 The room diagnostic only reports v2 success if it receives authenticated
-feedback and all three test-frame kinds. CI ARM64/diagnostic APK pending.
+feedback and all three test-frame kinds. Core ad1b1a7bdf738afdfcad19d56a9a83e7ff732611
+CI 49655349159 passed host JVM tests, ARM64/JNI and diagnostic APK.
 No real phones/controller, public binary distribution or game migration.
 No new configuration, credentials or authorization changes. Still
 required: physical-device validation, TCP, real gameplay/voice/text
 and RNM integration, further WAN fairness/latency and license review.
+
+Recovered the prior successful build metadata and recorded the actual
+[compiled SDK input inventory](NEXUS_COMPILED_LICENSE_INVENTORY.md) and
+296-path manifest. This narrows the remaining notices/security gates
+without claiming clearance or distributing binaries.
