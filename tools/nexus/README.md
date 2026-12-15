@@ -50,3 +50,42 @@ Baseline experimental branch 5baeaf4c04a4b8200ed84920fc4673305adbaa49, ARM64 CI 
 NativeNode.java and nexus_jni.cpp are a standalone diagnostic bridge; CMake and CI cross-build it against the same pinned SDK, generate JNI signatures via javac -h, verify ARM64/16 KiB ELF alignment and exports, and upload only metadata. No SDK or JNI binaries are distributed. Call load explicitly, then start with an existing app-owned absolute private identity directory and explicitly selected private network. The caller must verify network configuration and approval externally; the bridge does not authorize members or prove identity. Run all calls on a dedicated worker; poll periodically (e.g. 100–250 ms) to drive the 45s online / 90s network readiness deadlines. Polling deadlines are not SDK-call timeouts. A lost ready network returns to JOINING without restarting the node. Shutdown is terminal; SDK free requires process restart. Do not call shutdown on each gameplay session in a future integration; separate socket/link lifetime from node lifetime. Do not use this bridge alongside another libzt node in the same process. No private identity is returned or logged; public ID and assigned IPv4 are diagnostic only. Shutdown errors are not reported individually yet; process exit is the final cleanup boundary.
 
 New CI pending; no Android runtime tests. Dependency license approval, verified controller enrollment/revocation, authenticated transport integration, native socket ownership and real-device testing remain gates. No new credentials required for cross-compilation. Keep production network ID unset and WebRTC/authentication unchanged.
+
+
+## Integrated encrypted datagram path (2026-12-15)
+
+Reconciles main 50cad0a732364e68e38c6137f2165bca7911ba64 (CI 49628008536 passed)
+and foundation 8cd2d422444ea009dbfd5b03dca182c75f127b56 (CI 49628337605 passed).
+Server main e8637c61b61d164e9419749583e44d5407f224d8, CI 49626675542 passed.
+
+The experimental Java link now uses the exact main handshake and AEAD classes,
+and its native socket adapter binds a connected libzt UDP socket to the assigned
+private IPv4. One socket per node for now; opaque handles reject stale sends and
+closes. Loss of readiness and node shutdown close the socket before node teardown.
+Oversized UDP reads are discarded (1181-byte sentinel for a 1180-byte maximum).
+Worker polling drives encrypted role proof exchange, replay rejection and
+bidirectional gameplay/voice/text packet delivery. Tick regularly even when idle.
+The 60 packets/s, burst 8 token bucket drops rather than queues when saturated;
+it is fixed pacing, NOT adaptive congestion control or reliable transport.
+The experimental key lease lasts at most five minutes, and peer proof must arrive
+within 15 seconds. Closing a link erases mutable key material best-effort.
+
+Local JVM regression used two real connected localhost UDP sockets, fresh
+ephemeral grants, three bidirectional packet kinds at maximum payload,
+pre-proof send rejection, replay/oversized rejection, pacing, wrong grant and
+socket cleanup. Passed six consecutive runs with local JDK 21. CI repeats it on
+JDK 17 and cross-compiles the JNI bridge; new CI result pending at commit.
+This is NOT a libzt runtime test or evidence of physical Android connectivity.
+The native datagram adapter has not been executed on devices.
+No production lobby, WebRTC or developer authentication changes.
+
+Before live testing: review dependency licenses, package the bridge only in an
+opt-in private diagnostic build, establish private controller and explicit
+device approval, integrate server grant delivery + identity possession and
+active revocation. Server settings (server environment only):
+`NEXUS_ZEROTIER_NETWORK_ID` (private 16 hex network ID),
+`NEXUS_ZEROTIER_CONTROLLER` (local or central-legacy),
+`NEXUS_ZEROTIER_CONTROLLER_TOKEN` (controller read token; secret, never in APK).
+Local controller provider expects 127.0.0.1:9993 on the server itself.
+Leave production unset; no live network credential used. TCP, congestion control,
+RNM binding, reliable text and real-device test remain unvalidated.

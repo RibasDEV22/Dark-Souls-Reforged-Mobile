@@ -1450,6 +1450,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     String error, self;
     Room room;
     List<Room> rooms = Collections.emptyList();
+    private LinkedHashMap<String,Room> directoryRows = new LinkedHashMap<>();
+    private long directoryRevision = -1, nextDirectoryResync;
+    private boolean directoryDelta;
     List<Member> members = Collections.emptyList();
 
     MultiplayerClient(Context context) {
@@ -1701,7 +1704,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             @Override public void onOpen(WebSocket ws, Response response) {
                 main.post(() -> {
                     if (socket != ws) { ws.cancel(); return; }
-                    JSONObject hello = json("type", "hello", "v", VERSION, "build", BuildConfig.VERSION_NAME, "communication", communication.hello(),"trickleIce",true,"commTrickle",true,"adaptiveRelay",1);
+                    JSONObject hello = json("type", "hello", "v", VERSION, "build", BuildConfig.VERSION_NAME, "communication", communication.hello(),"trickleIce",true,"commTrickle",true,"adaptiveRelay",1,"directoryDelta",1);
                     if (resume != null) put(hello, "resume", resume);
                     if (!ws.send(hello.toString())) disconnected(ws);
                 });
@@ -1831,6 +1834,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 worldOfferSent=false;worldOfferRequest=0;worldOfferAck="none";
                 nextWorldOffer=0;nextWorldProfile=0;nextWorldCheck=0;
                 lastDirectory="";
+                directoryDelta=!lanMode && value.optInt("directoryDelta")==1;
+                directoryRevision=-1; nextDirectoryResync=0; directoryRows.clear();
                 communication.welcome(value);
                 if(!lanMode){relayDirectory.reset(value.optJSONArray("relayNodes"));if(listener!=null)probeRelays(false);notifyMenu();}
                 if (!value.getBoolean("resumed") && (room != null || request != 0)) report("session_expired");
@@ -1845,7 +1850,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if (status != Status.ONLINE) return;
             switch (type) {
                 case "relay_assignment": receiveRelay(value); break;
-                case "rooms": updateRooms(text, value.getJSONArray("rooms")); break;
+                case "rooms":
+                    if(directoryDelta) updateRevisionedDirectory(value); else updateRooms(text, value.getJSONArray("rooms"));
+                    break;
+                case "rooms_delta": if(directoryDelta) updateDirectoryDelta(value); break;
                 case "presence": updatePresence(value); break;
                 case "session": updateSession(value); break;
                 case "invasion_result": receiveInvasionResult(value); break;
@@ -1940,21 +1948,87 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         notifyMenu();
     }
 
-    private void updateRooms(String raw, JSONArray values) throws JSONException {
-        if (raw.equals(lastDirectory)) return;
-        List<Room> fresh = new ArrayList<>();
-        compatibleWorlds=0;incompatibleWorlds=0;
-        for (int i = 0; i < values.length(); i++){
+    private static LinkedHashMap<String,Room> parseDirectoryRows(JSONArray values) throws JSONException {
+        if(values.length()>600)throw new JSONException("oversized directory");
+        LinkedHashMap<String,Room> next=new LinkedHashMap<>();
+        for(int i=0;i<values.length();i++){
             Room candidate=new Room(values.getJSONObject(i));
+            if(candidate.id.isEmpty()||next.put(candidate.id,candidate)!=null)
+                throw new JSONException("duplicate or empty room ID");
+        }
+        return next;
+    }
+
+    private void displayDirectory(Iterable<Room> values) {
+        List<Room> fresh=new ArrayList<>();
+        int compatible=0,incompatible=0;
+        for(Room candidate:values){
             if(candidate.worldInvasion&&!candidate.id.equals("world:"+self)){
-                if(candidate.compatible())compatibleWorlds++;else incompatibleWorlds++;
+                if(candidate.compatible())compatible++;else incompatible++;
             }
             if(!candidate.worldInvasion||(worldInvasionSupported()&&candidate.compatible()&&!candidate.id.equals("world:"+self)))
                 fresh.add(candidate);
         }
-        lastDirectory = raw;
-        rooms = fresh;
+        compatibleWorlds=compatible;incompatibleWorlds=incompatible;
+        rooms=fresh;
         notifyMenu();
+    }
+
+    private void updateRooms(String raw, JSONArray values) throws JSONException {
+        if(raw.equals(lastDirectory))return;
+        LinkedHashMap<String,Room> next=parseDirectoryRows(values);
+        lastDirectory=raw;
+        displayDirectory(next.values());
+    }
+
+    private void requestDirectoryResync(){
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(now<nextDirectoryResync)return;
+        nextDirectoryResync=now+1000;
+        send("directory_resync",new JSONObject());
+    }
+
+    private void updateRevisionedDirectory(JSONObject value){
+        try {
+            long revision=value.getLong("revision");
+            if(revision<1||revision<directoryRevision)throw new JSONException("invalid directory revision");
+            LinkedHashMap<String,Room> next=parseDirectoryRows(value.getJSONArray("rooms"));
+            directoryRows=next;directoryRevision=revision;nextDirectoryResync=0;
+            displayDirectory(next.values());
+        } catch(JSONException invalid){ requestDirectoryResync(); }
+    }
+
+    private void updateDirectoryDelta(JSONObject value){
+        try {
+            long base=value.getLong("base"),revision=value.getLong("revision");
+            if(directoryRevision<1||base!=directoryRevision||revision<=base)
+                throw new JSONException("directory revision mismatch");
+            LinkedHashMap<String,Room> next=new LinkedHashMap<>(directoryRows);
+            JSONArray remove=value.getJSONArray("remove");
+            if(remove.length()>600)throw new JSONException("oversized removal");
+            boolean membershipChanged=remove.length()>0;
+            for(int i=0;i<remove.length();i++){
+                if(next.remove(remove.getString(i))==null)throw new JSONException("unknown removed room");
+            }
+            for(Map.Entry<String,Room> entry:parseDirectoryRows(value.getJSONArray("upsert")).entrySet()){
+                if(!next.containsKey(entry.getKey()))membershipChanged=true;
+                next.put(entry.getKey(),entry.getValue());
+            }
+            if(next.size()>600)throw new JSONException("oversized directory");
+            if(value.has("order")){
+                JSONArray order=value.getJSONArray("order");
+                if(order.length()!=next.size())throw new JSONException("invalid directory order");
+                LinkedHashMap<String,Room> ordered=new LinkedHashMap<>();
+                for(int i=0;i<order.length();i++){
+                    String id=order.getString(i);
+                    Room row=next.get(id);
+                    if(row==null||ordered.put(id,row)!=null)throw new JSONException("invalid ordered room");
+                }
+                next=ordered;
+            } else if(membershipChanged)throw new JSONException("missing directory order");
+            directoryRows=next;directoryRevision=revision;nextDirectoryResync=0;
+            displayDirectory(next.values());
+        } catch(JSONException invalid){ requestDirectoryResync(); }
     }
 
     private void updateSession(JSONObject value) throws JSONException {

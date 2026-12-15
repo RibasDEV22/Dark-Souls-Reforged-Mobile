@@ -39,9 +39,36 @@ public final class NativeNode {
     /** Terminal for this process. A dedicated diagnostic process may be restarted. */
     public static synchronized void shutdown() { requireLoaded(); nativeShutdown(); }
 
+    /** One connected private IPv4 UDP socket per diagnostic node. No DNS or OS socket fallback. */
+    public static synchronized long openUdp(byte[] peer, int localPort, int remotePort) {
+        requireLoaded();
+        if (peer == null || peer.length != 4 || localPort < 1 || localPort > 65535 ||
+                remotePort < 1 || remotePort > 65535) throw new IllegalArgumentException("invalid endpoint");
+        return nativeOpenUdp(peer, localPort, remotePort);
+    }
+    public static synchronized int sendUdp(long handle, byte[] packet) {
+        requireLoaded();
+        if (packet == null || packet.length < 28 || packet.length > 1180)
+            throw new IllegalArgumentException("invalid datagram");
+        return nativeSendUdp(handle, packet);
+    }
+    /** Positive = received, zero = no usable datagram, negative = terminal link error. */
+    public static synchronized int receiveUdp(long handle, byte[] buffer) {
+        requireLoaded();
+        if (buffer == null || buffer.length != 1181)
+            throw new IllegalArgumentException("receive buffer must include oversize sentinel");
+        return nativeReceiveUdp(handle, buffer);
+    }
+    public static synchronized void closeUdp(long handle) { requireLoaded(); nativeCloseUdp(handle); }
+    private static native long nativeOpenUdp(byte[] peer, int localPort, int remotePort);
+    private static native int nativeSendUdp(long handle, byte[] packet);
+    private static native int nativeReceiveUdp(long handle, byte[] buffer);
+    private static native void nativeCloseUdp(long handle);
+
     private static native int nativeStart(byte[] path,long network);
     private static native int nativePoll();
     private static native long nativeNodeId();
     private static native String nativeIpv4();
     private static native void nativeShutdown();
 }
+
