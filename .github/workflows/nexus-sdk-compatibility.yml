@@ -4,6 +4,7 @@ on:
     branches: [nexus/zerotier-foundation]
     paths:
       - '.github/workflows/nexus-sdk-compatibility.yml'
+      - '.github/workflows/nexus-sdk-compatibility-1_16.py'
   workflow_dispatch:
 
 permissions:
@@ -84,7 +85,14 @@ jobs:
           yes | "$manager" --licenses > /dev/null || true
           "$manager" --install "ndk;$NDK_VERSION" "cmake;3.22.1"
           printf 'NEXUS_NDK=%s\n' "$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-      - name: Compile candidate libzt (no upstream source patches)
+      - name: Apply exact wrapper API compatibility for 1.16.2
+        if: matrix.version == '1.16.2'
+        run: |
+          set -euo pipefail
+          python3 .github/workflows/nexus-sdk-compatibility-1_16.py "$RUNNER_TEMP/libzt"
+          git -C "$RUNNER_TEMP/libzt" diff --stat > "$RUNNER_TEMP/nexus-candidate-report/wrapper-diff-stat.txt"
+          sha256sum "$RUNNER_TEMP/libzt/src/Utilities.cpp" "$RUNNER_TEMP/libzt/src/NodeService.cpp" > "$RUNNER_TEMP/nexus-candidate-report/wrapper-source-hashes.txt"
+      - name: Compile candidate libzt
         shell: bash
         run: |
           set -euo pipefail

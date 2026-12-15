@@ -33,3 +33,22 @@ The next step after compilation is to review failures or the actual compiled
 source/header closure, select a supported candidate under reviewed terms,
 and run private controller and Android two-device tests. Experimental
 capabilities remain disabled. No paid infrastructure or credentials required.
+
+## First candidate result (run 49640118933)
+
+* ZeroTierOne **1.14.2 passed** the unchanged ARM64 libzt build, existing JNI
+  link and ELF/alignment checks. This is a viable compatibility candidate;
+  not an approval for distribution or live use.
+* ZeroTierOne **1.16.2 failed** in two wrapper translation units:
+  `src/Utilities.cpp` included the removed `node/C25519.hpp`, and
+  `src/NodeService.cpp` invoked the old four-parameter Node constructor.
+  The newer core uses ECC naming and requires ZT_Node_Config. The upstream
+  service constructs the config with both flags disabled. The follow-up
+  narrowly adapts the wrapper only in the temporary 1.16.2 CI checkout:
+  rename the API and key-length symbols (compile-time assert type-0 sizes)
+  and supply zero-initialized config. It validates the exact original SDK
+  blob hashes and checks that no other source files were changed. No
+  upstream core source is modified. 1.14.2 remains an unmodified comparator.
+
+The adapted experiment must pass CI independently before further promotion.
+No live controller, device execution, or new SDK binary distribution occurred.
