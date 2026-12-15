@@ -1,0 +1,91 @@
+name: Nexus - libzt experimental ARM64 build
+
+on:
+  push:
+    branches: [nexus/zerotier-foundation]
+    paths:
+      - '.github/workflows/nexus-libzt.yml'
+      - 'tools/nexus/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexus-libzt-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  experimental:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      LIBZT_REVISION: a707ea6ae0910efdc1125d04758c411e2e9ea4f9
+      NDK_VERSION: 26.1.10909125
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install pinned Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "ndk/$NDK_VERSION"
+          printf 'NEXUS_NDK=%s\n' "$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Fetch pinned SDK and recursive dependency revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/libzt"
+          git -C "$RUNNER_TEMP/libzt" remote add origin https://github.com/zerotier/libzt.git
+          git -C "$RUNNER_TEMP/libzt" fetch --depth 1 origin "$LIBZT_REVISION"
+          git -C "$RUNNER_TEMP/libzt" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/libzt" rev-parse HEAD)" = "$LIBZT_REVISION"
+          git -C "$RUNNER_TEMP/libzt" submodule update --init --recursive
+          mkdir -p "$RUNNER_TEMP/nexus-report"
+          python3 tools/nexus/audit_libzt.py "$RUNNER_TEMP/libzt" > "$RUNNER_TEMP/nexus-report/libzt-audit.json"
+          git -C "$RUNNER_TEMP/libzt" submodule status --recursive
+      - name: Configure and build experimental libzt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S "$RUNNER_TEMP/libzt" -B "$RUNNER_TEMP/libzt-build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NEXUS_NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
+            -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release \
+            -DZTS_NDK_ONLY=ON -DZTS_DISABLE_CENTRAL_API=ON \
+            -DBUILD_SHARED_LIB=ON -DBUILD_STATIC_LIB=OFF \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
+          cmake --build "$RUNNER_TEMP/libzt-build" --target zt-shared --parallel 2
+      - name: Validate architecture, ELF alignment and C API exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t libs < <(find "$RUNNER_TEMP/libzt-build" -type f -name libzt.so)
+          test "${#libs[@]}" -eq 1
+          lib="${libs[0]}"
+          readelf="$NEXUS_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$readelf" -h -l -d -W "$lib" > "$RUNNER_TEMP/nexus-report/elf.txt"
+          grep -q 'AArch64' "$RUNNER_TEMP/nexus-report/elf.txt"
+          python3 - "$RUNNER_TEMP/nexus-report/elf.txt" <<'PY'
+          import sys
+          segments = [line.split() for line in open(sys.argv[1]) if line.lstrip().startswith("LOAD ")]
+          assert segments, "Missing LOAD segments"
+          for s in segments:
+              assert int(s[-1], 16) >= 16384, s
+              assert int(s[1], 16) % 16384 == int(s[2], 16) % 16384, s
+          PY
+          "$readelf" --dyn-syms -W "$lib" > "$RUNNER_TEMP/nexus-report/symbols.txt"
+          for symbol in zts_node_start zts_node_stop zts_net_join zts_net_leave zts_bsd_socket zts_bsd_sendto zts_bsd_recvfrom; do
+            grep -E "GLOBAL.*DEFAULT.*[[:space:]]${symbol}$" "$RUNNER_TEMP/nexus-report/symbols.txt"
+          done
+          sha256sum "$lib" > "$RUNNER_TEMP/nexus-report/libzt.sha256"
+          stat -c '%s' "$lib" > "$RUNNER_TEMP/nexus-report/size-bytes.txt"
+      - name: Save audit and build metadata (no SDK binary distribution)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-libzt-report
+          path: ${{ runner.temp }}/nexus-report/
+          if-no-files-found: ignore
+          retention-days: 7
