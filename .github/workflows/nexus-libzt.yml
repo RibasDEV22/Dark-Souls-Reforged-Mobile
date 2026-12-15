@@ -37,9 +37,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/nexus-link-tests"
           javac -d "$RUNNER_TEMP/nexus-link-tests" tools/nexus/NativeNode.java \
             tools/nexus/NexusDatagramLink.java tools/nexus/NexusDatagramLinkTest.java \
+            tools/nexus/ServerGrantInteropTest.java \
             android/app/src/main/java/com/dsrnative/app/NexusHandshake.java \
             android/app/src/main/java/com/dsrnative/app/NexusPacketCipher.java \
             tests/java/NexusHandshakeTest.java tests/java/NexusPacketCipherTest.java
+          node --check tools/nexus/test-issued-grant.mjs
           for test in NexusHandshakeTest NexusPacketCipherTest NexusDatagramLinkTest; do
             java -cp "$RUNNER_TEMP/nexus-link-tests" "com.dsrnative.app.$test"
           done

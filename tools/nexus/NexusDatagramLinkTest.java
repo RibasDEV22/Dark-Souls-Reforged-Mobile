@@ -12,7 +12,7 @@ public final class NexusDatagramLinkTest {
     private static void check(boolean value, String message) {
         if (!value) throw new AssertionError(message);
     }
-    private static final class Udp implements NexusDatagramLink.Datagram {
+    static final class Udp implements NexusDatagramLink.Datagram {
         final DatagramChannel channel = DatagramChannel.open();
         byte[] last;
         Udp() throws Exception {
@@ -27,7 +27,7 @@ public final class NexusDatagramLinkTest {
         public int receive(byte[] buffer) throws java.io.IOException { return channel.read(ByteBuffer.wrap(buffer)); }
         public void close() { try { channel.close(); } catch (java.io.IOException e) { throw new AssertionError(e); } }
     }
-    private static NexusPacketCipher.Packet await(NexusDatagramLink link) throws Exception {
+    static NexusPacketCipher.Packet await(NexusDatagramLink link) throws Exception {
         long deadline = System.nanoTime() + 2_000_000_000L;
         while (System.nanoTime() < deadline) {
             NexusPacketCipher.Packet packet = link.poll();

@@ -117,3 +117,45 @@ where that directory contains `arm64-v8a/libzt.so` and `arm64-v8a/libnexus_jni.s
 from the pinned cross-build. No release variant is enabled. New APK build CI
 pending at this update; no device runtime test claimed. Production Core and
 server retain their established multiplayer and developer auth paths.
+
+## Verified cross-repository milestone and security gate
+
+Diagnostic APK build commit 3b493dff201e3edef58f31eacca9d6be7f27b905,
+experimental CI 49638644246 **passed** (including APK packaging checks).
+Server main a67ec58d4862e4b0603b34b25c1d02f979403ce8, CI 49638321433 passed.
+Core main was fast-forwarded to the validated integration commit
+12ded8128e225fc0db5f91f0b234ae5b8e1da2e5; community release build
+49638680314 was still running at the time of this progress entry.
+
+The optional offline cross-repository regression uses the real
+DSRM-Server `createNexusSessionStore` API, not hand-built fixture keys.
+The test passes a fresh ephemeral grant via private child-process stdin,
+runs the Core Java engine across real UDP loopback sockets, captures the
+Java role proofs via private IPC, confirms them in the server store, and
+verifies rejection of unrelated connections and consumed-grant replay.
+No grant or proof is printed, persisted, or supplied as an argument.
+Passed locally with Node 24.24.0 and JDK 21 using the Server sources from
+e8637c61 (the session store and handshake are unchanged in a67ec58).
+To rerun after checking out both repositories:
+
+```sh
+classes="$(mktemp -d)"
+javac -d "$classes" tools/nexus/NativeNode.java tools/nexus/NexusDatagramLink*.java \
+  tools/nexus/ServerGrantInteropTest.java \
+  android/app/src/main/java/com/dsrnative/app/NexusHandshake.java \
+  android/app/src/main/java/com/dsrnative/app/NexusPacketCipher.java
+node tools/nexus/test-issued-grant.mjs /path/to/DSRM-Server "$classes"
+rm -rf "$classes"
+```
+
+CI compiles the interop test and checks the Node script syntax; it cannot
+run the cross-repository test without a Server checkout (no cross-repo
+credential configured). The single-repo UDP test still runs on every
+experimental workflow. The native adapter and APK were compiled, not run
+on Android hardware.
+
+Security audit: see [LICENSE_REVIEW.md](LICENSE_REVIEW.md). Pinned libzt
+includes ZeroTierOne 1.12.0 (2023), whose series the upstream security
+policy no longer lists as supported. It is a diagnostic baseline only.
+Do not ship this SDK pin or open the overlay to players until an upgraded,
+reviewed native dependency and full identity/revocation path are validated.
