@@ -1,4 +1,5 @@
 #include "runtime/mimic_invasion.h"
+#include "runtime/mimic_faction.h"
 #include "runtime/player_mimic.h"
 #include "runtime/join_landing.h"
 #include <cassert>
@@ -107,6 +108,51 @@ constexpr bool RenderLeaseTests(){
     return r.Release(8)==8&&!r.owned;
 }
 static_assert(RenderLeaseTests());
+// Canonical faction assignment does not change BodyType or native protected
+// classes; both directions use the same original engine relationship.
+static_assert(faction::DesiredTeam(Role::Invader,0,1,true)==3);
+static_assert(faction::DesiredTeam(Role::Invader,8,4,true)==3);
+static_assert(faction::DesiredTeam(Role::Invader,2,18,false)==3);
+static_assert(faction::DesiredTeam(Role::Host,0,3,false)==1);
+static_assert(faction::DesiredTeam(Role::Ally,8,16,false)==4);
+static_assert(faction::DesiredTeam(Role::Ally,0,2,false)==2);
+static_assert(faction::DesiredTeam(Role::Host,8,4,true)==-1);
+static_assert(faction::DesiredTeam(Role::Offline,2,3,false)==-1);
+static_assert(faction::DesiredTeam(Role::Invader,0,5,true)==-1);
+static_assert(faction::DesiredTeam(Role::Invader,0,15,true)==-1);
+static_assert(faction::DesiredTeam(Role::Invader,0,0,true)==-1);
+static_assert(faction::DesiredTeam(Role::Invader,2,18,true)==-1);
+static_assert(faction::DesiredTeam(Role::Invader,0,1,false)==-1);
+static_assert(faction::SessionReady(true,true,Role::Host,Role::Offline,0,false,false));
+static_assert(faction::SessionReady(true,false,Role::Ally,Role::Ally,2,false,false));
+static_assert(faction::SessionReady(true,false,Role::Invader,Role::Invader,2,true,false));
+static_assert(!faction::SessionReady(true,false,Role::Invader,Role::Invader,2,false,false));
+static_assert(!faction::SessionReady(true,false,Role::Invader,Role::Ally,2,true,false));
+static_assert(!faction::SessionReady(true,false,Role::Invader,Role::Invader,2,true,true));
+static_assert(!faction::SessionReady(true,false,Role::Invader,Role::Invader,3,true,false));
+static_assert(!faction::SessionReady(false,false,Role::Invader,Role::Invader,2,true,false));
+constexpr bool NativeFactionLeaseTests(){
+    faction::TeamLease lease;
+    if(lease.Update(1,3)!=3||!lease.owned||lease.Release(3)!=1||lease.owned)return false;
+    if(lease.Update(3,3)!=3||lease.owned||lease.Release(3)!=3)return false;
+    if(lease.Update(1,3)!=3||lease.Update(4,3)!=3||lease.Release(3)!=4)return false;
+    if(lease.Update(1,3)!=3||lease.Release(5)!=5||lease.owned)return false;
+    if(lease.Update(18,3)!=3||lease.Release(3)!=18)return false;
+    return !lease.owned;
+}
+static_assert(NativeFactionLeaseTests());
+constexpr bool NativeFactionMatrixTests(){
+    uint8_t attack[361]{},hostile[361]{};
+    constexpr int teams[]={1,2,3,4};
+    for(int a:teams)for(int b:teams)
+        attack[a*19+b]=hostile[a*19+b]=uint8_t((a==3)!=(b==3));
+    if(!faction::NativeRelations(attack,hostile))return false;
+    hostile[3*19+1]=0;
+    if(faction::NativeRelations(attack,hostile))return false;
+    hostile[3*19+1]=1;attack[1*19+2]=1;
+    return !faction::NativeRelations(attack,hostile);
+}
+static_assert(NativeFactionMatrixTests());
 int main(){
     using dsr::join_landing::AlreadyNearby;
     assert(AlreadyNearby({0,0,0,1},{0,0,0,1}));

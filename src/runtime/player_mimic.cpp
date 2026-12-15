@@ -4,6 +4,7 @@
 #include "runtime/ground_items/ground_item_sync.h"
 #include "runtime/mimic_invasion.h"
 #include "runtime/mimic_invasion_runtime.h"
+#include "runtime/mimic_faction.h"
 #include "runtime/mimic_combat_runtime.h"
 #include "runtime/invasion_rewards.h"
 
@@ -4408,6 +4409,137 @@ void PrepareWalkingEstus(const Runtime& rt){
     __atomic_store_n(p,owner,__ATOMIC_RELEASE);
     if(!walkingEstusRequested.load()||netEnabled.load())ClearWalkingEstusOwner();
 }
+// Session-only native combat identity. Unlike BodyType/appearance, this
+// is a per-actor TeamType lease. The game's effective getter (02d46f4)
+// still handles effect-specific overrides, and the native attack/hostility
+// matrices are never modified. All memory writes belong to the frame thread.
+struct FactionIdentity {
+    uintptr_t manager=0,actor=0,profile=0;
+    size_t slot=0;
+    int32_t key=-1;
+    bool operator==(const FactionIdentity& o)const{
+        return manager==o.manager&&actor==o.actor&&profile==o.profile&&slot==o.slot&&key==o.key;
+    }
+};
+struct FactionOwnership {
+    FactionIdentity id{};
+    invasion::faction::TeamLease value{};
+};
+FactionOwnership localFaction{};
+std::array<FactionOwnership,kNetPeers> remoteFactions{};
+std::atomic<bool> factionTablesVerified{false};
+std::atomic<int32_t> factionLocalTeam{-1};
+std::atomic<unsigned> factionRemoteReady{0},factionWrites{0},factionRestores{0};
+bool FactionIdentityValid(const Runtime& rt,const Heap& heap,const LivePlayerTable& live,
+                          const FactionIdentity& id){
+    if(!live||!id.actor||id.manager!=live.manager||id.slot>=kSlotCount||
+       heap.Read<uintptr_t>(live.entries+id.slot*kSlotStride)!=id.actor||
+       !heap.Contains(id.actor,0x510)||!heap.Contains(id.profile,0x640)||
+       heap.Read<uintptr_t>(id.actor)!=rt.main.Addr(kPlayerVtable)||
+       heap.Read<uintptr_t>(id.actor+0x508)!=id.profile||
+       heap.Read<int32_t>(id.actor+0x500)!=id.key||
+       heap.Read<int32_t>(id.profile+0x10)!=id.key)return false;
+    if(id.slot==0)return id.actor==live.local&&id.profile==live.profile&&
+        !combat::ReservedMimicKey(id.key);
+    return RegisteredMimic(rt,heap,live,id.actor,id.profile,id.key);
+}
+void ReleaseFaction(const Runtime& rt,const Heap& heap,const LivePlayerTable& live,
+                    FactionOwnership& lease){
+    // Keep the token during a transient unreadable table; never dereference
+    // its old actor without proving that it is still the same live slot.
+    if(!live||!lease.value.owned)return;
+    if(FactionIdentityValid(rt,heap,live,lease.id)){
+        const auto current=heap.Read<int32_t>(lease.id.actor+0xb0);
+        const auto restore=lease.value.Release(current);
+        if(restore!=current){Write(lease.id.actor+0xb0,restore);++factionRestores;}
+    }
+    lease={};
+}
+bool ReconcileFaction(const Runtime& rt,const Heap& heap,const LivePlayerTable& live,
+                      FactionOwnership& lease,const FactionIdentity& id,invasion::Role role){
+    if(!live)return false;
+    if(lease.value.owned&&!(lease.id==id))ReleaseFaction(rt,heap,live,lease);
+    if(!FactionIdentityValid(rt,heap,live,id)){
+        ReleaseFaction(rt,heap,live,lease);return false;
+    }
+    const auto current=heap.Read<int32_t>(id.actor+0xb0);
+    const auto body=heap.Read<int32_t>(id.actor+0xac);
+    const auto desired=invasion::faction::DesiredTeam(role,body,current,id.slot==0);
+    if(desired<0){ReleaseFaction(rt,heap,live,lease);return false;}
+    // Adopt a native refresh as the new baseline. If the native engine
+    // changed to a special class, the policy above releases without writing.
+    const auto next=lease.value.Update(current,desired);
+    if(lease.value.owned)lease.id=id;
+    if(next!=current){Write(id.actor+0xb0,next);++factionWrites;}
+    return heap.Read<int32_t>(id.actor+0xb0)==desired;
+}
+void TickNativeFaction(const Runtime& rt){
+    using namespace invasion;
+    const auto role=netLocalRole.load();
+    const auto stage=clientReturnStage.load();
+    const bool session=faction::SessionReady(netEnabled.load(),netHosting.load(),role,
+        clientSaveRole.load(),stage,clientInvaderAdmitted.load(),clientDefeatSeen.load());
+    bool owned=localFaction.value.owned;
+    for(const auto& f:remoteFactions)owned=owned||f.value.owned;
+    if(!session&&!owned){factionLocalTeam=-1;factionRemoteReady=0;return;}
+    Heap heap;
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live){factionLocalTeam=-1;factionRemoteReady=0;return;}
+    // The verified build and native matrix bytes are prerequisites. Check
+    // once for this immutable loaded image, not on every frame.
+    static const bool matrices=faction::NativeRelations(
+        reinterpret_cast<const uint8_t*>(rt.main.Addr(0x1b053e8)),
+        reinterpret_cast<const uint8_t*>(rt.main.Addr(0x1b05551)));
+    factionTablesVerified=matrices;
+    const bool safe=session&&matrices&&heap.Contains(live.manager,0x548)&&
+        heap.Read<int32_t>(live.manager+0x544)==0&&
+        !joinWarpActive.load()&&!resetPending.load()&&resetStage.load()<=0&&
+        heap.Read<int32_t>(live.local+0x388)>0;
+    if(!safe){
+        ReleaseFaction(rt,heap,live,localFaction);
+        for(auto& f:remoteFactions)ReleaseFaction(rt,heap,live,f);
+        factionLocalTeam=heap.Read<int32_t>(live.local+0xb0);factionRemoteReady=0;return;
+    }
+    const auto map=netMap.load();
+    const auto now=Clock::now();
+    std::array<bool,kNetPeers> fresh{};
+    {
+        std::unique_lock lock(netMutex,std::try_to_lock);
+        // Do not stall the native frame or release a valid lease solely
+        // because the network producer is momentarily holding its mutex.
+        if(!lock)return;
+        for(size_t i=0;i<kNetPeers;++i){
+            const auto& n=remote[i];const auto& a=n.actor;const auto& in=netInputs[i];
+            fresh[i]=map&&a.entity&&a.manager==live.manager&&a.local==live.local&&
+                a.map==map&&n.generation>0&&n.generation==in.generation&&
+                a.role==in.role&&SessionRole(int32_t(a.role))&&in.sequence>0&&
+                uint32_t(in.state[0])==map&&in.state[1]>0&&
+                in.at!=Clock::time_point{}&&now>=in.at&&now-in.at<std::chrono::milliseconds(1500);
+        }
+    }
+    unsigned ready=0;bool opponent=false;
+    for(size_t i=0;i<kNetPeers;++i){
+        const auto& a=remote[i].actor;
+        const FactionIdentity id{a.manager,a.entity,a.profile,a.slot,a.key};
+        if(!fresh[i]||!FactionIdentityValid(rt,heap,live,id)||heap.Read<int32_t>(a.entity+0x388)<=0){
+            ReleaseFaction(rt,heap,live,remoteFactions[i]);continue;
+        }
+        if(ReconcileFaction(rt,heap,live,remoteFactions[i],id,a.role)){
+            ++ready;
+            if(role==Role::Invader&&(a.role==Role::Host||a.role==Role::Ally))opponent=true;
+        }
+    }
+    // Canonical native identity on the invading device: keep host/ally
+    // Mimics in their real normal class; make the local invader hostile to
+    // them, not a fake enemy in every NPC's world. Body/profile untouched.
+    if(role==Role::Invader&&opponent){
+        const FactionIdentity id{live.manager,live.local,live.profile,0,heap.Read<int32_t>(live.local+0x500)};
+        ReconcileFaction(rt,heap,live,localFaction,id,role);
+    }else ReleaseFaction(rt,heap,live,localFaction);
+    factionLocalTeam=heap.Read<int32_t>(live.local+0xb0);
+    factionRemoteReady=ready;
+}
+
 void FrameCall(uintptr_t object, float step) {
     const Runtime& runtime = GetRuntime();
     // A nested guest frame must not overwrite the outer frame's TLS feed
@@ -4470,6 +4602,7 @@ void FrameCall(uintptr_t object, float step) {
         invasion::TickInvaderRender(runtime,heap,safe,requested||deathVisual);
     };
     tickPhantom();
+    TickNativeFaction(runtime);
     PrepareRnmFrame(runtime);
     PrepareWalkingEstus(runtime);
     Call(runtime, kOriginalFrameCall, object, step);
@@ -4488,10 +4621,13 @@ void FrameCall(uintptr_t object, float step) {
     }
     TickVictoryBanner(runtime);
     rewards::Tick(runtime,joinWarpActive.load()||clientReturnStage.load()==4);
+    if(clientReturnStage.load()>=3||!netEnabled.load())TickNativeFaction(runtime);
     TickClientReturn(runtime);
     // Do not run network/world writes before capturing the original position,
     // or against the world being reconstructed by a return warp.
     if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4)TickNetwork(runtime);
+    // Reconcile native team after spawn, appearance refresh and session transitions.
+    TickNativeFaction(runtime);
     // Reconcile render state after this frame's session transitions.
     tickPhantom();
     if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4&&ground_items::NeedsTick()){
@@ -4779,7 +4915,7 @@ std::string NetworkStatus(){
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+
         " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+
         " · last ID "+std::to_string(combat::pvpLastReaction.load());
-    out+="\nInvasion · papel local "+std::string(invasion::Name(netLocalRole.load()))+" · "+invasion::LocalVisualStatus()+" · comandos gráficos "+std::to_string(invasion::phantomCommandHooks.load())+"/4 · interceptados "+std::to_string(invasion::phantomCommands.load())+" · transição de morte "+(clientDefeatLoadSeen.load()?"confirmada":clientDefeatSeen.load()?"aguardando":"inativa")+" · facção nativa não validada";
+    out+="\nInvasion · papel local "+std::string(invasion::Name(netLocalRole.load()))+" · "+invasion::LocalVisualStatus()+" · comandos gráficos "+std::to_string(invasion::phantomCommandHooks.load())+"/4 · interceptados "+std::to_string(invasion::phantomCommands.load())+" · transição de morte "+(clientDefeatLoadSeen.load()?"confirmada":clientDefeatSeen.load()?"aguardando":"inativa")+" · TeamType base "+std::to_string(factionLocalTeam.load())+" · facções RNM "+(factionTablesVerified.load()?"matrizes OK":"aguardando validação")+" · réplicas "+std::to_string(factionRemoteReady.load())+" · atribuições "+std::to_string(factionWrites.load())+" · restaurações "+std::to_string(factionRestores.load());
     out+="\nFogueira · "+std::string(InvasionRestBlocked()?"bloqueada por invasão":"liberada")+" · hook "+(bonfireRestHook.load()?"ON":"OFF")+" · tentativas negadas "+std::to_string(bonfireRestDenied.load())+" · resets remotos negados "+std::to_string(bonfireRemoteDenied.load());
     out+="\nSpawn inicial · "+std::string(joinSpawnStatus.load())+" · mapa "+std::to_string(joinSpawnFrom.load())+" → "+std::to_string(joinSpawnTo.load())+
         " · pedidos "+std::to_string(joinSpawnAttempts.load())+" · confirmados "+std::to_string(joinSpawnVerified.load())+
