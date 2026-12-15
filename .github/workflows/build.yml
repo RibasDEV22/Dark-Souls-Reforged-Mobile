@@ -132,6 +132,13 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Verify Nexus v1 cryptographic interoperability
+        if: steps.reuse.outputs.reused != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/nexus-handshake-tests"
+          javac -d "$RUNNER_TEMP/nexus-handshake-tests" android/app/src/main/java/com/dsrnative/app/NexusHandshake.java tests/java/NexusHandshakeTest.java
+          java -cp "$RUNNER_TEMP/nexus-handshake-tests" com.dsrnative.app.NexusHandshakeTest
+
       - name: Verify dynamic achievement catalog parser
         if: steps.reuse.outputs.reused != 'true'
         run: |
