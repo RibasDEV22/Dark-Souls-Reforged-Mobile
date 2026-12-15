@@ -52,3 +52,19 @@ libzt repository alone does not update this submodule. Do not replace the
 submodule blindly: assess SDK API/ABI changes with a separately pinned supported
 revision and rerun ARM64, identity, packet and two-device tests. Keep the
 diagnostic path separate from release until this gate is resolved.
+
+## Updated candidate status — 2026-12-15
+
+The official 1.14.2 and 1.16.2 pinned candidates compiled and linked the
+ARM64 JNI bridge after the narrowly scoped 1.16 wrapper adaptation (CI
+49641078203). The 1.16.2 root license manifest distinguishes MPL-2.0 code,
+third-party ext/ terms and nonfree/ terms; see
+[LICENSE.txt](https://github.com/zerotier/ZeroTierOne/blob/fc5c3ec22090b5b2a0f274e863651fe9ca489bf4/LICENSE.txt).
+This is not a distribution approval. The private diagnostic build now
+targets that exact version, retaining the original SDK audit and recording
+the selected core, new private signing wrapper source hashes, CMake source
+list and Ninja dependency metadata. Compare the built source/header
+closure against the candidate's notices, review MPL covered-source and
+other obligations, and review vulnerability maintenance before any binary
+is shared. The proof route uses the upstream node's Identity::sign without
+exporting its identity secret. See docs/NEXUS_SDK_COMPATIBILITY.md.

@@ -15,10 +15,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Private test-only app: no game code, no login/control API, no input from intents. */
 public final class NexusDiagnosticActivity extends Activity {
     private LinearLayout form;
-    private EditText network, endpoint, localPort, remotePort, context, secret;
+    private EditText network, endpoint, localPort, remotePort, context, secret, serverUrl;
     private RadioButton host;
     private TextView status;
-    private Button start;
+    private Button start, identityStart;
     private final AtomicBoolean stop = new AtomicBoolean();
     private volatile boolean destroyed;
     private static final byte[] PAYLOAD = {'N','X',1};
@@ -32,6 +32,9 @@ public final class NexusDiagnosticActivity extends Activity {
         form.setPadding(pad,pad,pad,pad); scroll.addView(form); setContentView(scroll);
         label("Private Nexus diagnostic — only two explicitly approved test devices. This is not game multiplayer.");
         network = field("Private network ID (16 hex)",false);
+        serverUrl=field("Trusted isolated diagnostic WSS URL (/v1/lobby)",false);
+        identityStart=new Button(this); identityStart.setText("Test controller identity proof"); form.addView(identityStart);
+        identityStart.setOnClickListener(v -> beginIdentity());
         endpoint = field("Other device's assigned private IPv4",false);
         localPort = field("Local UDP port",false);
         remotePort = field("Peer UDP port",false);
@@ -89,28 +92,55 @@ public final class NexusDiagnosticActivity extends Activity {
                 throw new IllegalArgumentException();
             secret.getText().clear();
             NexusHandshake.Role role=host.isChecked()?NexusHandshake.Role.HOST:NexusHandshake.Role.GUEST;
-            start.setEnabled(false);
+            start.setEnabled(false); identityStart.setEnabled(false);
             stop.set(false);
             byte[] transfer=key; key=null;
             new Thread(() -> runTest(networkId,peer,local,remote,grant,role,transfer),"nexus-worker").start();
         } catch (RuntimeException e) { update("Invalid test configuration; check the input fields."); }
         finally { if(key!=null) Arrays.fill(key,(byte)0); }
     }
+    private void beginIdentity() {
+        try {
+            String id=network.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            if(!id.matches("[0-9a-f]{16}") || id.equals("0000000000000000")) throw new IllegalArgumentException();
+            String url=NexusIdentityDiagnostic.validateUrl(serverUrl.getText().toString().trim());
+            secret.getText().clear();
+            start.setEnabled(false); identityStart.setEnabled(false); stop.set(false);
+            new Thread(() -> runIdentity(id,url),"nexus-identity-worker").start();
+        } catch(RuntimeException e) { update("Enter the private network ID and trusted WSS diagnostic endpoint."); }
+    }
+    private int awaitNode(String id) throws Exception {
+        File directory=new File(getNoBackupFilesDir(),"nexus-identity");
+        if(!directory.isDirectory() && !directory.mkdir()) throw new IllegalStateException();
+        Os.chmod(directory.getAbsolutePath(),0700);
+        int state=NativeNode.start(directory.getAbsolutePath(),id);
+        while(!stop.get() && (state==NativeNode.STARTING || state==NativeNode.JOINING)) {
+            long node=NativeNode.publicNodeId();
+            update(node==0?"Connecting node…":"Public node ID: "+String.format(java.util.Locale.ROOT,"%010x",node)+" — waiting for private network approval");
+            Thread.sleep(150); state=NativeNode.poll();
+        }
+        return state;
+    }
+    private void runIdentity(String id,String url) {
+        boolean loaded=false;
+        try {
+            NativeNode.load(); loaded=true;
+            if(awaitNode(id)!=NativeNode.READY || stop.get()) {update("Network unavailable or stopped. Restart app process before retry.");return;}
+            long node=NativeNode.publicNodeId();
+            if(node==0) throw new IllegalStateException();
+            update("Private network ready. Proving node identity to the diagnostic server…");
+            long remaining=new NexusIdentityDiagnostic().run(url,id,String.format(java.util.Locale.ROOT,"%010x",node),stop);
+            update("Native identity proof and fresh controller recheck passed ("+remaining+" ms remained). Diagnostic socket closed; no gameplay grant issued.");
+        } catch(Exception | LinkageError e) {update("Identity proof failed, disconnected, or diagnostics disabled. No credentials logged.");}
+        finally {if(loaded) NativeNode.shutdown();}
+    }
     private void update(String message) { runOnUiThread(() -> { if(!destroyed) status.setText(message); }); }
 
     private void runTest(String id,byte[] peer,int local,int remote,NexusHandshake.Context grant,NexusHandshake.Role role,byte[] key) {
         boolean loaded=false;
         try {
-            File directory=new File(getNoBackupFilesDir(),"nexus-identity");
-            if(!directory.isDirectory() && !directory.mkdir()) throw new IllegalStateException();
-            Os.chmod(directory.getAbsolutePath(),0700);
             NativeNode.load(); loaded=true;
-            int state=NativeNode.start(directory.getAbsolutePath(),id);
-            while(!stop.get() && (state==NativeNode.STARTING || state==NativeNode.JOINING)) {
-                long node=NativeNode.publicNodeId();
-                update(node==0?"Connecting node…":"Public node ID: "+String.format(java.util.Locale.ROOT,"%010x",node)+" — waiting for private network approval");
-                Thread.sleep(150); state=NativeNode.poll();
-            }
+            int state=awaitNode(id);
             if(stop.get()) { update("Stopped."); return; }
             if(state!=NativeNode.READY) { update("Network unavailable. Check controller approval, then restart the app process."); return; }
             String address=NativeNode.virtualIpv4();

@@ -60,6 +60,13 @@ public final class NativeNode {
         return nativeReceiveUdp(handle, buffer);
     }
     public static synchronized void closeUdp(long handle) { requireLoaded(); nativeCloseUdp(handle); }
+    /** Native node signs only the validated identity proof transcript; no key export. */
+    public static synchronized byte[] signIdentityChallenge(byte[] transcript) {
+        requireLoaded();
+        if (transcript == null || transcript.length != 97) throw new IllegalArgumentException("invalid identity transcript");
+        return nativeSignIdentityChallenge(transcript);
+    }
+    private static native byte[] nativeSignIdentityChallenge(byte[] transcript);
     private static native long nativeOpenUdp(byte[] peer, int localPort, int remotePort);
     private static native int nativeSendUdp(long handle, byte[] packet);
     private static native int nativeReceiveUdp(long handle, byte[] buffer);

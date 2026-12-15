@@ -9,7 +9,7 @@ for (name in ['libzt.so', 'libnexus_jni.so']) {
 }
 def shared = tasks.register('syncNexusSources', Sync) {
     from('../../') {
-        include 'NativeNode.java', 'NexusDatagramLink.java'
+        include 'NativeNode.java', 'NexusDatagramLink.java', 'NexusIdentityChallenge.java'
     }
     from('../../../../android/app/src/main/java/com/dsrnative/app') {
         include 'NexusHandshake.java', 'NexusPacketCipher.java'
@@ -39,3 +39,5 @@ androidComponents {
     beforeVariants(selector().withBuildType('release')) { it.enable = false }
 }
 tasks.named('preBuild').configure { dependsOn(shared) }
+
+dependencies { implementation 'com.squareup.okhttp3:okhttp:4.12.0' }

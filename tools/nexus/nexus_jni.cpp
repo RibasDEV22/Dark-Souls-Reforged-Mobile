@@ -204,3 +204,19 @@ JNIEXPORT void JNICALL Java_com_dsrnative_nexus_NativeNode_nativeCloseUdp(
     std::lock_guard guard(lock);
     if (handle>0 && active_handle==handle) close_udp();
 }
+
+JNIEXPORT jbyteArray JNICALL Java_com_dsrnative_nexus_NativeNode_nativeSignIdentityChallenge(
+        JNIEnv* env,jclass,jbyteArray transcript) {
+    std::lock_guard guard(lock);
+    if (state!=Ready || !transport_ready() || !transcript || env->GetArrayLength(transcript)!=97)
+        return nullptr;
+    std::array<unsigned char,97> input{};
+    std::array<unsigned char,96> proof{};
+    env->GetByteArrayRegion(transcript,0,input.size(),reinterpret_cast<jbyte*>(input.data()));
+    if (env->ExceptionCheck()) return nullptr;
+    if (zts_nexus_sign_identity_challenge(network,input.data(),input.size(),proof.data(),proof.size())!=ZTS_ERR_OK)
+        return nullptr;
+    jbyteArray output=env->NewByteArray(proof.size());
+    if (output) env->SetByteArrayRegion(output,0,proof.size(),reinterpret_cast<const jbyte*>(proof.data()));
+    return env->ExceptionCheck()?nullptr:output;
+}

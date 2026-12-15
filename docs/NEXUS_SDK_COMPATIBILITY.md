@@ -52,3 +52,45 @@ capabilities remain disabled. No paid infrastructure or credentials required.
 
 The adapted experiment must pass CI independently before further promotion.
 No live controller, device execution, or new SDK binary distribution occurred.
+
+## Adapted candidate result and private diagnostic selection
+
+Commit b976191d3347b697dc1158da66b539f2eb8f12bf, run 49641078203:
+both 1.14.2 (unchanged wrapper) and 1.16.2 (two exact API adaptations)
+passed the ARM64 shared-library, JNI link and 16 KiB ELF checks. This
+removes the compile-compatibility blocker, not the legal/security/runtime
+gates. 1.16.2 is now selected **only for the branch's private diagnostic
+CI build** at its exact commit. The original upstream gitlink is still
+recorded by the baseline audit; the workflow then records selected
+submodules, wrapper diff and source hashes. No normal game APK ships
+libzt. Candidate report and diagnostic artifact contain metadata only.
+
+A private domain-bound SDK signing extension uses the existing native
+node's upstream Identity::sign method directly. It validates the exact
+network/node/domain transcript, requires a ready network, and returns only
+the 96-byte type-0 signature. It does not call the secret-export API or
+serialize the node identity. Original wrapper blob hashes are explicitly
+checked before adapting files in a temporary checkout. No upstream core
+source changes and no extra signing key are required.
+
+Server main 300f516863a5ab811a8199192fed5df18d808d70, CI 49640682705
+passed the actual opt-in WebSocket route with a mocked controller and
+Node/OpenSSL signature validation. Core diagnostic app now includes the
+corresponding real client path: connect to an explicitly entered trusted
+WSS endpoint only after private network readiness, request fresh
+challenge, sign it inside the SDK via JNI, send the proof and require
+another fresh controller check. The short lease is intentionally closed
+at diagnostic completion; no gameplay credentials are issued. Java and
+Node transcript hashes match for the fixed nonsecret vector, and strict
+encoding is checked. New ARM64/diagnostic APK CI pending.
+
+Live test remains blocked by reviewed distribution and isolated controller
+configuration. Existing public Server can remain unchanged; do not enable
+diagnostics in production. In isolated server environment only:
+`NEXUS_MODE=single`, `NEXUS_ZEROTIER_NETWORK_ID`,
+`NEXUS_ZEROTIER_CONTROLLER`, `NEXUS_ZEROTIER_CONTROLLER_TOKEN` and
+`NEXUS_IDENTITY_DIAGNOSTICS=1` (default 0). Token stays exclusively
+server-side; the diagnostic app receives only the network ID and trusted
+WSS URL. The private node identity stays in no-backup app storage.
+No physical device execution, live controller proof or license clearance
+has been performed. No new infrastructure or paid resources used.

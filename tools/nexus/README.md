@@ -159,3 +159,19 @@ includes ZeroTierOne 1.12.0 (2023), whose series the upstream security
 policy no longer lists as supported. It is a diagnostic baseline only.
 Do not ship this SDK pin or open the overlay to players until an upgraded,
 reviewed native dependency and full identity/revocation path are validated.
+
+## Native identity diagnostic mode
+
+See [SDK compatibility progress](../../docs/NEXUS_SDK_COMPATIBILITY.md).
+The separate SDK candidate CI passed both 1.14.2 and adapted 1.16.2
+(49641078203); only the experimental build selects 1.16.2. The normal
+release APK remains SDK-free. The diagnostic can now enter a trusted
+isolated WSS lobby URL and select **Test controller identity proof**.
+It waits for the private node network, signs the server's challenge
+inside the SDK using the existing node identity, and verifies a fresh
+controller recheck. No manual grant or peer endpoint is needed for this
+diagnostic mode. No private identity is exported and no link grant is
+issued. The test deliberately closes its socket and node on completion.
+Physical device and live-controller execution are still pending; no APK
+or native binary is attached to CI artifacts. The UDP test mode remains
+separate and requires a fresh synthetic grant on both devices.

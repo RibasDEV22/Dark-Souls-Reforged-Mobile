@@ -92,6 +92,11 @@ jobs:
           python3 .github/workflows/nexus-sdk-compatibility-1_16.py "$RUNNER_TEMP/libzt"
           git -C "$RUNNER_TEMP/libzt" diff --stat > "$RUNNER_TEMP/nexus-candidate-report/wrapper-diff-stat.txt"
           sha256sum "$RUNNER_TEMP/libzt/src/Utilities.cpp" "$RUNNER_TEMP/libzt/src/NodeService.cpp" > "$RUNNER_TEMP/nexus-candidate-report/wrapper-source-hashes.txt"
+      - name: Apply private identity signing extension
+        run: |
+          set -euo pipefail
+          python3 tools/nexus/sdk_identity_signing.py "$RUNNER_TEMP/libzt"
+          git -C "$RUNNER_TEMP/libzt" diff --stat > "$RUNNER_TEMP/nexus-candidate-report/wrapper-diff-stat.txt"
       - name: Compile candidate libzt
         shell: bash
         run: |
