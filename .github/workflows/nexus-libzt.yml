@@ -91,6 +91,21 @@ jobs:
           done
           sha256sum "$lib" > "$RUNNER_TEMP/nexus-report/libzt.sha256"
           stat -c '%s' "$lib" > "$RUNNER_TEMP/nexus-report/size-bytes.txt"
+      - name: Compile and link standalone ARM64 connectivity probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t libs < <(find "$RUNNER_TEMP/libzt-build" -type f -name libzt.so)
+          test "${#libs[@]}" -eq 1
+          toolchain="$NEXUS_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$toolchain/aarch64-linux-android29-clang++" -std=c++20 -O2 -Wall -Wextra -Werror \
+            -I"$RUNNER_TEMP/libzt/include" tools/nexus/nexus_probe.cpp "${libs[0]}" \
+            -static-libstdc++ -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 \
+            -o "$RUNNER_TEMP/nexus-probe"
+          "$toolchain/llvm-readelf" -h -d -l -W "$RUNNER_TEMP/nexus-probe" > "$RUNNER_TEMP/nexus-report/probe-elf.txt"
+          grep -q 'AArch64' "$RUNNER_TEMP/nexus-report/probe-elf.txt"
+          grep -q 'Shared library: \[libzt.so\]' "$RUNNER_TEMP/nexus-report/probe-elf.txt"
+          # Probe and SDK binaries are not uploaded; dependency audit is still open.
       - name: Save audit and build metadata (no SDK binary distribution)
         if: always()
         uses: actions/upload-artifact@v4
