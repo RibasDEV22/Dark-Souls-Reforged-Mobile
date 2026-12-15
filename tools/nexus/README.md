@@ -205,3 +205,20 @@ ACKs reduce send pressure; three separate feedback-loss rounds stop
 the link. No game traffic, media capture or production enablement.
 See docs/NEXUS_SDK_COMPATIBILITY.md for the bound packet format, limits
 and remaining validation. Tests run on the host JVM and CI, not on phones.
+
+### Authenticated private TCP v1 (explicit opt-in)
+
+Both devices use the same isolated room procedure above, but select
+**Test authenticated room + TCP** and enter their respective local TCP
+ports. Do not mix the UDP and TCP buttons: the master rejects mismatched
+modes. The TCP listener is restricted to the negotiated private peer
+endpoint; the stream uses independent directional AES-GCM keys and
+mutual proof, bounded length-prefixed records, short lease and frame
+timeouts, and a single pending record. TCP itself handles reliability
+and congestion; the diagnostic does not resend or buffer game traffic.
+Each device must independently report six received test records and
+six records flushed to its TCP stack. No new server settings or default
+enablement. Restart the application process before running another
+test. Host JVM tests use real loopback TCP with forced partial I/O;
+actual Android/ZeroTier runtime validation remains pending. See
+[SDK compatibility progress](../../docs/NEXUS_SDK_COMPATIBILITY.md).

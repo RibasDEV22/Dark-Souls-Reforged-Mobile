@@ -60,6 +60,32 @@ public final class NativeNode {
         return nativeReceiveUdp(handle, buffer);
     }
     public static synchronized void closeUdp(long handle) { requireLoaded(); nativeCloseUdp(handle); }
+    /** One nonblocking private TCP connection, mutually exclusive with UDP diagnostics. */
+    public static synchronized long openTcp(byte[] peer,int localPort,int remotePort,boolean listener){
+        requireLoaded();
+        if(peer==null||peer.length!=4||localPort<1024||localPort>65535||remotePort<1024||remotePort>65535)
+            throw new IllegalArgumentException("invalid TCP endpoint");
+        return nativeOpenTcp(peer,localPort,remotePort,listener);
+    }
+    /** 0 pending, 1 connected, -1 terminal. */
+    public static synchronized int pollTcp(long handle){requireLoaded();return nativePollTcp(handle);}
+    private static void requireChunk(byte[] bytes,int offset,int length){
+        if(bytes==null||offset<0||length<1||length>1182||length>bytes.length||offset>bytes.length-length)
+            throw new IllegalArgumentException("invalid TCP chunk");
+    }
+    /** Positive bytes, zero would block, negative terminal (including EOF). */
+    public static synchronized int sendTcp(long handle,byte[] bytes,int offset,int length){
+        requireLoaded();requireChunk(bytes,offset,length);return nativeSendTcp(handle,bytes,offset,length);
+    }
+    public static synchronized int receiveTcp(long handle,byte[] bytes,int offset,int length){
+        requireLoaded();requireChunk(bytes,offset,length);return nativeReceiveTcp(handle,bytes,offset,length);
+    }
+    public static synchronized void closeTcp(long handle){requireLoaded();nativeCloseTcp(handle);}
+    private static native long nativeOpenTcp(byte[] peer,int localPort,int remotePort,boolean listener);
+    private static native int nativePollTcp(long handle);
+    private static native int nativeSendTcp(long handle,byte[] bytes,int offset,int length);
+    private static native int nativeReceiveTcp(long handle,byte[] bytes,int offset,int length);
+    private static native void nativeCloseTcp(long handle);
     /** Native node signs only the validated identity proof transcript; no key export. */
     public static synchronized byte[] signIdentityChallenge(byte[] transcript) {
         requireLoaded();

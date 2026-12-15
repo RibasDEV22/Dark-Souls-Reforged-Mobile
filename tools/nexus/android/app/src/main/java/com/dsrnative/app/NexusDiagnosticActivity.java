@@ -18,7 +18,7 @@ public final class NexusDiagnosticActivity extends Activity {
     private EditText network, endpoint, localPort, remotePort, context, secret, serverUrl, roomId, roomPassword;
     private RadioButton host;
     private TextView status;
-    private Button start, identityStart, roomStart;
+    private Button start, identityStart, roomStart, tcpStart;
     private final AtomicBoolean stop = new AtomicBoolean();
     private volatile boolean destroyed;
     private static final byte[] PAYLOAD = {'N','X',1};
@@ -38,9 +38,11 @@ public final class NexusDiagnosticActivity extends Activity {
         roomId=field("Diagnostic room ID (guest only)",false);
         roomPassword=field("Private test room password",true);
         roomStart=new Button(this); roomStart.setText("Test authenticated room + UDP");
-        form.addView(roomStart);roomStart.setOnClickListener(v -> beginRoom());
+        form.addView(roomStart);roomStart.setOnClickListener(v -> beginRoom(false));
+        tcpStart=new Button(this);tcpStart.setText("Test authenticated room + TCP");
+        form.addView(tcpStart);tcpStart.setOnClickListener(v -> beginRoom(true));
         endpoint = field("Other device's assigned private IPv4",false);
-        localPort = field("Local UDP port",false);
+        localPort = field("Local UDP/TCP port",false);
         remotePort = field("Peer UDP port",false);
         context = field("Room / link / host / guest / host nonce / guest nonce (six lines)",false);
         context.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -96,7 +98,7 @@ public final class NexusDiagnosticActivity extends Activity {
                 throw new IllegalArgumentException();
             secret.getText().clear();
             NexusHandshake.Role role=host.isChecked()?NexusHandshake.Role.HOST:NexusHandshake.Role.GUEST;
-            start.setEnabled(false); identityStart.setEnabled(false); roomStart.setEnabled(false);
+            start.setEnabled(false); identityStart.setEnabled(false); roomStart.setEnabled(false);tcpStart.setEnabled(false);
             stop.set(false);
             byte[] transfer=key; key=null;
             new Thread(() -> runTest(networkId,peer,local,remote,grant,role,transfer),"nexus-worker").start();
@@ -109,11 +111,11 @@ public final class NexusDiagnosticActivity extends Activity {
             if(!id.matches("[0-9a-f]{16}") || id.equals("0000000000000000")) throw new IllegalArgumentException();
             String url=NexusIdentityDiagnostic.validateUrl(serverUrl.getText().toString().trim());
             secret.getText().clear();
-            start.setEnabled(false); identityStart.setEnabled(false); roomStart.setEnabled(false); stop.set(false);
+            start.setEnabled(false); identityStart.setEnabled(false); roomStart.setEnabled(false);tcpStart.setEnabled(false); stop.set(false);
             new Thread(() -> runIdentity(id,url),"nexus-identity-worker").start();
         } catch(RuntimeException e) { update("Enter the private network ID and trusted WSS diagnostic endpoint."); }
     }
-    private void beginRoom() {
+    private void beginRoom(boolean tcp) {
         try {
             if(android.os.Build.VERSION.SDK_INT<33){update("Room diagnostic requires Android 13 or later (XDH).");return;}
             String id=network.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
@@ -125,18 +127,18 @@ public final class NexusDiagnosticActivity extends Activity {
             if(port<1024||port>65535||password.length()<4||password.length()>64||
                     (!isHost&&!room.matches("[0-9a-f-]{36}")))throw new IllegalArgumentException();
             roomPassword.getText().clear();secret.getText().clear();
-            start.setEnabled(false);identityStart.setEnabled(false);roomStart.setEnabled(false);stop.set(false);
-            new Thread(() -> runRoom(id,url,isHost,room,password,port),"nexus-room-worker").start();
+            start.setEnabled(false);identityStart.setEnabled(false);roomStart.setEnabled(false);tcpStart.setEnabled(false);stop.set(false);
+            new Thread(() -> runRoom(id,url,isHost,room,password,port,tcp),"nexus-room-worker").start();
         }catch(RuntimeException e){update("Enter trusted WSS URL, network, test room password, local port, and room ID for guest.");}
     }
-    private void runRoom(String id,String url,boolean isHost,String room,String password,int port){
+    private void runRoom(String id,String url,boolean isHost,String room,String password,int port,boolean tcp){
         boolean loaded=false;
         try{
             NativeNode.load();loaded=true;
             if(awaitNode(id)!=NativeNode.READY||stop.get()){update("Network unavailable or stopped. Restart process before retry.");return;}
             long node=NativeNode.publicNodeId();
             if(node==0)throw new IllegalStateException();
-            NexusRoomDiagnostic.run(url,id,String.format(java.util.Locale.ROOT,"%010x",node),isHost,room,password,port,stop,this::update);
+            NexusRoomDiagnostic.run(url,id,String.format(java.util.Locale.ROOT,"%010x",node),isHost,room,password,port,tcp,stop,this::update);
         }catch(Exception|LinkageError e){update("Room diagnostic failed, revoked or timed out. Restart process before retry. No credentials logged.");}
         finally{if(loaded)NativeNode.shutdown();}
     }

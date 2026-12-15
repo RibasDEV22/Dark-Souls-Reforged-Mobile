@@ -20,7 +20,16 @@ bool started=false, joined=false;
 uint64_t network=0;
 Clock::time_point deadline{};
 constexpr size_t max_packet=1180;
-int udp=-1;
+int udp=-1, tcp=-1, tcp_listener=-1;
+bool tcp_connected=false;
+jlong tcp_handle=0;
+std::array<unsigned char,4> tcp_peer{};
+unsigned short tcp_peer_port=0;
+void close_tcp() {
+    if(tcp>=0)(void)zts_bsd_close(tcp);
+    if(tcp_listener>=0)(void)zts_bsd_close(tcp_listener);
+    tcp=tcp_listener=-1;tcp_connected=false;tcp_handle=0;tcp_peer.fill(0);tcp_peer_port=0;
+}
 jlong active_handle=0, next_handle=0;
 void close_udp() {
     if (udp>=0) (void)zts_bsd_close(udp);
@@ -37,7 +46,7 @@ bool transient_socket_error(ssize_t result) {
 
 // Caller holds lock. Terminal cleanup; no retry after initialization begins.
 void finish(State terminal) {
-    close_udp();
+    close_udp();close_tcp();
     if (joined) { (void)zts_net_leave(network); joined=false; }
     if (started) { (void)zts_node_free(); started=false; }
     network=0;
@@ -95,7 +104,7 @@ JNIEXPORT jint JNICALL Java_com_dsrnative_nexus_NativeNode_nativePoll(JNIEnv*,jc
         else if (transport_ready()) state=Ready;
     } else if (state==Ready && !transport_ready()) {
         // Allow the existing node/network to recover, never reinitialize it.
-        close_udp();
+        close_udp();close_tcp();
         state=Joining;
         deadline=now+90s;
     }
@@ -129,7 +138,7 @@ JNIEXPORT void JNICALL Java_com_dsrnative_nexus_NativeNode_nativeShutdown(JNIEnv
 JNIEXPORT jlong JNICALL Java_com_dsrnative_nexus_NativeNode_nativeOpenUdp(
         JNIEnv* env,jclass,jbyteArray peer,jint local_port,jint remote_port) {
     std::lock_guard guard(lock);
-    if (state!=Ready || !transport_ready() || udp>=0 || !peer ||
+    if (state!=Ready || !transport_ready() || udp>=0 || tcp>=0 || tcp_listener>=0 || !peer ||
         env->GetArrayLength(peer)!=4 || local_port<1 || local_port>65535 ||
         remote_port<1 || remote_port>65535 || next_handle==std::numeric_limits<jlong>::max()) return 0;
     std::array<unsigned char,4> remote{};
@@ -219,4 +228,134 @@ JNIEXPORT jbyteArray JNICALL Java_com_dsrnative_nexus_NativeNode_nativeSignIdent
     jbyteArray output=env->NewByteArray(proof.size());
     if (output) env->SetByteArrayRegion(output,0,proof.size(),reinterpret_cast<const jbyte*>(proof.data()));
     return env->ExceptionCheck()?nullptr:output;
+}
+
+namespace {
+constexpr size_t max_stream_chunk=max_packet+2;
+bool tcp_ready_handle(jlong handle) {
+    if(handle<=0||tcp_handle!=handle||(tcp<0&&tcp_listener<0))return false;
+    if(state==Ready&&transport_ready())return true;
+    close_tcp();return false;
+}
+bool matching_tcp_peer(const zts_sockaddr_in& address,zts_socklen_t len) {
+    const unsigned char port[2]={static_cast<unsigned char>(tcp_peer_port>>8),static_cast<unsigned char>(tcp_peer_port)};
+    return len>=sizeof(address)&&address.sin_family==ZTS_AF_INET&&
+        std::memcmp(&address.sin_addr,tcp_peer.data(),tcp_peer.size())==0&&
+        std::memcmp(&address.sin_port,port,sizeof(port))==0;
+}
+bool check_tcp_peer(int fd) {
+    zts_sockaddr_in remote{};zts_socklen_t len=sizeof(remote);
+    return zts_bsd_getpeername(fd,reinterpret_cast<zts_sockaddr*>(&remote),&len)==ZTS_ERR_OK&&matching_tcp_peer(remote,len);
+}
+bool valid_chunk(JNIEnv* env,jbyteArray data,jint offset,jint length) {
+    return data&&offset>=0&&length>0&&length<=static_cast<jint>(max_stream_chunk)&&
+        length<=env->GetArrayLength(data)&&offset<=env->GetArrayLength(data)-length;
+}
+}
+
+// Single private TCP listener/connection; no OS socket, DNS, relay or blocking
+// operations. The expected peer address and port are obtained from the
+// authenticated diagnostic control exchange. Endpoint checking is not a
+// substitute for the subsequent cryptographic peer proof.
+JNIEXPORT jlong JNICALL Java_com_dsrnative_nexus_NativeNode_nativeOpenTcp(
+        JNIEnv* env,jclass,jbyteArray peer,jint local_port,jint remote_port,jboolean listener) {
+    std::lock_guard guard(lock);
+    if(state!=Ready||!transport_ready()||udp>=0||tcp>=0||tcp_listener>=0||!peer||
+        env->GetArrayLength(peer)!=4||local_port<1024||local_port>65535||
+        remote_port<1024||remote_port>65535||next_handle==std::numeric_limits<jlong>::max())return 0;
+    std::array<unsigned char,4> remote{},local_bytes{};
+    env->GetByteArrayRegion(peer,0,4,reinterpret_cast<jbyte*>(remote.data()));
+    if(env->ExceptionCheck()||!private_ipv4(remote.data()))return 0;
+    std::array<char,ZTS_IP_MAX_STR_LEN> local{};
+    if(zts_addr_get_str(network,ZTS_AF_INET,local.data(),local.size())!=ZTS_ERR_OK||
+        zts_inet_pton(ZTS_AF_INET,local.data(),local_bytes.data())!=1||
+        !private_ipv4(local_bytes.data())||remote==local_bytes)return 0;
+    int fd=zts_bsd_socket(ZTS_AF_INET,ZTS_SOCK_STREAM,ZTS_IPPROTO_TCP);
+    if(fd<0)return 0;
+    tcp_peer=remote;tcp_peer_port=static_cast<unsigned short>(remote_port);
+    if(listener)tcp_listener=fd;else tcp=fd;
+    if(zts_set_blocking(fd,0)!=ZTS_ERR_OK||
+        zts_bind(fd,local.data(),static_cast<unsigned short>(local_port))!=ZTS_ERR_OK){close_tcp();return 0;}
+    if(listener){
+        if(zts_bsd_listen(fd,1)!=ZTS_ERR_OK){close_tcp();return 0;}
+    }else{
+        zts_sockaddr_in address{};
+        address.sin_len=sizeof(address);address.sin_family=ZTS_AF_INET;
+        const unsigned char port[2]={static_cast<unsigned char>(remote_port>>8),static_cast<unsigned char>(remote_port)};
+        std::memcpy(&address.sin_port,port,sizeof(port));
+        std::memcpy(&address.sin_addr,remote.data(),remote.size());
+        const int result=zts_bsd_connect(fd,reinterpret_cast<const zts_sockaddr*>(&address),sizeof(address));
+        if(result==ZTS_ERR_OK){
+            if(!check_tcp_peer(fd)){close_tcp();return 0;}
+            tcp_connected=true;
+        }else if(result!=ZTS_ERR_SOCKET||
+            (zts_errno!=ZTS_EINPROGRESS&&zts_errno!=ZTS_EALREADY&&zts_errno!=ZTS_EINTR&&zts_errno!=ZTS_EAGAIN)){
+            close_tcp();return 0;
+        }
+    }
+    tcp_handle=++next_handle;return tcp_handle;
+}
+
+JNIEXPORT jint JNICALL Java_com_dsrnative_nexus_NativeNode_nativePollTcp(
+        JNIEnv*,jclass,jlong handle) {
+    std::lock_guard guard(lock);
+    if(!tcp_ready_handle(handle))return -1;
+    if(tcp_connected)return 1;
+    if(tcp_listener>=0){
+        zts_sockaddr_in remote{};zts_socklen_t len=sizeof(remote);
+        const int accepted=zts_bsd_accept(tcp_listener,reinterpret_cast<zts_sockaddr*>(&remote),&len);
+        if(accepted<0){
+            if(transient_socket_error(accepted))return 0;
+            close_tcp();return -1;
+        }
+        if(!matching_tcp_peer(remote,len)||zts_set_blocking(accepted,0)!=ZTS_ERR_OK){
+            (void)zts_bsd_close(accepted);return 0;
+        }
+        (void)zts_bsd_close(tcp_listener);tcp_listener=-1;tcp=accepted;tcp_connected=true;return 1;
+    }
+    zts_pollfd poll{};poll.fd=tcp;poll.events=ZTS_POLLOUT;
+    const int result=zts_bsd_poll(&poll,1,0);
+    if(result==0||transient_socket_error(result))return 0;
+    if(result<0||(poll.revents&(ZTS_POLLERR|ZTS_POLLHUP|ZTS_POLLNVAL))){
+        close_tcp();return -1;
+    }
+    if(!(poll.revents&ZTS_POLLOUT))return 0;
+    int error=0;zts_socklen_t len=sizeof(error);
+    if(zts_bsd_getsockopt(tcp,ZTS_SOL_SOCKET,ZTS_SO_ERROR,&error,&len)!=ZTS_ERR_OK||
+        len!=sizeof(error)||error!=0||!check_tcp_peer(tcp)){close_tcp();return -1;}
+    tcp_connected=true;return 1;
+}
+
+JNIEXPORT jint JNICALL Java_com_dsrnative_nexus_NativeNode_nativeSendTcp(
+        JNIEnv* env,jclass,jlong handle,jbyteArray data,jint offset,jint length) {
+    std::lock_guard guard(lock);
+    if(!tcp_ready_handle(handle)||!tcp_connected||!valid_chunk(env,data,offset,length))return -1;
+    std::array<unsigned char,max_stream_chunk> buffer{};
+    env->GetByteArrayRegion(data,offset,length,reinterpret_cast<jbyte*>(buffer.data()));
+    if(env->ExceptionCheck())return -1;
+    const auto n=zts_bsd_send(tcp,buffer.data(),static_cast<size_t>(length),0);
+    if(n>0&&n<=length)return static_cast<jint>(n);
+    if(transient_socket_error(n))return 0;
+    close_tcp();return -1;
+}
+
+JNIEXPORT jint JNICALL Java_com_dsrnative_nexus_NativeNode_nativeReceiveTcp(
+        JNIEnv* env,jclass,jlong handle,jbyteArray data,jint offset,jint length) {
+    std::lock_guard guard(lock);
+    if(!tcp_ready_handle(handle)||!tcp_connected||!valid_chunk(env,data,offset,length))return -1;
+    std::array<unsigned char,max_stream_chunk> buffer{};
+    const auto n=zts_bsd_recv(tcp,buffer.data(),static_cast<size_t>(length),0);
+    if(n>0&&n<=length){
+        env->SetByteArrayRegion(data,offset,static_cast<jsize>(n),reinterpret_cast<const jbyte*>(buffer.data()));
+        return env->ExceptionCheck()?-1:static_cast<jint>(n);
+    }
+    if(transient_socket_error(n))return 0;
+    // Zero on TCP is EOF; never interpret it as temporary UDP-style no-data.
+    close_tcp();return -1;
+}
+
+JNIEXPORT void JNICALL Java_com_dsrnative_nexus_NativeNode_nativeCloseTcp(
+        JNIEnv*,jclass,jlong handle) {
+    std::lock_guard guard(lock);
+    if(handle>0&&tcp_handle==handle)close_tcp();
 }

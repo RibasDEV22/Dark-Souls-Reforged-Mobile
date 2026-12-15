@@ -201,3 +201,62 @@ Recovered the prior successful build metadata and recorded the actual
 [compiled SDK input inventory](NEXUS_COMPILED_LICENSE_INVENTORY.md) and
 296-path manifest. This narrows the remaining notices/security gates
 without claiming clearance or distributing binaries.
+
+## Authenticated TCP diagnostic — 2026-12-15
+
+Baseline Core main/foundation ccdbaaac61bed73f9dbd9407398e3ae6d9228e79:
+main build 49655951769 and prior native diagnostic 49655349159 succeeded.
+Server main 86a4e70e29d0ff2cdef8e4f14e3f273f44324c6c:
+[CI 49656784937](https://github.com/RibasDEV22/DSRM-Server/actions/runs/49656784937)
+passed all 69 tests, including the real lobby WebSocket negotiation,
+mixed-transport rejection and existing UDP/WebRTC regressions.
+
+The isolated diagnostic now has a separate **Test authenticated room + TCP**
+button (API 33+). Both endpoints must select it, advertising
+`transport: "tcp", tcpVersion: 1`; missing transport still means UDP,
+and a mismatch revokes the pending pair rather than falling back.
+TCP uses the same controller-verified endpoint and ephemeral X25519
+exchange but appends `:tcp1` to the context link before deriving
+directional AEAD/proof keys, separating it from UDP v1/v2. The host binds
+its assigned private IPv4 and agreed port, accepts only the negotiated
+peer IP and port, and closes its listener after accepting. The guest
+binds its own assigned endpoint and connects nonblockingly. A process
+holds at most one diagnostic transport at a time; node loss and shutdown
+close both listener and stream. Guest retries are limited to the
+pre-connection period; never reopen or retry encrypted records with the
+same keys.
+
+TCP framing is a two-byte big-endian ciphertext record length (28–1180
+bytes) followed by the existing encrypted packet. Require contiguous
+sequences and the first record to be the correct directional proof;
+only accept application records after both proofs. One fixed pending
+outgoing record, one bounded incoming record, partial nonblocking
+reads/writes, no unbounded queue and no application retransmission:
+TCP supplies reliability/congestion behavior. A 20ms minimum application
+send interval additionally limits offered load. Connect/proof timeouts
+are 3s each inside the original maximum 8s lease; incomplete records
+time out after 2s. EOF, invalid length, tag, sequence, or control,
+session/roster loss and expiry close the diagnostic. A successful
+local result requires two received records of each of the three kinds
+and all six outgoing records written to the TCP stack; this is not a
+remote application delivery acknowledgment. Confirm both devices
+independently.
+
+Local host JVM regression: actual bidirectional loopback TCP connects
+using SocketChannel with deliberately fragmented reads/writes and
+would-block, real AES-GCM/max-sized records, fixed backpressure,
+malformed frame, bad proof/tag, replay, sequence gap, unexpected
+control, EOF and timeout/lease rejection passed. The native adapter is
+included in the ARM64/JNI and separate APK build with required symbol
+checks; verify the new commit's CI before promotion. No physical
+Android/libzt stream runtime test performed. The local environment
+does not contain JNI development headers; native build relies on CI.
+No production transport selection, game traffic, capture, or deployment
+changes. No new credentials: the same isolated server configuration
+listed above applies, including the opt-in `NEXUS_ROOM_DIAGNOSTICS=1`
+and read-only controller token stored exclusively on the isolated
+server. No unknown device approved. Remaining gates: live private
+controller and two-device TCP/UDP testing, reviewed dependency licenses,
+actual RNM/voice/text transport and incremental directory integration,
+long-lived lease renewal/revocation and gameplay regression before
+any default enablement.

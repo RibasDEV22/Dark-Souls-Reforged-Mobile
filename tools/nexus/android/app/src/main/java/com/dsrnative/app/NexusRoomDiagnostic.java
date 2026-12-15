@@ -50,10 +50,10 @@ final class NexusRoomDiagnostic {
         return result;
     }
     private static int port(JSONObject endpoint) throws Exception {
-        int p=endpoint.getInt("port");if(p<1024||p>65535)throw new IllegalArgumentException("invalid UDP port");return p;
+        int p=endpoint.getInt("port");if(p<1024||p>65535)throw new IllegalArgumentException("invalid transport port");return p;
     }
     static void run(String url,String network,String nodeId,boolean host,String roomId,String password,int localPort,
-                    AtomicBoolean stop,Consumer<String> status) throws Exception {
+                    boolean tcp,AtomicBoolean stop,Consumer<String> status) throws Exception {
         if(android.os.Build.VERSION.SDK_INT<33)throw new GeneralSecurityException("XDH requires API 33");
         try(var ctl=new NexusIdentityDiagnostic();var exchange=new NexusPeerExchange()){
             String self=uuid(ctl.open(url,stop).getString("id"));
@@ -83,10 +83,16 @@ final class NexusRoomDiagnostic {
             if(!pair.same(roster(ctl.session(),room,self,host)))throw new IllegalStateException("stale room");
             String nonce=NexusHandshake.newNonce(),role=host?"host":"guest";
             long offered=System.nanoTime();
-            ctl.send(new JSONObject().put("type","nexus_pair_offer").put("room",room).put("link",pair.link)
-                    .put("to",pair.peer).put("nonce",nonce).put("publicKey",exchange.publicKey()).put("port",localPort).put("udpVersion",2));
+            JSONObject offer=new JSONObject().put("type","nexus_pair_offer").put("room",room).put("link",pair.link)
+                    .put("to",pair.peer).put("nonce",nonce).put("publicKey",exchange.publicKey()).put("port",localPort)
+                    .put("transport",tcp?"tcp":"udp");
+            offer.put(tcp?"tcpVersion":"udpVersion",tcp?1:2);ctl.send(offer);
             JSONObject ready=ctl.await("nexus_pair_ready",stop),ctx=ready.getJSONObject("context");
             JSONObject own=ready.getJSONObject(role),other=ready.getJSONObject(host?"guest":"host");
+            Object transport=ready.opt("transport"),tcpVersion=ready.opt("tcpVersion");
+            if(tcp?(!"tcp".equals(transport)||!(tcpVersion instanceof Number)||((Number)tcpVersion).doubleValue()!=1||ready.has("udpVersion")):
+                    (transport!=null&&!"udp".equals(transport)||tcpVersion!=null))
+                throw new IllegalStateException("transport negotiation mismatch");
             Object version=ready.opt("udpVersion");
             if(version!=null&&(!(version instanceof Number)||(((Number)version).doubleValue()!=1&&((Number)version).doubleValue()!=2)))
                 throw new IllegalStateException("invalid UDP version");
@@ -108,7 +114,8 @@ final class NexusRoomDiagnostic {
             // received READY; transport never outlives the declared server lease.
             long deadline=offered+ttl*1_000_000L;
             if(deadline-System.nanoTime()<500_000_000L)throw new IllegalStateException("lease too short");
-            var context=new NexusHandshake.Context(room,NexusUdpCongestion.boundLink(ctx.getString("link"),adaptive),ctx.getString("host"),ctx.getString("guest"),
+            var context=new NexusHandshake.Context(room,tcp?NexusTcpLink.boundLink(ctx.getString("link")):
+                    NexusUdpCongestion.boundLink(ctx.getString("link"),adaptive),ctx.getString("host"),ctx.getString("guest"),
                     ctx.getString("hostNonce"),ctx.getString("guestNonce"));
             byte[] address=ipv4(other.getString("ipv4"));
             int remote=port(other);
@@ -117,8 +124,34 @@ final class NexusRoomDiagnostic {
             long completedAt=0;
             try{
                 if(!ctl.alive(stop))throw new IllegalStateException("control lost");
-                NexusDatagramLink.Datagram datagram=NexusDatagramLink.openNative(address,localPort,remote);
                 NexusHandshake.Role peerRole=host?NexusHandshake.Role.HOST:NexusHandshake.Role.GUEST;
+                if(tcp){
+                    try(var stream=NexusTcpLink.openNative(address,localPort,remote,host,deadline,()->ctl.alive(stop))){
+                        if(!ctl.alive(stop)||!pair.same(roster(ctl.session(),room,self,host)))
+                            throw new IllegalStateException("control or roster lost");
+                        try(var link=NexusTcpLink.open(stream,shared,context,peerRole,deadline)){
+                            int kind=1;long next=0;
+                            while(ctl.alive(stop)&&pair.same(roster(ctl.session(),room,self,host))&&System.nanoTime()-deadline<0){
+                                var packet=link.poll();
+                                if(packet!=null&&packet.kind>=1&&packet.kind<=3&&Arrays.equals(packet.payload,PAYLOAD))counts[packet.kind]++;
+                                long now=System.nanoTime();
+                                if(link.isReady()&&sent[kind]<2&&now-next>=0){
+                                    if(link.send(kind,PAYLOAD)){sent[kind]++;kind=kind%3+1;}
+                                    next=now+100_000_000L;
+                                }
+                                if(counts[1]>=2&&counts[2]>=2&&counts[3]>=2&&sent[1]==2&&sent[2]==2&&sent[3]==2&&link.idle()){
+                                    if(!ctl.alive(stop)||!pair.same(roster(ctl.session(),room,self,host))||System.nanoTime()-deadline>=0)
+                                        throw new IllegalStateException("control or lease lost");
+                                    status.accept("Authenticated private TCP v1: six test records received and six flushed to TCP stack. Test closed.");
+                                    return;
+                                }
+                                Thread.sleep(10);
+                            }
+                        }
+                    }
+                    throw new IllegalStateException("incomplete TCP transport test");
+                }
+                NexusDatagramLink.Datagram datagram=NexusDatagramLink.openNative(address,localPort,remote);
                 try(var link=adaptive?NexusDatagramLink.openAdaptive(datagram,shared,context,peerRole):
                         NexusDatagramLink.open(datagram,shared,context,peerRole)){
                     int kind=1;long next=0;
