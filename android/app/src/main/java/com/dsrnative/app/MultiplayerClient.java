@@ -405,6 +405,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         Member me=member(self);
         if(me==null||!(("invader".equals(me.role)?"invaders":"defenders").equals(team)))return;
         lastInvasionResultRound=round;
+        syncNexusRoom();
         invasionResultKey="mp_invasion_"+team+"_"+result;
         final String key=invasionResultKey;
         final int palette="win".equals(result)?2:"loss".equals(result)?1:6;
@@ -2190,18 +2191,24 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     private void syncNexusRoom(){
         if(nexusControl==null)return;
-        if(!nexusGameEnabled||lanMode||room==null||room.worldInvasion||members.size()!=2||links.size()!=1||peers==null){
+        if(!nexusGameEnabled||lanMode||room==null||members.size()!=2||links.size()!=1||peers==null){
             nexusControl.reset();return;
         }
         Member own=member(self);
         Map.Entry<String,Link> entry=links.entrySet().iterator().next();
         Member remote=member(entry.getKey());
-        if(own==null||remote==null||!own.online||!remote.online||!entry.getValue().nexusGame||
-                !(("host".equals(own.role)&&"ally".equals(remote.role))||
-                  ("ally".equals(own.role)&&"host".equals(remote.role)))){
+        boolean hostPair=own!=null&&remote!=null&&
+                (("host".equals(own.role)&&nexusGuestRole(remote.role))||
+                 ("host".equals(remote.role)&&nexusGuestRole(own.role)));
+        if(!hostPair||!own.online||!remote.online||!entry.getValue().nexusGame){
             nexusControl.reset();return;
         }
         nexusControl.update(room.id,self,remote.id,entry.getValue().generation,"host".equals(own.role),peers);
+    }
+
+    private boolean nexusGuestRole(String role) {
+        return ("ally".equals(role)&&!room.worldInvasion&&invasionRound==null)||
+                ("invader".equals(role)&&invasionRound!=null&&!invasionRound.equals(lastInvasionResultRound));
     }
 
     private boolean match(String id, String generation) {
