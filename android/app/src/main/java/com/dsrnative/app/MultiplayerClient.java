@@ -1842,7 +1842,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 failures = 0;
                 if(lanMode)lanChallenge=value.optString("challenge");else resume = value.getString("resume");
                 self = value.getString("id");
-                nexusGameEnabled=!lanMode&&nexusControl!=null&&value.optInt("nexusGame")==1;
+                nexusGameEnabled=!lanMode&&nexusControl!=null&&value.optInt("nexusGame")==1&&
+                        nexusControl.configureNetwork(value.optString("nexusNetworkId",""));
                 nexusMultiPeerEnabled=nexusGameEnabled&&value.optInt("nexusMultiPeer")==1;
                 nexusEpochOverlapEnabled=nexusMultiPeerEnabled&&value.optInt("nexusEpochOverlap")==1;
                 worldInvasionSupported=!lanMode&&value.optInt("worldInvasions")==1;

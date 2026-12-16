@@ -8,7 +8,7 @@ import org.json.JSONObject;
 interface NexusGameControl {
     interface Sender { boolean send(JSONObject frame); }
     static NexusGameControl create(Context context, Handler main, Sender sender) {
-        if (!BuildConfig.NEXUS_SDK_INCLUDED || BuildConfig.NEXUS_NETWORK_ID.isEmpty() ||
+        if (!BuildConfig.NEXUS_SDK_INCLUDED ||
                 android.os.Build.VERSION.SDK_INT < 33 ||
                 !BuildConfig.MULTIPLAYER_URL.startsWith("wss://")) return null;
         try {
@@ -20,6 +20,7 @@ interface NexusGameControl {
             return null;
         }
     }
+    boolean configureNetwork(String advertised);
     void update(String room,String self,java.util.Map<String,String> generationsByPeer,boolean host,MultiplayerPeers peers,boolean multi,boolean rotation);
     void receive(JSONObject frame);
     void reset();

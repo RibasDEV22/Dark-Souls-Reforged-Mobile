@@ -18,27 +18,33 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * to the process node worker. Link I/O belongs to the peer worker. */
 final class PrivateNexusGameControl implements NexusGameControl {
     private static final long SECOND=1_000_000_000L;
-    private static final String NETWORK=BuildConfig.NEXUS_NETWORK_ID.toLowerCase(Locale.ROOT);
+    private static final String PINNED_NETWORK=BuildConfig.NEXUS_NETWORK_ID.toLowerCase(Locale.ROOT);
+    private static String activeNetwork;
     private static Handler nodeWorker;
     private static volatile NexusRuntime runtime;
 
-    private static synchronized void startNode(Context context){
-        if(nodeWorker!=null)return;
+    private static synchronized boolean startNode(Context context,String network){
+        if(nodeWorker!=null)return network.equals(activeNetwork);
         HandlerThread thread=new HandlerThread("DSRM-Nexus-Node");
         thread.start();
         nodeWorker=new Handler(thread.getLooper());
-        nodeWorker.post(()->{
+        activeNetwork=network;
+        if(!nodeWorker.post(()->{
             NexusRuntime node=new NexusRuntime(context.getApplicationContext(),nodeWorker,
                     state->android.util.Log.i("DSRNative","Nexus node: "+state));
             runtime=node;
-            node.start(NETWORK);
-        });
+            node.start(network);
+        })){
+            thread.quitSafely();nodeWorker=null;activeNetwork=null;return false;
+        }
+        return true;
     }
+    private final Context context;
     private final Handler main;
     private final Sender sender;
     private final Runnable timer=this::tick;
     private final Map<String,Pair> pairs=new LinkedHashMap<>();
-    private String room,self;
+    private String room,self,network;
     private boolean host,multi,rotation;
     private MultiplayerPeers peers;
     private NexusRuntime.Identity identity;
@@ -66,7 +72,16 @@ final class PrivateNexusGameControl implements NexusGameControl {
         Attempt(NexusRuntime.Identity identity){this.identity=identity;}
     }
     PrivateNexusGameControl(Context context,Handler main,Sender sender){
-        this.main=main;this.sender=sender;startNode(context);
+        this.context=context.getApplicationContext();this.main=main;this.sender=sender;
+    }
+    @Override public boolean configureNetwork(String advertised){
+        String supplied=advertised==null?"":advertised.toLowerCase(Locale.ROOT);
+        String chosen=supplied.isEmpty()?PINNED_NETWORK:supplied;
+        if(!chosen.matches("[0-9a-f]{16}")||chosen.equals("0000000000000000")||
+           (!PINNED_NETWORK.isEmpty()&&!PINNED_NETWORK.equals(chosen))||!startNode(context,chosen)){
+            reset();network=null;return false;
+        }
+        network=chosen;return true;
     }
     @Override public void update(String room,String self,Map<String,String> desired,boolean host,MultiplayerPeers peers,boolean multi,boolean rotation){
         boolean changed=!room.equals(this.room)||!self.equals(this.self)||this.peers!=peers||this.host!=host||this.multi!=multi||this.rotation!=rotation;
@@ -200,10 +215,10 @@ final class PrivateNexusGameControl implements NexusGameControl {
     }
     private void sign(JSONObject challenge)throws Exception{
         NexusRuntime.Identity expected=identity;
-        if(expected==null||!NETWORK.equals(challenge.getString("networkId"))||
+        if(expected==null||!network.equals(challenge.getString("networkId"))||
                 !expected.node.equals(challenge.getString("nodeId")))throw new IllegalStateException("identity binding");
         String id=challenge.getString("challengeId");
-        byte[] bytes=NexusIdentityChallenge.transcript(NETWORK,expected.node,id,challenge.getString("nonce"));
+        byte[] bytes=NexusIdentityChallenge.transcript(network,expected.node,id,challenge.getString("nonce"));
         long token=epoch;identityPhase=2;
         if(!nodeWorker.post(()->{
             String proof=null;
@@ -270,7 +285,7 @@ final class PrivateNexusGameControl implements NexusGameControl {
         String pairId=ctx.getString("link");
         if(!java.util.Objects.equals(a.replaces,value.optString("replaces",null))||
                 !same(a.identity,snapshot())||!role.equals(value.getString("role"))||
-                !NETWORK.equals(value.getString("networkId"))||!p.generation.equals(value.getString("generation"))||
+                !network.equals(value.getString("networkId"))||!p.generation.equals(value.getString("generation"))||
                 !room.equals(ctx.getString("room"))||!self.equals(ctx.getString(role))||!p.peer.equals(ctx.getString(otherRole))||
                 !a.nonce.equals(ctx.getString(role+"Nonce"))||!a.identity.node.equals(own.getString("nodeId"))||
                 a.identity.node.equals(other.getString("nodeId"))||!a.identity.ipv4.equals(own.getString("ipv4"))||

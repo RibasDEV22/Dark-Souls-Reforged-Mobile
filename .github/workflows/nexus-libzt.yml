@@ -264,7 +264,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle -p android :app:assembleRelease "-PnexusNativeDir=$RUNNER_TEMP/nexus-native" -PnexusNetworkId=0123456789abcdef --no-daemon
+          gradle -p android :app:assembleRelease "-PnexusNativeDir=$RUNNER_TEMP/nexus-native" --no-daemon
           apk=android/app/build/outputs/apk/release/app-release.apk
           test -s "$apk"
           python3 - "$apk" <<'PYAPK'
