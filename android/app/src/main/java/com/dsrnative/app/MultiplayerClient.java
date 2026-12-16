@@ -2159,6 +2159,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             health.remove(id);playerStates.remove(id);localNetwork.remove(id);roomNetwork.remove(id);
             Link next=new Link(generation);links.put(id,next);
             if (peers == null) peers = new MultiplayerPeers(context, this);
+            if (next.adaptive && !lanMode && BuildConfig.NEXUS_SDK_INCLUDED &&
+                    !BuildConfig.NEXUS_NETWORK_ID.isEmpty())
+                peers.startNexus(BuildConfig.NEXUS_NETWORK_ID);
             Member remote=member(id);
             String mode=remote!=null&&!remote.transport.isEmpty()?remote.transport:room.transport;
             next.adaptive=!lanMode&&remote!=null&&remote.adaptiveRelay&&relayDirectory.available();
