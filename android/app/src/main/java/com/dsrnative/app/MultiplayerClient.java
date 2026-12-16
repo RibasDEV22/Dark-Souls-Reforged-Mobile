@@ -1462,6 +1462,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         developer = new DeveloperModeManager(this.context);
         history = new MultiplayerHistory(this.context);
         communication = new MultiplayerCommunication(this.context, this);
+        if (BuildConfig.NEXUS_SDK_INCLUDED && !BuildConfig.NEXUS_NETWORK_ID.isEmpty())
+            MultiplayerPeers.startNexusNode(this.context, BuildConfig.NEXUS_NETWORK_ID);
+
     }
 
     void attach(Runnable listener) {
