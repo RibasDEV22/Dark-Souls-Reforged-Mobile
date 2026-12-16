@@ -85,7 +85,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         final String generation;
         MultiplayerPeers.State state = MultiplayerPeers.State.CONNECTING;
         String diagnostic="aguardando conexão";
-        boolean adaptive, assigned, nexusGame;
+        boolean adaptive, assigned, nexusGame, relayCapable;
         Link(String generation) { this.generation = generation; }
     }
 
@@ -1681,11 +1681,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private void requestUnassigned(){
         for(Map.Entry<String,Link> e:links.entrySet()){
-            Link l=e.getValue();if(l.adaptive&&!l.nexusGame&&!l.assigned)requestRelay(e.getKey(),l.generation,null,false);
+            Link l=e.getValue();if(l.relayCapable&&!l.nexusGame&&!l.assigned)requestRelay(e.getKey(),l.generation,null,false);
         }
     }
     private void requestRelay(String id,String link,String avoid,boolean renew){
-        if(lanMode||!readyForCommand()||!match(id,link)||!links.get(id).adaptive||links.get(id).nexusGame)return;
+        if(lanMode||!readyForCommand()||!match(id,link)||!links.get(id).relayCapable)return;
         JSONObject data=json("to",id,"link",link);
         if(avoid!=null)put(data,"avoid",avoid);
         if(renew)put(data,"renew",true);
@@ -2182,13 +2182,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             String mode=remote!=null&&!remote.transport.isEmpty()?remote.transport:room.transport;
             next.nexusGame=nexusGameEnabled&&!lanMode&&remote!=null&&remote.nexusGame;
             boolean relay=!lanMode&&remote!=null&&remote.adaptiveRelay&&relayDirectory.available();
+            next.relayCapable=relay;
             next.adaptive=relay||next.nexusGame;
             peers.open(id, generation, host, relay?directIce:ice,remote!=null&&remote.trickleIce,mode,next.adaptive,next.nexusGame&&!relay);
             if(relay){
                 // Both players report on the same master socket; a guest may
                 // request first. Server deduplicates simultaneous requests.
                 probeRelays(false);
-                main.postDelayed(()->{if(match(id,generation)&&!links.get(id).assigned)requestRelay(id,generation,null,false);},host?8000:6000);
+                main.postDelayed(()->{if(match(id,generation)&&!links.get(id).assigned&&!links.get(id).nexusGame)requestRelay(id,generation,null,false);},host?8000:6000);
             }
         }
         syncNexusRoom();
