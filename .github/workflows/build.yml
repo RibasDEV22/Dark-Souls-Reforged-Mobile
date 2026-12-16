@@ -146,6 +146,13 @@ jobs:
           javac -d "$RUNNER_TEMP/nexus-packet-tests" android/app/src/main/java/com/dsrnative/app/NexusPacketCipher.java tests/java/NexusPacketCipherTest.java
           java -cp "$RUNNER_TEMP/nexus-packet-tests" com.dsrnative.app.NexusPacketCipherTest
 
+      - name: Validate revisioned room directory
+        if: steps.reuse.outputs.reused != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/room-directory-tests"
+          javac -d "$RUNNER_TEMP/room-directory-tests" android/app/src/main/java/com/dsrnative/app/RoomDirectoryState.java tests/java/RoomDirectoryStateTest.java
+          java -cp "$RUNNER_TEMP/room-directory-tests" com.dsrnative.app.RoomDirectoryStateTest
+
       - name: Verify dynamic achievement catalog parser
         if: steps.reuse.outputs.reused != 'true'
         run: |

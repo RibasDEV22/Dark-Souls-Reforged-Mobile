@@ -387,3 +387,30 @@ client regression. Current production WebRTC and developer auth remain
 unchanged. No new config, secrets or device authorization. Configure only
 the existing isolated server environment documented above; no public
 master deployment or release APK inclusion until validation.
+
+## Actual incremental directory client regression
+
+The server already publishes revisioned snapshots and smaller deltas
+to clients negotiating `directoryDelta:1` (legacy snapshots unchanged).
+The actual MultiplayerClient receiver now delegates snapshot/delta
+state to pure Java `RoomDirectoryState`, with atomic commit only after
+the whole revision, removal/upsert, size and ordering checks succeed.
+Require numeric integral JavaScript-safe revisions, exact base, strictly
+new delta revision, <=600 rows/IDs, bounded nonempty IDs, no duplicate
+or overlapping removals/upserts, no unknown removal/order IDs, and a
+complete order on membership changes. A rejected update leaves the
+previous directory intact and uses the existing rate-limited resync
+request; a reconnect resets the revision baseline. Full snapshot resync
+with the same revision remains valid. Existing legacy/LAN snapshots,
+WebRTC routing, room admission, presence and developer auth are unchanged.
+No new subscriptions or server configuration is introduced here.
+
+The host JVM regression ran against the same reducer the real
+MultiplayerClient calls: full snapshot, value-only update, skipped
+revisions, add/remove/reorder, malformed and oversized deltas retaining
+the old state, defensive copies, resync and fresh-process reconnect
+passed. Add a small experimental-branch CI check and the same test in
+the normal APK workflow. Server uses the established directory publisher;
+its real lobby delta/resync regression remains in the 77-test passing CI.
+This is client reducer validation, not Android UI or real device runtime
+validation.
