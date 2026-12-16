@@ -110,6 +110,41 @@ final class MultiplayerPeers {
     void relayAssignment(String id,String link,org.json.JSONObject assignment){
         if(worker!=null)worker.post(()->{Peer p=peers.get(id);if(p!=null&&link.equals(p.link)&&p.adaptive!=null)p.adaptive.assign(assignment);});
     }
+    /** Start the optional process node on a dedicated worker, independent of room lifetime. */
+    private static final class NexusNode {
+        private static android.os.HandlerThread thread;
+        private static Object runtime;
+        static synchronized void start(Context context, String network) {
+            if (thread != null || !BuildConfig.NEXUS_SDK_INCLUDED) return;
+            if (network == null || !network.matches("[0-9a-fA-F]{16}") ||
+                    network.equals("0000000000000000")) return;
+            thread = new android.os.HandlerThread("DSR-Nexus");
+            thread.start();
+            Handler handler = new Handler(thread.getLooper());
+            handler.post(() -> {
+                try {
+                    Class<?> type = Class.forName("com.dsrnative.app.NexusRuntime");
+                    Class<?> listener = Class.forName("com.dsrnative.app.NexusRuntime$Listener");
+                    Object callback = java.lang.reflect.Proxy.newProxyInstance(listener.getClassLoader(),
+                            new Class<?>[]{listener}, (proxy, method, args) -> {
+                                if ("changed".equals(method.getName())) {
+                                    android.util.Log.i("DSRNative", "Nexus node: " + args[0]);
+                                }
+                                return null;
+                            });
+                    runtime = type.getDeclaredConstructor(Context.class, Handler.class, listener)
+                            .newInstance(context.getApplicationContext(), handler, callback);
+                    type.getDeclaredMethod("start", String.class).invoke(runtime, network);
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                    android.util.Log.w("DSRNative", "Nexus runtime unavailable", e);
+                }
+            });
+        }
+    }
+    static void startNexusNode(Context context, String network) {
+        NexusNode.start(context, network);
+    }
+
     /** Transfer an already authenticated Nexus link to the matching peer generation.
      * Factory runs on the same worker as AdaptiveTransport; stale grants are ignored.
      * No native connection or handshake is performed on the UI thread.
