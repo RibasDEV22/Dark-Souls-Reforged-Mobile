@@ -70,8 +70,8 @@ abstract class OptimizeLauncherAssets extends DefaultTask {
     }
 }
 
-// Opt-in integration into the actual game debug APK, never the community release.
-// Supply locally reviewed ARM64 binaries; do not download or distribute them here.
+// Optional SDK integration into the actual debug or Release game APK.
+// The public CI path omits it until the pinned build inputs and notices are reviewed.
 def nexusNativePath = providers.gradleProperty('nexusNativeDir').orElse(providers.environmentVariable('DSRM_NEXUS_NATIVE_DIR')).orNull
 def nexusEnabled = nexusNativePath != null
 def nexusNetworkId = providers.gradleProperty('nexusNetworkId').orElse(providers.environmentVariable('DSRM_NEXUS_NETWORK_ID')).getOrElse('')

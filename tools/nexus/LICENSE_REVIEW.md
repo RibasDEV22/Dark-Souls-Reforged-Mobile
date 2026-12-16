@@ -68,3 +68,7 @@ closure against the candidate's notices, review MPL covered-source and
 other obligations, and review vulnerability maintenance before any binary
 is shared. The proof route uses the upstream node's Identity::sign without
 exporting its identity secret. See docs/NEXUS_SDK_COMPATIBILITY.md.
+
+## Actual 1.16.2 ARM64 dependency evidence — 2026-12-16
+
+The metadata artifact from run 49930861218 records 296 distinct SDK source/header inputs in Ninja's dependency closure. No path under nonfree/ appears in that closure. The selected core inputs include node/, osdep/, MiniUPnPc, libnatpmp and prometheus-cpp-lite; the SDK also includes lwIP, lwIP-contrib and concurrentqueue. The libzt shared library in that run was 14,508,424 bytes. This is evidence of compiled inputs, not a legal determination. The workflow now records hashes of the actual selected inputs and scoped notice candidates, including MPL and NDK metadata, and assembles a full private Release APK without uploading the binary. The APK is not cleared for public distribution: source/notice obligations, individual headers and security maintenance remain open. The network ID used by CI is a dummy, not a deployed network.

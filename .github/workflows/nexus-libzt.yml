@@ -25,7 +25,7 @@ concurrency:
 jobs:
   experimental:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       LIBZT_REVISION: a707ea6ae0910efdc1125d04758c411e2e9ea4f9
       CORE_REVISION: fc5c3ec22090b5b2a0f274e863651fe9ca489bf4
@@ -133,6 +133,8 @@ jobs:
               if p.is_relative_to(root): sources.add(p.relative_to(root).as_posix())
           print(json.dumps(sorted(sources),indent=2))
           PY
+      - name: Inventory actual selected SDK distribution inputs
+        run: python3 tools/nexus/collect_distribution_evidence.py "$RUNNER_TEMP/libzt" "$RUNNER_TEMP/nexus-report" "$NEXUS_NDK"
       - name: Validate architecture, ELF alignment and C API exports
         shell: bash
         run: |
@@ -240,6 +242,44 @@ jobs:
           gradle -p android :app:compileDebugJavaWithJavac :app:compileReleaseJavaWithJavac "-PnexusNativeDir=$RUNNER_TEMP/nexus-native" -PnexusNetworkId=0123456789abcdef --no-daemon
           echo "Private SDK game Java compilation passed" > "$RUNNER_TEMP/nexus-report/private-game-java.txt"
 
+      - name: Bundle verified RADV Xclipse Android driver
+        run: |
+          set -euo pipefail
+          dest=android/app/src/main/assets/drivers/RADV_Xclipse_cc87fdf.zip
+          curl --fail --location --retry 3 --output "$dest" https://github.com/JimVulkan/radv-xclipse/releases/download/v1.9.0/radv-xclipse-27.0.0-devel-cc87fdf.zip
+          echo "204e0201bc70b0476fa134ab642071e79d1a943b07af0434478179406de28a8f  $dest" | sha256sum -c -
+          unzip -tq "$dest"
+          unzip -p "$dest" NOTICE.txt > android/app/src/main/assets/drivers/RADV_Xclipse_cc87fdf.NOTICE.txt
+
+      - name: Bundle verified PanVK Mali driver
+        run: |
+          set -euo pipefail
+          dest=android/app/src/main/assets/drivers/PanVK-FristOneRR-V.3.7.0.zip
+          curl --fail --location --retry 3 --output "$dest" https://github.com/FristOneRR/FristOneRR-Panvk-Driver/releases/download/v3.7.0/PanVK-FristOneRR-V.3.7.0.zip
+          echo "6e9129a3b9db5204c315df2ba5836fb88dea063686a0d11426de992e9e2409c5  $dest" | sha256sum -c -
+          unzip -tq "$dest"
+          unzip -p "$dest" LICENSE-Mesa.txt > android/app/src/main/assets/drivers/PanVK-FristOneRR-V.3.7.0.LICENSE.txt
+
+      - name: Assemble complete private SDK game Release APK (metadata only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle -p android :app:assembleRelease "-PnexusNativeDir=$RUNNER_TEMP/nexus-native" -PnexusNetworkId=0123456789abcdef --no-daemon
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          test -s "$apk"
+          python3 - "$apk" <<'PYAPK'
+          import sys,zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              names=apk.namelist()
+              for library in ("libzt.so","libnexus_jni.so"):
+                  assert [n for n in names if n.endswith("/"+library)] == ["lib/arm64-v8a/"+library]
+              assert "classes.dex" in names
+          PYAPK
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/nexus-report/private-game-apk.txt"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/nexus-report/private-game-signing.txt"
+          sha256sum "$apk" > "$RUNNER_TEMP/nexus-report/private-game-apk.sha256"
+          stat -c '%s' "$apk" > "$RUNNER_TEMP/nexus-report/private-game-apk-size.txt"
+          # No APK or SDK binaries leave this runner.
       - name: Save audit and build metadata (no SDK binary distribution)
         if: always()
         uses: actions/upload-artifact@v4
