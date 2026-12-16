@@ -74,6 +74,10 @@ abstract class OptimizeLauncherAssets extends DefaultTask {
 // Supply locally reviewed ARM64 binaries; do not download or distribute them here.
 def nexusNativePath = providers.gradleProperty('nexusNativeDir').orNull
 def nexusEnabled = nexusNativePath != null
+def nexusNetwork = providers.gradleProperty('nexusNetworkId').getOrElse('')
+if (nexusNetwork && (!nexusEnabled || !(nexusNetwork ==~ /[0-9a-fA-F]{16}/) || nexusNetwork == '0000000000000000'))
+    throw new GradleException('nexusNetworkId requires private SDK and a valid network ID')
+
 def nexusNetworkId = providers.gradleProperty('nexusNetworkId').getOrElse('')
 if (nexusNetworkId && (!nexusEnabled || !(nexusNetworkId ==~ /[0-9a-fA-F]{16}/) || nexusNetworkId == '0000000000000000'))
     throw new GradleException('nexusNetworkId requires private SDK and a nonzero 16-digit hex network ID')
@@ -160,12 +164,14 @@ android {
             signingConfig signingConfigs.debug
             debuggable true
             buildConfigField 'boolean', 'NEXUS_SDK_INCLUDED', nexusEnabled.toString()
+            buildConfigField 'String', 'NEXUS_NETWORK_ID', '"' + nexusNetwork + '"'
             buildConfigField 'String', 'NEXUS_NETWORK_ID', '"' + nexusNetworkId + '"'
             jniDebuggable true
         }
         release {
             minifyEnabled false
             buildConfigField 'boolean', 'NEXUS_SDK_INCLUDED', 'false'
+            buildConfigField 'String', 'NEXUS_NETWORK_ID', '""'
             buildConfigField 'String', 'NEXUS_NETWORK_ID', '""'
             debuggable false
             jniDebuggable false
