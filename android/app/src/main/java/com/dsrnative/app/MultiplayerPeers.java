@@ -119,6 +119,48 @@ final class MultiplayerPeers {
         }
     }
 
+    private Object nexusRuntime;
+    private void ensureWorker() {
+        if (worker == null) {
+            thread = new HandlerThread("DSR-P2P", android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            thread.start();
+            worker = new Handler(thread.getLooper());
+        }
+    }
+    /** Explicit private-build opt-in. Runtime and peer links share the network worker. */
+    void startNexus(String network) {
+        if (communication || !BuildConfig.NEXUS_SDK_INCLUDED || network == null ||
+                !network.matches("[0-9a-fA-F]{16}")) return;
+        ensureWorker();
+        worker.post(() -> {
+            if (nexusRuntime != null) return;
+            try {
+                Class<?> runtime = Class.forName("com.dsrnative.app.NexusRuntime");
+                Class<?> listener = Class.forName("com.dsrnative.app.NexusRuntime$Listener");
+                Object callback = java.lang.reflect.Proxy.newProxyInstance(listener.getClassLoader(),
+                        new Class<?>[]{listener}, (proxy, method, args) -> {
+                            if ("changed".equals(method.getName()))
+                                android.util.Log.i("DSRNative", "Nexus runtime: " + args[0]);
+                            return null;
+                        });
+                nexusRuntime = runtime.getDeclaredConstructor(Context.class, Handler.class, listener)
+                        .newInstance(context, worker, callback);
+                runtime.getDeclaredMethod("start", String.class).invoke(nexusRuntime, network);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                android.util.Log.w("DSRNative", "Nexus runtime unavailable", e);
+            }
+        });
+    }
+    private void closeNexusRuntime() {
+        Object runtime = nexusRuntime;
+        nexusRuntime = null;
+        if (runtime == null) return;
+        try { runtime.getClass().getDeclaredMethod("close").invoke(runtime); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            android.util.Log.w("DSRNative", "Nexus runtime shutdown failed", e);
+        }
+    }
+
     void open(String id, String link, boolean host, List<PeerConnection.IceServer> ice) {
         open(id,link,host,ice,false,"auto");
     }
