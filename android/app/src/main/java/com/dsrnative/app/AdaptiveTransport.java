@@ -49,6 +49,22 @@ final class AdaptiveTransport {
     private String node="", pair="";
     private boolean closed, directOpen, directStarted, directSelected, relayEverReady;
     private SocketPath active, candidate;
+    private NexusTransportAdapter nexus;
+    private boolean nexusReady;
+    void attachNexus(NexusTransportAdapter.Link link) {
+        if (closed || nexus != null) throw new IllegalStateException("Nexus already attached or closed");
+        nexus = new NexusTransportAdapter(worker, new NexusTransportAdapter.Events() {
+            public void ready(boolean ready) { nexusReady = ready; updateState(); if (ready) flush(); }
+            public void frame(byte[] frame) { if (!closed && nexusReady) receive(frame, true, null, true); }
+            public void failed(Exception cause) { nexusReady = false; updateState(); }
+        });
+        nexus.attach(link);
+    }
+    void detachNexus() {
+        NexusTransportAdapter old = nexus; nexus = null; nexusReady = false;
+        if (old != null) old.close();
+        updateState();
+    }
     private MultiplayerPeers.State state=MultiplayerPeers.State.CONNECTING;
     private final Runnable timer=this::tick;
     AdaptiveTransport(Handler worker,OkHttpClient http,Events events){
@@ -115,7 +131,7 @@ final class AdaptiveTransport {
     private boolean relayReady(){return active!=null&&active.ready;}
     private void updateState(){
         if(closed)return;
-        if(relayReady()||(directOpen&&directSelected))state(MultiplayerPeers.State.CONNECTED);
+        if(nexusReady||relayReady()||(directOpen&&directSelected))state(MultiplayerPeers.State.CONNECTED);
         else if(SystemClock.elapsedRealtime()-born>90000)state(MultiplayerPeers.State.FAILED);
         else if(state==MultiplayerPeers.State.CONNECTED)state(MultiplayerPeers.State.INTERRUPTED);
     }
@@ -143,25 +159,29 @@ final class AdaptiveTransport {
         return reliable||sent;
     }
     private boolean sendBest(byte[] frame){
+        if(nexusReady && nexus != null) return nexus.send(frame);
         if(directSelected&&directOpen&&events.direct(frame))return true;
         if(relayReady()&&active.send(frame))return true;
         return directOpen&&directSelected&&events.direct(frame);
     }
-    private void reply(byte[] frame,boolean direct,SocketPath path){
+    private void reply(byte[] frame,boolean direct,SocketPath path,boolean viaNexus){
+        if(viaNexus){if(nexusReady && nexus != null)nexus.send(frame);return;}
         if(direct){if(directOpen)events.direct(frame);}
         else if(path!=null)path.send(frame);
     }
     void receiveDirect(byte[] frame){if(!closed&&directOpen)receive(frame,true,null);}
-    private void receive(byte[] frame,boolean direct,SocketPath path){
+    private void receive(byte[] frame,boolean direct,SocketPath path){receive(frame,direct,path,false);}
+    private void receive(byte[] frame,boolean direct,SocketPath path,boolean viaNexus){
         if(frame.length<HEADER||frame.length>MAX+HEADER||frame[1]!=(byte)MAGIC||frame[0]<0||frame[0]>1)return;
         ByteBuffer b=ByteBuffer.wrap(frame);boolean reliable=b.get()==0;b.get();int kind=b.get()&255,flags=b.get()&255,seq=b.getInt();
         if(kind!=DATA){
             if(frame.length!=HEADER||flags!=0||!reliable)return;
             if(kind==ACK){byte[] old=pending.remove(seq);if(old!=null)queuedBytes-=old.length;}
-            else if(kind==PING)reply(control(PONG,seq),direct,path);
+            else if(kind==PING)reply(control(PONG,seq),direct,path,viaNexus);
             else if(kind==PONG&&seq==pingSeq){
                 long now=SystemClock.elapsedRealtime(),elapsed=now-(direct?directPingAt:relayPingAt);
                 if(elapsed<0||elapsed>10000)return;
+                if(viaNexus){events.route((int)elapsed,"nexus");return;}
                 if(direct){directPing=(int)elapsed;directLastPong=now;directProofs++;
                     if(directProofs>=2){directSelected=true;updateState();flush();}
                 }else relayPing=(int)elapsed;
@@ -171,7 +191,7 @@ final class AdaptiveTransport {
             return;
         }
         if(seq<=0||flags>3||(reliable&&(flags&2)!=0))return;
-        if(reliable&&seq<=recvSeq){reply(control(ACK,seq),direct,path);return;}
+        if(reliable&&seq<=recvSeq){reply(control(ACK,seq),direct,path,viaNexus);return;}
         if(reliable&&seq>recvSeq+MAX_PENDING)return;
         if(!reliable&&seq<=lastPose)return;
         byte[] raw=new byte[b.remaining()];b.get(raw);
@@ -187,7 +207,7 @@ final class AdaptiveTransport {
         if(text==null||!text.startsWith("{")||text.length()>MAX)return;
         if(!reliable){lastPose=seq;events.message(text);return;}
         incoming.putIfAbsent(seq,text);
-        reply(control(ACK,seq),direct,path);
+        reply(control(ACK,seq),direct,path,viaNexus);
         while(incoming.containsKey(recvSeq+1))events.message(incoming.remove(++recvSeq));
     }
     private void flush(){
@@ -202,7 +222,8 @@ final class AdaptiveTransport {
         if(now-lastPing>=1500){
             lastPing=now;pingSeq++;
             byte[] p=control(PING,pingSeq);
-            if(directOpen){directPingAt=now;events.direct(p);}
+            if(nexusReady && nexus != null){directPingAt=now;nexus.send(p);}
+            else if(directOpen){directPingAt=now;events.direct(p);}
             if(relayReady()){relayPingAt=now;active.send(p);}
         }
         if(now-lastFlush>=1000){lastFlush=now;flush();}
@@ -215,6 +236,7 @@ final class AdaptiveTransport {
     }
     void close(){
         if(closed)return;closed=true;worker.removeCallbacks(timer);
+        detachNexus();
         if(active!=null)active.close();if(candidate!=null)candidate.close();
         pending.clear();incoming.clear();deflater.end();inflater.end();
     }
