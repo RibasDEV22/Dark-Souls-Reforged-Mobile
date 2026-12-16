@@ -252,3 +252,7 @@ original key epoch cannot exceed 60s or the existing packet limit.
 An expired authorization cannot be renewed. No real RNM handlers, audio
 capture, chat, automatic fallback, or release activation. See
 [SDK progress and remaining gates](../../docs/NEXUS_SDK_COMPATIBILITY.md).
+
+### Native multi-peer foundation
+
+The JNI TCP bridge now reserves up to four independent connection handles on distinct local ports. Closing or failing one handle does not close its siblings; losing the node's network closes all handles. UDP diagnostics remain exclusive. The game control and signaling still negotiate a single peer per client; multi-peer room negotiation, independent lease routing and port assignment must be wired before enabling it. The native host regression checks slot capacity, port conflicts, stale handles and isolated cleanup.

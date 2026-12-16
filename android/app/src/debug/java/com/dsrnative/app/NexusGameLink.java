@@ -40,15 +40,18 @@ final class NexusGameLink implements NexusTransportAdapter.Link {
         }
     }
 
-    /** One in-flight native connection: current SDK exposes a single TCP socket. */
-    private static final java.util.concurrent.atomic.AtomicBoolean connecting =
-            new java.util.concurrent.atomic.AtomicBoolean();
+    /** Bound connection preparation independently by the reserved local port. */
+    private static final java.util.Set<Integer> connecting = new java.util.HashSet<>();
+    private static synchronized boolean reserve(int port) {
+        return port>=1024&&port<=65535&&connecting.size()<4&&connecting.add(port);
+    }
+    private static synchronized void release(int port) { connecting.remove(port); }
     static boolean connect(MultiplayerPeers peers, String id, String generation,
             byte[] peer, int localPort, int remotePort, NexusHandshake.Role role,
             NexusHandshake.Context context, Object lease, byte[] key,
             java.util.function.BooleanSupplier allowed, Runnable failed) {
         if (peers == null || id == null || generation == null || allowed == null ||
-                peer == null || key == null || !connecting.compareAndSet(false, true)) {
+                peer == null || key == null || !reserve(localPort)) {
             if (key != null) java.util.Arrays.fill(key, (byte) 0);
             return false;
         }
@@ -70,14 +73,14 @@ final class NexusGameLink implements NexusTransportAdapter.Link {
                     try { if (prepared != null) prepared.close(); }
                     finally {
                         java.util.Arrays.fill(key, (byte) 0);
-                        connecting.set(false);
+                        release(localPort);
                     }
                 }
             }, "DSRM-Nexus-Connect").start();
             return true;
         } catch (RuntimeException | Error e) {
             java.util.Arrays.fill(key, (byte) 0);
-            connecting.set(false);
+            release(localPort);
             throw e;
         }
     }

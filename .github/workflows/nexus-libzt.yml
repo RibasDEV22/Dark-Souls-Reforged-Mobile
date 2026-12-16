@@ -60,6 +60,11 @@ jobs:
             java -cp "$RUNNER_TEMP/nexus-link-tests" "com.dsrnative.app.$test"
           done
           node tools/nexus/test-peer-exchange.mjs "$RUNNER_TEMP/nexus-link-tests"
+      - name: Test native TCP handle isolation
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror tools/nexus/nexus_tcp_slots_test.cpp -o "$RUNNER_TEMP/nexus-tcp-slots"
+          "$RUNNER_TEMP/nexus-tcp-slots"
       - name: Install pinned Android NDK
         shell: bash
         run: |

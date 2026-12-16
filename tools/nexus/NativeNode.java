@@ -60,7 +60,7 @@ public final class NativeNode {
         return nativeReceiveUdp(handle, buffer);
     }
     public static synchronized void closeUdp(long handle) { requireLoaded(); nativeCloseUdp(handle); }
-    /** One nonblocking private TCP connection, mutually exclusive with UDP diagnostics. */
+    /** Up to four nonblocking private TCP connections on distinct local ports, mutually exclusive with UDP diagnostics. */
     public static synchronized long openTcp(byte[] peer,int localPort,int remotePort,boolean listener){
         requireLoaded();
         if(peer==null||peer.length!=4||localPort<1024||localPort>65535||remotePort<1024||remotePort>65535)
