@@ -327,3 +327,63 @@ worker/receiver only behind explicit opt-in and verified leases;
 separate voice/text authorization and media engine, incremental
 directory client regression. Server flags from prior sections still
 apply; no unknown devices authorized and no infrastructure deployed.
+
+## Renewable authorization for one bounded TCP key epoch — 2026-12-15
+
+Baseline Core main/foundation 6724581fd69cbda0a465e78fd7f8757b171825da:
+experimental CI 49701743121 and production build 49702265667 passed.
+Server main 06a45e6ce62ccd96be3c8c3546dec26972d01cb3:
+[CI 49703956919](https://github.com/RibasDEV22/DSRM-Server/actions/runs/49703956919)
+passed all 77 tests, including actual lobby WebSocket refresh proof,
+mutual pair renewal and subsequent controller revocation. The read-only
+controller is mocked in CI, not a live ZeroTier controller.
+
+New explicit **Test renewable TCP game-frame session** mode, API 33+
+and only the isolated approved pair. Both peers must offer TCP v1,
+game-frame v1 and numeric lease v1; mismatch fails closed. The short
+authorization TTL remains <=8s. The renewable key epoch has a hard
+maximum of 60s, anchored at the initial offer, and the original AEAD
+packet-count limit is unchanged. Append `:rl1` to the already distinct
+TCP game-frame proof/key context. No key replacement or nonce reset
+occurs during lease renewal. A new crypto epoch/rekey is still required
+before this hard cutoff; neither permanent gameplay nor automatic
+fallback is enabled.
+
+The client uses a worker-owned lease and nonblocking WSS state machine
+while continuing to poll TCP. After >=2.1s from receiving the grant
+and with <=4.5s remaining, request a fresh controller-bound identity
+challenge, sign with existing native identity, then send a bilateral
+renewal vote. The old deadline never changes during challenge/proof/vote.
+Only accept a matching current pair ID, lobby generation, exact next
+sequence, fresh request nonce and integral TTL. Anchor to local request
+send time, clamp to the original hard deadline, require real extension,
+and refuse expired, duplicate, stale, unexpected or malformed responses.
+Controller/WSS/roster loss, failed or missing proof, expired deadline
+and hard limit close the stream. A single peer cannot renew the pair.
+The control server still checks both members every ~3s (plus lookup
+and sweep latency) and rechecks both again on renewal.
+
+The renewable app diagnostic exchanges four distinguishable rounds of
+five byte-exact synthetic D7 frames (including 8200-byte payload frames),
+in the initial lease and after each of three confirmations. It never
+calls real RNM handlers or captures voice/text, and each device must
+report local success independently. Host JVM tests use actual encrypted
+loopback TCP and X25519, advancing a deterministic authorization clock
+and simulating WSS confirmations across three renewals, with data after
+the original expiry and forced revocation closing the native-independent
+socket. Reject incorrect pair/generation/nonce/sequence/TTL, replay,
+missing vote, expiry, no extension and hard deadline. Four runs passed
+locally (JDK21 compiler module, Java17 source/target); existing D7, TCP,
+UDP, identity and Node/Java interop tests passed. New Android ARM64/JNI
+and APK CI must be checked before promotion. No live-controller or
+physical Android tests performed.
+
+Still blocked for production: live private controller + two known
+devices and legal SDK review; multi-peer native sockets, fresh key
+epoch handover and a full current-room authorization path for ordinary
+clients, routing reliable/replaceable RNM frames without delaying poses,
+separate communication membership/voice/text and incremental directory
+client regression. Current production WebRTC and developer auth remain
+unchanged. No new config, secrets or device authorization. Configure only
+the existing isolated server environment documented above; no public
+master deployment or release APK inclusion until validation.

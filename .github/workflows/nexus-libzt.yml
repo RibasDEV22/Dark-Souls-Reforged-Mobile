@@ -43,6 +43,7 @@ jobs:
             tools/nexus/NexusUdpCongestion.java tools/nexus/NexusUdpCongestionTest.java \
             tools/nexus/NexusTcpLink.java tools/nexus/NexusTcpLinkTest.java \
             tools/nexus/NexusGameBridge.java tools/nexus/NexusGameDiagnostic.java tools/nexus/NexusGameBridgeTest.java \
+            tools/nexus/NexusRenewableLease.java tools/nexus/NexusRenewableLeaseTest.java \
             android/app/src/main/java/com/dsrnative/app/AdaptiveFrameWire.java \
             tools/nexus/ServerGrantInteropTest.java \
             tools/nexus/NexusIdentityChallenge.java tools/nexus/NexusIdentityChallengeTest.java \
@@ -51,7 +52,7 @@ jobs:
             android/app/src/main/java/com/dsrnative/app/NexusPacketCipher.java \
             tests/java/NexusHandshakeTest.java tests/java/NexusPacketCipherTest.java
           node --check tools/nexus/test-issued-grant.mjs
-          for test in NexusHandshakeTest NexusPacketCipherTest NexusDatagramLinkTest NexusIdentityChallengeTest NexusPeerExchangeTest NexusUdpCongestionTest NexusTcpLinkTest NexusGameBridgeTest; do
+          for test in NexusHandshakeTest NexusPacketCipherTest NexusDatagramLinkTest NexusIdentityChallengeTest NexusPeerExchangeTest NexusUdpCongestionTest NexusTcpLinkTest NexusGameBridgeTest NexusRenewableLeaseTest; do
             java -cp "$RUNNER_TEMP/nexus-link-tests" "com.dsrnative.app.$test"
           done
           node tools/nexus/test-peer-exchange.mjs "$RUNNER_TEMP/nexus-link-tests"

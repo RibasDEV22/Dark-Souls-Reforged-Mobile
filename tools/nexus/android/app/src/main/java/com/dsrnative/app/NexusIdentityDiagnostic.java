@@ -41,6 +41,7 @@ final class NexusIdentityDiagnostic implements AutoCloseable {
         }
         throw new IllegalStateException("diagnostic timed out or stopped");
     }
+    JSONObject pollControl(){return inbound.poll();}
     void send(JSONObject frame) {
         WebSocket current=socket;
         if(failed.get()||current==null||!current.send(frame.toString()))
@@ -68,7 +69,7 @@ final class NexusIdentityDiagnostic implements AutoCloseable {
                         failed.set(true);return;
                     }
                     if("welcome".equals(type)||"nexus_identity_challenge".equals(type)||
-                            "nexus_identity_result".equals(type)||"nexus_pair_ready".equals(type)){
+                            "nexus_identity_result".equals(type)||"nexus_pair_ready".equals(type)||"nexus_pair_renewed".equals(type)){
                         if(!inbound.offer(frame)){failed.set(true);ws.cancel();}
                     }
                 }catch(Exception e){failed.set(true);}
@@ -82,6 +83,10 @@ final class NexusIdentityDiagnostic implements AutoCloseable {
     long prove(String network,String nodeId,AtomicBoolean stop) throws Exception {
         send(new JSONObject().put("type","nexus_identity_begin").put("nodeId",nodeId));
         JSONObject challenge=await("nexus_identity_challenge",stop);
+        submitProof(network,nodeId,challenge);
+        return lease(await("nexus_identity_result",stop));
+    }
+    void submitProof(String network,String nodeId,JSONObject challenge)throws Exception{
         if(!network.equals(challenge.getString("networkId"))||!nodeId.equals(challenge.getString("nodeId")))
             throw new IllegalStateException("controller identity mismatch");
         String id=challenge.getString("challengeId");
@@ -92,9 +97,8 @@ final class NexusIdentityDiagnostic implements AutoCloseable {
             send(new JSONObject().put("type","nexus_identity_proof").put("challengeId",id)
                     .put("signature",Base64.getUrlEncoder().withoutPadding().encodeToString(proof)));
         }finally{java.util.Arrays.fill(proof,(byte)0);}
-        return lease(await("nexus_identity_result",stop));
     }
-    private static long lease(JSONObject verified) throws Exception {
+    static long lease(JSONObject verified) throws Exception {
         long remaining=verified.optLong("leaseMs");
         if(!verified.optBoolean("ok")||remaining<=0||remaining>15000)
             throw new IllegalStateException("identity proof rejected");

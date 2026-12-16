@@ -239,3 +239,16 @@ the default. Both devices must independently display success, including
 the maximum-size frame, then close the test. No additional server
 credentials; use only the explicitly approved isolated pair and the
 same short lease. See [SDK compatibility progress](../../docs/NEXUS_SDK_COMPATIBILITY.md).
+
+### Renewable TCP game-frame session (API 33+, isolated)
+
+Both approved devices choose **Test renewable TCP game-frame session**
+and use the same private room procedure. This requires a server that
+supports explicit lease v1. The test keeps the original authenticated
+TCP stream across three short mutual authorization renewals, each using
+a new identity possession challenge and fresh controller confirmation.
+It exchanges 20 exact synthetic D7 frames per device and closes. The
+original key epoch cannot exceed 60s or the existing packet limit.
+An expired authorization cannot be renewed. No real RNM handlers, audio
+capture, chat, automatic fallback, or release activation. See
+[SDK progress and remaining gates](../../docs/NEXUS_SDK_COMPATIBILITY.md).

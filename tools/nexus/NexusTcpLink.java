@@ -55,7 +55,8 @@ final class NexusTcpLink implements AutoCloseable {
     private final NexusPacketCipher cipher;
     private final byte[] ownProof,peerProof,rx=new byte[MAX],prefix=new byte[2],tx=new byte[MAX+2];
     private final LongSupplier clock;
-    private final long deadline,started;
+    private final LongSupplier deadline;
+    private final long started;
     private int rxPrefix,rxLength,rxUsed,txLength,txUsed;
     private long rxStarted,txStarted,nextData,nextRx;
     private boolean sentProof,peerVerified,closed;
@@ -66,11 +67,25 @@ final class NexusTcpLink implements AutoCloseable {
     }
     static NexusTcpLink open(Stream stream,byte[] key,NexusHandshake.Context context,NexusHandshake.Role role,
                              long deadline,LongSupplier clock)throws GeneralSecurityException{
+        return openWithDeadline(stream,key,context,role,()->deadline,clock);
+    }
+    static NexusTcpLink openRenewable(Stream stream,byte[] key,NexusHandshake.Context context,NexusHandshake.Role role,
+                                      NexusRenewableLease lease)throws GeneralSecurityException{
+        if(lease==null){
+            if(key!=null)Arrays.fill(key,(byte)0);
+            if(stream!=null)stream.close();
+            throw new IllegalArgumentException("missing renewable lease");
+        }
+        return openWithDeadline(stream,key,context,role,lease::deadline,lease.clock());
+    }
+    private static NexusTcpLink openWithDeadline(Stream stream,byte[] key,NexusHandshake.Context context,NexusHandshake.Role role,
+                                      LongSupplier deadline,LongSupplier clock)throws GeneralSecurityException{
         byte[] tx=null,rx=null,hp=null,gp=null;
         try{
             if(stream==null||role==null||clock==null)throw new IllegalArgumentException("invalid TCP link");
             long now=clock.getAsLong();
-            if(deadline-now<=0||deadline-now>MAX_LEASE_NS)throw new IllegalArgumentException("invalid TCP lease");
+            long until=deadline.getAsLong();
+            if(until-now<=0||until-now>MAX_LEASE_NS)throw new IllegalArgumentException("invalid TCP lease");
             tx=NexusHandshake.derive(key,context,role==NexusHandshake.Role.HOST?NexusHandshake.Purpose.HOST_TX:NexusHandshake.Purpose.GUEST_TX);
             rx=NexusHandshake.derive(key,context,role==NexusHandshake.Role.HOST?NexusHandshake.Purpose.GUEST_TX:NexusHandshake.Purpose.HOST_TX);
             hp=NexusHandshake.derive(key,context,NexusHandshake.Purpose.HOST_PROOF);
@@ -83,14 +98,14 @@ final class NexusTcpLink implements AutoCloseable {
         finally{for(byte[] k:new byte[][]{key,tx,rx,hp,gp})if(k!=null)Arrays.fill(k,(byte)0);}
     }
     private NexusTcpLink(Stream stream,NexusPacketCipher cipher,byte[] ownProof,byte[] peerProof,
-                         long deadline,long now,LongSupplier clock){
+                         LongSupplier deadline,long now,LongSupplier clock){
         this.stream=stream;this.cipher=cipher;this.ownProof=ownProof;this.peerProof=peerProof;
         this.deadline=deadline;this.clock=clock;started=nextData=now;
     }
     boolean isReady(){return sentProof&&peerVerified&&!closed;}
     boolean idle(){return !closed&&txLength==0;}
     private void check(long now)throws IOException{
-        if(closed||now-deadline>=0||(!isReady()&&now-started>=PROOF_NS)||
+        if(closed||now-deadline.getAsLong()>=0||(!isReady()&&now-started>=PROOF_NS)||
                 (txLength!=0&&now-txStarted>=FRAME_NS)||
                 ((rxPrefix!=0||rxLength!=0)&&now-rxStarted>=FRAME_NS))
             throw new IOException("TCP link or frame expired");

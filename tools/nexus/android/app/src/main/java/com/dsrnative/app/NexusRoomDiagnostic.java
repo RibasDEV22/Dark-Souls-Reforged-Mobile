@@ -53,7 +53,8 @@ final class NexusRoomDiagnostic {
         int p=endpoint.getInt("port");if(p<1024||p>65535)throw new IllegalArgumentException("invalid transport port");return p;
     }
     static void run(String url,String network,String nodeId,boolean host,String roomId,String password,int localPort,
-                    boolean tcp,boolean gameFrames,AtomicBoolean stop,Consumer<String> status) throws Exception {
+                    boolean tcp,boolean gameFrames,boolean renewable,AtomicBoolean stop,Consumer<String> status) throws Exception {
+        if(renewable&&!gameFrames)throw new IllegalArgumentException("renewal requires game-frame bridge");
         if(gameFrames&&!tcp)throw new IllegalArgumentException("game frame bridge requires TCP");
         if(android.os.Build.VERSION.SDK_INT<33)throw new GeneralSecurityException("XDH requires API 33");
         try(var ctl=new NexusIdentityDiagnostic();var exchange=new NexusPeerExchange()){
@@ -88,7 +89,7 @@ final class NexusRoomDiagnostic {
                     .put("to",pair.peer).put("nonce",nonce).put("publicKey",exchange.publicKey()).put("port",localPort)
                     .put("transport",tcp?"tcp":"udp");
             offer.put(tcp?"tcpVersion":"udpVersion",tcp?1:2);
-            if(gameFrames)offer.put("gameFrameVersion",1);ctl.send(offer);
+            if(gameFrames)offer.put("gameFrameVersion",1);if(renewable)offer.put("leaseVersion",1);ctl.send(offer);
             JSONObject ready=ctl.await("nexus_pair_ready",stop),ctx=ready.getJSONObject("context");
             JSONObject own=ready.getJSONObject(role),other=ready.getJSONObject(host?"guest":"host");
             Object transport=ready.opt("transport"),tcpVersion=ready.opt("tcpVersion");
@@ -112,7 +113,12 @@ final class NexusRoomDiagnostic {
                     own.getString("ipv4").equals(other.getString("ipv4"))||
                     !pair.same(roster(ctl.session(),room,self,host)))
                 throw new IllegalStateException("pair binding changed");
-            long ttl=ready.getLong("ttlMs");
+            if(renewable){
+                NexusRoomLeaseControl.integral(ready,"leaseVersion",1,1);
+                NexusRoomLeaseControl.integral(ready,"leaseSeq",0,0);
+            }else if(ready.has("leaseVersion")||ready.has("leaseSeq")||ready.has("hardTtlMs"))
+                throw new IllegalStateException("unexpected lease upgrade");
+            long ttl=NexusRoomLeaseControl.integral(ready,"ttlMs",1500,8000);
             if(ttl<1500||ttl>8000||!ctx.getString("link").matches("[A-Za-z0-9_-]{43}"))
                 throw new IllegalStateException("invalid lease");
             // Conservative deadline anchored to the OFFER send, not the time we
@@ -121,6 +127,9 @@ final class NexusRoomDiagnostic {
             if(deadline-System.nanoTime()<500_000_000L)throw new IllegalStateException("lease too short");
             String bound=tcp?NexusTcpLink.boundLink(ctx.getString("link")):NexusUdpCongestion.boundLink(ctx.getString("link"),adaptive);
             if(gameFrames)bound=NexusGameBridge.boundLink(bound);
+            if(renewable)bound=NexusRenewableLease.boundLink(bound);
+            final NexusRenewableLease lease=renewable?new NexusRenewableLease(ctx.getString("link"),pair.link,offered,ttl,
+                    NexusRoomLeaseControl.integral(ready,"hardTtlMs",60000,60000),System::nanoTime):null;
             var context=new NexusHandshake.Context(room,bound,ctx.getString("host"),ctx.getString("guest"),
                     ctx.getString("hostNonce"),ctx.getString("guestNonce"));
             byte[] address=ipv4(other.getString("ipv4"));
@@ -135,14 +144,24 @@ final class NexusRoomDiagnostic {
                     try(var stream=NexusTcpLink.openNative(address,localPort,remote,host,deadline,()->ctl.alive(stop))){
                         if(!ctl.alive(stop)||!pair.same(roster(ctl.session(),room,self,host)))
                             throw new IllegalStateException("control or roster lost");
-                        try(var link=NexusTcpLink.open(stream,shared,context,peerRole,deadline)){
+                        try(var link=renewable?NexusTcpLink.openRenewable(stream,shared,context,peerRole,lease):
+                                NexusTcpLink.open(stream,shared,context,peerRole,deadline)){
                             if(gameFrames){
                                 final Roster expected=pair;final String activeRoom=room;
                                 try(var bridge=NexusGameBridge.open(link)){
-                                    NexusGameDiagnostic.run(bridge,host,deadline,
+                                    if(renewable){
+                                        var renewal=new NexusRoomLeaseControl(ctl,lease,network,nodeId);
+                                        NexusGameDiagnostic.runRenewable(bridge,host,lease,()->{
+                                            if(!ctl.alive(stop)||!expected.same(roster(ctl.session(),activeRoom,self,host))){
+                                                lease.revoke();return false;
+                                            }
+                                            renewal.tick();return true;
+                                        });
+                                    }else NexusGameDiagnostic.run(bridge,host,deadline,
                                             ()->ctl.alive(stop)&&expected.same(roster(ctl.session(),activeRoom,self,host)));
                                 }
-                                status.accept("Authenticated TCP game-frame bridge: five exact D7 frames exchanged, including 8200-byte record. Test closed.");
+                                status.accept(renewable?"Renewable TCP: three fresh bilateral renewals, twenty exact D7 frames exchanged. Test closed.":
+                                        "Authenticated TCP game-frame bridge: five exact D7 frames exchanged, including 8200-byte record. Test closed.");
                                 return;
                             }
                             int kind=1;long next=0;
