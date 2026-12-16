@@ -23,6 +23,7 @@ final class RuntimePanel {
     private Handler worker;
     private EnhancedDialog dialog;
     private UiResearchLab uiLab;
+    private EntityLab entityLab;
     private TextView detail, overlay, mimicButton, estusDetail;
     private final EstusResearch.Capture estusCapture = new EstusResearch.Capture();
     private Thread estusScan;
@@ -56,6 +57,12 @@ final class RuntimePanel {
         if (closed || !foreground || !activity.developerActive()) return;
         if (uiLab == null) uiLab = new UiResearchLab(activity);
         uiLab.open();
+    }
+
+    void openEntityLab() {
+        if(closed||!foreground||dialog!=null||!activity.developerActive()||mimicDraft)return;
+        if(entityLab==null)entityLab=new EntityLab(activity);
+        entityLab.open();
     }
 
     void openWorld() {
@@ -267,6 +274,7 @@ final class RuntimePanel {
 
     void foreground(boolean active) {
         foreground = active;
+        if(!active&&entityLab!=null)entityLab.close();
         if (!active && uiLab != null) uiLab.clear();
         if (!active) { SettingsMenu.nativeWalkingEstus(0); setMimic(false); estusCapture.stop(); cancelEstusScan(); }
         updateOverlay();

@@ -1315,6 +1315,7 @@ void JNICALL MenuDeveloperAccess(JNIEnv*, jclass, jboolean allowed) {
     g_diagnostic_access.store(allowed == JNI_TRUE);
     dsr::input_context::SetDeveloperAccess(allowed == JNI_TRUE);
     dsr::player_mimic::SetEnemyHealthAccess(allowed == JNI_TRUE);
+    dsr::player_mimic::SetEntityLabAccess(allowed == JNI_TRUE);
     if(allowed!=JNI_TRUE)dsr::player_mimic::SetWalkingEstus(false);
     dsr::enhanced_rendering::SetDeveloperAccess(allowed == JNI_TRUE);
     dsr::enhanced_rendering::render_profiler::SetAccess(allowed == JNI_TRUE);
@@ -1444,6 +1445,18 @@ jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass, jboolean includeMimic
 jint JNICALL MenuWalkingEstus(JNIEnv*,jclass,jint action){
     if(!g_diagnostic_access.load()){dsr::player_mimic::SetWalkingEstus(false);return 0;}
     return action<0?dsr::player_mimic::WalkingEstusStatus():dsr::player_mimic::SetWalkingEstus(action!=0);
+}
+jboolean JNICALL MenuEntityLabPrepare(JNIEnv*,jclass){
+    return g_diagnostic_access.load()&&dsr::player_mimic::PrepareEntityLab()?JNI_TRUE:JNI_FALSE;
+}
+jboolean JNICALL MenuEntityLabSpawn(JNIEnv*,jclass,jint index,jint team,jint cm){
+    return g_diagnostic_access.load()&&dsr::player_mimic::SpawnEntityLab(index,team,cm)?JNI_TRUE:JNI_FALSE;
+}
+jstring JNICALL MenuEntityLabCatalog(JNIEnv* env,jclass){
+    return env->NewStringUTF(dsr::player_mimic::EntityLabCatalog().c_str());
+}
+jstring JNICALL MenuEntityLabStatus(JNIEnv* env,jclass){
+    return env->NewStringUTF(dsr::player_mimic::EntityLabStatus().c_str());
 }
 void JNICALL MenuWorldDiagnostics(JNIEnv*,jclass,jboolean enabled){dsr::player_mimic::SetWorldDiagnostics(enabled==JNI_TRUE && g_diagnostic_access.load());}
 void JNICALL MenuHacTrial(JNIEnv*,jclass){dsr::player_mimic::RequestHacTrial();}
@@ -1756,6 +1769,10 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeAndroidBatteryMode"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuAndroidBatteryMode)},
         {const_cast<char*>("nativeFrameSamples"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuFrameSamples)},
         {const_cast<char*>("nativeWalkingEstus"), const_cast<char*>("(I)I"), reinterpret_cast<void*>(&MenuWalkingEstus)},
+        {const_cast<char*>("nativeEntityLabPrepare"), const_cast<char*>("()Z"), reinterpret_cast<void*>(&MenuEntityLabPrepare)},
+        {const_cast<char*>("nativeEntityLabSpawn"), const_cast<char*>("(III)Z"), reinterpret_cast<void*>(&MenuEntityLabSpawn)},
+        {const_cast<char*>("nativeEntityLabCatalog"), const_cast<char*>("()Ljava/lang/String;"), reinterpret_cast<void*>(&MenuEntityLabCatalog)},
+        {const_cast<char*>("nativeEntityLabStatus"), const_cast<char*>("()Ljava/lang/String;"), reinterpret_cast<void*>(&MenuEntityLabStatus)},
         {const_cast<char*>("nativeWorldDiagnostics"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuWorldDiagnostics)},
         {const_cast<char*>("nativeHacTrial"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuHacTrial)},
         {const_cast<char*>("nativePlayerSnapshot"), const_cast<char*>("(Z)[B"), reinterpret_cast<void*>(&MenuPlayerSnapshot)},

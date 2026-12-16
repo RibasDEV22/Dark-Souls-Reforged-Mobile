@@ -105,6 +105,11 @@ public final class SettingsMenu {
     static native void nativeMemoryBudget(long avail,long threshold,long total,boolean low);
     static native int nativeWorldActivity();
     static native void nativeWorldDiagnostics(boolean enabled);
+    static native boolean nativeEntityLabPrepare();
+    static native boolean nativeEntityLabSpawn(int index,int team,int distanceCm);
+    static native String nativeEntityLabCatalog();
+    static native String nativeEntityLabStatus();
+
     static native int nativeWalkingEstus(int action);
     static native void nativeHacTrial();
     static native byte[] nativePlayerSnapshot(boolean includeMimicDraft);
@@ -1888,6 +1893,10 @@ public final class SettingsMenu {
             TextView world=chip("World Research · Eventos do mundo",false);
             world.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openWorld();});
             mBody.addView(world);
+            TextView entityLab=chip("Entity Lab · Spawn de inimigos",false);
+            entityLab.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openEntityLab();});
+            mBody.addView(entityLab);
+
             TextView hac=chip("HAC Research · Animações nativas",false);
             hac.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openWorld();});
             mBody.addView(hac);

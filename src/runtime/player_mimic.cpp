@@ -1,6 +1,7 @@
 #include "runtime/player_mimic.h"
 #include "runtime/rnm_native_player.h"
 #include "runtime/entity_sync/health_registry.h"
+#include "runtime/entity_lab/runtime.h"
 #include "runtime/ground_items/ground_item_sync.h"
 #include "runtime/mimic_invasion.h"
 #include "runtime/mimic_invasion_runtime.h"
@@ -4659,6 +4660,18 @@ void FrameCall(uintptr_t object, float step) {
     }
     if(clientReturnStage.load()!=1&&clientReturnStage.load()!=4)TickLiveWorld(runtime,now);
     if(worldDiagEnabled.load())TickWorldDiagnostics(runtime,now);
+    if(entity_lab::installed&&(entity_lab::armed||entity_lab::scanning||entity_lab::observing)){
+        Heap heap;const auto w=ReadWorld(runtime,heap);
+        const bool stable=w.manager&&w.local&&!netEnabled.load()&&!joinWarpActive.load()&&
+            !resetPending.load()&&resetStage.load()<=0&&clientReturnStage.load()==0&&
+            heap.Read<int32_t>(w.manager+0x544)==0&&heap.Read<int32_t>(w.local+0x388)>0;
+        const auto map=stable?ReadFrameMap(runtime,heap):std::optional<uint32_t>{};
+        Pose pose{};const bool safe=map&&ReadPose(heap,w.local,pose);
+        const auto graphics=safe?ReadGraphicsContext(runtime,heap,*map):std::optional<GraphicsContext>{};
+        entity_lab::Tick(runtime,w.manager,map.value_or(0),safe,graphics?graphics->writer:0,
+            graphics?graphics->handle:0,pose.position,pose.rotation);
+    }
+
     static Clock::time_point nextAnimationDiagnostic{};
     if(now>=nextAnimationDiagnostic){
         nextAnimationDiagnostic=now+std::chrono::milliseconds(50);
@@ -4710,6 +4723,7 @@ void Install(Runtime& runtime) {
         status = "desativado";
         LOGI("PlayerMimic", "frame hook installed for supported Switch 1.0.0");
         InstallRnmSpatial(runtime);
+        if(!entity_lab::Install(runtime))LOGW("EntityLab","native hooks unavailable; lab stays disabled");
         invasion::InstallPhantomCommands(runtime);
         rewards::Install(runtime);
         uint64_t placementSite=0;unsigned matches=0;
@@ -4814,6 +4828,11 @@ bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage,int32_
                int32_t pairParam,int32_t pairStates,int32_t age){
     return installed&&combat::QueuePvp(slot,generation,map,damage,reaction,reactionSlot,{pairParam,pairStates},age);
 }
+void SetEntityLabAccess(bool enabled){entity_lab::SetAccess(enabled);}
+bool PrepareEntityLab(){return entity_lab::Arm();}
+bool SpawnEntityLab(int index,int team,int distanceCm){return entity_lab::Queue(index,team,distanceCm);}
+std::string EntityLabCatalog(){return entity_lab::access?entity_lab::Catalog():std::string{};}
+std::string EntityLabStatus(){return entity_lab::access?entity_lab::Report():"Entity Lab: acesso de desenvolvedor necessário.";}
 void SetWorldDiagnostics(bool enabled){
     if(worldDiagEnabled.exchange(enabled)!=enabled)++worldDiagEpoch;
     if(!enabled)hybrid_animation::CancelTrial();

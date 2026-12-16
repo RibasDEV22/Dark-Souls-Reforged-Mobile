@@ -210,6 +210,11 @@ jobs:
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/enemy_health_trial_tests.cpp -o "$RUNNER_TEMP/enemy-health-trial-tests"
           "$RUNNER_TEMP/enemy-health-trial-tests"
 
+      - name: Entity Lab catalog and slot policy
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/entity_lab_tests.cpp -o "$RUNNER_TEMP/entity-lab-tests"
+          "$RUNNER_TEMP/entity-lab-tests"
+
       - name: Verify room admission independence
         if: steps.reuse.outputs.reused != 'true'
         run: |
@@ -667,3 +672,4 @@ jobs:
           fi
           printf '%s\n\n[Ver execução e logs](%s)\n' "$message" "$run_url" |
             gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file -
+
