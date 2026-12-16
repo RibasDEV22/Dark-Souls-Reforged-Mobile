@@ -313,12 +313,13 @@ struct Append {
 };
 inline std::atomic<uint32_t> serial{1};
 inline bool Prepare(const Runtime& rt,const Heap& h,Reservation& r,const Variant& a,
-                    const std::array<float,4>& p,float yaw,uintptr_t controller,int group,Append& ap){
-    if(!BuildShadow(rt,h,r))return false;
+                    const std::array<float,4>& p,float yaw,uintptr_t controller,int group,Append& ap,std::string& error){
+    auto fail=[&](const char* stage){error=stage;return false;};
+    if(!BuildShadow(rt,h,r))return fail("shadow: tabelas originais divergentes ou alocação recusada");
     const int slot=r.initial+r.used,partIndex=r.parts+r.used,cat=a.modelType;
-    if(r.used>=ReserveCount||cat<0||cat>=9)return false;
+    if(r.used>=ReserveCount||cat<0||cat>=9)return fail("slot ou categoria de modelo inválidos");
     int mc=0,pc=0;
-    if(!Header(h,r.modelHeader,mc)||!Header(h,r.partHeader,pc)||pc!=partIndex||mc<r.models||mc>r.models+r.used)return false;
+    if(!Header(h,r.modelHeader,mc)||!Header(h,r.partHeader,pc)||pc!=partIndex||mc<r.models||mc>r.models+r.used)return fail("cabeçalhos PARTS/MODEL ou contagem divergente");
     ap.oldModels=mc;ap.modelType=cat;
     for(int i=0;i<mc;++i){
         auto m=Entry(h,r.modelHeader,mc,i);
@@ -329,10 +330,10 @@ inline bool Prepare(const Runtime& rt,const Heap& h,Reservation& r,const Variant
     if(ap.modelIndex<0){
         const int orig=r.originalModelCount[cat];
         const auto ptr=r.originalModelCategory[cat];
-        if(orig<0||orig>MaxParts||(orig&&!h.Contains(ptr,size_t(orig)*8)))return false;
+        if(orig<0||orig>MaxParts||(orig&&!h.Contains(ptr,size_t(orig)*8)))return fail("categoria de modelo: contagem/ponteiro inválido");
         if(!r.modelCategory[cat]){
             auto table=Alloc(rt,h,size_t(orig+ReserveCount)*8);
-            if(!table)return false;
+            if(!table)return fail("alocação da categoria de modelo recusada");
             if(orig)std::memcpy(reinterpret_cast<void*>(table),reinterpret_cast<const void*>(ptr),size_t(orig)*8);
             r.modelCategory[cat]=table;
         }
@@ -341,17 +342,18 @@ inline bool Prepare(const Runtime& rt,const Heap& h,Reservation& r,const Variant
     // Native script table is sorted by signed entity ID (8-byte rows: ID/key).
     ap.oldScriptCount=h.Read<int32_t>(controller+0x70);ap.oldScript=h.Read<uintptr_t>(controller+0x78);
     if(ap.oldScriptCount<0||ap.oldScriptCount>MaxSlots||
-       (ap.oldScriptCount&&!h.Contains(ap.oldScript,size_t(ap.oldScriptCount)*8)))return false;
-    int last=-1;
+       (ap.oldScriptCount&&!h.Contains(ap.oldScript,size_t(ap.oldScriptCount)*8)))return fail("tabela de scripts: contagem/ponteiro inválido");
+    int last=INT32_MIN;
     for(int i=0;i<ap.oldScriptCount;++i){
         int id=h.Read<int32_t>(ap.oldScript+size_t(i)*8);
-        if(id<last)return false;
+        if(id<last)return fail("tabela de scripts fora de ordem");
         last=id;
     }
     // Don't reuse an original script/part identity. The test range is private to this process.
     for(int tries=0;tries<64;++tries){
         int candidate=int(0x6e000000u|(serial.fetch_add(1)&0xfffffu));
-        bool present=candidate<=last;
+        bool present=false;
+        for(int j=0;j<ap.oldScriptCount&&!present;++j)present=h.Read<int32_t>(ap.oldScript+size_t(j)*8)==candidate;
         for(int i=0;i<pc&&!present;++i){
             auto q=Entry(h,r.partHeader,pc,i);
             if(h.Contains(q,0x70)){
@@ -361,9 +363,9 @@ inline bool Prepare(const Runtime& rt,const Heap& h,Reservation& r,const Variant
         }
         if(!present){ap.id=candidate;break;}
     }
-    if(ap.id<0)return false;
+    if(ap.id<0)return fail("EntityID exclusivo indisponível");
     ap.blob=Alloc(rt,h,sizeof(Blob));ap.script=Alloc(rt,h,size_t(ap.oldScriptCount+1)*8);
-    if(!ap.blob||!ap.script){Free(rt,ap.blob);Free(rt,ap.script);ap.blob=ap.script=0;return false;}
+    if(!ap.blob||!ap.script){Free(rt,ap.blob);Free(rt,ap.script);ap.blob=ap.script=0;return fail("alocação do descritor/tabela de scripts recusada");}
     Blob b;b.part=a.part;b.common=a.common;b.specific=a.specific;b.model=a.modelHeader;
     std::snprintf(b.modelName,sizeof(b.modelName),"%s",a.model.c_str());
     std::snprintf(b.modelPath,sizeof(b.modelPath),"%s",a.path.c_str());
@@ -395,9 +397,12 @@ inline bool Prepare(const Runtime& rt,const Heap& h,Reservation& r,const Variant
     Put(b.model,0x0c,int32_t(r.originalModelCount[cat]+r.addedModelCount[cat]));
     Put(b.model,0x10,ap.blob+offsetof(Blob,modelPath));
     std::memcpy(reinterpret_cast<void*>(ap.blob),&b,sizeof(b));ap.part=ap.blob+offsetof(Blob,part);
-    if(ap.oldScriptCount)std::memcpy(reinterpret_cast<void*>(ap.script),reinterpret_cast<const void*>(ap.oldScript),size_t(ap.oldScriptCount)*8);
-    Write(ap.script+size_t(ap.oldScriptCount)*8,int32_t(ap.id));
-    Write(ap.script+size_t(ap.oldScriptCount)*8+4,NativeKey(group,slot));
+    int insert=0;
+    while(insert<ap.oldScriptCount&&h.Read<int32_t>(ap.oldScript+size_t(insert)*8)<ap.id)++insert;
+    if(insert)std::memcpy(reinterpret_cast<void*>(ap.script),reinterpret_cast<const void*>(ap.oldScript),size_t(insert)*8);
+    if(insert<ap.oldScriptCount)std::memcpy(reinterpret_cast<void*>(ap.script+size_t(insert+1)*8),reinterpret_cast<const void*>(ap.oldScript+size_t(insert)*8),size_t(ap.oldScriptCount-insert)*8);
+    Write(ap.script+size_t(insert)*8,int32_t(ap.id));
+    Write(ap.script+size_t(insert)*8+4,NativeKey(group,slot));
     // Publish only the supplemental part. Original global indices and original views are unchanged.
     const auto sentinel=h.Read<uintptr_t>(r.partHeader+0x18+size_t(pc)*8);
     Write(r.partHeader+0x18+size_t(pc+1)*8,sentinel);
@@ -514,7 +519,7 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
     if(!std::isfinite(yaw)||!std::isfinite(pos[0])||!std::isfinite(pos[1])||!std::isfinite(pos[2])){
         Done("Pose local inválida.");return;
     }
-    Append ap;if(!Prepare(rt,h,r,a,pos,yaw,ctl,group,ap)){Done("Não foi possível preparar o descritor exclusivo.");return;}
+    Append ap;std::string error;if(!Prepare(rt,h,r,a,pos,yaw,ctl,group,ap,error)){char detail[512];std::snprintf(detail,sizeof(detail),"Entity Lab: %s\nModelo=%s NPC=%d Think=%d origem=%08x destino=%08x categoria=%d grupo=%d slot=%d PARTS=%d MODEL=%d scripts=%d",error.c_str(),a.model.c_str(),a.npc,a.think,a.map,currentMap,a.modelType,group,slot,r.parts,r.models,ap.oldScriptCount);LOGW("EntityLab","%s",detail);Done(detail);return;}
     Write(r.group,slot+1);Write(r.cache+0x10,slot+1);
     Call<bool>(rt,0x2ec0e0,r.group,r.map,uint32_t(group),slot,1);
     auto actor=h.Read<uintptr_t>(r.table+size_t(slot)*0x38);
