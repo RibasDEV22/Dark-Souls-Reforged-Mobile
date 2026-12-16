@@ -260,3 +260,70 @@ controller and two-device TCP/UDP testing, reviewed dependency licenses,
 actual RNM/voice/text transport and incremental directory integration,
 long-lived lease renewal/revocation and gameplay regression before
 any default enablement.
+
+## Bounded legacy gameplay-frame bridge — 2026-12-15
+
+Previous Core main/foundation 7cabbfbfb3882f7210d8a9f849e6a62f7b673289:
+experimental native CI 49657651159 and main build 49700724467 passed.
+Server main 8c985f17181a0b144ea8462645af71ff64cfe6a0:
+[CI 49701318640](https://github.com/RibasDEV22/DSRM-Server/actions/runs/49701318640)
+passed 71 tests, no failures, including actual lobby WebSocket TCP
+game-frame negotiation, identity proof, authorization/revocation and
+legacy WebRTC routing.
+
+The existing adaptive multiplayer wire accepts 8192 bytes of body plus
+an 8-byte D7 envelope. Its control/data serialization and constants
+now use the standalone `AdaptiveFrameWire` helper (unchanged format,
+flags, compression, routing, retries and receiver). This permits an
+isolated Nexus bridge to carry the exact same bytes without rewriting
+RNM messages or invoking game handlers. The new **Test authenticated
+TCP game-frame bridge** mode requires API 33+, TCP v1 and explicit
+mutual `gameFrameVersion: 1`; absent fields leave legacy modes intact,
+mixed modes revoke rather than downgrade. Key/proof context appends
+`:gf1` after `:tcp1`. No new settings/credentials or production
+transport selection.
+
+Each reassembled frame is 8–8200 bytes and must have the existing D7
+envelope, valid kind, flags and positive sequence. A separate 10-byte
+big-endian fragment header: magic 0x4e (u8), version 1 (u8), strictly
+increasing logical message ID (u32, 1..1048576), total length (u16),
+zero-based fragment index (u8), fragment count (u8). Each fragment has
+exactly min(1142, remaining) bytes; all are authenticated by the TCP
+link's directional AEAD. At most eight fragments, one complete pending
+send and one partial receive (each <=8200 bytes); no interleaving,
+unbounded queue, or partial delivery. Duplicate, gap, wrong kind,
+invalid header/length/count and incomplete message after 2s close the
+stream. The scope remains one peer/short lease (at most 8s); TCP provides
+ordering and retransmission, not an application-level RNM ACK. This
+bridge is NOT used over UDP, and does not turn replaceable snapshots
+into production reliable traffic. Existing WebRTC paths remain selected.
+
+The isolated app exchanges five synthetic byte-exact D7 frames each
+direction: maximum-size reliable payload, packed-snapshot-envelope
+fixture, ACK, PING, PONG. The payloads are synthetic, not real RNM
+state/pose data. Neither real game handlers nor audio/text channels are
+invoked; existing communication channel-specific authorization must
+be preserved for their future integrations. Confirm independent test
+results on both known approved physical devices.
+
+Local host test uses actual bidirectional SocketChannel TCP with short
+reads/writes and simulated would-block, the real platform X25519 exchange, HKDF context
+and AEAD link (fresh test secrets never logged), golden legacy
+envelope vectors, distinct context keys, eight bounded fragments,
+single-message backpressure, duplicate/gap/invalid metadata/changed
+length/wrong kind/invalid D7 and transmit/receive timeout rejection.
+Passed three consecutive executions using JDK21 compiler module with
+Java 17 source/target; local environment lacks the javac launcher and
+Java 17 API stubs, so CI compiles with actual JDK17. Existing UDP v1/v2,
+TCP, identity and Node/Java X25519 regression passed locally. New
+ARM64/JNI, diagnostic APK and production APK CI must be checked for the
+new commit; no physical Android/libzt stream execution performed.
+
+Remaining: reviewed dependency/redistribution gates, real private
+controller and two-device tests; session renewal/rekey/revocation for
+long-lived gameplay, selective reliable vs replaceable delivery,
+multi-peer lifecycle, connect the bridge to the established RNM
+worker/receiver only behind explicit opt-in and verified leases;
+separate voice/text authorization and media engine, incremental
+directory client regression. Server flags from prior sections still
+apply; no unknown devices authorized and no infrastructure deployed.

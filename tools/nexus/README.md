@@ -222,3 +222,20 @@ enablement. Restart the application process before running another
 test. Host JVM tests use real loopback TCP with forced partial I/O;
 actual Android/ZeroTier runtime validation remains pending. See
 [SDK compatibility progress](../../docs/NEXUS_SDK_COMPATIBILITY.md).
+
+### TCP game-frame bridge (API 33+, explicit diagnostic)
+
+Both devices choose **Test authenticated TCP game-frame bridge** in the
+private room procedure. The isolated server must support
+`gameFrameVersion: 1`; selecting a raw TCP or UDP test on one device
+does not silently downgrade this mode. The bridge transports the
+existing D7 envelope (8–8200 bytes) in authenticated, bounded pieces
+through the TCP link. The synthetic test uses the same envelope builder
+as the existing adaptive multiplayer path, in both directions:
+maximum reliable body, packed-snapshot envelope, ACK, PING and PONG.
+Byte-exact local validation does not execute actual RNM functions, send
+chat messages or capture audio. The existing WebRTC game path remains
+the default. Both devices must independently display success, including
+the maximum-size frame, then close the test. No additional server
+credentials; use only the explicitly approved isolated pair and the
+same short lease. See [SDK compatibility progress](../../docs/NEXUS_SDK_COMPATIBILITY.md).

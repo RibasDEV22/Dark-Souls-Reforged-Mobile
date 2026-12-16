@@ -53,7 +53,8 @@ final class NexusRoomDiagnostic {
         int p=endpoint.getInt("port");if(p<1024||p>65535)throw new IllegalArgumentException("invalid transport port");return p;
     }
     static void run(String url,String network,String nodeId,boolean host,String roomId,String password,int localPort,
-                    boolean tcp,AtomicBoolean stop,Consumer<String> status) throws Exception {
+                    boolean tcp,boolean gameFrames,AtomicBoolean stop,Consumer<String> status) throws Exception {
+        if(gameFrames&&!tcp)throw new IllegalArgumentException("game frame bridge requires TCP");
         if(android.os.Build.VERSION.SDK_INT<33)throw new GeneralSecurityException("XDH requires API 33");
         try(var ctl=new NexusIdentityDiagnostic();var exchange=new NexusPeerExchange()){
             String self=uuid(ctl.open(url,stop).getString("id"));
@@ -86,13 +87,17 @@ final class NexusRoomDiagnostic {
             JSONObject offer=new JSONObject().put("type","nexus_pair_offer").put("room",room).put("link",pair.link)
                     .put("to",pair.peer).put("nonce",nonce).put("publicKey",exchange.publicKey()).put("port",localPort)
                     .put("transport",tcp?"tcp":"udp");
-            offer.put(tcp?"tcpVersion":"udpVersion",tcp?1:2);ctl.send(offer);
+            offer.put(tcp?"tcpVersion":"udpVersion",tcp?1:2);
+            if(gameFrames)offer.put("gameFrameVersion",1);ctl.send(offer);
             JSONObject ready=ctl.await("nexus_pair_ready",stop),ctx=ready.getJSONObject("context");
             JSONObject own=ready.getJSONObject(role),other=ready.getJSONObject(host?"guest":"host");
             Object transport=ready.opt("transport"),tcpVersion=ready.opt("tcpVersion");
             if(tcp?(!"tcp".equals(transport)||!(tcpVersion instanceof Number)||((Number)tcpVersion).doubleValue()!=1||ready.has("udpVersion")):
                     (transport!=null&&!"udp".equals(transport)||tcpVersion!=null))
                 throw new IllegalStateException("transport negotiation mismatch");
+            Object bridgeVersion=ready.opt("gameFrameVersion");
+            if(gameFrames?(!(bridgeVersion instanceof Number)||((Number)bridgeVersion).doubleValue()!=1):ready.has("gameFrameVersion"))
+                throw new IllegalStateException("game frame negotiation mismatch");
             Object version=ready.opt("udpVersion");
             if(version!=null&&(!(version instanceof Number)||(((Number)version).doubleValue()!=1&&((Number)version).doubleValue()!=2)))
                 throw new IllegalStateException("invalid UDP version");
@@ -114,8 +119,9 @@ final class NexusRoomDiagnostic {
             // received READY; transport never outlives the declared server lease.
             long deadline=offered+ttl*1_000_000L;
             if(deadline-System.nanoTime()<500_000_000L)throw new IllegalStateException("lease too short");
-            var context=new NexusHandshake.Context(room,tcp?NexusTcpLink.boundLink(ctx.getString("link")):
-                    NexusUdpCongestion.boundLink(ctx.getString("link"),adaptive),ctx.getString("host"),ctx.getString("guest"),
+            String bound=tcp?NexusTcpLink.boundLink(ctx.getString("link")):NexusUdpCongestion.boundLink(ctx.getString("link"),adaptive);
+            if(gameFrames)bound=NexusGameBridge.boundLink(bound);
+            var context=new NexusHandshake.Context(room,bound,ctx.getString("host"),ctx.getString("guest"),
                     ctx.getString("hostNonce"),ctx.getString("guestNonce"));
             byte[] address=ipv4(other.getString("ipv4"));
             int remote=port(other);
@@ -130,6 +136,15 @@ final class NexusRoomDiagnostic {
                         if(!ctl.alive(stop)||!pair.same(roster(ctl.session(),room,self,host)))
                             throw new IllegalStateException("control or roster lost");
                         try(var link=NexusTcpLink.open(stream,shared,context,peerRole,deadline)){
+                            if(gameFrames){
+                                final Roster expected=pair;final String activeRoom=room;
+                                try(var bridge=NexusGameBridge.open(link)){
+                                    NexusGameDiagnostic.run(bridge,host,deadline,
+                                            ()->ctl.alive(stop)&&expected.same(roster(ctl.session(),activeRoom,self,host)));
+                                }
+                                status.accept("Authenticated TCP game-frame bridge: five exact D7 frames exchanged, including 8200-byte record. Test closed.");
+                                return;
+                            }
                             int kind=1;long next=0;
                             while(ctl.alive(stop)&&pair.same(roster(ctl.session(),room,self,host))&&System.nanoTime()-deadline<0){
                                 var packet=link.poll();

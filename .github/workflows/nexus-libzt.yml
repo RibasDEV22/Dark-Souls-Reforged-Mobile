@@ -7,6 +7,8 @@ on:
       - '.github/workflows/nexus-libzt.yml'
       - 'tools/nexus/**'
       - 'android/app/src/main/java/com/dsrnative/app/Nexus*.java'
+      - 'android/app/src/main/java/com/dsrnative/app/AdaptiveFrameWire.java'
+      - 'android/app/src/main/java/com/dsrnative/app/AdaptiveTransport.java'
   workflow_dispatch:
 
 permissions:
@@ -32,7 +34,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Run integrated authenticated UDP regression (host JVM)
+      - name: Run integrated authenticated transport regressions (host JVM)
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/nexus-link-tests"
@@ -40,6 +42,8 @@ jobs:
             tools/nexus/NexusDatagramLink.java tools/nexus/NexusDatagramLinkTest.java \
             tools/nexus/NexusUdpCongestion.java tools/nexus/NexusUdpCongestionTest.java \
             tools/nexus/NexusTcpLink.java tools/nexus/NexusTcpLinkTest.java \
+            tools/nexus/NexusGameBridge.java tools/nexus/NexusGameDiagnostic.java tools/nexus/NexusGameBridgeTest.java \
+            android/app/src/main/java/com/dsrnative/app/AdaptiveFrameWire.java \
             tools/nexus/ServerGrantInteropTest.java \
             tools/nexus/NexusIdentityChallenge.java tools/nexus/NexusIdentityChallengeTest.java \
             tools/nexus/NexusPeerExchange.java tools/nexus/NexusPeerExchangeTest.java \
@@ -47,7 +51,7 @@ jobs:
             android/app/src/main/java/com/dsrnative/app/NexusPacketCipher.java \
             tests/java/NexusHandshakeTest.java tests/java/NexusPacketCipherTest.java
           node --check tools/nexus/test-issued-grant.mjs
-          for test in NexusHandshakeTest NexusPacketCipherTest NexusDatagramLinkTest NexusIdentityChallengeTest NexusPeerExchangeTest NexusUdpCongestionTest NexusTcpLinkTest; do
+          for test in NexusHandshakeTest NexusPacketCipherTest NexusDatagramLinkTest NexusIdentityChallengeTest NexusPeerExchangeTest NexusUdpCongestionTest NexusTcpLinkTest NexusGameBridgeTest; do
             java -cp "$RUNNER_TEMP/nexus-link-tests" "com.dsrnative.app.$test"
           done
           node tools/nexus/test-peer-exchange.mjs "$RUNNER_TEMP/nexus-link-tests"

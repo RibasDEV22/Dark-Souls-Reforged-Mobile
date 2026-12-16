@@ -30,8 +30,8 @@ final class AdaptiveTransport {
         void request(String avoid, boolean renew);
         void startDirect();
     }
-    private static final int MAX=8192, HEADER=8, MAGIC=0xD7;
-    private static final int DATA=0, ACK=1, PING=2, PONG=3;
+    private static final int MAX=AdaptiveFrameWire.MAX, HEADER=AdaptiveFrameWire.HEADER, MAGIC=AdaptiveFrameWire.MAGIC;
+    private static final int DATA=AdaptiveFrameWire.DATA, ACK=AdaptiveFrameWire.ACK, PING=AdaptiveFrameWire.PING, PONG=AdaptiveFrameWire.PONG;
     private static final int MAX_PENDING=64, MAX_BYTES=256*1024;
     private final Handler worker;
     private final OkHttpClient http;
@@ -120,7 +120,7 @@ final class AdaptiveTransport {
         else if(state==MultiplayerPeers.State.CONNECTED)state(MultiplayerPeers.State.INTERRUPTED);
     }
     private static byte[] control(int kind,int seq){
-        return ByteBuffer.allocate(HEADER).put((byte)0).put((byte)MAGIC).put((byte)kind).put((byte)0).putInt(seq).array();
+        return AdaptiveFrameWire.control(kind,seq);
     }
     private byte[] encode(byte[] raw,boolean reliable,int seq,boolean packedPose){
         byte[] compressed=null;
@@ -130,8 +130,7 @@ final class AdaptiveTransport {
             if(deflater.finished()&&n+12<raw.length)compressed=Arrays.copyOf(tmp,n);
         }
         byte[] data=compressed==null?raw:compressed;
-        return ByteBuffer.allocate(HEADER+data.length).put((byte)(reliable?0:1)).put((byte)MAGIC)
-            .put((byte)DATA).put((byte)((compressed==null?0:1)|(packedPose?2:0))).putInt(seq).put(data).array();
+        return AdaptiveFrameWire.data(data,reliable,(compressed==null?0:1)|(packedPose?2:0),seq);
     }
     boolean send(byte[] raw,boolean reliable){return send(raw,reliable,false);}
     boolean send(byte[] raw,boolean reliable,boolean packedPose){
