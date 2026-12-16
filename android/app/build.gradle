@@ -70,7 +70,31 @@ abstract class OptimizeLauncherAssets extends DefaultTask {
     }
 }
 
+// Opt-in integration into the actual game debug APK, never the community release.
+// Supply locally reviewed ARM64 binaries; do not download or distribute them here.
+def nexusNativePath = providers.gradleProperty('nexusNativeDir').orNull
+def nexusEnabled = nexusNativePath != null
+def nexusRoot = nexusEnabled ? file(nexusNativePath) : null
+if (nexusEnabled) {
+    for (name in ['libzt.so', 'libnexus_jni.so']) {
+        if (!new File(nexusRoot, "arm64-v8a/${name}").isFile())
+            throw new GradleException("Missing private Nexus ARM64 library: ${name}")
+    }
+}
+def nexusSources = tasks.register('syncGameNexusSources', Sync) {
+    from('../../tools/nexus') {
+        include 'NativeNode.java', 'NexusDatagramLink.java', 'NexusUdpCongestion.java',
+                'NexusTcpLink.java', 'NexusGameBridge.java', 'NexusRenewableLease.java',
+                'NexusIdentityChallenge.java', 'NexusPeerExchange.java'
+    }
+    into(layout.buildDirectory.dir('generated/game-nexus-sources'))
+}
+
 android {
+    if (nexusEnabled) {
+        sourceSets.debug.java.srcDir(layout.buildDirectory.dir('generated/game-nexus-sources'))
+        sourceSets.debug.jniLibs.srcDir(nexusRoot)
+    }
     // The generated asset directory below replaces, rather than overlays, src/main/assets.
     sourceSets.main.assets.setSrcDirs([])
     namespace 'com.dsrnative.app'
@@ -131,10 +155,12 @@ android {
         debug {
             signingConfig signingConfigs.debug
             debuggable true
+            buildConfigField 'boolean', 'NEXUS_SDK_INCLUDED', nexusEnabled.toString()
             jniDebuggable true
         }
         release {
             minifyEnabled false
+            buildConfigField 'boolean', 'NEXUS_SDK_INCLUDED', 'false'
             debuggable false
             jniDebuggable false
             signingConfig signingConfigs.debug
@@ -157,6 +183,10 @@ android {
     }
 }
  
+if (nexusEnabled) {
+    tasks.named('preDebugBuild').configure { dependsOn(nexusSources) }
+}
+
 androidComponents {
     onVariants(selector().all()) { variant ->
         if (variant.buildType == 'release') {
