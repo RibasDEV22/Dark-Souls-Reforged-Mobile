@@ -159,13 +159,13 @@ final class AdaptiveTransport {
         return reliable||sent;
     }
     private boolean sendBest(byte[] frame){
-        if(nexusReady && nexus != null) return nexus.send(frame);
+        if(nexusReady && nexus != null && nexus.send(frame)) return true;
         if(directSelected&&directOpen&&events.direct(frame))return true;
         if(relayReady()&&active.send(frame))return true;
         return directOpen&&directSelected&&events.direct(frame);
     }
     private void reply(byte[] frame,boolean direct,SocketPath path,boolean viaNexus){
-        if(viaNexus){if(nexusReady && nexus != null)nexus.send(frame);return;}
+        if(viaNexus){sendBest(frame);return;}
         if(direct){if(directOpen)events.direct(frame);}
         else if(path!=null)path.send(frame);
     }
@@ -217,7 +217,7 @@ final class AdaptiveTransport {
     private void tick(){
         if(closed)return;
         long now=SystemClock.elapsedRealtime();
-        if(!directStarted&&now-born>=5000)startDirect();
+        if(!nexusReady&&!directStarted&&now-born>=5000)startDirect();
         if(directSelected&&now-directLastPong>5000){directSelected=false;directProofs=0;updateState();}
         if(now-lastPing>=1500){
             lastPing=now;pingSeq++;
@@ -229,7 +229,7 @@ final class AdaptiveTransport {
         if(now-lastFlush>=1000){lastFlush=now;flush();}
         if(now>=nextRenew&&nextRenew!=0&&now-lastRequest>=3000){
             lastRequest=now;nextRenew=now+10000;events.request(null,true);
-        }else if(!relayReady()&&now-lastRequest>=12000&&now-born>=5000){
+        }else if(!nexusReady&&!relayReady()&&now-lastRequest>=12000&&now-born>=5000){
             lastRequest=now;alternateRecovery=!alternateRecovery;events.request(node.isEmpty()||!alternateRecovery?null:node,false);
         }
         updateState();worker.postDelayed(timer,250);
