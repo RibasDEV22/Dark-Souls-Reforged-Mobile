@@ -72,9 +72,9 @@ abstract class OptimizeLauncherAssets extends DefaultTask {
 
 // Opt-in integration into the actual game debug APK, never the community release.
 // Supply locally reviewed ARM64 binaries; do not download or distribute them here.
-def nexusNativePath = providers.gradleProperty('nexusNativeDir').orNull
+def nexusNativePath = providers.gradleProperty('nexusNativeDir').orElse(providers.environmentVariable('DSRM_NEXUS_NATIVE_DIR')).orNull
 def nexusEnabled = nexusNativePath != null
-def nexusNetworkId = providers.gradleProperty('nexusNetworkId').getOrElse('')
+def nexusNetworkId = providers.gradleProperty('nexusNetworkId').orElse(providers.environmentVariable('DSRM_NEXUS_NETWORK_ID')).getOrElse('')
 if (nexusNetworkId && (!nexusEnabled || !(nexusNetworkId ==~ /[0-9a-fA-F]{16}/) || nexusNetworkId == '0000000000000000'))
     throw new GradleException('nexusNetworkId requires private SDK and a nonzero 16-digit hex network ID')
 
@@ -99,6 +99,10 @@ android {
         sourceSets.debug.java.srcDir(layout.buildDirectory.dir('generated/game-nexus-sources'))
         sourceSets.debug.java.srcDir('src/nexus/java')
         sourceSets.debug.jniLibs.srcDir(nexusRoot)
+        sourceSets.release.java.srcDir(layout.buildDirectory.dir('generated/game-nexus-sources'))
+        sourceSets.release.java.srcDir('src/nexus/java')
+        sourceSets.release.java.srcDir('src/debug/java') // contains only NexusRuntime and NexusGameLink
+        sourceSets.release.jniLibs.srcDir(nexusRoot)
     }
     // The generated asset directory below replaces, rather than overlays, src/main/assets.
     sourceSets.main.assets.setSrcDirs([])
@@ -166,8 +170,8 @@ android {
         }
         release {
             minifyEnabled false
-            buildConfigField 'boolean', 'NEXUS_SDK_INCLUDED', 'false'
-            buildConfigField 'String', 'NEXUS_NETWORK_ID', '""'
+            buildConfigField 'boolean', 'NEXUS_SDK_INCLUDED', nexusEnabled.toString()
+            buildConfigField 'String', 'NEXUS_NETWORK_ID', '"' + nexusNetworkId + '"'
             debuggable false
             jniDebuggable false
             signingConfig signingConfigs.debug
@@ -191,7 +195,11 @@ android {
 }
  
 if (nexusEnabled) {
-    tasks.named('preDebugBuild').configure { dependsOn(nexusSources) }
+    tasks.configureEach { task ->
+        if (task.name in ['preDebugBuild', 'preReleaseBuild', 'compileDebugJavaWithJavac', 'compileReleaseJavaWithJavac']) {
+            task.dependsOn(nexusSources)
+        }
+    }
 }
 
 androidComponents {

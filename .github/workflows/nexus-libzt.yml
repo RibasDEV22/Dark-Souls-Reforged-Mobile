@@ -2,7 +2,7 @@ name: Nexus - libzt experimental ARM64 build
 
 on:
   push:
-    branches: [main, nexus/zerotier-foundation]
+    branches: [main]
     paths:
       - '.github/workflows/nexus-libzt.yml'
       - 'tools/nexus/**'
@@ -232,7 +232,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle -p android :app:compileDebugJavaWithJavac "-PnexusNativeDir=$RUNNER_TEMP/nexus-native" -PnexusNetworkId=0123456789abcdef --no-daemon
+          gradle -p android :app:compileDebugJavaWithJavac :app:compileReleaseJavaWithJavac "-PnexusNativeDir=$RUNNER_TEMP/nexus-native" -PnexusNetworkId=0123456789abcdef --no-daemon
           echo "Private SDK game Java compilation passed" > "$RUNNER_TEMP/nexus-report/private-game-java.txt"
 
       - name: Save audit and build metadata (no SDK binary distribution)
