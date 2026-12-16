@@ -74,6 +74,10 @@ final class PrivateNexusGameControl implements NexusGameControl {
     PrivateNexusGameControl(Context context,Handler main,Sender sender){
         this.context=context.getApplicationContext();this.main=main;this.sender=sender;
     }
+    @Override public String enrollmentStatus(){
+        NexusRuntime node=runtime;
+        return network==null?"aguardando configuração do servidor":node==null?"iniciando SDK":node.enrollmentStatus();
+    }
     @Override public boolean configureNetwork(String advertised){
         String supplied=advertised==null?"":advertised.toLowerCase(Locale.ROOT);
         String chosen=supplied.isEmpty()?PINNED_NETWORK:supplied;

@@ -3,7 +3,6 @@
 #include "nexus_tcp_slots.h"
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -12,14 +11,11 @@
 #include <unistd.h>
 
 namespace {
-using Clock=std::chrono::steady_clock;
-using namespace std::chrono_literals;
 enum State : jint { Failed=-1, New=0, Starting=1, Joining=2, Ready=3, Closed=4 };
 std::mutex lock;
 State state=New;
 bool started=false, joined=false;
 uint64_t network=0;
-Clock::time_point deadline{};
 constexpr size_t max_packet=1180;
 int udp=-1;
 nexus::TcpSlots tcp_slots;
@@ -81,28 +77,24 @@ JNIEXPORT jint JNICALL Java_com_dsrnative_nexus_NativeNode_nativeStart(
         return state;
     }
     started=true;
-    deadline=Clock::now()+45s;
     state=Starting;
     return state;
 }
 
 JNIEXPORT jint JNICALL Java_com_dsrnative_nexus_NativeNode_nativePoll(JNIEnv*,jclass) {
     std::lock_guard guard(lock);
-    const auto now=Clock::now();
     if (state==Starting) {
-        if (now>=deadline) finish(Failed);
-        else if (zts_node_is_online()==1) {
+        if (zts_node_is_online()==1) {
             if (zts_net_join(network)!=ZTS_ERR_OK) finish(Failed);
-            else { joined=true; state=Joining; deadline=now+90s; }
+            else { joined=true; state=Joining; }
         }
     } else if (state==Joining) {
-        if (now>=deadline) finish(Failed);
-        else if (transport_ready()) state=Ready;
+        // Authorization may arrive long after first login. No gameplay sockets until Ready.
+        if (transport_ready()) state=Ready;
     } else if (state==Ready && !transport_ready()) {
         // Allow the existing node/network to recover, never reinitialize it.
         close_udp();close_all_tcp();
         state=Joining;
-        deadline=now+90s;
     }
     return state;
 }

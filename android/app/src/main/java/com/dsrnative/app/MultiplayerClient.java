@@ -1139,6 +1139,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             .append(" · inválidos ").append(stateInvalid).append(" · JNI ").append(bridgeFrames)
             .append(" · erro ").append(stateError);
         b.append("\nSinalização: ").append(status).append(" · ").append(iceReport);
+        b.append("\nNexus: ").append(nexusControl==null?"SDK indisponível":nexusControl.enrollmentStatus());
         b.append("\nMatchmaking global: ").append(worldOfferDiagnostic).append(" · ACK ").append(worldOfferAck)
             .append(" · mundos compatíveis ").append(compatibleWorlds).append(" · outras builds ").append(incompatibleWorlds);
         if(room!=null)b.append("\nMundo do host: ").append(hostGameplaySuspended?"suspenso · aguardando personagem":"disponível");

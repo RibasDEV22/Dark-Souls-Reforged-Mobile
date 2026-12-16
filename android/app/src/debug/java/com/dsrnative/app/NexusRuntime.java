@@ -3,7 +3,6 @@ package com.dsrnative.app;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import java.io.File;
 
 /** Process-wide lifecycle for the optional private game SDK.
@@ -17,15 +16,20 @@ final class NexusRuntime {
     private final Handler worker;
     private final Listener listener;
     private final File identity;
-    private State state = State.NEW;
+    private volatile State state = State.NEW;
+    private volatile String publicNodeSnapshot="";
     static final class Identity {
         final String ipv4, node;
         Identity(String ipv4,long node){this.ipv4=ipv4;this.node=String.format(java.util.Locale.ROOT,"%010x",node);}
     }
     private volatile Identity identitySnapshot;
     Identity snapshot(){return identitySnapshot;}
+    String enrollmentStatus(){
+        State current=state;
+        String detail=current==State.READY?"rede pronta":current==State.FAILED||current==State.CLOSED?"indisponível · reinicie o app":publicNodeSnapshot.isEmpty()?"conectando nó":"aguardando autorização/conectividade";
+        return detail+(publicNodeSnapshot.isEmpty()?"":" · Node ID: "+publicNodeSnapshot);
+    }
     private boolean started;
-    private long deadline;
     private String ipv4;
     private long nodeId;
     private final Runnable tick = this::poll;
@@ -69,16 +73,17 @@ final class NexusRuntime {
         try {
             if (!identity.isDirectory() && !identity.mkdirs())
                 throw new IllegalStateException("Cannot create Nexus identity directory");
+            if(java.nio.file.Files.isSymbolicLink(identity.toPath()))throw new IllegalStateException("Invalid Nexus identity directory");
+            android.system.Os.chmod(identity.getAbsolutePath(),0700);
             bridge = Class.forName("com.dsrnative.nexus.NativeNode");
             invoke("load");
             started = true;
             int result = (Integer) invoke("start", new Class<?>[]{String.class, String.class},
                     identity.getAbsolutePath(), network);
             if (result < 0) { fail(); return; }
-            deadline = SystemClock.elapsedRealtime() + 90000;
             change(State.JOINING);
             poll();
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) { fail(); }
+        } catch (ReflectiveOperationException | android.system.ErrnoException | RuntimeException | LinkageError e) { fail(); }
     }
     private void poll() {
         checkWorker();
@@ -86,24 +91,21 @@ final class NexusRuntime {
         try {
             int result = (Integer) invoke("poll");
             if (result < 0 || result == 4) { fail(); return; }
+            long visibleNode=(Long)invoke("publicNodeId");
+            if(visibleNode!=0)publicNodeSnapshot=String.format(java.util.Locale.ROOT,"%010x",visibleNode);
             if (result == 3) {
                 ipv4 = (String) invoke("virtualIpv4");
-                nodeId = (Long) invoke("publicNodeId");
+                nodeId = visibleNode;
                 if (ipv4 != null && !ipv4.isEmpty() && nodeId != 0) {
                     identitySnapshot=new Identity(ipv4,nodeId);change(State.READY);
                 }
                 else if (state == State.READY) {
-                    deadline = SystemClock.elapsedRealtime() + 90000;
                     change(State.JOINING);
                 }
             } else if (state == State.READY) {
-                deadline = SystemClock.elapsedRealtime() + 90000;
                 change(State.JOINING);
             }
-            if (state == State.JOINING && SystemClock.elapsedRealtime() >= deadline) {
-                fail(); return;
-            }
-            if (state == State.JOINING || state == State.READY) worker.postDelayed(tick, 250);
+            if (state == State.JOINING || state == State.READY) worker.postDelayed(tick, state==State.READY?250:1000);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) { fail(); }
     }
     private void stopNative() {

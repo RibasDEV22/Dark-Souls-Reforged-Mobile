@@ -21,6 +21,7 @@ interface NexusGameControl {
         }
     }
     boolean configureNetwork(String advertised);
+    String enrollmentStatus();
     void update(String room,String self,java.util.Map<String,String> generationsByPeer,boolean host,MultiplayerPeers peers,boolean multi,boolean rotation);
     void receive(JSONObject frame);
     void reset();
