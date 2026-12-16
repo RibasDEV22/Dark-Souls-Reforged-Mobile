@@ -254,6 +254,29 @@ final class MultiplayerPeers {
             }
         });
     }
+    /** Transfer a connection prepared off-worker. Always release rejected links. */
+    void adoptNexus(String id, String generation, NexusTransportAdapter.Link prepared) {
+        if (prepared == null) return;
+        Handler target = worker;
+        if (target == null || communication || !BuildConfig.NEXUS_SDK_INCLUDED) {
+            prepared.close();
+            return;
+        }
+        boolean posted = target.post(() -> {
+            Peer p = peers.get(id);
+            boolean adopted = false;
+            try {
+                if (p == null || p.closed || !generation.equals(p.link) || p.adaptive == null) return;
+                p.adaptive.detachNexus();
+                p.adaptive.attachNexus(prepared);
+                adopted = true;
+            } finally {
+                if (!adopted) prepared.close();
+            }
+        });
+        if (!posted) prepared.close();
+    }
+
     void detachNexus(String id, String generation) {
         Handler target = worker;
         if (target != null) target.post(() -> {
