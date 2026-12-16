@@ -39,6 +39,46 @@ final class NexusGameLink implements NexusTransportAdapter.Link {
         }
     }
 
+    /** One in-flight native connection: current SDK exposes a single TCP socket. */
+    private static final java.util.concurrent.atomic.AtomicBoolean connecting =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    static boolean connect(MultiplayerPeers peers, String id, String generation,
+            byte[] peer, int localPort, int remotePort, NexusHandshake.Role role,
+            NexusHandshake.Context context, Object lease, byte[] key,
+            java.util.function.BooleanSupplier allowed) {
+        if (peers == null || id == null || generation == null || allowed == null ||
+                peer == null || key == null || !connecting.compareAndSet(false, true)) {
+            if (key != null) java.util.Arrays.fill(key, (byte) 0);
+            return false;
+        }
+        byte[] address = peer.clone();
+        try {
+            new Thread(() -> {
+                NexusGameLink prepared = null;
+                try {
+                    prepared = prepare(address, localPort, remotePort, role, context, lease, key, allowed);
+                    if (allowed.getAsBoolean()) {
+                        peers.adoptNexus(id, generation, prepared);
+                        prepared = null;
+                    }
+                } catch (Exception | LinkageError e) {
+                    android.util.Log.w("DSRNative", "Nexus connection preparation failed", e);
+                } finally {
+                    try { if (prepared != null) prepared.close(); }
+                    finally {
+                        java.util.Arrays.fill(key, (byte) 0);
+                        connecting.set(false);
+                    }
+                }
+            }, "DSRM-Nexus-Connect").start();
+            return true;
+        } catch (RuntimeException | Error e) {
+            java.util.Arrays.fill(key, (byte) 0);
+            connecting.set(false);
+            throw e;
+        }
+    }
+
     private Object call(Method method, Object... args) throws Exception {
         try { return method.invoke(bridge, args); }
         catch (InvocationTargetException e) {
