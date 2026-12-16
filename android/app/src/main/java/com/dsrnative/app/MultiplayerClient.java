@@ -96,7 +96,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     final MultiplayerCommunication communication;
     private String restoreKey;
     private final NexusGameControl nexusControl;
-    private boolean nexusGameEnabled,nexusMultiPeerEnabled;
+    private boolean nexusGameEnabled,nexusMultiPeerEnabled,nexusEpochOverlapEnabled;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final OkHttpClient http = new OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS)
@@ -1714,7 +1714,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 main.post(() -> {
                     if (socket != ws) { ws.cancel(); return; }
                     JSONObject hello = json("type", "hello", "v", VERSION, "build", BuildConfig.VERSION_NAME, "communication", communication.hello(),"trickleIce",true,"commTrickle",true,"adaptiveRelay",1,"directoryDelta",1);
-                    if(nexusControl!=null){put(hello,"nexusGame",1);put(hello,"nexusMultiPeer",1);}
+                    if(nexusControl!=null){put(hello,"nexusGame",1);put(hello,"nexusMultiPeer",1);put(hello,"nexusEpochOverlap",1);}
                     if (resume != null) put(hello, "resume", resume);
                     if (!ws.send(hello.toString())) disconnected(ws);
                 });
@@ -1844,6 +1844,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 self = value.getString("id");
                 nexusGameEnabled=!lanMode&&nexusControl!=null&&value.optInt("nexusGame")==1;
                 nexusMultiPeerEnabled=nexusGameEnabled&&value.optInt("nexusMultiPeer")==1;
+                nexusEpochOverlapEnabled=nexusMultiPeerEnabled&&value.optInt("nexusEpochOverlap")==1;
                 worldInvasionSupported=!lanMode&&value.optInt("worldInvasions")==1;
                 worldIdentityOptional=worldInvasionSupported&&value.optInt("worldProfileOptional")==1;
                 worldOfferSent=false;worldOfferRequest=0;worldOfferAck="none";
@@ -2211,7 +2212,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }
         }
         if(selected.isEmpty()){nexusControl.reset();return;}
-        nexusControl.update(room.id,self,selected,host,peers,nexusMultiPeerEnabled);
+        nexusControl.update(room.id,self,selected,host,peers,nexusMultiPeerEnabled,nexusEpochOverlapEnabled);
     }
 
     private boolean nexusGuestRole(String role,boolean multi) {

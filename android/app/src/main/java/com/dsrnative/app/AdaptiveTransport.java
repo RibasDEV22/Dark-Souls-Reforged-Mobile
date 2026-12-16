@@ -44,30 +44,84 @@ final class AdaptiveTransport {
     private boolean alternateRecovery;
     private final byte[] compressScratch=new byte[MAX], inflateScratch=new byte[MAX+1];
     private int directProofs, pingSeq;
-    private long nexusPingAt, directPingAt, relayPingAt, directLastPong, nextRenew, lastRequest, born=SystemClock.elapsedRealtime();
+    private long directPingAt, relayPingAt, directLastPong, nextRenew, lastRequest, born=SystemClock.elapsedRealtime();
     private int directPing=-1, relayPing=-1;
     private String node="", pair="";
     private boolean closed, directOpen, directStarted, directSelected, relayEverReady;
     private SocketPath active, candidate;
-    private NexusTransportAdapter nexus;
+    private NexusPath nexusActive,nexusCandidate,nexusDraining;
     private boolean nexusReady;
     private long nexusFramesSent,nexusFramesReceived;
-    void attachNexus(NexusTransportAdapter.Link link) {
-        if (closed || nexus != null) throw new IllegalStateException("Nexus already attached or closed");
-        nexusFramesSent=nexusFramesReceived=0;
-        nexus = new NexusTransportAdapter(worker, new NexusTransportAdapter.Events() {
-            public void ready(boolean ready) { nexusReady = ready; updateState(); if (ready) flush(); }
-            public void frame(byte[] frame) { if (!closed && nexusReady) receive(frame, true, null, true); }
-            public void failed(Exception cause) { nexusReady = false; updateState(); }
-        });
-        nexus.attach(link);
-    }
-    void detachNexus() {
-        NexusTransportAdapter old = nexus; nexus = null; nexusReady = false;
-        if (old != null) {
-            old.close();
-            android.util.Log.i("DSRNative","Nexus D7 data frames queued="+nexusFramesSent+", received="+nexusFramesReceived);
+
+    private final class NexusPath {
+        final String epoch;
+        final NexusTransportAdapter adapter;
+        final Runnable activated;
+        boolean ready;
+        long pingAt;
+        NexusPath(String epoch,Runnable activated){
+            this.epoch=epoch;this.activated=activated;
+            adapter=new NexusTransportAdapter(worker,new NexusTransportAdapter.Events(){
+                public void ready(boolean next){nexusPathReady(NexusPath.this,next);}
+                public void frame(byte[] frame){
+                    if(currentNexus(NexusPath.this)&&ready)receive(frame,true,null,NexusPath.this);
+                }
+                public void failed(Exception cause){removeNexus(NexusPath.this);}
+            });
         }
+    }
+    private boolean currentNexus(NexusPath p){
+        return !closed&&(p==nexusActive||p==nexusCandidate||p==nexusDraining);
+    }
+    private void refreshNexus(){
+        nexusReady=(nexusActive!=null&&nexusActive.ready)||(nexusDraining!=null&&nexusDraining.ready);
+        updateState();
+    }
+    void attachNexus(NexusTransportAdapter.Link link){
+        attachNexusEpoch(link,"",null,null);
+    }
+    void attachNexusEpoch(NexusTransportAdapter.Link link,String epoch,String replaces,Runnable activated){
+        if(closed||nexusCandidate!=null||nexusDraining!=null||
+           (nexusActive!=null&&(replaces==null||!replaces.equals(nexusActive.epoch))))
+            throw new IllegalStateException("Nexus epoch already attached or closed");
+        NexusPath next=new NexusPath(epoch,activated);
+        nexusCandidate=next;
+        try{next.adapter.attach(link);}
+        catch(RuntimeException ex){nexusCandidate=null;next.adapter.close();throw ex;}
+    }
+    private void nexusPathReady(NexusPath p,boolean ready){
+        if(!currentNexus(p))return;
+        p.ready=ready;
+        if(ready&&p==nexusCandidate){
+            NexusPath old=nexusActive;
+            nexusActive=p;nexusCandidate=null;nexusDraining=old;
+            if(old!=null)worker.postDelayed(()->{if(nexusDraining==old)removeNexus(old);},1500);
+            if(p.activated!=null)p.activated.run();
+        }
+        refreshNexus();
+        if(ready)flush();
+    }
+    private void removeNexus(NexusPath p){
+        if(p==null)return;
+        if(p==nexusActive)nexusActive=null;
+        else if(p==nexusCandidate)nexusCandidate=null;
+        else if(p==nexusDraining)nexusDraining=null;
+        else return;
+        p.ready=false;
+        try{p.adapter.close();}finally{refreshNexus();}
+    }
+    void detachNexus(String epoch){
+        for(NexusPath p:new NexusPath[]{nexusActive,nexusCandidate,nexusDraining})
+            if(p!=null&&p.epoch.equals(epoch))removeNexus(p);
+    }
+    void detachNexus(){
+        NexusPath[] paths={nexusActive,nexusCandidate,nexusDraining};
+        nexusActive=nexusCandidate=nexusDraining=null;
+        nexusReady=false;
+        for(NexusPath p:paths)if(p!=null)try{p.adapter.close();}
+        catch(RuntimeException e){android.util.Log.w("DSRNative","Nexus epoch close failed",e);}
+        android.util.Log.i("DSRNative","Nexus D7 data frames queued="+nexusFramesSent+", received="+nexusFramesReceived);
+        nexusFramesSent=nexusFramesReceived=0;
         updateState();
     }
     private MultiplayerPeers.State state=MultiplayerPeers.State.CONNECTING;
@@ -166,7 +220,7 @@ final class AdaptiveTransport {
         return reliable||sent;
     }
     private boolean sendBest(byte[] frame){
-        if(nexusReady && nexus != null && nexus.send(frame)) {
+        if(sendNexus(nexusActive,frame)||sendNexus(nexusDraining,frame)) {
             if((frame[2]&255)==DATA && ++nexusFramesSent==1)android.util.Log.i("DSRNative","Nexus first D7 data frame queued");
             return true;
         }
@@ -174,14 +228,15 @@ final class AdaptiveTransport {
         if(relayReady()&&active.send(frame))return true;
         return directOpen&&directSelected&&events.direct(frame);
     }
-    private void reply(byte[] frame,boolean direct,SocketPath path,boolean viaNexus){
-        if(viaNexus){if(nexusReady&&nexus!=null)nexus.send(frame);return;}
+    private boolean sendNexus(NexusPath p,byte[] frame){return p!=null&&p.ready&&p.adapter.send(frame);}
+    private void reply(byte[] frame,boolean direct,SocketPath path,NexusPath viaNexus){
+        if(viaNexus!=null){sendNexus(viaNexus,frame);return;}
         if(direct){if(directOpen)events.direct(frame);}
         else if(path!=null)path.send(frame);
     }
     void receiveDirect(byte[] frame){if(!closed&&directOpen)receive(frame,true,null);}
-    private void receive(byte[] frame,boolean direct,SocketPath path){receive(frame,direct,path,false);}
-    private void receive(byte[] frame,boolean direct,SocketPath path,boolean viaNexus){
+    private void receive(byte[] frame,boolean direct,SocketPath path){receive(frame,direct,path,null);}
+    private void receive(byte[] frame,boolean direct,SocketPath path,NexusPath viaNexus){
         if(frame.length<HEADER||frame.length>MAX+HEADER||frame[1]!=(byte)MAGIC||frame[0]<0||frame[0]>1)return;
         ByteBuffer b=ByteBuffer.wrap(frame);boolean reliable=b.get()==0;b.get();int kind=b.get()&255,flags=b.get()&255,seq=b.getInt();
         if(kind!=DATA){
@@ -189,9 +244,9 @@ final class AdaptiveTransport {
             if(kind==ACK){byte[] old=pending.remove(seq);if(old!=null)queuedBytes-=old.length;}
             else if(kind==PING)reply(control(PONG,seq),direct,path,viaNexus);
             else if(kind==PONG&&seq==pingSeq){
-                long now=SystemClock.elapsedRealtime(),elapsed=now-(viaNexus?nexusPingAt:direct?directPingAt:relayPingAt);
+                long now=SystemClock.elapsedRealtime(),elapsed=now-(viaNexus!=null?viaNexus.pingAt:direct?directPingAt:relayPingAt);
                 if(elapsed<0||elapsed>10000)return;
-                if(viaNexus){events.route((int)elapsed,"nexus");return;}
+                if(viaNexus!=null){events.route((int)elapsed,"nexus");return;}
                 if(direct){directPing=(int)elapsed;directLastPong=now;directProofs++;
                     if(directProofs>=2){directSelected=true;updateState();flush();}
                 }else relayPing=(int)elapsed;
@@ -216,7 +271,7 @@ final class AdaptiveTransport {
         }
         String text=(flags&2)!=0?PosePacketCodec.unpack(raw):new String(raw,StandardCharsets.UTF_8);
         if(text==null||!text.startsWith("{")||text.length()>MAX)return;
-        if(viaNexus && ++nexusFramesReceived==1)android.util.Log.i("DSRNative","Nexus first valid D7 data frame received");
+        if(viaNexus!=null && ++nexusFramesReceived==1)android.util.Log.i("DSRNative","Nexus first valid D7 data frame received");
         if(!reliable){lastPose=seq;events.message(text);return;}
         incoming.putIfAbsent(seq,text);
         reply(control(ACK,seq),direct,path,viaNexus);
@@ -234,7 +289,7 @@ final class AdaptiveTransport {
         if(now-lastPing>=1500){
             lastPing=now;pingSeq++;
             byte[] p=control(PING,pingSeq);
-            if(nexusReady && nexus != null){nexusPingAt=now;nexus.send(p);}
+            for(NexusPath route:new NexusPath[]{nexusActive,nexusDraining})if(route!=null&&route.ready){route.pingAt=now;sendNexus(route,p);}
             if(directOpen && (!nexusReady || warmDirect)){directPingAt=now;events.direct(p);}
             if(relayReady()){relayPingAt=now;active.send(p);}
         }

@@ -20,7 +20,7 @@ interface NexusGameControl {
             return null;
         }
     }
-    void update(String room,String self,java.util.Map<String,String> generationsByPeer,boolean host,MultiplayerPeers peers,boolean multi);
+    void update(String room,String self,java.util.Map<String,String> generationsByPeer,boolean host,MultiplayerPeers peers,boolean multi,boolean rotation);
     void receive(JSONObject frame);
     void reset();
 }

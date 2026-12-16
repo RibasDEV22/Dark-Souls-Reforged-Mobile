@@ -39,7 +39,7 @@ final class PrivateNexusGameControl implements NexusGameControl {
     private final Runnable timer=this::tick;
     private final Map<String,Pair> pairs=new LinkedHashMap<>();
     private String room,self;
-    private boolean host,multi;
+    private boolean host,multi,rotation;
     private MultiplayerPeers peers;
     private NexusRuntime.Identity identity;
     private int identityPhase,proofRevision; // 0 idle, 1 challenge, 2 signing, 3 result, 4 verified
@@ -49,7 +49,8 @@ final class PrivateNexusGameControl implements NexusGameControl {
         final String peer,generation;
         final int port;
         long retryAt;
-        Attempt attempt;
+        Attempt attempt,candidate,retiring;
+        long rotateRetry;
         Pair(String peer,String generation,int port){this.peer=peer;this.generation=generation;this.port=port;}
     }
     private static final class Attempt {
@@ -58,7 +59,8 @@ final class PrivateNexusGameControl implements NexusGameControl {
         final long started=System.nanoTime();
         int phase,approved,requested; // 3 offer, 4 active, 5 waiting identity refresh, 8 renewal
         long offered;
-        String nonce,pair;
+        String nonce,pair,replaces;
+        int port;
         NexusPeerExchange exchange;
         NexusRenewableLease lease;
         Attempt(NexusRuntime.Identity identity){this.identity=identity;}
@@ -66,10 +68,10 @@ final class PrivateNexusGameControl implements NexusGameControl {
     PrivateNexusGameControl(Context context,Handler main,Sender sender){
         this.main=main;this.sender=sender;startNode(context);
     }
-    @Override public void update(String room,String self,Map<String,String> desired,boolean host,MultiplayerPeers peers,boolean multi){
-        boolean changed=!room.equals(this.room)||!self.equals(this.self)||this.peers!=peers||this.host!=host||this.multi!=multi;
+    @Override public void update(String room,String self,Map<String,String> desired,boolean host,MultiplayerPeers peers,boolean multi,boolean rotation){
+        boolean changed=!room.equals(this.room)||!self.equals(this.self)||this.peers!=peers||this.host!=host||this.multi!=multi||this.rotation!=rotation;
         if(changed){
-            reset();this.room=room;this.self=self;this.peers=peers;this.host=host;this.multi=multi;
+            reset();this.room=room;this.self=self;this.peers=peers;this.host=host;this.multi=multi;this.rotation=rotation;
         }
         for(Pair p:new ArrayList<>(pairs.values())){
             if(!p.generation.equals(desired.get(p.peer))){
@@ -90,19 +92,26 @@ final class PrivateNexusGameControl implements NexusGameControl {
         clearIdentity(true);
         pairs.clear();room=self=null;peers=null;identityRetry=0;
     }
-    private void cancel(String generation){
+    private void cancel(String generation){cancel(generation,null);}
+    private void cancel(String generation,String id){
         try{
             JSONObject message=frame("nexus_pair_cancel");
             if(generation!=null)message.put("generation",generation);
+            if(id!=null)message.put("id",id);
             sender.send(message);
         }catch(Exception ignored){}
     }
-    private void end(Pair p,boolean notify){
-        Attempt a=p.attempt;p.attempt=null;
+    private void dispose(Attempt a){
         if(a==null)return;
         a.allowed.set(false);
         if(a.lease!=null)a.lease.revoke();
         if(a.exchange!=null)a.exchange.close();
+    }
+    private void end(Pair p,boolean notify){
+        Attempt a=p.attempt,b=p.candidate,c=p.retiring;
+        p.attempt=p.candidate=p.retiring=null;
+        if(a==null&&b==null&&c==null)return;
+        dispose(a);dispose(b);dispose(c);
         if(peers!=null)peers.detachNexus(p.peer,p.generation);
         if(notify){if(multi)cancel(p.generation);else clearIdentity(true);}
     }
@@ -110,16 +119,31 @@ final class PrivateNexusGameControl implements NexusGameControl {
         boolean had=identityPhase!=0;
         epoch++;
         identityPhase=proofRevision=0;identity=null;proofUntil=0;
-        for(Pair p:pairs.values()){had|=p.attempt!=null;end(p,false);}
+        for(Pair p:pairs.values()){had|=p.attempt!=null||p.candidate!=null||p.retiring!=null;end(p,false);}
         if(notify&&had)cancel(null);
     }
     private void failAll(){
         clearIdentity(true);
         identityRetry=System.nanoTime()+3*SECOND;
     }
-    private void fail(Pair p){
-        if(!multi){failAll();return;}
-        end(p,true);p.retryAt=System.nanoTime()+3*SECOND;
+    private void fail(Pair p,Attempt a){
+        if(a==null)return;
+        if(!multi){if(p.attempt==a)failAll();return;}
+        if(p.candidate==a){p.candidate=null;p.rotateRetry=System.nanoTime()+2*SECOND;}
+        else if(p.retiring==a)p.retiring=null;
+        else if(p.attempt==a){p.attempt=null;p.retryAt=System.nanoTime()+3*SECOND;}
+        else return;
+        dispose(a);
+        if(a.pair!=null){
+            if(peers!=null)peers.detachNexusEpoch(p.peer,p.generation,a.pair);
+            cancel(p.generation,a.pair);
+        }else if(p.attempt==null&&p.candidate==null&&p.retiring==null)cancel(p.generation);
+    }
+    private void activated(Pair p,Attempt a){
+        if(p.candidate!=a)return;
+        Attempt old=p.attempt;
+        p.attempt=a;p.candidate=null;p.retiring=old;
+        // Worker drains the old epoch and calls its individual close callback.
     }
     private static JSONObject frame(String type)throws Exception{return new JSONObject().put("type",type);}
     private void send(JSONObject value)throws Exception{
@@ -146,23 +170,29 @@ final class PrivateNexusGameControl implements NexusGameControl {
             if(proofUntil!=0&&now>=proofUntil)failAll();
             boolean refresh=false;
             for(Pair p:new ArrayList<>(pairs.values())){
-                try{
-                    Attempt a=p.attempt;
-                    if(a==null){
-                        if(identityPhase==4&&now>=p.retryAt&&proofUntil-now>=2*SECOND)offer(p);
-                        continue;
-                    }
-                    if(a.lease==null){
-                        if(now-a.started>=10*SECOND)fail(p);
-                    }else{
-                        a.lease.check();
-                        if(a.phase==4&&a.lease.beginRefresh())a.phase=5;
-                        if(a.phase==5){
-                            if(identityPhase==4&&proofRevision>a.approved)renew(p,a);
-                            else if(identityPhase==4)refresh=true;
+                if(p.attempt==null&&p.candidate==null&&p.retiring==null&&identityPhase==4&&now>=p.retryAt&&proofUntil-now>=2*SECOND){
+                    try{offer(p,null);}catch(Exception|LinkageError error){fail(p,p.attempt);}
+                }
+                for(Attempt a:new Attempt[]{p.attempt,p.candidate}){
+                    if(a==null)continue;
+                    try{
+                        if(a.lease==null){if(now-a.started>=10*SECOND)fail(p,a);}
+                        else{
+                            a.lease.check();
+                            if(a.phase==4&&a.lease.beginRefresh())a.phase=5;
+                            if(a.phase==5){
+                                if(identityPhase==4&&proofRevision>a.approved)renew(p,a);
+                                else if(identityPhase==4)refresh=true;
+                            }
                         }
-                    }
-                }catch(Exception|LinkageError error){fail(p);}
+                    }catch(Exception|LinkageError error){fail(p,a);}
+                }
+                Attempt active=p.attempt;
+                if(rotation&&active!=null&&active.lease!=null&&active.pair!=null&&
+                   p.candidate==null&&p.retiring==null&&now>=p.rotateRetry&&identityPhase==4&&proofUntil-now>=5*SECOND&&
+                   active.lease.hardDeadline()-now<=12*SECOND&&active.lease.deadline()-now>=1_500_000_000L){
+                    try{offer(p,active);}catch(Exception|LinkageError error){fail(p,p.candidate);}
+                }
             }
             if(refresh&&identityPhase==4)identityRequest(true);
         }catch(Exception|LinkageError error){failAll();}
@@ -196,13 +226,17 @@ final class PrivateNexusGameControl implements NexusGameControl {
             });
         }))throw new IllegalStateException("node worker unavailable");
     }
-    private void offer(Pair p)throws Exception{
-        Attempt a=new Attempt(identity);p.attempt=a;
+    private void offer(Pair p,Attempt old)throws Exception{
+        Attempt a=new Attempt(identity);
+        if(old==null){p.attempt=a;a.port=p.port;}
+        else {p.candidate=a;a.replaces=old.pair;a.port=old.port==p.port?p.port+10:p.port;}
         a.exchange=new NexusPeerExchange();a.nonce=NexusHandshake.newNonce();
         a.offered=System.nanoTime();a.approved=proofRevision;a.phase=3;
-        send(frame("nexus_pair_offer").put("room",room).put("link",p.generation).put("to",p.peer)
-                .put("nonce",a.nonce).put("publicKey",a.exchange.publicKey()).put("port",p.port)
-                .put("transport","tcp").put("tcpVersion",1).put("gameFrameVersion",1).put("leaseVersion",1));
+        JSONObject value=frame("nexus_pair_offer").put("room",room).put("link",p.generation).put("to",p.peer)
+                .put("nonce",a.nonce).put("publicKey",a.exchange.publicKey()).put("port",a.port)
+                .put("transport","tcp").put("tcpVersion",1).put("gameFrameVersion",1).put("leaseVersion",1);
+        if(a.replaces!=null)value.put("replaces",a.replaces);
+        send(value);
     }
     private void renew(Pair p,Attempt a)throws Exception{
         String nonce=NexusHandshake.newNonce();
@@ -234,13 +268,14 @@ final class PrivateNexusGameControl implements NexusGameControl {
         String role=host?"host":"guest",otherRole=host?"guest":"host";
         JSONObject ctx=value.getJSONObject("context"),own=value.getJSONObject(role),other=value.getJSONObject(otherRole);
         String pairId=ctx.getString("link");
-        if(!same(a.identity,snapshot())||!role.equals(value.getString("role"))||
+        if(!java.util.Objects.equals(a.replaces,value.optString("replaces",null))||
+                !same(a.identity,snapshot())||!role.equals(value.getString("role"))||
                 !NETWORK.equals(value.getString("networkId"))||!p.generation.equals(value.getString("generation"))||
                 !room.equals(ctx.getString("room"))||!self.equals(ctx.getString(role))||!p.peer.equals(ctx.getString(otherRole))||
                 !a.nonce.equals(ctx.getString(role+"Nonce"))||!a.identity.node.equals(own.getString("nodeId"))||
                 a.identity.node.equals(other.getString("nodeId"))||!a.identity.ipv4.equals(own.getString("ipv4"))||
                 a.identity.ipv4.equals(other.getString("ipv4"))||!a.exchange.publicKey().equals(own.getString("publicKey"))||
-                integer(own,"port",1024,65535)!=p.port||!pairId.matches("[A-Za-z0-9_-]{43}")||
+                integer(own,"port",1024,65535)!=a.port||!pairId.matches("[A-Za-z0-9_-]{43}")||
                 (a.pair!=null&&!a.pair.equals(pairId))||!"tcp".equals(value.getString("transport"))||value.has("udpVersion"))
             throw new IllegalStateException("stale or invalid Nexus grant");
         integer(value,"tcpVersion",1,1);integer(value,"gameFrameVersion",1,1);
@@ -255,9 +290,9 @@ final class PrivateNexusGameControl implements NexusGameControl {
         int remotePort=(int)integer(other,"port",1024,65535);
         byte[] key=a.exchange.derive(other.getString("publicKey"));
         a.exchange=null;a.phase=4;
-        if(!NexusGameLink.connect(peers,p.peer,p.generation,endpoint,p.port,remotePort,
+        if(!NexusGameLink.connectEpoch(peers,p.peer,p.generation,endpoint,a.port,remotePort,
                 host?NexusHandshake.Role.HOST:NexusHandshake.Role.GUEST,context,a.lease,key,a.allowed::get,
-                ()->main.post(()->{if(p.attempt==a)fail(p);})))
+                ()->main.post(()->fail(p,a)),a.pair,a.replaces,()->main.post(()->activated(p,a))))
             throw new IllegalStateException("connection already busy");
     }
     @Override public void receive(JSONObject value){
@@ -279,8 +314,19 @@ final class PrivateNexusGameControl implements NexusGameControl {
         String generation=value.optString("generation");
         Pair p=pairs.get(generation);
         if(p==null&&generation.isEmpty()&&pairs.size()==1)p=pairs.values().iterator().next();
-        if(p==null||p.attempt==null)return;
-        Attempt a=p.attempt;
+        if(p==null)return;
+        String id=value.optString("id");
+        if("nexus_pair_ready".equals(type))id=value.optJSONObject("context")==null?"":value.optJSONObject("context").optString("link");
+        Attempt a=null;
+        for(Attempt option:new Attempt[]{p.attempt,p.candidate,p.retiring})
+            if(option!=null&&!id.isEmpty()&&id.equals(option.pair)){a=option;break;}
+        if(a==null){
+            String replaces=value.optString("replaces");
+            if(!replaces.isEmpty()&&p.candidate!=null&&replaces.equals(p.candidate.replaces) )a=p.candidate;
+            else if(replaces.isEmpty()&&p.attempt!=null&&p.attempt.pair==null&&p.attempt.replaces==null)a=p.attempt;
+        }
+        if(a==null&&"nexus_pair_rejected".equals(type)&&id.isEmpty()&&value.optString("replaces").isEmpty()&&p.candidate==null&&p.retiring==null)a=p.attempt;
+        if(a==null)return;
         try{
             switch(type){
                 case "nexus_pair_waiting":
@@ -297,11 +343,11 @@ final class PrivateNexusGameControl implements NexusGameControl {
                     }
                     break;
                 case "nexus_pair_revoked":
-                    if(a.pair==null||a.pair.equals(value.optString("id")))fail(p);
+                    if(a.pair==null||a.pair.equals(value.optString("id")))fail(p,a);
                     break;
-                case "nexus_pair_rejected": fail(p);break;
+                case "nexus_pair_rejected": fail(p,a);break;
                 default: break;
             }
-        }catch(Exception|LinkageError error){fail(p);}
+        }catch(Exception|LinkageError error){fail(p,a);}
     }
 }

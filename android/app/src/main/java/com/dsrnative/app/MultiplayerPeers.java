@@ -166,6 +166,32 @@ final class MultiplayerPeers {
         if (!posted) prepared.close();
     }
 
+    /** Keep the old authenticated route until its successor proves readiness. */
+    void adoptNexusEpoch(String id,String generation,String epoch,String replaces,
+            NexusTransportAdapter.Link prepared,java.util.function.BooleanSupplier allowed,Runnable ready){
+        if(prepared==null)return;
+        Handler target=worker;
+        if(target==null||communication||!BuildConfig.NEXUS_SDK_INCLUDED){prepared.close();return;}
+        boolean posted=target.post(()->{
+            Peer p=peers.get(id);
+            boolean adopted=false;
+            try{
+                if(p==null||!generation.equals(p.link)||p.adaptive==null||!allowed.getAsBoolean())return;
+                p.adaptive.attachNexusEpoch(prepared,epoch,replaces,ready);adopted=true;
+            }catch(RuntimeException|LinkageError ex){
+                android.util.Log.w("DSRNative","Nexus epoch attachment failed",ex);
+            }finally{if(!adopted)prepared.close();}
+        });
+        if(!posted)prepared.close();
+    }
+    void detachNexusEpoch(String id,String generation,String epoch){
+        Handler target=worker;
+        if(target!=null)target.post(()->{
+            Peer p=peers.get(id);
+            if(p!=null&&generation.equals(p.link)&&p.adaptive!=null)p.adaptive.detachNexus(epoch);
+        });
+    }
+
     void detachNexus(String id, String generation) {
         Handler target = worker;
         if (target != null) target.post(() -> {
