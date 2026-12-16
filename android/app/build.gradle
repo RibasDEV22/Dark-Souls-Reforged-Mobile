@@ -93,7 +93,7 @@ def nexusSources = tasks.register('syncGameNexusSources', Sync) {
     from('../../tools/nexus') {
         include 'NativeNode.java', 'NexusDatagramLink.java', 'NexusUdpCongestion.java',
                 'NexusTcpLink.java', 'NexusGameBridge.java', 'NexusRenewableLease.java',
-                'NexusIdentityChallenge.java', 'NexusPeerExchange.java'
+                'NexusIdentityChallenge.java', 'NexusPeerExchange.java', 'NexusGameConnection.java'
     }
     into(layout.buildDirectory.dir('generated/game-nexus-sources'))
 }
