@@ -110,6 +110,42 @@ final class MultiplayerPeers {
     void relayAssignment(String id,String link,org.json.JSONObject assignment){
         if(worker!=null)worker.post(()->{Peer p=peers.get(id);if(p!=null&&link.equals(p.link)&&p.adaptive!=null)p.adaptive.assign(assignment);});
     }
+    /** Transfer an already authenticated Nexus link to the matching peer generation.
+     * Factory runs on the same worker as AdaptiveTransport; stale grants are ignored.
+     * No native connection or handshake is performed on the UI thread.
+     */
+    interface NexusLinkFactory {
+        NexusTransportAdapter.Link create() throws Exception;
+    }
+    void attachNexus(String id, String generation, NexusLinkFactory factory) {
+        Handler target = worker;
+        if (target == null || communication || factory == null || !BuildConfig.NEXUS_SDK_INCLUDED) return;
+        target.post(() -> {
+            Peer p = peers.get(id);
+            if (p == null || p.closed || !generation.equals(p.link) || p.adaptive == null) return;
+            NexusTransportAdapter.Link next = null;
+            try {
+                next = factory.create();
+                if (next == null) return;
+                p.adaptive.detachNexus();
+                p.adaptive.attachNexus(next);
+                next = null; // ownership transferred
+            } catch (Exception | LinkageError e) {
+                android.util.Log.w("DSRNative", "Nexus peer attachment failed", e);
+            } finally {
+                if (next != null) next.close();
+            }
+        });
+    }
+    void detachNexus(String id, String generation) {
+        Handler target = worker;
+        if (target != null) target.post(() -> {
+            Peer p = peers.get(id);
+            if (p != null && generation.equals(p.link) && p.adaptive != null)
+                p.adaptive.detachNexus();
+        });
+    }
+
     private void startPeer(Peer peer,List<PeerConnection.IceServer> ice,String transport){
         if(peer.started||peer.closed)return;
         peer.started=true;
