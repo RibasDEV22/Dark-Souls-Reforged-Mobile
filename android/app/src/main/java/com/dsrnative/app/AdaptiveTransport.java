@@ -44,15 +44,17 @@ final class AdaptiveTransport {
     private boolean alternateRecovery;
     private final byte[] compressScratch=new byte[MAX], inflateScratch=new byte[MAX+1];
     private int directProofs, pingSeq;
-    private long directPingAt, relayPingAt, directLastPong, nextRenew, lastRequest, born=SystemClock.elapsedRealtime();
+    private long nexusPingAt, directPingAt, relayPingAt, directLastPong, nextRenew, lastRequest, born=SystemClock.elapsedRealtime();
     private int directPing=-1, relayPing=-1;
     private String node="", pair="";
     private boolean closed, directOpen, directStarted, directSelected, relayEverReady;
     private SocketPath active, candidate;
     private NexusTransportAdapter nexus;
     private boolean nexusReady;
+    private long nexusFramesSent,nexusFramesReceived;
     void attachNexus(NexusTransportAdapter.Link link) {
         if (closed || nexus != null) throw new IllegalStateException("Nexus already attached or closed");
+        nexusFramesSent=nexusFramesReceived=0;
         nexus = new NexusTransportAdapter(worker, new NexusTransportAdapter.Events() {
             public void ready(boolean ready) { nexusReady = ready; updateState(); if (ready) flush(); }
             public void frame(byte[] frame) { if (!closed && nexusReady) receive(frame, true, null, true); }
@@ -62,7 +64,10 @@ final class AdaptiveTransport {
     }
     void detachNexus() {
         NexusTransportAdapter old = nexus; nexus = null; nexusReady = false;
-        if (old != null) old.close();
+        if (old != null) {
+            old.close();
+            android.util.Log.i("DSRNative","Nexus D7 data frames queued="+nexusFramesSent+", received="+nexusFramesReceived);
+        }
         updateState();
     }
     private MultiplayerPeers.State state=MultiplayerPeers.State.CONNECTING;
@@ -121,6 +126,8 @@ final class AdaptiveTransport {
         p.close();if(p==active)active=null;if(p==candidate)candidate=null;
         updateState();
     }
+    private boolean warmDirect;
+    void keepDirectWarm(){warmDirect=true;startDirect();}
     private void startDirect(){if(!directStarted){directStarted=true;events.startDirect();}}
     void directState(MultiplayerPeers.State s){
         if(closed)return;
@@ -159,13 +166,16 @@ final class AdaptiveTransport {
         return reliable||sent;
     }
     private boolean sendBest(byte[] frame){
-        if(nexusReady && nexus != null && nexus.send(frame)) return true;
+        if(nexusReady && nexus != null && nexus.send(frame)) {
+            if((frame[2]&255)==DATA && ++nexusFramesSent==1)android.util.Log.i("DSRNative","Nexus first D7 data frame queued");
+            return true;
+        }
         if(directSelected&&directOpen&&events.direct(frame))return true;
         if(relayReady()&&active.send(frame))return true;
         return directOpen&&directSelected&&events.direct(frame);
     }
     private void reply(byte[] frame,boolean direct,SocketPath path,boolean viaNexus){
-        if(viaNexus){sendBest(frame);return;}
+        if(viaNexus){if(nexusReady&&nexus!=null)nexus.send(frame);return;}
         if(direct){if(directOpen)events.direct(frame);}
         else if(path!=null)path.send(frame);
     }
@@ -179,12 +189,13 @@ final class AdaptiveTransport {
             if(kind==ACK){byte[] old=pending.remove(seq);if(old!=null)queuedBytes-=old.length;}
             else if(kind==PING)reply(control(PONG,seq),direct,path,viaNexus);
             else if(kind==PONG&&seq==pingSeq){
-                long now=SystemClock.elapsedRealtime(),elapsed=now-(direct?directPingAt:relayPingAt);
+                long now=SystemClock.elapsedRealtime(),elapsed=now-(viaNexus?nexusPingAt:direct?directPingAt:relayPingAt);
                 if(elapsed<0||elapsed>10000)return;
                 if(viaNexus){events.route((int)elapsed,"nexus");return;}
                 if(direct){directPing=(int)elapsed;directLastPong=now;directProofs++;
                     if(directProofs>=2){directSelected=true;updateState();flush();}
                 }else relayPing=(int)elapsed;
+                if(nexusReady)return;
                 if(directSelected&&directPing>=0)events.route(directPing,"direct");
                 else if(relayPing>=0)events.route(relayPing,"relay");
             }
@@ -205,6 +216,7 @@ final class AdaptiveTransport {
         }
         String text=(flags&2)!=0?PosePacketCodec.unpack(raw):new String(raw,StandardCharsets.UTF_8);
         if(text==null||!text.startsWith("{")||text.length()>MAX)return;
+        if(viaNexus && ++nexusFramesReceived==1)android.util.Log.i("DSRNative","Nexus first valid D7 data frame received");
         if(!reliable){lastPose=seq;events.message(text);return;}
         incoming.putIfAbsent(seq,text);
         reply(control(ACK,seq),direct,path,viaNexus);
@@ -222,8 +234,8 @@ final class AdaptiveTransport {
         if(now-lastPing>=1500){
             lastPing=now;pingSeq++;
             byte[] p=control(PING,pingSeq);
-            if(nexusReady && nexus != null){directPingAt=now;nexus.send(p);}
-            else if(directOpen){directPingAt=now;events.direct(p);}
+            if(nexusReady && nexus != null){nexusPingAt=now;nexus.send(p);}
+            if(directOpen && (!nexusReady || warmDirect)){directPingAt=now;events.direct(p);}
             if(relayReady()){relayPingAt=now;active.send(p);}
         }
         if(now-lastFlush>=1000){lastFlush=now;flush();}

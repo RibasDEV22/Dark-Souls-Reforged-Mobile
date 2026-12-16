@@ -28,30 +28,30 @@ final class NexusRenewableLease {
         if(deadline-lastApplied<500*MS)throw new IOException("initial lease too short");
     }
     LongSupplier clock(){return clock;}
-    long deadline(){return deadline;}
+    synchronized long deadline(){return deadline;}
     long hardDeadline(){return hardDeadline;}
-    int sequence(){return seq;}
+    synchronized int sequence(){return seq;}
     String id(){return id;}
     String generation(){return generation;}
-    void revoke(){if(!revoked)deadline=clock.getAsLong();revoked=true;refreshing=false;pendingNonce=null;}
-    void check()throws IOException{
+    synchronized void revoke(){if(!revoked)deadline=clock.getAsLong();revoked=true;refreshing=false;pendingNonce=null;}
+    synchronized void check()throws IOException{
         long now=clock.getAsLong();
         if(revoked||now-deadline>=0||now-hardDeadline>=0){revoke();throw new IOException("authorization expired");}
     }
-    boolean beginRefresh()throws IOException{
+    synchronized boolean beginRefresh()throws IOException{
         check();long now=clock.getAsLong();
         if(refreshing||seq>=32||hardDeadline-deadline<500*MS||
                 now-lastApplied<EARLIEST_NS||deadline-now>REFRESH_WINDOW_NS)return false;
         refreshing=true;return true;
     }
-    int request(String nonce)throws IOException{
+    synchronized int request(String nonce)throws IOException{
         check();
         if(!refreshing||pendingNonce!=null||nonce==null||!nonce.matches("[A-Za-z0-9_-]{43}")){
             revoke();throw new IOException("invalid renewal request");
         }
         pendingNonce=nonce;requestedAt=clock.getAsLong();return seq+1;
     }
-    void accept(String pairId,String linkGeneration,int next,String nonce,long ttl)throws IOException{
+    synchronized void accept(String pairId,String linkGeneration,int next,String nonce,long ttl)throws IOException{
         check();long now=clock.getAsLong();
         if(!refreshing||pendingNonce==null||!id.equals(pairId)||!generation.equals(linkGeneration)||
                 next!=seq+1||!pendingNonce.equals(nonce)||ttl<1500||ttl>MAX_MS){

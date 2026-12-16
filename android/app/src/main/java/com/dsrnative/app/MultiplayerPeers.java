@@ -75,50 +75,12 @@ final class MultiplayerPeers {
         hello = label.getBytes(StandardCharsets.US_ASCII);
     }
 
-    private Object nexusRuntime;
-    private String nexusNetwork;
     private void ensureWorker() {
         if (worker != null) return;
         thread = new HandlerThread("DSR-P2P", android.os.Process.THREAD_PRIORITY_BACKGROUND);
         thread.start();
         worker = new Handler(thread.getLooper());
     }
-    /** Explicit private network configuration only; never infer a network from lobby URLs. */
-    void startNexus(String network) {
-        if (communication || !BuildConfig.NEXUS_SDK_INCLUDED || network == null ||
-                !network.matches("[0-9a-fA-F]{16}") || network.equals("0000000000000000")) return;
-        ensureWorker();
-        worker.post(() -> {
-            if (nexusRuntime != null) return;
-            try {
-                Class<?> type = Class.forName("com.dsrnative.app.NexusRuntime");
-                Class<?> listener = Class.forName("com.dsrnative.app.NexusRuntime$Listener");
-                Object callback = java.lang.reflect.Proxy.newProxyInstance(listener.getClassLoader(),
-                        new Class<?>[]{listener}, (proxy, method, args) -> {
-                            if ("changed".equals(method.getName()))
-                                android.util.Log.i("DSRNative", "Nexus runtime: " + args[0]);
-                            return null;
-                        });
-                nexusRuntime = type.getDeclaredConstructor(Context.class, Handler.class, listener)
-                        .newInstance(context, worker, callback);
-                nexusNetwork = network;
-                type.getDeclaredMethod("start", String.class).invoke(nexusRuntime, network);
-            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-                android.util.Log.w("DSRNative", "Nexus runtime unavailable", e);
-            }
-        });
-    }
-    private void stopNexusRuntime() {
-        Object runtime = nexusRuntime;
-        nexusRuntime = null;
-        nexusNetwork = null;
-        if (runtime == null) return;
-        try { runtime.getClass().getDeclaredMethod("close").invoke(runtime); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            android.util.Log.w("DSRNative", "Nexus runtime shutdown failed", e);
-        }
-    }
-
     void open(String id, String link, boolean host, List<PeerConnection.IceServer> ice) {
         open(id,link,host,ice,false,"auto");
     }
@@ -129,6 +91,9 @@ final class MultiplayerPeers {
         open(id,link,host,ice,trickle,transport,false);
     }
     void open(String id,String link,boolean host,List<PeerConnection.IceServer> ice,boolean trickle,String transport,boolean adaptive) {
+        open(id,link,host,ice,trickle,transport,adaptive,false);
+    }
+    void open(String id,String link,boolean host,List<PeerConnection.IceServer> ice,boolean trickle,String transport,boolean adaptive,boolean nexusOnly) {
         ensureWorker();
         worker.post(() -> {
             remove(id);
@@ -140,51 +105,17 @@ final class MultiplayerPeers {
                     public void state(State state){events.state(id,link,state);}
                     public void message(String text){events.message(id,link,text);}
                     public void route(int ping,String route){events.networkStats(id,link,ping,route);}
-                    public void request(String avoid,boolean renew){events.relayRequest(id,link,avoid,renew);}
-                    public void startDirect(){startPeer(peer,ice,"p2p");}
+                    public void request(String avoid,boolean renew){if(!nexusOnly)events.relayRequest(id,link,avoid,renew);}
+                    public void startDirect(){startPeer(peer,ice,nexusOnly?transport:"p2p");}
                 });
                 peer.deferredIce=ice;
+                if(nexusOnly)peer.adaptive.keepDirectWarm();
             }else startPeer(peer,ice,transport);
         });
     }
     void relayAssignment(String id,String link,org.json.JSONObject assignment){
         if(worker!=null)worker.post(()->{Peer p=peers.get(id);if(p!=null&&link.equals(p.link)&&p.adaptive!=null)p.adaptive.assign(assignment);});
     }
-    /** Start the optional process node on a dedicated worker, independent of room lifetime. */
-    private static final class NexusNode {
-        private static android.os.HandlerThread thread;
-        private static Object runtime;
-        static synchronized void start(Context context, String network) {
-            if (thread != null || !BuildConfig.NEXUS_SDK_INCLUDED) return;
-            if (network == null || !network.matches("[0-9a-fA-F]{16}") ||
-                    network.equals("0000000000000000")) return;
-            thread = new android.os.HandlerThread("DSR-Nexus");
-            thread.start();
-            Handler handler = new Handler(thread.getLooper());
-            handler.post(() -> {
-                try {
-                    Class<?> type = Class.forName("com.dsrnative.app.NexusRuntime");
-                    Class<?> listener = Class.forName("com.dsrnative.app.NexusRuntime$Listener");
-                    Object callback = java.lang.reflect.Proxy.newProxyInstance(listener.getClassLoader(),
-                            new Class<?>[]{listener}, (proxy, method, args) -> {
-                                if ("changed".equals(method.getName())) {
-                                    android.util.Log.i("DSRNative", "Nexus node: " + args[0]);
-                                }
-                                return null;
-                            });
-                    runtime = type.getDeclaredConstructor(Context.class, Handler.class, listener)
-                            .newInstance(context.getApplicationContext(), handler, callback);
-                    type.getDeclaredMethod("start", String.class).invoke(runtime, network);
-                } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-                    android.util.Log.w("DSRNative", "Nexus runtime unavailable", e);
-                }
-            });
-        }
-    }
-    static void startNexusNode(Context context, String network) {
-        NexusNode.start(context, network);
-    }
-
     /** Transfer an already authenticated Nexus link to the matching peer generation.
      * Factory runs on the same worker as AdaptiveTransport; stale grants are ignored.
      * No native connection or handshake is performed on the UI thread.
@@ -197,7 +128,7 @@ final class MultiplayerPeers {
         if (target == null || communication || factory == null || !BuildConfig.NEXUS_SDK_INCLUDED) return;
         target.post(() -> {
             Peer p = peers.get(id);
-            if (p == null || p.closed || !generation.equals(p.link) || p.adaptive == null) return;
+            if (p == null || !generation.equals(p.link) || p.adaptive == null) return;
             NexusTransportAdapter.Link next = null;
             try {
                 next = factory.create();
@@ -213,7 +144,7 @@ final class MultiplayerPeers {
         });
     }
     /** Transfer a connection prepared off-worker. Always release rejected links. */
-    void adoptNexus(String id, String generation, NexusTransportAdapter.Link prepared) {
+    void adoptNexus(String id, String generation, NexusTransportAdapter.Link prepared, java.util.function.BooleanSupplier allowed) {
         if (prepared == null) return;
         Handler target = worker;
         if (target == null || communication || !BuildConfig.NEXUS_SDK_INCLUDED) {
@@ -224,7 +155,7 @@ final class MultiplayerPeers {
             Peer p = peers.get(id);
             boolean adopted = false;
             try {
-                if (p == null || p.closed || !generation.equals(p.link) || p.adaptive == null) return;
+                if (p == null || !generation.equals(p.link) || p.adaptive == null || !allowed.getAsBoolean()) return;
                 p.adaptive.detachNexus();
                 p.adaptive.attachNexus(prepared);
                 adopted = true;
@@ -434,7 +365,6 @@ final class MultiplayerPeers {
         worker.post(() -> {
             for (Peer peer : peers.values()) peer.dispose();
             peers.clear();
-            stopNexusRuntime();
             if (voiceTrack != null) voiceTrack.dispose();
             if (audioSource != null) audioSource.dispose();
             if (factory != null) factory.dispose();

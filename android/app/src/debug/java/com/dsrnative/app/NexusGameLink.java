@@ -8,6 +8,7 @@ final class NexusGameLink implements NexusTransportAdapter.Link {
     private final Object bridge;
     private final Method ready, offer, poll, close;
     private boolean closed;
+    private Runnable onClosed;
 
     NexusGameLink(Object bridge) throws ReflectiveOperationException {
         Class<?> type = Class.forName("com.dsrnative.app.NexusGameBridge");
@@ -45,7 +46,7 @@ final class NexusGameLink implements NexusTransportAdapter.Link {
     static boolean connect(MultiplayerPeers peers, String id, String generation,
             byte[] peer, int localPort, int remotePort, NexusHandshake.Role role,
             NexusHandshake.Context context, Object lease, byte[] key,
-            java.util.function.BooleanSupplier allowed) {
+            java.util.function.BooleanSupplier allowed, Runnable failed) {
         if (peers == null || id == null || generation == null || allowed == null ||
                 peer == null || key == null || !connecting.compareAndSet(false, true)) {
             if (key != null) java.util.Arrays.fill(key, (byte) 0);
@@ -58,11 +59,13 @@ final class NexusGameLink implements NexusTransportAdapter.Link {
                 try {
                     prepared = prepare(address, localPort, remotePort, role, context, lease, key, allowed);
                     if (allowed.getAsBoolean()) {
-                        peers.adoptNexus(id, generation, prepared);
+                        prepared.onClosed=failed;
+                        peers.adoptNexus(id, generation, prepared, allowed);
                         prepared = null;
                     }
                 } catch (Exception | LinkageError e) {
                     android.util.Log.w("DSRNative", "Nexus connection preparation failed", e);
+                    if(failed!=null)failed.run();
                 } finally {
                     try { if (prepared != null) prepared.close(); }
                     finally {
@@ -104,5 +107,6 @@ final class NexusGameLink implements NexusTransportAdapter.Link {
         closed = true;
         try { call(close); }
         catch (Exception e) { throw new IllegalStateException(e); }
+        finally { if(onClosed!=null)onClosed.run(); }
     }
 }

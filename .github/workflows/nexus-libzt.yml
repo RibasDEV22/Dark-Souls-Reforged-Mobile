@@ -2,10 +2,14 @@ name: Nexus - libzt experimental ARM64 build
 
 on:
   push:
-    branches: [nexus/zerotier-foundation]
+    branches: [main, nexus/zerotier-foundation]
     paths:
       - '.github/workflows/nexus-libzt.yml'
       - 'tools/nexus/**'
+      - 'android/app/src/nexus/**'
+      - 'android/app/src/debug/java/com/dsrnative/app/Nexus*.java'
+      - 'android/app/src/main/java/com/dsrnative/app/Multiplayer*.java'
+      - 'android/app/build.gradle'
       - 'android/app/src/main/java/com/dsrnative/app/Nexus*.java'
       - 'android/app/src/main/java/com/dsrnative/app/AdaptiveFrameWire.java'
       - 'android/app/src/main/java/com/dsrnative/app/AdaptiveTransport.java'
@@ -223,6 +227,13 @@ jobs:
           sha256sum "$apk" > "$RUNNER_TEMP/nexus-report/diagnostic-apk.sha256"
           stat -c '%s' "$apk" > "$RUNNER_TEMP/nexus-report/diagnostic-apk-size.txt"
           # Only metadata is uploaded. No APK, libzt or JNI binaries distributed.
+
+      - name: Compile actual private game Android Java integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle -p android :app:compileDebugJavaWithJavac "-PnexusNativeDir=$RUNNER_TEMP/nexus-native" -PnexusNetworkId=0123456789abcdef --no-daemon
+          echo "Private SDK game Java compilation passed" > "$RUNNER_TEMP/nexus-report/private-game-java.txt"
 
       - name: Save audit and build metadata (no SDK binary distribution)
         if: always()

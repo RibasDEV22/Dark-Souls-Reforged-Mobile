@@ -18,6 +18,12 @@ final class NexusRuntime {
     private final Listener listener;
     private final File identity;
     private State state = State.NEW;
+    static final class Identity {
+        final String ipv4, node;
+        Identity(String ipv4,long node){this.ipv4=ipv4;this.node=String.format(java.util.Locale.ROOT,"%010x",node);}
+    }
+    private volatile Identity identitySnapshot;
+    Identity snapshot(){return identitySnapshot;}
     private boolean started;
     private long deadline;
     private String ipv4;
@@ -34,6 +40,7 @@ final class NexusRuntime {
             throw new IllegalStateException("Nexus worker required");
     }
     private void change(State next) {
+        if(next!=State.READY)identitySnapshot=null;
         if (state != next) { state = next; listener.changed(next); }
     }
     State state() { checkWorker(); return state; }
@@ -82,7 +89,9 @@ final class NexusRuntime {
             if (result == 3) {
                 ipv4 = (String) invoke("virtualIpv4");
                 nodeId = (Long) invoke("publicNodeId");
-                if (ipv4 != null && !ipv4.isEmpty() && nodeId != 0) change(State.READY);
+                if (ipv4 != null && !ipv4.isEmpty() && nodeId != 0) {
+                    identitySnapshot=new Identity(ipv4,nodeId);change(State.READY);
+                }
                 else if (state == State.READY) {
                     deadline = SystemClock.elapsedRealtime() + 90000;
                     change(State.JOINING);

@@ -63,7 +63,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         final String id, role, name, link, transport;
         final int level;
         final boolean online;
-        final boolean trickleIce, adaptiveRelay;
+        final boolean trickleIce, adaptiveRelay, nexusGame;
 
         Member(JSONObject value) throws JSONException {
             id = value.getString("id");
@@ -73,6 +73,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             online = value.getBoolean("online");
             trickleIce=value.optBoolean("trickleIce",false);
             adaptiveRelay=value.optInt("adaptiveRelay",0)==1;
+            nexusGame=value.optInt("nexusGame",0)==1;
             JSONObject character = value.getJSONObject("character");
             name = character.getString("name");
             level = character.getInt("level");
@@ -83,7 +84,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         final String generation;
         MultiplayerPeers.State state = MultiplayerPeers.State.CONNECTING;
         String diagnostic="aguardando conexão";
-        boolean adaptive, assigned;
+        boolean adaptive, assigned, nexusGame;
         Link(String generation) { this.generation = generation; }
     }
 
@@ -93,6 +94,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     final MultiplayerHistory history;
     final MultiplayerCommunication communication;
     private String restoreKey;
+    private final NexusGameControl nexusControl;
+    private boolean nexusGameEnabled;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final OkHttpClient http = new OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS)
@@ -1386,6 +1389,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         invalidateWorldProfile();worldInvasionSupported=false;worldIdentityOptional=false;
         main.removeCallbacks(reconnect);main.removeCallbacks(handshakeTimeout);main.removeCallbacks(requestTimeout);main.removeCallbacks(heartbeat);main.removeCallbacks(networkTick);
         WebSocket old=socket;socket=null;if(old!=null)old.cancel();
+        nexusGameEnabled=false;
         resume=null;self=null;lastDirectory="";failures=0;clearPresence();developer.lockRemote();
         communication.resetRoom();clearLinks();rooms=Collections.emptyList();error=null;
         relayDirectory.reset(null);
@@ -1462,8 +1466,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         developer = new DeveloperModeManager(this.context);
         history = new MultiplayerHistory(this.context);
         communication = new MultiplayerCommunication(this.context, this);
-        if (BuildConfig.NEXUS_SDK_INCLUDED && !BuildConfig.NEXUS_NETWORK_ID.isEmpty())
-            MultiplayerPeers.startNexusNode(this.context, BuildConfig.NEXUS_NETWORK_ID);
+        nexusControl=NexusGameControl.create(this.context, main, frame ->
+                !lanMode && status==Status.ONLINE && socket!=null && socket.send(frame.toString()));
 
     }
 
@@ -1674,11 +1678,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private void requestUnassigned(){
         for(Map.Entry<String,Link> e:links.entrySet()){
-            Link l=e.getValue();if(l.adaptive&&!l.assigned)requestRelay(e.getKey(),l.generation,null,false);
+            Link l=e.getValue();if(l.adaptive&&!l.nexusGame&&!l.assigned)requestRelay(e.getKey(),l.generation,null,false);
         }
     }
     private void requestRelay(String id,String link,String avoid,boolean renew){
-        if(lanMode||!readyForCommand()||!match(id,link)||!links.get(id).adaptive)return;
+        if(lanMode||!readyForCommand()||!match(id,link)||!links.get(id).adaptive||links.get(id).nexusGame)return;
         JSONObject data=json("to",id,"link",link);
         if(avoid!=null)put(data,"avoid",avoid);
         if(renew)put(data,"renew",true);
@@ -1708,6 +1712,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 main.post(() -> {
                     if (socket != ws) { ws.cancel(); return; }
                     JSONObject hello = json("type", "hello", "v", VERSION, "build", BuildConfig.VERSION_NAME, "communication", communication.hello(),"trickleIce",true,"commTrickle",true,"adaptiveRelay",1,"directoryDelta",1);
+                    if(nexusControl!=null)put(hello,"nexusGame",1);
                     if (resume != null) put(hello, "resume", resume);
                     if (!ws.send(hello.toString())) disconnected(ws);
                 });
@@ -1730,6 +1735,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void disconnected(WebSocket ws) {
         if (socket != ws || ws == null) return;
         socket = null;
+        nexusGameEnabled=false;
+        if(nexusControl!=null)nexusControl.reset();
         relayDirectory.reset(null);
         developer.lockRemote();
         clearNetwork();
@@ -1776,6 +1783,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     private void clearLinks() {
+        if(nexusControl!=null)nexusControl.reset();
         clearNetwork();
         if(room==null){joinSpawnRoom=null;joinSpawnToken=0;scopeHostGate();publishInvasionRoster();}
         resetPlayerState();
@@ -1832,6 +1840,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 failures = 0;
                 if(lanMode)lanChallenge=value.optString("challenge");else resume = value.getString("resume");
                 self = value.getString("id");
+                nexusGameEnabled=!lanMode&&nexusControl!=null&&value.optInt("nexusGame")==1;
                 worldInvasionSupported=!lanMode&&value.optInt("worldInvasions")==1;
                 worldIdentityOptional=worldInvasionSupported&&value.optInt("worldProfileOptional")==1;
                 worldOfferSent=false;worldOfferRequest=0;worldOfferAck="none";
@@ -1851,6 +1860,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 return;
             }
             if (status != Status.ONLINE) return;
+            if(type.startsWith("nexus_")){
+                if(nexusGameEnabled&&nexusControl!=null)nexusControl.receive(value);
+                return;
+            }
             switch (type) {
                 case "relay_assignment": receiveRelay(value); break;
                 case "rooms":
@@ -2159,20 +2172,36 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             health.remove(id);playerStates.remove(id);localNetwork.remove(id);roomNetwork.remove(id);
             Link next=new Link(generation);links.put(id,next);
             if (peers == null) peers = new MultiplayerPeers(context, this);
-            if (next.adaptive && !lanMode && BuildConfig.NEXUS_SDK_INCLUDED &&
-                    !BuildConfig.NEXUS_NETWORK_ID.isEmpty())
-                peers.startNexus(BuildConfig.NEXUS_NETWORK_ID);
             Member remote=member(id);
             String mode=remote!=null&&!remote.transport.isEmpty()?remote.transport:room.transport;
-            next.adaptive=!lanMode&&remote!=null&&remote.adaptiveRelay&&relayDirectory.available();
-            peers.open(id, generation, host, next.adaptive?directIce:ice,remote!=null&&remote.trickleIce,mode,next.adaptive);
-            if(next.adaptive){
+            next.nexusGame=nexusGameEnabled&&!lanMode&&remote!=null&&remote.nexusGame;
+            boolean relay=!lanMode&&remote!=null&&remote.adaptiveRelay&&relayDirectory.available();
+            next.adaptive=relay||next.nexusGame;
+            peers.open(id, generation, host, relay?directIce:ice,remote!=null&&remote.trickleIce,mode,next.adaptive,next.nexusGame&&!relay);
+            if(relay){
                 // Both players report on the same master socket; a guest may
                 // request first. Server deduplicates simultaneous requests.
                 probeRelays(false);
                 main.postDelayed(()->{if(match(id,generation)&&!links.get(id).assigned)requestRelay(id,generation,null,false);},host?8000:6000);
             }
         }
+        syncNexusRoom();
+    }
+
+    private void syncNexusRoom(){
+        if(nexusControl==null)return;
+        if(!nexusGameEnabled||lanMode||room==null||room.worldInvasion||members.size()!=2||links.size()!=1||peers==null){
+            nexusControl.reset();return;
+        }
+        Member own=member(self);
+        Map.Entry<String,Link> entry=links.entrySet().iterator().next();
+        Member remote=member(entry.getKey());
+        if(own==null||remote==null||!own.online||!remote.online||!entry.getValue().nexusGame||
+                !(("host".equals(own.role)&&"ally".equals(remote.role))||
+                  ("ally".equals(own.role)&&"host".equals(remote.role)))){
+            nexusControl.reset();return;
+        }
+        nexusControl.update(room.id,self,remote.id,entry.getValue().generation,"host".equals(own.role),peers);
     }
 
     private boolean match(String id, String generation) {
