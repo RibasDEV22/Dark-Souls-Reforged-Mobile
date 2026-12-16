@@ -18,6 +18,27 @@ final class NexusGameLink implements NexusTransportAdapter.Link {
         poll = type.getDeclaredMethod("poll");
         close = type.getDeclaredMethod("close");
     }
+    /** Prepare on a dedicated connection thread, then transfer ownership to peers. */
+    static NexusGameLink prepare(byte[] peer, int localPort, int remotePort,
+            NexusHandshake.Role role, NexusHandshake.Context context,
+            Object lease, byte[] key, java.util.function.BooleanSupplier allowed) throws Exception {
+        Object opened = null;
+        try {
+            Class<?> factory = Class.forName("com.dsrnative.app.NexusGameConnection");
+            Class<?> leaseType = Class.forName("com.dsrnative.app.NexusRenewableLease");
+            Method open = factory.getDeclaredMethod("open", byte[].class, int.class, int.class,
+                    NexusHandshake.Role.class, NexusHandshake.Context.class, leaseType,
+                    byte[].class, java.util.function.BooleanSupplier.class);
+            opened = open.invoke(null, peer, localPort, remotePort, role, context, lease, key, allowed);
+            NexusGameLink result = new NexusGameLink(opened);
+            opened = null;
+            return result;
+        } finally {
+            if (key != null) java.util.Arrays.fill(key, (byte) 0);
+            if (opened != null) ((AutoCloseable) opened).close();
+        }
+    }
+
     private Object call(Method method, Object... args) throws Exception {
         try { return method.invoke(bridge, args); }
         catch (InvocationTargetException e) {
