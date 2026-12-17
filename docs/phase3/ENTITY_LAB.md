@@ -3,7 +3,7 @@
 ## Scope
 Developer-only diagnostic for creating new native NPCs, not repurposing existing enemies.
 Target: exact Switch 1.0.0 NSO build ID `5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000`.
-The existing PlayerMimic build guard and frame hook are reused. Hooks are checked at their original BL targets before installation. No public API, custom AI, manual despawn command, reward/loot/damage changes, or multiplayer entity replication are included.
+The existing PlayerMimic build guard and frame hook are reused. Hooks are checked at their original BL targets before installation. No public API, custom AI, reward/loot system changes, or multiplayer entity replication are included.
 
 ## How to test
 1. Back up the save or create a disposable character. Start the supported game offline.
@@ -25,6 +25,11 @@ Catalog indexes type-2 NPC parts across the game-provided map list, not only the
 - Enemy-hostile intent (UI value -2, never a native TeamType): validate the exact loaded 19×19 attack and hostility matrices at 0x1B053E8/0x1B05551, anchored by the verified 1/2/4 versus 3 relationships. Prefer native candidate 12 when proven, otherwise a verified normal ally class 1/2/4. Require no same-side hostility or attack in either direction and reciprocal hostility and damage eligibility with ordinary enemies (6); prefer reciprocal boss (7) eligibility and report whether it was verified. Reject the request before actor construction if no valid class exists or the local player has an unexpected effective team. Apply the existing native team setter/target-cache refresh only to the new actor, confirm effective team via 0x2D46F4, and periodically reconcile native base-team refreshes on that exact living Lab-owned actor. Do not alter global tables or native special effects/protection. Native ThinkParam target filters and scripted AI may still limit behavior; device test with common enemies and bosses separately.
 - Confirmation requires matching new slot, key, map/part index, resource readiness, transform, HP and native EntityID. A timeout is not success. No forced removal if initialization fails and ownership cannot be verified; use normal map reload.
 - Model loading uses the actor's native loading workflow. Cross-map ThinkParam scripts, boss events and special dependencies have not been verified on device. The independent map scan does not implement a new AI manager.
+
+## Bulk controls
+- **Matar todos** requests HP zero via the verified native setter 0x2CF8CC (x0 actor, w1 HP), only for ready, identity-checked Lab actors. Native invulnerability/HP protections are not bypassed: report affected, already defeated and skipped actors. Normal death and six-second recycling grace still apply.
+- **Liberar espaço (remover todos)** requests removal without modifying HP or waiting for death. Mark only verified Lab slots for the existing native unload pass; never clear the occupied count, actor pointer, or resource state to manufacture capacity. Reuse only after native teardown and exact cache/script/descriptor cleanup. A missing/unverified actor stays reserved until stable absence or region teardown. If the lifecycle hook is unavailable, refuse manual clear.
+- Commands are queued on the UI thread and applied on the safe, authorized offline guest frame; they supersede an unexecuted spawn or an active spawn observation. Never target the local player, original map actors, mimics, or other unowned actors. Test both buttons with four new actors, then repeat spawn after occupancy returns to 0/4; verify original map NPCs remain unaffected.
 
 ## Recycling
 - After spawning four actors, verify the fifth request is refused. Defeat one, keep playing for at least six seconds, wait for native resource unload to finish, and spawn a different variant. Remaining actors must keep their indices and IDs; only the reclaimed slot is reused with a fresh EntityID. Repeat in more than one region, including a naturally disappearing actor or regional unload. Report occupancy, retiring count and released count.

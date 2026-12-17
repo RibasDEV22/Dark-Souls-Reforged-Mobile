@@ -2,6 +2,13 @@
 #include <cassert>
 using namespace dsr::entity_lab;
 int main(){
+    assert(ValidBatchAction(1)&&ValidBatchAction(2)&&!ValidBatchAction(0)&&!ValidBatchAction(-1)&&!ValidBatchAction(3));
+    assert(RetirementDue(true,false,false,true)); // explicit clear skips grace
+    assert(!RetirementDue(true,false,false,false)); // no native lifecycle hook
+    assert(!RetirementDue(false,true,false,true)); // normal death waits
+    assert(!RetirementDue(false,false,true,true)); // live native actor
+    assert(RetirementDue(false,true,true,true));
+    assert(!CanRecycle(true,false,false,false)); // clear still cannot destroy loaded actor
     assert(ValidCount(1)&&ValidCount(2043)&&!ValidCount(2044)&&!ValidCount(0));
     assert(CanReservePassive(true,false)&&!CanReservePassive(true,true)&&!CanReservePassive(false,false));
     assert(CanReserveBeforeActors(12,0,false,true));

@@ -21,6 +21,7 @@ import java.io.File;
 
 /** Developer-only offline native entity constructor. A successful queue is not a completed spawn. */
 final class EntityLab {
+    private static final int DEFEAT_ALL=1,CLEAR_ALL=2;
     private static final int[] TEAMS={-1,1,13,0,6,-2};
     private static final String[] TEAM_NAMES={"Padrão do inimigo","Amigável ao host/aliados","Hostil aos jogadores","Neutro","Inimigo padrão","Hostil aos inimigos (aliado)"};
     private final GameActivity activity;
@@ -93,6 +94,8 @@ final class EntityLab {
                 toast("Spawn enfileirado. Reabra o Lab para consultar o resultado.");close();
             }else toast("Spawn recusado: verifique preparo, catálogo e solicitação anterior.");
         });
+        button(body,"Matar todos",()->batch(DEFEAT_ALL));
+        button(body,"Liberar espaço (remover todos)",()->batch(CLEAR_ALL));
         button(body,"Atualizar catálogo / relatório",()->refresh(true));
         button(body,"Copiar resultado",()->{
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
@@ -107,6 +110,15 @@ final class EntityLab {
                 .setPositiveButton("Voltar ao jogo",null).create();
         dialog.setOnDismissListener(d->{dialog=null;handler.removeCallbacks(poll);});
         dialog.show();loadLabels();refresh(true);handler.postDelayed(poll,1000);
+    }
+    private void batch(int action){
+        if(!allowed()){toast("Entity Lab disponível somente offline.");return;}
+        if(SettingsMenu.nativeEntityLabBatch(action)){
+            toast(action==CLEAR_ALL?"Remoção solicitada. Volte ao jogo para liberar as vagas.":"Derrota solicitada. Volte ao jogo.");
+            close();
+        }else{
+            toast("Ação recusada: verifique preparo, sessão e relatório.");refresh(false);
+        }
     }
     private final Runnable poll=new Runnable(){
         public void run(){if(dialog==null)return;if(!allowed()){close();return;}refresh(false);handler.postDelayed(this,1000);}

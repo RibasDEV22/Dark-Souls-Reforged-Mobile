@@ -56,12 +56,14 @@ inline std::string VariantInfo(const Variant& a){
 }
 struct Request {size_t index; int team,cm; Clock::time_point at;};
 inline std::optional<Request> request;
+struct BatchRequest {BatchAction action;Clock::time_point at;};
+inline std::optional<BatchRequest> batchRequest;
 inline bool busy=false;
 inline void Status(std::string s){std::lock_guard<std::mutex> l(uiMutex);status=std::move(s);}
 inline void Done(std::string s){std::lock_guard<std::mutex> l(uiMutex);lastResult=s;status=std::move(s);busy=false;}
 inline void SetAccess(bool allowed){
     access=allowed;
-    if(!allowed){armed=false;scanRequested=false;std::lock_guard<std::mutex> l(uiMutex);request.reset();busy=false;}
+    if(!allowed){armed=false;scanRequested=false;std::lock_guard<std::mutex> l(uiMutex);request.reset();batchRequest.reset();busy=false;}
 }
 inline bool Arm(){
     if(!access||!installed||netEnabled)return false;
@@ -72,12 +74,29 @@ inline bool Arm(){
 inline bool Queue(int index,int team,int cm){
     if(!access||!armed||!installed||netEnabled||index<0||!ValidTeam(team)||!ValidDistance(cm))return false;
     std::lock_guard<std::mutex> l(uiMutex);
-    if(busy||request||size_t(index)>=catalog.size())return false;
+    if(busy||request||batchRequest||size_t(index)>=catalog.size())return false;
     request=Request{size_t(index),team,cm,Clock::now()};busy=true;
     lastResult.clear();requestInfo=VariantInfo(catalog[size_t(index)]);status="Spawn solicitado: "+requestInfo+"\nVolte ao jogo para executar no frame nativo.";
     return true;
 }
-inline std::string Report(){if(!installed)return "Entity Lab: hooks indisponíveis para esta build.";std::lock_guard<std::mutex> l(uiMutex);return status+"\nReserva: "+reservationReport+"\n"+ReservationCounters()+"\n"+OccupancyReport()+(requestInfo.empty()?"":"\nVariante: "+requestInfo)+(lastResult.empty()||lastResult==status?"":"\nÚltimo spawn: "+lastResult);}
+inline bool QueueBatch(int action){
+    if(!access||!armed||!installed||netEnabled||!ValidBatchAction(action))return false;
+    std::lock_guard<std::mutex> l(uiMutex);
+    if(batchRequest)return false;
+    auto a=static_cast<BatchAction>(action);
+    if(a==BatchAction::Clear&&!recycleHook){
+        status="Liberar espaço indisponível: hook do ciclo nativo não confirmado nesta build.";
+        return false;
+    }
+    // A bulk command supersedes a not-yet-executed spawn. It may also end
+    // the current observation; the actor remains owned in its slot record.
+    request.reset();batchRequest=BatchRequest{a,Clock::now()};busy=true;
+    requestInfo.clear();lastResult.clear();
+    status=a==BatchAction::Clear?"Limpeza solicitada. Volte ao jogo para descarregar as entidades do Lab.":
+        "Derrotar todos solicitado. Volte ao jogo para executar no frame nativo.";
+    return true;
+}
+inline std::string Report(){if(!installed)return "Entity Lab: hooks indisponíveis para esta build.";std::lock_guard<std::mutex> l(uiMutex);return status+"\nReserva: "+reservationReport+"\n"+ReservationCounters()+"\n"+OccupancyReport()+(requestInfo.empty()?"":"\nVariante: "+requestInfo)+(lastResult.empty()||lastResult==status?"":"\nÚltima ação: "+lastResult);}
 inline std::string Catalog(){
     std::lock_guard<std::mutex> l(uiMutex);std::string out;
     for(size_t i=0;i<catalog.size();++i){
@@ -284,7 +303,7 @@ struct SlotRecord {
     int enemyTeam=-1; // resolved native team for the enemy-hostile intent
     Clock::time_point teamRefreshAt{};
     uint32_t key=0;
-    bool occupied=false,seenAlive=false,retiring=false,nativeUnloaded=false;
+    bool occupied=false,seenAlive=false,retiring=false,nativeUnloaded=false,manualRelease=false;
     Clock::time_point deathAt{},absentAt{};
 };
 inline constexpr std::array<size_t,6> CacheStride{2,24,8,4,2,20};
@@ -952,9 +971,9 @@ inline bool ScriptRow(const Heap& h,const Reservation& r,int i,int& row){
 }
 inline bool RetireEligible(const Heap& h,const SlotRecord& x,uintptr_t p){
     // Distinguish explicit native disable from ordinary visibility streaming.
-    return x.seenAlive&&h.Read<int32_t>(x.actor+0x38c)>0&&
+    return x.manualRelease||(x.seenAlive&&h.Read<int32_t>(x.actor+0x38c)>0&&
         (h.Read<int32_t>(x.actor+0x388)<=0||
-         ((h.Read<uint8_t>(p+0x20)&1)&&h.Read<int32_t>(p+0x10)==0&&h.Read<int32_t>(p+0x14)==0));
+         ((h.Read<uint8_t>(p+0x20)&1)&&h.Read<int32_t>(p+0x10)==0&&h.Read<int32_t>(p+0x14)==0)));
 }
 inline void LifecyclePass(double delta,uintptr_t manager){
     const auto& rt=GetRuntime();
@@ -1030,7 +1049,7 @@ inline void CollectRecyclable(const Runtime& rt,const Heap& h,uintptr_t manager)
         if(hp>0&&maxHp>0&&h.Read<int32_t>(p+0x10)==2)x.seenAlive=true;
         if(!RetireEligible(h,x,p)){x.deathAt={};x.retiring=x.nativeUnloaded=false;continue;}
         if(x.deathAt==Clock::time_point{})x.deathAt=now;
-        if(!recycleHook||now-x.deathAt<std::chrono::seconds(6))continue;
+        if(!RetirementDue(x.manualRelease,true,now-x.deathAt>=std::chrono::seconds(6),recycleHook.load()))continue;
         x.retiring=true;
         if(!CanRecycle(true,false,false,x.nativeUnloaded&&h.Read<int32_t>(p+0x10)==0&&h.Read<int32_t>(p+0x14)==0))continue;
         int row=-1;
@@ -1045,6 +1064,61 @@ inline void CollectRecyclable(const Runtime& rt,const Heap& h,uintptr_t manager)
         }
     }
     CountSlots();
+}
+inline bool BulkTarget(const Runtime& rt,const Heap& h,uintptr_t manager,const Reservation& r,int i){
+    if(i<0||i>=r.used||i>=ReserveCount)return false;
+    const auto& x=r.slots[i];int row=-1;
+    return x.occupied&&LiveOwner(rt,h,manager,r,x.group)&&
+        SameActor(rt,h,r,i)&&OwnDescriptor(h,r,i)&&ScriptRow(h,r,i,row)&&
+        x.actor!=h.Read<uintptr_t>(manager+0x60)&&Call<uintptr_t>(rt,0x323b58,manager,x.key)==x.actor;
+}
+inline bool NativeDefeatReady(const Runtime& rt,const Heap& h,uintptr_t actor,uintptr_t slot){
+    if(!TextTarget(rt,rt.main.Addr(0x2cf8cc))||!Virtual(rt,h,actor,0x158)||
+       h.Read<int32_t>(slot+0x10)!=2||h.Read<int32_t>(actor+0x38c)<=0)return false;
+    const auto c=h.Read<uintptr_t>(actor+0x48);
+    if(!h.Contains(c,0x48))return false;
+    const auto status=h.Read<uintptr_t>(c+0x40),effects=h.Read<uintptr_t>(actor+0x248);
+    return (!status||h.Contains(status,0xa1))&&(!effects||h.Contains(effects,0x24));
+}
+inline void ExecuteBatch(const Runtime& rt,const Heap& h,uintptr_t manager,BatchAction action){
+    int affected=0,already=0,skipped=0;
+    const auto now=Clock::now();
+    for(auto& [g,r]:reservations)for(int i=0;i<r.used;++i){
+        auto& x=r.slots[i];if(!x.occupied)continue;
+        if(action==BatchAction::Clear&&x.manualRelease){++already;continue;}
+        // A missing actor can only be reclaimed by the existing stable-absence path.
+        // Never turn an unverified or temporarily backed-up slot into a free slot.
+        if(!BulkTarget(rt,h,manager,r,i)){++skipped;continue;}
+        auto slot=r.table+size_t(r.initial+i)*0x38;
+        if(action==BatchAction::Clear){
+            if(!recycleHook){++skipped;continue;}
+            // Mark this exact record; the regular lifecycle hook requests
+            // native unload. Even a living actor is removed without changing HP.
+            // Native teardown must still confirm state 0 and empty pointers.
+            x.manualRelease=true;x.retiring=true;x.nativeUnloaded=false;
+            x.deathAt=now;++affected;continue;
+        }
+        if(x.retiring||x.manualRelease){++skipped;continue;}
+        if(h.Read<int32_t>(x.actor+0x388)<=0&&h.Read<int32_t>(x.actor+0x38c)>0){++already;continue;}
+        if(!NativeDefeatReady(rt,h,x.actor,slot)){++skipped;continue;}
+        // Exact native HP setter (x0 actor, w1 HP), also used by the game
+        // with HP zero. Its invulnerability/protection checks remain intact.
+        Call(rt,0x2cf8cc,x.actor,int32_t(0));
+        if(BulkTarget(rt,h,manager,r,i)&&h.Read<int32_t>(x.actor+0x388)<=0){
+            x.seenAlive=true;if(x.deathAt==Clock::time_point{})x.deathAt=now;++affected;
+        }else ++skipped;
+    }
+    CountSlots();
+    if(action==BatchAction::Clear){
+        Done("Liberar espaço: "+std::to_string(affected)+" entidades marcadas para remoção | "+
+            std::to_string(already)+" já removendo | "+std::to_string(skipped)+" não verificadas.\n"+
+            "A vaga retorna somente após o jogo confirmar a remoção.");
+    }else{
+        Done("Derrotar todos: "+std::to_string(affected)+" derrotadas | "+std::to_string(already)+
+            " já derrotadas | "+std::to_string(skipped)+" não prontas/protegidas.\n"+
+            "Mortes e reciclagem seguem o ciclo nativo.");
+    }
+    LOGI("EntityLab","batch action=%d affected=%d already=%d skipped=%d",int(action),affected,already,skipped);
 }
 inline bool ApplyTeam(const Runtime& rt,const Heap& h,uintptr_t actor,int team){
     if(team==TeamDefault)return true;
@@ -1332,12 +1406,26 @@ inline void ScanTick(const Runtime& rt,const Heap& h,bool safe){
             " · "+std::to_string(catalog.size())+" variantes. Aguarde no jogo.";
     }
 }
+inline bool BatchTick(const Runtime& rt,const Heap& h,uintptr_t manager,bool safe){
+    std::optional<BatchRequest> work;bool cancelled=false;
+    {
+        std::lock_guard<std::mutex> lock(uiMutex);
+        if(!batchRequest)return false;
+        cancelled=!access||!armed||netEnabled||Clock::now()-batchRequest->at>std::chrono::seconds(30);
+        if(!safe&&!cancelled)return true;
+        work=batchRequest;batchRequest.reset();
+    }
+    observing.reset();
+    if(cancelled||!access||!armed||netEnabled){Done("Ação cancelada: acesso, sessão, mapa ou tempo de espera mudou.");return true;}
+    ExecuteBatch(rt,h,manager,work->action);return true;
+}
 inline void Tick(const Runtime& rt,uintptr_t manager,uint32_t map,bool safe,uintptr_t writer,uint32_t handle,
                  const std::array<float,4>& pos,const std::array<float,4>& rot){
     if(!installed)return;
     if(!armed&&!scanning&&!observing)return;
     const Heap h;std::lock_guard<std::recursive_mutex> lock(nativeMutex);
     if(safe&&access&&armed&&!netEnabled){CollectRecyclable(rt,h,manager);MaintainEnemyAllies(rt,h,manager);}
+    if(BatchTick(rt,h,manager,safe))return;
     bool spawnPending=false;
     {std::lock_guard<std::mutex> l(uiMutex);spawnPending=request.has_value();}
     // Do not start/advance unrelated MSB loading in the same tick as a spawn.

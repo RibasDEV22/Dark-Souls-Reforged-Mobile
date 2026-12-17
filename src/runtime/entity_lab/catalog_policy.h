@@ -8,6 +8,14 @@
 
 namespace dsr::entity_lab {
 constexpr int ReserveCount=4;
+enum class BatchAction:int {Defeat=1,Clear=2};
+constexpr bool ValidBatchAction(int action){
+    return action==int(BatchAction::Defeat)||action==int(BatchAction::Clear);
+}
+// Manual clear skips the death grace, never native unload or identity checks.
+constexpr bool RetirementDue(bool manual,bool eligible,bool elapsed,bool hookReady){
+    return hookReady&&(manual||(eligible&&elapsed));
+}
 constexpr int ModelReserveCount=9*ReserveCount;
 // Logical occupancy is independent of the native table high-water mark.
 inline int FirstFree(const std::array<bool,ReserveCount>& occupied){

@@ -41,6 +41,7 @@ void SetWorldDiagnostics(bool enabled);
 void SetEntityLabAccess(bool enabled);
 bool PrepareEntityLab();
 bool SpawnEntityLab(int index,int team,int distanceCm);
+bool BatchEntityLab(int action);
 std::string EntityLabCatalog();
 std::string EntityLabStatus();
 

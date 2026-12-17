@@ -107,6 +107,7 @@ public final class SettingsMenu {
     static native void nativeWorldDiagnostics(boolean enabled);
     static native boolean nativeEntityLabPrepare();
     static native boolean nativeEntityLabSpawn(int index,int team,int distanceCm);
+    static native boolean nativeEntityLabBatch(int action);
     static native String nativeEntityLabCatalog();
     static native String nativeEntityLabStatus();
 

@@ -1452,6 +1452,9 @@ jboolean JNICALL MenuEntityLabPrepare(JNIEnv*,jclass){
 jboolean JNICALL MenuEntityLabSpawn(JNIEnv*,jclass,jint index,jint team,jint cm){
     return g_diagnostic_access.load()&&dsr::player_mimic::SpawnEntityLab(index,team,cm)?JNI_TRUE:JNI_FALSE;
 }
+jboolean JNICALL MenuEntityLabBatch(JNIEnv*,jclass,jint action){
+    return g_diagnostic_access.load()&&dsr::player_mimic::BatchEntityLab(action)?JNI_TRUE:JNI_FALSE;
+}
 jstring JNICALL MenuEntityLabCatalog(JNIEnv* env,jclass){
     return env->NewStringUTF(dsr::player_mimic::EntityLabCatalog().c_str());
 }
@@ -1772,6 +1775,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeWalkingEstus"), const_cast<char*>("(I)I"), reinterpret_cast<void*>(&MenuWalkingEstus)},
         {const_cast<char*>("nativeEntityLabPrepare"), const_cast<char*>("()Z"), reinterpret_cast<void*>(&MenuEntityLabPrepare)},
         {const_cast<char*>("nativeEntityLabSpawn"), const_cast<char*>("(III)Z"), reinterpret_cast<void*>(&MenuEntityLabSpawn)},
+        {const_cast<char*>("nativeEntityLabBatch"), const_cast<char*>("(I)Z"), reinterpret_cast<void*>(&MenuEntityLabBatch)},
         {const_cast<char*>("nativeEntityLabCatalog"), const_cast<char*>("()Ljava/lang/String;"), reinterpret_cast<void*>(&MenuEntityLabCatalog)},
         {const_cast<char*>("nativeEntityLabStatus"), const_cast<char*>("()Ljava/lang/String;"), reinterpret_cast<void*>(&MenuEntityLabStatus)},
         {const_cast<char*>("nativeWorldDiagnostics"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuWorldDiagnostics)},

@@ -4883,6 +4883,7 @@ bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage,int32_
 void SetEntityLabAccess(bool enabled){entity_lab::SetAccess(enabled);}
 bool PrepareEntityLab(){return entity_lab::Arm();}
 bool SpawnEntityLab(int index,int team,int distanceCm){return entity_lab::Queue(index,team,distanceCm);}
+bool BatchEntityLab(int action){return entity_lab::QueueBatch(action);}
 std::string EntityLabCatalog(){return entity_lab::access?entity_lab::Catalog():std::string{};}
 std::string EntityLabStatus(){return entity_lab::access?entity_lab::Report():"Entity Lab: acesso de desenvolvedor necessário.";}
 void SetWorldDiagnostics(bool enabled){
