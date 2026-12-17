@@ -82,11 +82,48 @@ inline std::string Catalog(){
 inline uintptr_t Root(const Runtime& rt,uint64_t offset){
     uintptr_t p=0;std::memcpy(&p,reinterpret_cast<const void*>(rt.main.Addr(offset)),sizeof(p));return p;
 }
-inline uintptr_t Alloc(const Runtime& rt,const Heap& h,size_t bytes){
-    auto allocator=Root(rt,0x2517598);
-    if(!h.Contains(allocator,8)||!bytes||bytes>4*1024*1024)return 0;
-    auto ptr=Call<uintptr_t>(rt,0x751f78,bytes,uintptr_t(8),allocator);
-    if(!h.Contains(ptr,bytes)){if(ptr)Call(rt,0x751eb0,ptr);return 0;}
+// 0x751f78 is only a tail call to the selected heap's vtable +0x58.
+// The region initializer, MSB parser and character factory use this same
+// global heap. Its object can reside in native .data/.bss, unlike its buffers.
+inline bool MainData(const Runtime& rt,uintptr_t p,size_t bytes){
+    const auto& n=rt.main_nso;
+    return p%8==0&&player_reader::InRange(rt.main.Addr(n.data.mem_offset),uint64_t(n.data.size)+n.bss_size,p,bytes);
+}
+inline bool MainRoData(const Runtime& rt,uintptr_t p,size_t bytes){
+    const auto& n=rt.main_nso;
+    return p%8==0&&player_reader::InRange(rt.main.Addr(n.rodata.mem_offset),n.rodata.size,p,bytes);
+}
+struct HeapDispatch {uintptr_t owner=0,allocate=0,release=0;};
+inline HeapDispatch NativeAllocator(const Runtime& rt,const Heap& h,std::string& error){
+    const auto root=rt.main.Addr(0x2517598);
+    if(!MainData(rt,root,8)){error="raiz DLHeap fora do segmento de dados";return {};}
+    uintptr_t owner=Root(rt,0x2517598);
+    if(!h.Contains(owner,8)&&!MainData(rt,owner,8)){
+        error=owner?"objeto DLHeap fora do heap/dados nativos":"DLHeap ainda não inicializado";return {};
+    }
+    uintptr_t v=0;std::memcpy(&v,reinterpret_cast<const void*>(owner),8);
+    if(!MainRoData(rt,v,0x78)&&!MainData(rt,v,0x78)&&!h.Contains(v,0x78)){
+        error="vtable DLHeap fora dos segmentos verificáveis";return {};
+    }
+    uintptr_t alloc=0,release=0;
+    std::memcpy(&alloc,reinterpret_cast<const void*>(v+0x58),8);
+    std::memcpy(&release,reinterpret_cast<const void*>(v+0x70),8);
+    if(!TextTarget(rt,alloc)||!TextTarget(rt,release)){error="métodos DLHeap fora do código nativo";return {};}
+    return {owner,alloc,release};
+}
+inline uintptr_t Alloc(const Runtime& rt,const Heap& h,size_t bytes,std::string* reason=nullptr){
+    std::string error;
+    if(!bytes||bytes>4*1024*1024){if(reason)*reason="tamanho inválido";return 0;}
+    auto a=NativeAllocator(rt,h,error);
+    if(!a.owner){if(reason)*reason=error;return 0;}
+    // Same virtual dispatch as 0x751f78, verified before invoking it.
+    auto ptr=arch::GuestCall<uintptr_t>(reinterpret_cast<const void*>(a.allocate),a.owner,bytes,uintptr_t(8));
+    if(!ptr){if(reason)*reason="DLHeap retornou nulo ("+std::to_string(bytes)+" bytes)";return 0;}
+    if(!h.Contains(ptr,bytes)){
+        arch::GuestCall<void>(reinterpret_cast<const void*>(a.release),a.owner,ptr);
+        if(reason)*reason="buffer DLHeap fora do heap/alinhamento ("+std::to_string(bytes)+" bytes)";
+        return 0;
+    }
     std::memset(reinterpret_cast<void*>(ptr),0,bytes);return ptr;
 }
 inline void Free(const Runtime& rt,uintptr_t p){if(p)Call(rt,0x751eb0,p);}
@@ -241,6 +278,7 @@ struct Reservation {
     std::array<int,9> originalModelCount{},addedModelCount{};
     std::array<uintptr_t,ReserveCount> allocations{};
     bool shadow=false;
+    std::string shadowStorageStatus;
 };
 inline std::map<uintptr_t,Reservation> reservations;
 inline std::vector<uint32_t> scanMaps;
@@ -303,6 +341,69 @@ inline std::optional<Reservation> InspectReservation(const Heap& h,uintptr_t g,u
             " PARTS="+std::to_string(r.parts)+" MODEL="+std::to_string(r.models);return {};
     }
     return r;
+}
+// Native 0x5e2b84 builds category views into the global PARTS table;
+// category-2 is an alias at base+0x18, not an independent array. Revalidate
+// the live views before copying; do not dereference a stale snapshot.
+inline bool ValidateOriginalShadow(const Heap& h,Reservation& r,std::string& error){
+    auto bad=[&](const std::string& why){error=why;return false;};
+    if(!h.Contains(r.map,0x3b0))return bad("MSB fora do heap");
+    auto liveParts=h.Read<uintptr_t>(r.map+0x48),liveModels=h.Read<uintptr_t>(r.map+0x30);
+    auto liveCategory=h.Read<uintptr_t>(r.map+0x1f0);
+    int pc=0,mc=0;
+    if(!Header(h,liveParts,pc))return bad("PARTS: cabeçalho inválido");
+    if(!Header(h,liveModels,mc))return bad("MODEL: cabeçalho inválido");
+    const int n=h.Read<int32_t>(r.map+0x1e8),base=h.Read<int32_t>(r.map+0x1ec);
+    if(n!=r.initial||base!=r.base||pc!=r.parts||mc!=r.models){
+        return bad("geometria mudou: NPC="+std::to_string(n)+"/"+std::to_string(r.initial)+
+            " base="+std::to_string(base)+"/"+std::to_string(r.base)+
+            " PARTS="+std::to_string(pc)+"/"+std::to_string(r.parts)+
+            " MODEL="+std::to_string(mc)+"/"+std::to_string(r.models));
+    }
+    if(!ValidShadowLayout(n,base,pc,mc)||!h.Contains(liveCategory,size_t(n)*8))
+        return bad("intervalo da categoria NPC inválido");
+    if(liveCategory!=liveParts+0x18+size_t(base)*8)
+        return bad("categoria NPC não aponta para a visão nativa de PARTS");
+    if(String(h,h.Read<uintptr_t>(liveParts+8))!="PARTS_PARAM_ST"||
+       String(h,h.Read<uintptr_t>(liveModels+8))!="MODEL_PARAM_ST")
+        return bad("identidade de PARTS/MODEL divergente");
+    // A region's native views can be republished before the first spawn.
+    // Only adopt an equivalent, fully validated layout; its logical indices
+    // and the group's reserved capacity must remain exactly the same.
+    const bool changed=liveParts!=r.originalParts||liveModels!=r.originalModels||liveCategory!=r.originalCategory;
+    if(changed){
+        for(int i=0;i<n;++i){
+            auto part=h.Read<uintptr_t>(liveCategory+size_t(i)*8);
+            if(!h.Contains(part,0x78)||h.Read<int32_t>(part+8)!=2)
+                return bad("visão NPC republicada com descritor inválido no slot "+std::to_string(i));
+            if(!h.Contains(r.table+size_t(i)*0x38,0x38))
+                return bad("grupo mudou durante republicação");
+            auto actor=h.Read<uintptr_t>(r.table+size_t(i)*0x38);
+            if(actor&&(!h.Contains(actor,0x98)||h.Read<uintptr_t>(actor+0x88)!=r.map||
+                       h.Read<int32_t>(actor+0x90)!=base+i))
+                return bad("ator nativo não corresponde à visão republicada no slot "+std::to_string(i));
+        }
+        LOGI("EntityLab","equivalent native MSB views republished before shadow; refreshing snapshot");
+        r.originalParts=liveParts;r.originalModels=liveModels;r.originalCategory=liveCategory;
+    }
+    return true;
+}
+// Preallocate during native regional finalization, but do not publish any
+// table or logical counts until an authorized offline spawn needs them.
+inline bool EnsureShadowStorage(const Runtime& rt,const Heap& h,Reservation& r,std::string& error){
+    if(r.partHeader&&r.modelHeader&&r.category)return true;
+    auto failed=[&](const char* name,const std::string& reason){
+        Free(rt,r.partHeader);Free(rt,r.modelHeader);Free(rt,r.category);
+        r.partHeader=r.modelHeader=r.category=0;error=std::string(name)+": "+reason;return false;
+    };
+    std::string why;
+    r.partHeader=Alloc(rt,h,ShadowHeaderBytes(r.parts),&why);
+    if(!r.partHeader)return failed("alocação PARTS",why);
+    r.modelHeader=Alloc(rt,h,ShadowHeaderBytes(r.models),&why);
+    if(!r.modelHeader)return failed("alocação MODEL",why);
+    r.category=Alloc(rt,h,ShadowCategoryBytes(r.initial),&why);
+    if(!r.category)return failed("alocação categoria NPC",why);
+    return true;
 }
 inline void TrackReservation(const Heap& h,Reservation r,const char* source){
     uint32_t id=h.Read<uint32_t>(r.map+0x288);
@@ -401,7 +502,14 @@ inline void ReserveCache(uintptr_t cache,uintptr_t manager,uintptr_t group){
         }
         if(complete&&h.Read<uintptr_t>(cache+8)==group){
             r.cache=cache;++cacheSuccess;
-            ReservationStatus("Reserva completa: "+std::to_string(r.initial)+" NPCs nativos, "+std::to_string(ReserveCount-r.used)+" slots livres.",id);
+            if(!r.shadow&&CanReservePassive(installed.load(),netEnabled.load())){
+                std::string error;
+                if(ValidateOriginalShadow(h,r,error)&&EnsureShadowStorage(rt,h,r,error))
+                    r.shadowStorageStatus="tabelas temporárias pré-alocadas";
+                else r.shadowStorageStatus="pré-alocação: "+error;
+            }
+            ReservationStatus("Reserva completa: "+std::to_string(r.initial)+" NPCs nativos, "+std::to_string(ReserveCount-r.used)+
+                " slots livres. "+r.shadowStorageStatus,id);
             return;
         }
     }
@@ -497,17 +605,25 @@ inline bool Install(Runtime& rt){
         "Hook do inicializador instalado; fallback do primeiro lote indisponível.");
     Status("Entity Lab: reserva passiva offline ativa; prepare o catálogo.");return true;
 }
-inline bool BuildShadow(const Runtime& rt,const Heap& h,Reservation& r){
-    if(r.shadow)return h.Read<uintptr_t>(r.map+0x48)==r.partHeader&&h.Read<uintptr_t>(r.map+0x30)==r.modelHeader;
-    if(h.Read<uintptr_t>(r.map+0x48)!=r.originalParts||h.Read<uintptr_t>(r.map+0x30)!=r.originalModels||
-       h.Read<uintptr_t>(r.map+0x1f0)!=r.originalCategory||h.Read<int32_t>(r.map+0x1e8)!=r.initial)return false;
-    r.partHeader=Alloc(rt,h,0x18+size_t(r.parts+ReserveCount+1)*8);
-    r.modelHeader=Alloc(rt,h,0x18+size_t(r.models+ReserveCount+1)*8);
-    r.category=Alloc(rt,h,size_t(r.initial+ReserveCount)*8);
-    if(!r.partHeader||!r.modelHeader||!r.category){
-        Free(rt,r.partHeader);Free(rt,r.modelHeader);Free(rt,r.category);
-        r.partHeader=r.modelHeader=r.category=0;return false;
+inline bool BuildShadow(const Runtime& rt,const Heap& h,Reservation& r,std::string& error){
+    if(!h.Contains(r.map,0x3b0)){error="MSB fora do heap";return false;}
+    if(r.shadow){
+        if(h.Read<uintptr_t>(r.map+0x48)!=r.partHeader||h.Read<uintptr_t>(r.map+0x30)!=r.modelHeader||
+           h.Read<uintptr_t>(r.map+0x1f0)!=r.category||h.Read<int32_t>(r.map+0x1e8)!=r.initial+r.used){
+            error="shadow existente perdeu posse das tabelas/contagem";return false;
+        }
+        return true;
     }
+    for(const auto& [g,other]:reservations)if(g!=r.group&&other.map==r.map&&other.shadow){
+        error="MSB já pertence a outro shadow ativo";return false;
+    }
+    if(!ValidateOriginalShadow(h,r,error))return false;
+    if(!EnsureShadowStorage(rt,h,r,error)){
+        if(!r.shadowStorageStatus.empty())error+=" | "+r.shadowStorageStatus;
+        return false;
+    }
+    // Recheck after guest allocation before copying/publishing any pointer.
+    if(!ValidateOriginalShadow(h,r,error))return false;
     std::memcpy(reinterpret_cast<void*>(r.partHeader),reinterpret_cast<const void*>(r.originalParts),0x18+size_t(r.parts+1)*8);
     std::memcpy(reinterpret_cast<void*>(r.modelHeader),reinterpret_cast<const void*>(r.originalModels),0x18+size_t(r.models+1)*8);
     if(r.initial)std::memcpy(reinterpret_cast<void*>(r.category),reinterpret_cast<const void*>(r.originalCategory),size_t(r.initial)*8);
@@ -516,6 +632,7 @@ inline bool BuildShadow(const Runtime& rt,const Heap& h,Reservation& r){
         r.originalModelCategory[i]=h.Read<uintptr_t>(r.map+0x60+size_t(i)*16);
     }
     Write(r.map+0x48,r.partHeader);Write(r.map+0x30,r.modelHeader);Write(r.map+0x1f0,r.category);r.shadow=true;
+    r.shadowStorageStatus="shadow publicado";
     return true;
 }
 struct alignas(8) Blob {
@@ -535,7 +652,7 @@ inline std::atomic<uint32_t> serial{1};
 inline bool Prepare(const Runtime& rt,const Heap& h,Reservation& r,const Variant& a,
                     const std::array<float,4>& p,float yaw,uintptr_t controller,int group,Append& ap,std::string& error){
     auto fail=[&](const char* stage){error=stage;return false;};
-    if(!BuildShadow(rt,h,r))return fail("shadow: tabelas originais divergentes ou alocação recusada");
+    if(!BuildShadow(rt,h,r,error)){error="shadow: "+error;return false;}
     const int slot=r.initial+r.used,partIndex=r.parts+r.used,cat=a.modelType;
     if(r.used>=ReserveCount||cat<0||cat>=9)return fail("slot ou categoria de modelo inválidos");
     int mc=0,pc=0;
@@ -552,8 +669,8 @@ inline bool Prepare(const Runtime& rt,const Heap& h,Reservation& r,const Variant
         const auto ptr=r.originalModelCategory[cat];
         if(orig<0||orig>MaxParts||(orig&&!h.Contains(ptr,size_t(orig)*8)))return fail("categoria de modelo: contagem/ponteiro inválido");
         if(!r.modelCategory[cat]){
-            auto table=Alloc(rt,h,size_t(orig+ReserveCount)*8);
-            if(!table)return fail("alocação da categoria de modelo recusada");
+            std::string why;auto table=Alloc(rt,h,size_t(orig+ReserveCount)*8,&why);
+            if(!table){error="alocação da categoria de modelo: "+why;return false;}
             if(orig)std::memcpy(reinterpret_cast<void*>(table),reinterpret_cast<const void*>(ptr),size_t(orig)*8);
             r.modelCategory[cat]=table;
         }
@@ -584,8 +701,11 @@ inline bool Prepare(const Runtime& rt,const Heap& h,Reservation& r,const Variant
         if(!present){ap.id=candidate;break;}
     }
     if(ap.id<0)return fail("EntityID exclusivo indisponível");
-    ap.blob=Alloc(rt,h,sizeof(Blob));ap.script=Alloc(rt,h,size_t(ap.oldScriptCount+1)*8);
-    if(!ap.blob||!ap.script){Free(rt,ap.blob);Free(rt,ap.script);ap.blob=ap.script=0;return fail("alocação do descritor/tabela de scripts recusada");}
+    std::string why;
+    ap.blob=Alloc(rt,h,sizeof(Blob),&why);
+    if(!ap.blob){error="alocação descritor: "+why;return false;}
+    ap.script=Alloc(rt,h,size_t(ap.oldScriptCount+1)*8,&why);
+    if(!ap.script){Free(rt,ap.blob);ap.blob=0;error="alocação tabela de scripts: "+why;return false;}
     Blob b;b.part=a.part;b.common=a.common;b.specific=a.specific;b.model=a.modelHeader;
     std::snprintf(b.modelName,sizeof(b.modelName),"%s",a.model.c_str());
     std::snprintf(b.modelPath,sizeof(b.modelPath),"%s",a.path.c_str());
@@ -761,6 +881,8 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
             "\nA reserva não move grupos já ativos. Saia ao menu/tela inicial e carregue a região em uma sessão offline.\n"+VariantInfo(a));return;
     }
     auto& r=*target;int slot=r.initial+r.used;
+    ReservationStatus("NPCs no mapa alvo: "+std::to_string(r.initial)+
+        " | slots livres="+std::to_string(ReserveCount-r.used)+" | "+r.shadowStorageStatus,currentMap);
     if(r.used>=ReserveCount){Done("Capacidade experimental esgotada neste mapa. Recarregue a região para novos testes.");return;}
     if(!h.Contains(r.cache,0x50)||h.Read<uintptr_t>(r.cache+8)!=r.group||
        h.Read<int32_t>(r.cache+0x10)!=slot||h.Read<int32_t>(r.group)!=slot||
@@ -792,13 +914,18 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
     if(!std::isfinite(yaw)||!std::isfinite(pos[0])||!std::isfinite(pos[1])||!std::isfinite(pos[2])){
         Done("Pose local inválida.");return;
     }
-    Append ap;std::string error;if(!Prepare(rt,h,r,a,pos,yaw,ctl,group,ap,error)){char detail[512];std::snprintf(detail,sizeof(detail),"Entity Lab: %s\nModelo=%s NPC=%d Think=%d origem=%08x destino=%08x categoria=%d grupo=%d slot=%d PARTS=%d MODEL=%d scripts=%d",error.c_str(),a.model.c_str(),a.npc,a.think,a.map,currentMap,a.modelType,group,slot,r.parts,r.models,ap.oldScriptCount);LOGW("EntityLab","%s",detail);Done(detail);return;}
+    Append ap;std::string error;if(!Prepare(rt,h,r,a,pos,yaw,ctl,group,ap,error)){
+        char detail[384];std::snprintf(detail,sizeof(detail),"Modelo=%s NPC=%d Think=%d origem=%08x destino=%08x categoria=%d grupo=%d slot=%d PARTS=%d MODEL=%d scripts=%d",a.model.c_str(),a.npc,a.think,a.map,currentMap,a.modelType,group,slot,r.parts,r.models,ap.oldScriptCount);
+        auto result="Entity Lab: "+error+"\n"+detail;LOGW("EntityLab","%s",result.c_str());Done(result);return;
+    }
     Write(r.group,slot+1);Write(r.cache+0x10,slot+1);
     Call<bool>(rt,0x2ec0e0,r.group,r.map,uint32_t(group),slot,1);
     auto actor=h.Read<uintptr_t>(r.table+size_t(slot)*0x38);
     if(!actor){Write(r.group,slot);Write(r.cache+0x10,slot);Rollback(rt,h,r,ap);Done("Construtor nativo não registrou entidade no slot novo. | "+VariantInfo(a));return;}
     // Native owns a new actor from this point. Never free its descriptor under it, even if validation fails.
     r.allocations[r.used++]=ap.blob;if(ap.newModel)++r.addedModelCount[ap.modelType];
+    ReservationStatus("NPCs no mapa alvo: "+std::to_string(r.initial)+
+        " | slots livres="+std::to_string(ReserveCount-r.used)+" | "+r.shadowStorageStatus,currentMap);
     Write(ctl+0x78,ap.script);Write(ctl+0x70,ap.oldScriptCount+1);Free(rt,ap.oldScript);
     auto expectedVt=rt.main.Addr(a.human>0?0x1b02b20:0x1b02148);
     uint32_t key=NativeKey(group,slot);
@@ -883,8 +1010,16 @@ inline void Tick(const Runtime& rt,uintptr_t manager,uint32_t map,bool safe,uint
     if(!installed)return;
     if(!armed&&!scanning&&!observing)return;
     const Heap h;std::lock_guard<std::recursive_mutex> lock(nativeMutex);
-    ScanTick(rt,h,safe);
-    if(safe&&access&&armed&&!netEnabled)ResolveNames(rt,h);
+    bool spawnPending=false;
+    {std::lock_guard<std::mutex> l(uiMutex);spawnPending=request.has_value();}
+    // Do not start/advance unrelated MSB loading in the same tick as a spawn.
+    // Once an already requested resource is settled, the next tick can spawn.
+    if((spawnPending||observing)&&scanResource&&access&&armed&&!netEnabled){
+        if(!safe)return;
+        ScanTick(rt,h,safe);
+        if(scanResource)return;
+    }else if(!spawnPending&&!observing)ScanTick(rt,h,safe);
+    if(safe&&access&&armed&&!netEnabled&&!spawnPending&&!observing)ResolveNames(rt,h);
     // The writer is shared by the native regional bind routine (0x66d10c).
     // Recover it independently if the selected graphics block differs from the
     // player's map; Spawn still requires an exact live controller and handle.

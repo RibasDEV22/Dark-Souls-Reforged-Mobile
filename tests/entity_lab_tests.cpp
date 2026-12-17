@@ -7,6 +7,14 @@ int main(){
     assert(CanReserveBeforeActors(12,0,false,true));
     assert(!CanReserveBeforeActors(12,1,false,true)&&!CanReserveBeforeActors(12,0,true,true));
     assert(!CanReserveBeforeActors(12,0,false,false)&&!CanReserveBeforeActors(0,0,false,true));
+    // The device report's actual target layout, not the last neighboring cache.
+    assert(ValidShadowLayout(174,100,1177,495));
+    assert(!ValidShadowLayout(174,1004,1177,495));
+    assert(!ValidShadowLayout(174,-1,1177,495));
+    assert(!ValidShadowLayout(174,100,MaxParts,495));
+    assert(!ValidShadowLayout(174,100,1177,MaxParts));
+    assert(ShadowHeaderBytes(1177)==9480&&ShadowHeaderBytes(495)==4024);
+    assert(ShadowCategoryBytes(174)==1424);
     assert(ModelName("c1234")&&!ModelName("c1/34")&&!ModelName("c12345"));
     assert(ValidTeam(-1)&&ValidTeam(13)&&!ValidTeam(5)&&!ValidTeam(19));
     assert(ValidDistance(300)&&!ValidDistance(0)&&!ValidDistance(1001));

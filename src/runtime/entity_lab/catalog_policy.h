@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstddef>
 #include <string>
 #include <tuple>
 
@@ -11,6 +12,12 @@ constexpr int MaxSlots=2047; // compact native slot key uses 11 bits
 constexpr int MaxParts=32768;
 constexpr int MaxCatalog=8192;
 constexpr int TeamDefault=-1;
+inline bool ValidShadowLayout(int slots,int base,int parts,int models){
+    return slots>0&&slots<=MaxSlots-ReserveCount&&base>=0&&parts>=slots&&base<=parts-slots&&
+        parts<=MaxParts-ReserveCount&&models>=0&&models<=MaxParts-ReserveCount;
+}
+inline size_t ShadowHeaderBytes(int rows){return 0x18+size_t(rows+ReserveCount+1)*8;}
+inline size_t ShadowCategoryBytes(int slots){return size_t(slots+ReserveCount)*8;}
 inline bool ValidTeam(int t){return t==TeamDefault||t==0||t==1||t==6||t==13;}
 inline bool ValidDistance(int cm){return cm>=100&&cm<=1000;}
 inline bool ValidCount(int n){return n>0&&n<=MaxSlots-ReserveCount;}
