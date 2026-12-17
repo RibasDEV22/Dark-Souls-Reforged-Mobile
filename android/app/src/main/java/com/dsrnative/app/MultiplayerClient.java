@@ -97,6 +97,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private String restoreKey;
     private final NexusGameControl nexusControl;
     private boolean nexusGameEnabled,nexusMultiPeerEnabled,nexusEpochOverlapEnabled;
+    private boolean nexusExclusive(){return BuildConfig.NEXUS_SDK_INCLUDED&&!lanMode;}
     private final Handler main = new Handler(Looper.getMainLooper());
     private final OkHttpClient http = new OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS)
@@ -1139,7 +1140,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             .append(" · inválidos ").append(stateInvalid).append(" · JNI ").append(bridgeFrames)
             .append(" · erro ").append(stateError);
         b.append("\nSinalização: ").append(status).append(" · ").append(iceReport);
-        b.append("\nNexus: ").append(nexusControl==null?"SDK indisponível":nexusControl.enrollmentStatus());
+        b.append("\nNexus: ").append(nexusControl==null?"SDK indisponível":nexusControl.enrollmentStatus())
+            .append(nexusExclusive()?" · exclusivo (sem fallback)":" · transporte legado permitido");
         b.append("\nMatchmaking global: ").append(worldOfferDiagnostic).append(" · ACK ").append(worldOfferAck)
             .append(" · mundos compatíveis ").append(compatibleWorlds).append(" · outras builds ").append(incompatibleWorlds);
         if(room!=null)b.append("\nMundo do host: ").append(hostGameplaySuspended?"suspenso · aguardando personagem":"disponível");
@@ -1148,6 +1150,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             b.append("\nP2P ").append(m.id.equals(self)?"local":m.name).append(" · ")
                 .append(m.id.equals(self)?"local":linkState(m)).append(" · ");
             Link peer=links.get(m.id);if(peer!=null)b.append(peer.diagnostic).append(" · ");
+            NetworkSample route=localNetwork.get(m.id);
+            if(route!=null&&route.fresh())b.append("rota=").append(route.route).append(" · ").append(route.ping).append(" ms · ");
             if(v==null)b.append("sem estado");
             else b.append("mapa ").append(v.data[0]).append(" · seq ").append(v.seq)
                 .append(" · idade ").append(Math.max(0,now-v.at)).append(" ms");
@@ -1670,7 +1674,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     String bestRelayServer(){return relayDirectory.best();}
     void refreshRelayServers(){probeRelays(true);}
     private void probeRelays(boolean force){
-        if(lanMode||status!=Status.ONLINE||!relayDirectory.available())return;
+        if(nexusExclusive()||lanMode||status!=Status.ONLINE||!relayDirectory.available())return;
         if(!force&&relayDirectory.fresh()){send("relay_probe",json("probes",relayDirectory.results()));requestUnassigned();return;}
         relayDirectory.probe(rows->{
             if(lanMode||status!=Status.ONLINE)return;
@@ -1685,7 +1689,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
     }
     private void requestRelay(String id,String link,String avoid,boolean renew){
-        if(lanMode||!readyForCommand()||!match(id,link)||!links.get(id).relayCapable)return;
+        if(nexusExclusive()||lanMode||!readyForCommand()||!match(id,link)||!links.get(id).relayCapable)return;
         JSONObject data=json("to",id,"link",link);
         if(avoid!=null)put(data,"avoid",avoid);
         if(renew)put(data,"renew",true);
@@ -1695,6 +1699,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         main.post(()->{if(avoid!=null)probeRelays(false);requestRelay(id,link,avoid,renew);});
     }
     private void receiveRelay(JSONObject value){
+        if(nexusExclusive())return;
         String id=value.optString("peer");Link l=links.get(id);
         if(l==null||!l.adaptive||room==null||!room.id.equals(value.optString("room"))||value.optInt("v")!=1)return;
         if(value.has("link")&&!l.generation.equals(value.optString("link")))return;
@@ -1714,7 +1719,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             @Override public void onOpen(WebSocket ws, Response response) {
                 main.post(() -> {
                     if (socket != ws) { ws.cancel(); return; }
-                    JSONObject hello = json("type", "hello", "v", VERSION, "build", BuildConfig.VERSION_NAME, "communication", communication.hello(),"trickleIce",true,"commTrickle",true,"adaptiveRelay",1,"directoryDelta",1);
+                    JSONObject hello = json("type", "hello", "v", VERSION, "build", BuildConfig.VERSION_NAME, "communication", communication.hello(),"trickleIce",true,"commTrickle",true,"adaptiveRelay",nexusExclusive()?0:1,"directoryDelta",1);
                     if(nexusControl!=null){put(hello,"nexusGame",1);put(hello,"nexusMultiPeer",1);put(hello,"nexusEpochOverlap",1);}
                     if (resume != null) put(hello, "resume", resume);
                     if (!ws.send(hello.toString())) disconnected(ws);
@@ -1886,7 +1891,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 case "signal": {
                     String from = value.getString("from");
                     String link = value.getString("link");
-                    if (peers != null && match(from, link))
+                    if (!nexusExclusive() && peers != null && match(from, link))
                         peers.signal(from, link, value.getString("kind"), value.getString("sdp"));
                     break;
                 }
@@ -2181,10 +2186,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             Member remote=member(id);
             String mode=remote!=null&&!remote.transport.isEmpty()?remote.transport:room.transport;
             next.nexusGame=nexusGameEnabled&&!lanMode&&remote!=null&&remote.nexusGame;
-            boolean relay=!lanMode&&remote!=null&&remote.adaptiveRelay&&relayDirectory.available();
+            boolean exclusive=nexusExclusive();
+            boolean relay=!exclusive&&!lanMode&&remote!=null&&remote.adaptiveRelay&&relayDirectory.available();
             next.relayCapable=relay;
-            next.adaptive=relay||next.nexusGame;
-            peers.open(id, generation, host, relay?directIce:ice,remote!=null&&remote.trickleIce,mode,next.adaptive,next.nexusGame&&!relay);
+            next.adaptive=exclusive||relay||next.nexusGame;
+            if(exclusive)next.diagnostic=next.nexusGame?"aguardando Nexus exclusivo":"Nexus indisponível no servidor ou par";
+            peers.open(id, generation, host, relay?directIce:ice,remote!=null&&remote.trickleIce,mode,next.adaptive,exclusive);
             if(relay){
                 // Both players report on the same master socket; a guest may
                 // request first. Server deduplicates simultaneous requests.
@@ -2231,7 +2238,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     @Override public void signal(String id, String link, String kind, String sdp) {
         main.post(() -> {
-            if (match(id, link) && readyForCommand()){
+            if (!nexusExclusive() && match(id, link) && readyForCommand()){
                 int req=send("signal", json("to", id, "link", link, "kind", kind, "sdp", sdp));
                 if(req!=0){pendingPeerSignals.put(req,new String[]{id,link,kind});main.postDelayed(() -> pendingPeerSignals.remove(req),30000);}
             }

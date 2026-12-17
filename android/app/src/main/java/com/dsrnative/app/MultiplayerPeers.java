@@ -98,18 +98,18 @@ final class MultiplayerPeers {
         worker.post(() -> {
             remove(id);
             Peer peer = new Peer(worker, id, link, host, trickle);
+            peer.nexusExclusive=nexusOnly&&!communication;
             peers.put(id, peer);
-            if(adaptive&&!communication){
+            if((adaptive||peer.nexusExclusive)&&!communication){
                 peer.adaptive=new AdaptiveTransport(worker,RELAY_HTTP,new AdaptiveTransport.Events(){
-                    public boolean direct(byte[] frame){return peer.directFrame(frame);}
+                    public boolean direct(byte[] frame){return !peer.nexusExclusive&&peer.directFrame(frame);}
                     public void state(State state){events.state(id,link,state);}
                     public void message(String text){events.message(id,link,text);}
                     public void route(int ping,String route){events.networkStats(id,link,ping,route);}
-                    public void request(String avoid,boolean renew){if(!nexusOnly)events.relayRequest(id,link,avoid,renew);}
-                    public void startDirect(){startPeer(peer,ice,nexusOnly?transport:"p2p");}
-                });
+                    public void request(String avoid,boolean renew){if(!peer.nexusExclusive)events.relayRequest(id,link,avoid,renew);}
+                    public void startDirect(){if(!peer.nexusExclusive)startPeer(peer,ice,"p2p");}
+                },peer.nexusExclusive);
                 peer.deferredIce=ice;
-                if(nexusOnly)peer.adaptive.keepDirectWarm();
             }else startPeer(peer,ice,transport);
         });
     }
@@ -202,7 +202,7 @@ final class MultiplayerPeers {
     }
 
     private void startPeer(Peer peer,List<PeerConnection.IceServer> ice,String transport){
-        if(peer.started||peer.closed)return;
+        if(peer.nexusExclusive||peer.started||peer.closed)return;
         peer.started=true;
             try {
                 if (factory == null) {
@@ -226,7 +226,7 @@ final class MultiplayerPeers {
         if (worker == null) return;
         worker.post(() -> {
             Peer peer = peers.get(id);
-            if (peer != null && link.equals(peer.link) && !peer.closed) {
+            if (peer != null && link.equals(peer.link) && !peer.closed && !peer.nexusExclusive) {
                 if(!peer.started&&peer.adaptive!=null)startPeer(peer,peer.deferredIce,"p2p");
                 peer.signal(kind,sdp);
             }
@@ -410,7 +410,7 @@ final class MultiplayerPeers {
         String transportMode="auto";
         AdaptiveTransport adaptive;
         List<PeerConnection.IceServer> deferredIce;
-        boolean started;
+        boolean started,nexusExclusive;
         boolean directFrame(byte[] frame){return !closed&&state==State.CONNECTED&&channel!=null&&channel.bufferedAmount()<65536&&channel.send(new DataChannel.Buffer(ByteBuffer.wrap(frame),true));}
         final Runnable flushIce=this::flushLocalIce;
         final Runnable statsTick=this::pollStats;

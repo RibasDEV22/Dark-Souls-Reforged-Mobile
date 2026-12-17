@@ -36,6 +36,7 @@ final class AdaptiveTransport {
     private final Handler worker;
     private final OkHttpClient http;
     private final Events events;
+    private final boolean nexusExclusive;
     private final Deflater deflater=new Deflater(1,true);
     private final Inflater inflater=new Inflater(true);
     private final Map<Integer,byte[]> pending=new LinkedHashMap<>();
@@ -126,8 +127,9 @@ final class AdaptiveTransport {
     }
     private MultiplayerPeers.State state=MultiplayerPeers.State.CONNECTING;
     private final Runnable timer=this::tick;
-    AdaptiveTransport(Handler worker,OkHttpClient http,Events events){
-        this.worker=worker;this.http=http;this.events=events;
+    AdaptiveTransport(Handler worker,OkHttpClient http,Events events){this(worker,http,events,false);}
+    AdaptiveTransport(Handler worker,OkHttpClient http,Events events,boolean nexusExclusive){
+        this.worker=worker;this.http=http;this.events=events;this.nexusExclusive=nexusExclusive;
         worker.postDelayed(timer,250);
     }
     private void state(MultiplayerPeers.State next){
@@ -142,7 +144,7 @@ final class AdaptiveTransport {
         void close(){ready=false;if(ws!=null)ws.cancel();}
     }
     void assign(JSONObject a){
-        if(closed)return;
+        if(closed||nexusExclusive)return;
         String nextPair=a.optString("pair"), nextNode=a.optString("node"), url=a.optString("url"), ticket=a.optString("ticket");
         if(nextPair.isEmpty()||nextNode.isEmpty()||ticket.isEmpty()||!url.startsWith("wss://")||!url.endsWith("/v1/relay"))return;
         if(!pair.isEmpty()&&!pair.equals(nextPair))return;
@@ -182,9 +184,9 @@ final class AdaptiveTransport {
     }
     private boolean warmDirect;
     void keepDirectWarm(){warmDirect=true;startDirect();}
-    private void startDirect(){if(!directStarted){directStarted=true;events.startDirect();}}
+    private void startDirect(){if(!nexusExclusive&&!directStarted){directStarted=true;events.startDirect();}}
     void directState(MultiplayerPeers.State s){
-        if(closed)return;
+        if(closed||nexusExclusive)return;
         directOpen=s==MultiplayerPeers.State.CONNECTED;
         if(!directOpen){directSelected=false;directProofs=0;directLastPong=0;directPing=-1;}
         updateState();
@@ -192,7 +194,7 @@ final class AdaptiveTransport {
     private boolean relayReady(){return active!=null&&active.ready;}
     private void updateState(){
         if(closed)return;
-        if(nexusReady||relayReady()||(directOpen&&directSelected))state(MultiplayerPeers.State.CONNECTED);
+        if(nexusReady||(!nexusExclusive&&(relayReady()||(directOpen&&directSelected))))state(MultiplayerPeers.State.CONNECTED);
         else if(SystemClock.elapsedRealtime()-born>90000)state(MultiplayerPeers.State.FAILED);
         else if(state==MultiplayerPeers.State.CONNECTED)state(MultiplayerPeers.State.INTERRUPTED);
     }
@@ -224,6 +226,7 @@ final class AdaptiveTransport {
             if((frame[2]&255)==DATA && ++nexusFramesSent==1)android.util.Log.i("DSRNative","Nexus first D7 data frame queued");
             return true;
         }
+        if(nexusExclusive)return false;
         if(directSelected&&directOpen&&events.direct(frame))return true;
         if(relayReady()&&active.send(frame))return true;
         return directOpen&&directSelected&&events.direct(frame);
@@ -231,12 +234,14 @@ final class AdaptiveTransport {
     private boolean sendNexus(NexusPath p,byte[] frame){return p!=null&&p.ready&&p.adapter.send(frame);}
     private void reply(byte[] frame,boolean direct,SocketPath path,NexusPath viaNexus){
         if(viaNexus!=null){sendNexus(viaNexus,frame);return;}
+        if(nexusExclusive)return;
         if(direct){if(directOpen)events.direct(frame);}
         else if(path!=null)path.send(frame);
     }
-    void receiveDirect(byte[] frame){if(!closed&&directOpen)receive(frame,true,null);}
+    void receiveDirect(byte[] frame){if(!nexusExclusive&&!closed&&directOpen)receive(frame,true,null);}
     private void receive(byte[] frame,boolean direct,SocketPath path){receive(frame,direct,path,null);}
     private void receive(byte[] frame,boolean direct,SocketPath path,NexusPath viaNexus){
+        if(nexusExclusive&&viaNexus==null)return;
         if(frame.length<HEADER||frame.length>MAX+HEADER||frame[1]!=(byte)MAGIC||frame[0]<0||frame[0]>1)return;
         ByteBuffer b=ByteBuffer.wrap(frame);boolean reliable=b.get()==0;b.get();int kind=b.get()&255,flags=b.get()&255,seq=b.getInt();
         if(kind!=DATA){
@@ -294,9 +299,9 @@ final class AdaptiveTransport {
             if(relayReady()){relayPingAt=now;active.send(p);}
         }
         if(now-lastFlush>=1000){lastFlush=now;flush();}
-        if(now>=nextRenew&&nextRenew!=0&&now-lastRequest>=3000){
+        if(!nexusExclusive&&now>=nextRenew&&nextRenew!=0&&now-lastRequest>=3000){
             lastRequest=now;nextRenew=now+10000;events.request(null,true);
-        }else if(!nexusReady&&!relayReady()&&now-lastRequest>=12000&&now-born>=5000){
+        }else if(!nexusExclusive&&!nexusReady&&!relayReady()&&now-lastRequest>=12000&&now-born>=5000){
             lastRequest=now;alternateRecovery=!alternateRecovery;events.request(node.isEmpty()||!alternateRecovery?null:node,false);
         }
         updateState();worker.postDelayed(timer,250);
