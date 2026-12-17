@@ -27,11 +27,16 @@ inline std::string status="Entity Lab: aguardando runtime.";
 inline std::string lastResult, requestInfo, reservationReport="Nenhum carregamento de grupo interceptado nesta execução.";
 inline std::atomic<unsigned> reserveCalls{0},batchCalls{0},cacheCalls{0},reserveSuccess{0},cacheSuccess{0},reserveSkipped{0};
 inline std::atomic<unsigned> activeCount{0},retiringCount{0},releasedCount{0};
+inline std::atomic<unsigned> localActiveCount{0},localRetiringCount{0},lifecyclePasses{0},nativeTeardowns{0};
+inline std::atomic<uint32_t> occupancyMap{0};
+inline std::string recycleReport; // protected by uiMutex
 inline std::atomic<bool> recycleHook{false};
 inline std::string OccupancyReport(){
-    auto n=activeCount.load();
-    return "Entidades do Lab: "+std::to_string(n)+"/4 | livres="+std::to_string(n<ReserveCount?ReserveCount-n:0)+
-        " | removendo="+std::to_string(retiringCount.load())+" | vagas liberadas="+std::to_string(releasedCount.load())+
+    auto n=localActiveCount.load();
+    return "Entidades do Lab nesta região: "+std::to_string(n)+"/4 | livres="+std::to_string(n<ReserveCount?ReserveCount-n:0)+
+        " | removendo="+std::to_string(localRetiringCount.load())+" | total carregado="+std::to_string(activeCount.load())+
+        " | vagas liberadas="+std::to_string(releasedCount.load())+
+        " | passes="+std::to_string(lifecyclePasses.load())+" | destruições="+std::to_string(nativeTeardowns.load())+
         (recycleHook?"":" | reciclagem de mortos indisponível nesta build");
 }
 inline std::map<uint32_t,std::string> reservationByMap; // uiMutex, bounded by native maps
@@ -96,7 +101,7 @@ inline bool QueueBatch(int action){
         "Derrotar todos solicitado. Volte ao jogo para executar no frame nativo.";
     return true;
 }
-inline std::string Report(){if(!installed)return "Entity Lab: hooks indisponíveis para esta build.";std::lock_guard<std::mutex> l(uiMutex);return status+"\nReserva: "+reservationReport+"\n"+ReservationCounters()+"\n"+OccupancyReport()+(requestInfo.empty()?"":"\nVariante: "+requestInfo)+(lastResult.empty()||lastResult==status?"":"\nÚltima ação: "+lastResult);}
+inline std::string Report(){if(!installed)return "Entity Lab: hooks indisponíveis para esta build.";std::lock_guard<std::mutex> l(uiMutex);return status+"\nReserva: "+reservationReport+"\n"+ReservationCounters()+"\n"+OccupancyReport()+(recycleReport.empty()?"":"\nReciclagem: "+recycleReport)+(requestInfo.empty()?"":"\nVariante: "+requestInfo)+(lastResult.empty()||lastResult==status?"":"\nÚltima ação: "+lastResult);}
 inline std::string Catalog(){
     std::lock_guard<std::mutex> l(uiMutex);std::string out;
     for(size_t i=0;i<catalog.size();++i){
@@ -327,9 +332,17 @@ struct Reservation {
 };
 inline std::map<uintptr_t,Reservation> reservations;
 inline void CountSlots(){
-    unsigned active=0,retiring=0;
-    for(const auto& [g,r]:reservations)for(const auto& x:r.slots)if(x.occupied){++active;if(x.retiring)++retiring;}
-    activeCount=active;retiringCount=retiring;
+    const Heap h;
+    unsigned active=0,retiring=0,local=0,localRetiring=0;
+    const auto map=occupancyMap.load();
+    for(const auto& [g,r]:reservations){
+        const bool here=map&&h.Contains(r.map,0x28c)&&h.Read<uint32_t>(r.map+0x288)==map;
+        for(const auto& x:r.slots)if(x.occupied){
+            ++active;if(x.retiring)++retiring;
+            if(here){++local;if(x.retiring)++localRetiring;}
+        }
+    }
+    activeCount=active;retiringCount=retiring;localActiveCount=local;localRetiringCount=localRetiring;
 }
 inline void LifecyclePass(double delta,uintptr_t manager);
 inline bool CacheValid(const Heap& h,const Reservation& r){
@@ -922,31 +935,51 @@ inline uintptr_t Virtual(const Runtime& rt,const Heap& h,uintptr_t actor,size_t 
 // Only the still-registered regional owner can retire a supplemental actor.
 // Both actor pointers are inspected: +8 is the temporary backup used by the
 // incremental native map teardown, not a freed slot.
-inline bool LiveOwner(const Runtime& rt,const Heap& h,uintptr_t manager,const Reservation& r,int group){
-    if(manager!=Root(rt,0x22cf620)||!h.Contains(manager,0x548)||h.Read<int32_t>(manager+0x544)!=0||
-       group<0||group>=29||!h.Contains(r.group,0x18)||r.group<0x48||
-       !h.Contains(r.group-0x48,0xe0)||h.Read<uintptr_t>(r.group+8)!=r.table||
-       h.Read<int32_t>(r.group)!=r.initial+r.used||h.Read<int32_t>(r.group+0x10)!=0||
-       h.Read<uintptr_t>(manager+0x430+size_t(group)*8)!=r.group||
-       !h.Contains(r.table,size_t(r.initial+ReserveCount)*0x38)||!CacheValid(h,r)||
-       !r.shadow||!h.Contains(r.map,0x3b0)||h.Read<uintptr_t>(r.map+0x48)!=r.partHeader||
-       h.Read<uintptr_t>(r.map+0x30)!=r.modelHeader||h.Read<uintptr_t>(r.map+0x1f0)!=r.category||
-       h.Read<int32_t>(r.map+0x1e8)!=r.initial+r.used)return false;
-    const auto ctx=h.Read<uintptr_t>(r.group-0x48+8);
-    const auto groups=h.Read<uintptr_t>(manager+8),caches=h.Read<uintptr_t>(manager+0x518);
-    return h.Contains(ctx,0x59)&&h.Read<uint8_t>(ctx+0x58)&&h.Read<int32_t>(ctx+0x20)==group&&
-        h.Read<uintptr_t>(ctx+0x28)==r.map&&h.Contains(groups,0x1c)&&
-        group<h.Read<int32_t>(groups+0x18)+2&&h.Contains(caches,0x10+size_t(group+1)*8)&&
-        group<h.Read<int32_t>(caches+8)&&h.Read<uintptr_t>(caches+0x10+size_t(group)*8)==r.cache;
+// The world configuration pointer (manager+8) is borrowed, not allocated
+// by the character manager. Native lookup reads its +0x18 directly; allow the
+// same verified readable regions as the native heap owner, including NSO data.
+inline bool NativeReadable(const Runtime& rt,const Heap& h,uintptr_t p,size_t n){
+    return h.Contains(p,n)||MainData(rt,p,n)||MainRoData(rt,p,n);
 }
-inline bool SameActor(const Runtime& rt,const Heap& h,const Reservation& r,int i){
+inline bool NativeWritable(const Runtime& rt,const Heap& h,uintptr_t p,size_t n){
+    return h.Contains(p,n)||MainData(rt,p,n);
+}
+inline const char* OwnerFailure(const Runtime& rt,const Heap& h,uintptr_t manager,const Reservation& r,int group){
+    if(manager!=Root(rt,0x22cf620)||!h.Contains(manager,0x548))return "manager";
+    if(h.Read<int32_t>(manager+0x544)!=0)return "reset nativo";
+    if(group<0||group>=29||!h.Contains(r.group,0x18)||r.group<0x48||
+       !h.Contains(r.group-0x48,0xe0)||h.Read<uintptr_t>(r.group+8)!=r.table)return "grupo/tabela";
+    if(h.Read<int32_t>(r.group)!=r.initial+r.used||h.Read<int32_t>(r.group+0x10)!=0||
+       h.Read<uintptr_t>(manager+0x430+size_t(group)*8)!=r.group||
+       !h.Contains(r.table,size_t(r.initial+ReserveCount)*0x38))return "registro/contagem do grupo";
+    if(!CacheValid(h,r))return "cache";
+    if(!r.shadow||!h.Contains(r.map,0x3b0)||h.Read<uintptr_t>(r.map+0x48)!=r.partHeader||
+       h.Read<uintptr_t>(r.map+0x30)!=r.modelHeader||h.Read<uintptr_t>(r.map+0x1f0)!=r.category||
+       h.Read<int32_t>(r.map+0x1e8)!=r.initial+r.used)return "MSB";
+    const auto ctx=h.Read<uintptr_t>(r.group-0x48+8);
+    if(!h.Contains(ctx,0x59)||!h.Read<uint8_t>(ctx+0x58)||h.Read<int32_t>(ctx+0x20)!=group||
+       h.Read<uintptr_t>(ctx+0x28)!=r.map)return "contexto";
+    const auto groups=h.Read<uintptr_t>(manager+8),caches=h.Read<uintptr_t>(manager+0x518);
+    if(!NativeReadable(rt,h,groups,0x1c))return "configuração de regiões";
+    int32_t n=0;std::memcpy(&n,reinterpret_cast<const void*>(groups+0x18),sizeof(n));
+    if(n<0||int64_t(group)>=int64_t(n)+2)return "limite do registro";
+    if(!h.Contains(caches,0x10+size_t(group+1)*8)||group>=h.Read<int32_t>(caches+8)||
+       h.Read<uintptr_t>(caches+0x10+size_t(group)*8)!=r.cache)return "registro do cache";
+    return nullptr;
+}
+inline bool LiveOwner(const Runtime& rt,const Heap& h,uintptr_t manager,const Reservation& r,int group){
+    return !OwnerFailure(rt,h,manager,r,group);
+}
+inline bool ActorIdentity(const Runtime& rt,const Heap& h,const Reservation& r,int i,uintptr_t a){
     const auto& x=r.slots[i];auto p=r.table+size_t(r.initial+i)*0x38;
-    auto a=h.Read<uintptr_t>(p);
-    return x.occupied&&a&&a==x.actor&&!h.Read<uintptr_t>(p+8)&&h.Contains(a,0x540)&&
+    return x.occupied&&a&&h.Read<uintptr_t>(p)==a&&!h.Read<uintptr_t>(p+8)&&h.Contains(a,0x540)&&
         (h.Read<uintptr_t>(a)==rt.main.Addr(0x1b02148)||h.Read<uintptr_t>(a)==rt.main.Addr(0x1b02b20))&&
         h.Read<uint32_t>(a+8)==x.key&&h.Read<uintptr_t>(a+0x18)==p&&
         h.Read<uintptr_t>(a+0x88)==r.map&&h.Read<int32_t>(a+0x90)==r.parts+i&&
         h.Read<uint32_t>(a+0xb4)==CompactKey(x.group,r.initial+i);
+}
+inline bool SameActor(const Runtime& rt,const Heap& h,const Reservation& r,int i){
+    return ActorIdentity(rt,h,r,i,r.slots[i].actor);
 }
 inline bool Gone(const Heap& h,const SlotRecord& x,uintptr_t p){
     return x.actor&&!h.Read<uintptr_t>(p)&&!h.Read<uintptr_t>(p+8);
@@ -975,30 +1008,6 @@ inline bool RetireEligible(const Heap& h,const SlotRecord& x,uintptr_t p){
         (h.Read<int32_t>(x.actor+0x388)<=0||
          ((h.Read<uint8_t>(p+0x20)&1)&&h.Read<int32_t>(p+0x10)==0&&h.Read<int32_t>(p+0x14)==0)));
 }
-inline void LifecyclePass(double delta,uintptr_t manager){
-    const auto& rt=GetRuntime();
-    if(!recycleHook||!retiringCount||!access||!armed||netEnabled){Call(rt,0x322c60,delta,manager);return;}
-    const Heap h;
-    // The original native pass executes the resource state machine; do not
-    // fake its loaded state or directly destroy a loaded actor.
-    std::lock_guard<std::recursive_mutex> lock(nativeMutex);
-    for(auto& [g,r]:reservations)for(int i=0;i<r.used;++i){
-        auto& x=r.slots[i];if(!x.occupied||!x.retiring||!LiveOwner(rt,h,manager,r,x.group)||!SameActor(rt,h,r,i))continue;
-        auto p=r.table+size_t(r.initial+i)*0x38;
-        if(!RetireEligible(h,x,p)){x.retiring=x.nativeUnloaded=false;x.deathAt={};continue;}
-        Write(p+0x14,int32_t(0));
-        // The game's cache predicate 0x323d44 -> 0x2fbe44 -> 0x2faef8
-        // allows state-2 unloading when the exact slot's signed flag is -1.
-        Write(h.Read<uintptr_t>(r.cache+0x18)+size_t(r.initial+i)*2,uint16_t(0xffff));
-    }
-    Call(rt,0x322c60,delta,manager);
-    for(auto& [g,r]:reservations)for(int i=0;i<r.used;++i){
-        auto& x=r.slots[i];if(!x.occupied||!x.retiring||!LiveOwner(rt,h,manager,r,x.group)||!SameActor(rt,h,r,i))continue;
-        auto p=r.table+size_t(r.initial+i)*0x38;
-        x.nativeUnloaded=h.Read<int32_t>(p+0x10)==0&&h.Read<int32_t>(p+0x14)==0;
-    }
-    CountSlots();
-}
 inline bool OwnDescriptor(const Heap& h,const Reservation& r,int i){
     int pc=0;auto part=r.allocations[i];
     return Header(h,r.partHeader,pc)&&pc==r.parts+r.used&&
@@ -1006,6 +1015,19 @@ inline bool OwnDescriptor(const Heap& h,const Reservation& r,int i){
         h.Read<uintptr_t>(r.category+size_t(r.initial+i)*8)==part&&
         Entry(h,r.partHeader,pc,r.parts+i)==part&&
         h.Read<int32_t>(part+offsetof(Blob,common))==r.slots[i].id;
+}
+// Native regional reset can reconstruct a character via 0x2EC81C.
+// Re-associate only the exact supplemental descriptor, script ID/key, and
+// registered actor. Never adopt a native/original slot, or an unload backup.
+inline bool ReconcileActor(const Runtime& rt,const Heap& h,uintptr_t manager,Reservation& r,int i){
+    if(SameActor(rt,h,r,i))return true;
+    auto& x=r.slots[i];auto a=h.Read<uintptr_t>(r.table+size_t(r.initial+i)*0x38);
+    int row=-1;
+    if(!ActorIdentity(rt,h,r,i,a)||!OwnDescriptor(h,r,i)||!ScriptRow(h,r,i,row)||row<0||
+       Call<uintptr_t>(rt,0x323b58,manager,x.key)!=a)return false;
+    x.actor=a;x.nativeUnloaded=false;x.seenAlive=false;x.deathAt={};x.absentAt={};
+    x.retiring=x.manualRelease;
+    return true;
 }
 inline bool FinishRelease(const Runtime& rt,const Heap& h,uintptr_t manager,Reservation& r,int i){
     auto& x=r.slots[i];auto p=r.table+size_t(r.initial+i)*0x38;
@@ -1029,6 +1051,54 @@ inline bool FinishRelease(const Runtime& rt,const Heap& h,uintptr_t manager,Rese
         " | slots livres="+std::to_string(ReserveCount-r.Occupied())+" | vaga liberada pelo ciclo nativo",h.Read<uint32_t>(r.map+0x288));
     return true;
 }
+// Finalize at the native pass boundary. A later general frame can already
+// have a new desired state from streaming, so waiting for Tick alone loses
+// the state-0 window and leaves the logical reservation occupied indefinitely.
+inline bool FinalizeUnloaded(const Runtime& rt,const Heap& h,uintptr_t manager,Reservation& r,int i){
+    auto& x=r.slots[i];auto p=r.table+size_t(r.initial+i)*0x38;
+    if(!x.retiring||!x.nativeUnloaded||!LiveOwner(rt,h,manager,r,x.group)||!SameActor(rt,h,r,i)||
+       h.Read<int32_t>(p+0x10)!=0||h.Read<int32_t>(p+0x14)!=0)return false;
+    int row=-1;
+    if(!ScriptRow(h,r,i,row)||!OwnDescriptor(h,r,i)||
+       !NativeWritable(rt,h,Root(rt,0x22cf670),0xf8)||
+       !NativeWritable(rt,h,Root(rt,0x22cadc8),0x38)||!TextTarget(rt,rt.main.Addr(0x2ec528))||
+       Call<uintptr_t>(rt,0x323b58,manager,x.key)!=x.actor)return false;
+    // Native single-slot destructor: clears both pointers and slot state.
+    dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(0x2ec528)),r.group,r.initial+i,0,0,0,0,0,0);
+    ++nativeTeardowns;
+    if(FinishRelease(rt,h,manager,r,i))return true;
+    LOGW("EntityLab","native teardown pending final slot verification");
+    return false;
+}
+inline void LifecyclePass(double delta,uintptr_t manager){
+    const auto& rt=GetRuntime();
+    if(!recycleHook||!retiringCount||!access||!armed||netEnabled){Call(rt,0x322c60,delta,manager);return;}
+    const Heap h;
+    std::lock_guard<std::recursive_mutex> lock(nativeMutex);
+    ++lifecyclePasses;
+    for(auto& [g,r]:reservations)for(int i=0;i<r.used;++i){
+        auto& x=r.slots[i];if(!x.occupied||!x.retiring||!LiveOwner(rt,h,manager,r,x.group)||!ReconcileActor(rt,h,manager,r,i))continue;
+        if(!x.retiring)continue; // a reconstructed, non-manual actor is no longer dead
+        int row=-1;
+        if(!OwnDescriptor(h,r,i)||!ScriptRow(h,r,i,row)||
+           Call<uintptr_t>(rt,0x323b58,manager,x.key)!=x.actor)continue;
+        auto p=r.table+size_t(r.initial+i)*0x38;
+        if(!RetireEligible(h,x,p)){x.retiring=x.nativeUnloaded=false;x.deathAt={};continue;}
+        Write(p+0x14,int32_t(0));
+        // 0x323D44 -> 0x2FBE44 -> 0x2FAEF8 reads this signed cache flag.
+        Write(h.Read<uintptr_t>(r.cache+0x18)+size_t(r.initial+i)*2,uint16_t(0xffff));
+    }
+    Call(rt,0x322c60,delta,manager);
+    // The native group iterator has returned; do not destroy an actor while
+    // the state machine or its iterator still has the actor on its stack.
+    for(auto& [g,r]:reservations)for(int i=0;i<r.used;++i){
+        auto& x=r.slots[i];if(!x.occupied||!x.retiring||!LiveOwner(rt,h,manager,r,x.group)||!SameActor(rt,h,r,i))continue;
+        auto p=r.table+size_t(r.initial+i)*0x38;
+        x.nativeUnloaded=h.Read<int32_t>(p+0x10)==0&&h.Read<int32_t>(p+0x14)==0;
+        if(x.nativeUnloaded)FinalizeUnloaded(rt,h,manager,r,i);
+    }
+    CountSlots();
+}
 inline void CollectRecyclable(const Runtime& rt,const Heap& h,uintptr_t manager){
     if(!activeCount)return;
     const auto now=Clock::now();
@@ -1036,34 +1106,51 @@ inline void CollectRecyclable(const Runtime& rt,const Heap& h,uintptr_t manager)
         auto& x=r.slots[i];if(!x.occupied||!LiveOwner(rt,h,manager,r,x.group))continue;
         auto p=r.table+size_t(r.initial+i)*0x38;
         if(Gone(h,x,p)){
-            // A disappearing actor may temporarily be moved to the backup
-            // pointer. Require stable absence and native lookup failure.
+            // A disappearing actor may temporarily be moved to the backup.
+            // Require stable absence and native lookup failure.
             if(Call<uintptr_t>(rt,0x323b58,manager,x.key)){x.absentAt={};continue;}
             if(x.absentAt==Clock::time_point{})x.absentAt=now;
             if(now-x.absentAt>=std::chrono::milliseconds(500))FinishRelease(rt,h,manager,r,i);
             continue;
         }
         x.absentAt={};
-        if(!SameActor(rt,h,r,i))continue;
+        if(!ReconcileActor(rt,h,manager,r,i))continue;
         const int hp=h.Read<int32_t>(x.actor+0x388),maxHp=h.Read<int32_t>(x.actor+0x38c);
         if(hp>0&&maxHp>0&&h.Read<int32_t>(p+0x10)==2)x.seenAlive=true;
         if(!RetireEligible(h,x,p)){x.deathAt={};x.retiring=x.nativeUnloaded=false;continue;}
         if(x.deathAt==Clock::time_point{})x.deathAt=now;
         if(!RetirementDue(x.manualRelease,true,now-x.deathAt>=std::chrono::seconds(6),recycleHook.load()))continue;
         x.retiring=true;
-        if(!CanRecycle(true,false,false,x.nativeUnloaded&&h.Read<int32_t>(p+0x10)==0&&h.Read<int32_t>(p+0x14)==0))continue;
-        int row=-1;
-        if(!ScriptRow(h,r,i,row)||!OwnDescriptor(h,r,i)||!h.Contains(Root(rt,0x22cf670),0xf8)||
-           !h.Contains(Root(rt,0x22cadc8),0x38)||!TextTarget(rt,rt.main.Addr(0x2ec528))||
-           Call<uintptr_t>(rt,0x323b58,manager,x.key)!=x.actor)continue;
-        // Same single-slot destructor used by native incremental region
-        // unload, after the actual resource state machine reached state 0.
-        dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(0x2ec528)),r.group,r.initial+i,0,0,0,0,0,0);
-        if(!FinishRelease(rt,h,manager,r,i)){
-            LOGW("EntityLab","native teardown pending final slot verification");
-        }
+        // Fallback for a pass that has already unloaded but could not finish
+        // earlier (for example a temporary ownership/registration transition).
+        FinalizeUnloaded(rt,h,manager,r,i);
     }
     CountSlots();
+}
+inline void UpdateRecycleReport(const Runtime& rt,const Heap& h,uintptr_t manager){
+    static Clock::time_point next{};
+    const auto now=Clock::now();if(now<next)return;next=now+std::chrono::milliseconds(500);
+    std::string report;
+    for(const auto& [g,r]:reservations)for(int i=0;i<r.used;++i){
+        const auto& x=r.slots[i];if(!x.occupied||!x.retiring)continue;
+        if(!report.empty())report+=" | ";
+        report+="g"+std::to_string(x.group)+"/s"+std::to_string(r.initial+i)+": ";
+        if(auto why=OwnerFailure(rt,h,manager,r,x.group)){report+=why;continue;}
+        auto p=r.table+size_t(r.initial+i)*0x38;
+        if(h.Read<uintptr_t>(p+8)){report+="backup nativo";continue;}
+        if(!h.Read<uintptr_t>(p)){report+="confirmando ausência";continue;}
+        if(!SameActor(rt,h,r,i)){report+="identidade do ator";continue;}
+        int row=-1;
+        if(!OwnDescriptor(h,r,i)){report+="descritor";continue;}
+        if(!ScriptRow(h,r,i,row)){report+="scripts";continue;}
+        if(!NativeWritable(rt,h,Root(rt,0x22cf670),0xf8)||!NativeWritable(rt,h,Root(rt,0x22cadc8),0x38)){
+            report+="gerenciadores do destrutor";continue;
+        }
+        report+="estado="+std::to_string(h.Read<int32_t>(p+0x10))+" alvo="+
+            std::to_string(h.Read<int32_t>(p+0x14))+" confirmado="+std::to_string(int(x.nativeUnloaded));
+    }
+    if(report.empty()&&!retiringCount&&releasedCount)report="nenhuma remoção pendente";
+    std::lock_guard<std::mutex> l(uiMutex);recycleReport=std::move(report);
 }
 inline bool BulkTarget(const Runtime& rt,const Heap& h,uintptr_t manager,const Reservation& r,int i){
     if(i<0||i>=r.used||i>=ReserveCount)return false;
@@ -1085,19 +1172,19 @@ inline void ExecuteBatch(const Runtime& rt,const Heap& h,uintptr_t manager,Batch
     const auto now=Clock::now();
     for(auto& [g,r]:reservations)for(int i=0;i<r.used;++i){
         auto& x=r.slots[i];if(!x.occupied)continue;
-        if(action==BatchAction::Clear&&x.manualRelease){++already;continue;}
-        // A missing actor can only be reclaimed by the existing stable-absence path.
-        // Never turn an unverified or temporarily backed-up slot into a free slot.
-        if(!BulkTarget(rt,h,manager,r,i)){++skipped;continue;}
-        auto slot=r.table+size_t(r.initial+i)*0x38;
         if(action==BatchAction::Clear){
             if(!recycleHook){++skipped;continue;}
-            // Mark this exact record; the regular lifecycle hook requests
-            // native unload. Even a living actor is removed without changing HP.
-            // Native teardown must still confirm state 0 and empty pointers.
-            x.manualRelease=true;x.retiring=true;x.nativeUnloaded=false;
-            x.deathAt=now;++affected;continue;
+            // Queue intent for every occupied Lab record, even if the native
+            // owner is temporarily resetting, streaming, or using its backup.
+            // This writes only Lab bookkeeping. Every actual native mutation
+            // still requires exact owner, descriptor, and actor verification.
+            if(x.manualRelease)++already;else ++affected;
+            x.manualRelease=true;x.retiring=true;
+            if(x.deathAt==Clock::time_point{})x.deathAt=now;
+            continue;
         }
+        if(!BulkTarget(rt,h,manager,r,i)){++skipped;continue;}
+        auto slot=r.table+size_t(r.initial+i)*0x38;
         if(x.retiring||x.manualRelease){++skipped;continue;}
         if(h.Read<int32_t>(x.actor+0x388)<=0&&h.Read<int32_t>(x.actor+0x38c)>0){++already;continue;}
         if(!NativeDefeatReady(rt,h,x.actor,slot)){++skipped;continue;}
@@ -1266,7 +1353,7 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
         Done(std::string(info)+"\n"+ReservationForMap(currentMap)+"\n"+ReservationCounters()+
             "\nA reserva não move grupos já ativos. Saia ao menu/tela inicial e carregue a região em uma sessão offline.\n"+VariantInfo(a));return;
     }
-    auto& r=*target;int index=r.FreeSlot();
+    auto& r=*target;occupancyMap=currentMap;CountSlots();int index=r.FreeSlot();
     ReservationStatus("NPCs no mapa alvo: "+std::to_string(r.initial)+
         " | slots livres="+std::to_string(ReserveCount-r.Occupied())+" | "+r.shadowStorageStatus,currentMap);
     if(index<0){Done("Limite de 4 entidades simultâneas. Aguarde a remoção nativa de um inimigo para liberar vaga.");return;}
@@ -1424,7 +1511,14 @@ inline void Tick(const Runtime& rt,uintptr_t manager,uint32_t map,bool safe,uint
     if(!installed)return;
     if(!armed&&!scanning&&!observing)return;
     const Heap h;std::lock_guard<std::recursive_mutex> lock(nativeMutex);
-    if(safe&&access&&armed&&!netEnabled){CollectRecyclable(rt,h,manager);MaintainEnemyAllies(rt,h,manager);}
+    if(safe&&access&&armed&&!netEnabled){
+        const auto local=h.Contains(manager,0x68)?h.Read<uintptr_t>(manager+0x60):0;
+        const auto region=h.Contains(local,0x330)?h.Read<uintptr_t>(local+0x328):0;
+        const auto localMap=h.Contains(region,0x18)?h.Read<uintptr_t>(region+0x10):0;
+        if(h.Contains(localMap,0x28c)&&h.Read<uint32_t>(localMap+0x288))map=h.Read<uint32_t>(localMap+0x288);
+        if(map&&occupancyMap.exchange(map)!=map)CountSlots();
+        CollectRecyclable(rt,h,manager);MaintainEnemyAllies(rt,h,manager);UpdateRecycleReport(rt,h,manager);
+    }
     if(BatchTick(rt,h,manager,safe))return;
     bool spawnPending=false;
     {std::lock_guard<std::mutex> l(uiMutex);spawnPending=request.has_value();}
