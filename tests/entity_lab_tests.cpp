@@ -15,6 +15,18 @@ int main(){
     assert(!ValidShadowLayout(174,100,1177,MaxParts));
     assert(ShadowHeaderBytes(1177)==9480&&ShadowHeaderBytes(495)==4024);
     assert(ShadowCategoryBytes(174)==1424);
+    assert(ModelReserveCount==36&&ModelShadowHeaderBytes(495)==4280);
+    assert(!ValidShadowLayout(174,100,1177,MaxParts-35));
+    std::array<bool,ReserveCount> occupied{};
+    for(int i=0;i<4;++i){assert(FirstFree(occupied)==i);occupied[i]=true;}
+    assert(FirstFree(occupied)==-1);
+    assert(!CanRecycle(true,true,true,true)); // incremental backup
+    assert(!CanRecycle(false,false,true,true)); // changed owner
+    assert(!CanRecycle(true,false,false,false)); // still loaded
+    assert(CanRecycle(true,false,false,true)&&CanRecycle(true,false,true,false));
+    occupied[1]=false;
+    assert(FirstFree(occupied)==1);occupied[1]=true;
+    assert(FirstFree(occupied)==-1);
     assert(ModelName("c1234")&&!ModelName("c1/34")&&!ModelName("c12345"));
     assert(ValidTeam(-1)&&ValidTeam(13)&&!ValidTeam(5)&&!ValidTeam(19));
     assert(ValidDistance(300)&&!ValidDistance(0)&&!ValidDistance(1001));

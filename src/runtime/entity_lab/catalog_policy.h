@@ -8,13 +8,23 @@
 
 namespace dsr::entity_lab {
 constexpr int ReserveCount=4;
+constexpr int ModelReserveCount=9*ReserveCount;
+// Logical occupancy is independent of the native table high-water mark.
+inline int FirstFree(const std::array<bool,ReserveCount>& occupied){
+    for(int i=0;i<ReserveCount;++i)if(!occupied[i])return i;
+    return -1;
+}
+inline size_t ModelShadowHeaderBytes(int rows){return 0x18+size_t(rows+ModelReserveCount+1)*8;}
+inline bool CanRecycle(bool exactOwner,bool backup,bool absent,bool unloaded){
+    return exactOwner&&!backup&&(absent||unloaded);
+}
 constexpr int MaxSlots=2047; // compact native slot key uses 11 bits
 constexpr int MaxParts=32768;
 constexpr int MaxCatalog=8192;
 constexpr int TeamDefault=-1;
 inline bool ValidShadowLayout(int slots,int base,int parts,int models){
     return slots>0&&slots<=MaxSlots-ReserveCount&&base>=0&&parts>=slots&&base<=parts-slots&&
-        parts<=MaxParts-ReserveCount&&models>=0&&models<=MaxParts-ReserveCount;
+        parts<=MaxParts-ReserveCount&&models>=0&&models<=MaxParts-ModelReserveCount;
 }
 inline size_t ShadowHeaderBytes(int rows){return 0x18+size_t(rows+ReserveCount+1)*8;}
 inline size_t ShadowCategoryBytes(int slots){return size_t(slots+ReserveCount)*8;}

@@ -60,7 +60,7 @@ final class EntityLab {
         if(dialog!=null||!allowed()){toast("Entity Lab disponível somente offline, com modo desenvolvedor.");return;}
         SettingsMenu.refreshDeveloperAccess(activity);
         LinearLayout body=new LinearLayout(activity);body.setOrientation(LinearLayout.VERTICAL);
-        body.addView(EnhancedDialog.text(activity,"Teste experimental offline. Use um save descartável. Inimigos novos são criados pelo jogo; IA e ciclo de vida continuam nativos. Recarregue o mapa antes de entrar online.",12,0xFFFFB49C));
+        body.addView(EnhancedDialog.text(activity,"Teste experimental offline. Use um save descartável. Até 4 inimigos simultâneos. As vagas retornam após a remoção nativa; IA e ciclo de vida continuam nativos. Recarregue o mapa antes de entrar online.",12,0xFFFFB49C));
         status=EnhancedDialog.text(activity,"",13,SettingsMenu.TEXT);body.addView(status);
         button(body,"Preparar catálogo / reservar slots",()->{
             if(!allowed())return;
