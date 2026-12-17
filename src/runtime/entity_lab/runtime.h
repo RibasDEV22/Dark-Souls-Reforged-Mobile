@@ -281,6 +281,8 @@ inline void CaptureMap(const Heap& h,uintptr_t map,uint32_t requestedMap=0){
 struct SlotRecord {
     uintptr_t actor=0;
     int id=-1,modelIndex=-1,group=-1;
+    int enemyTeam=-1; // resolved native team for the enemy-hostile intent
+    Clock::time_point teamRefreshAt{};
     uint32_t key=0;
     bool occupied=false,seenAlive=false,retiring=false,nativeUnloaded=false;
     Clock::time_point deathAt{},absentAt{};
@@ -1046,18 +1048,52 @@ inline void CollectRecyclable(const Runtime& rt,const Heap& h,uintptr_t manager)
 }
 inline bool ApplyTeam(const Runtime& rt,const Heap& h,uintptr_t actor,int team){
     if(team==TeamDefault)return true;
-    if(!ValidTeam(team)||!Virtual(rt,h,actor,0x110)||h.Read<int32_t>(actor+0xb0)==5||
+    if(!ValidNativeTeam(team)||!Virtual(rt,h,actor,0x110)||h.Read<int32_t>(actor+0xb0)==5||
        Call<bool>(rt,0x2d4ac0,actor))return false;
     const auto c=h.Read<uintptr_t>(actor+0x48);
     if(!h.Contains(c,0x260))return false;
     Write(actor+0xb0,int32_t(team));Call(rt,0x2c3e84,c+0x248);
     return h.Read<int32_t>(actor+0xb0)==team;
 }
+inline EnemyAllyTeam ResolveEnemyAlly(const Runtime& rt,const Heap& h,uintptr_t manager){
+    const auto& data=rt.main_nso.data;
+    const auto attack=rt.main.Addr(0x1b053e8),hostile=rt.main.Addr(0x1b05551);
+    if(!player_reader::InRange(rt.main.Addr(data.mem_offset),data.size,attack,NativeRelationBytes)||
+       !player_reader::InRange(rt.main.Addr(data.mem_offset),data.size,hostile,NativeRelationBytes)||
+       !TextTarget(rt,rt.main.Addr(0x2d46f4))||!h.Contains(manager,0x68))return {};
+    auto player=h.Read<uintptr_t>(manager+0x60);
+    if(!h.Contains(player,0x540)||h.Read<uintptr_t>(player)!=rt.main.Addr(0x1b02b20)||
+       !NormalPlayerTeam(Call<int>(rt,0x2d46f4,player)))return {};
+    return SelectEnemyAlly(reinterpret_cast<const uint8_t*>(attack),reinterpret_cast<const uint8_t*>(hostile));
+}
+inline void MaintainEnemyAllies(const Runtime& rt,const Heap& h,uintptr_t manager){
+    if(!activeCount)return;
+    auto now=Clock::now();
+    for(auto& [g,r]:reservations)for(int i=0;i<r.used;++i){
+        auto& x=r.slots[i];
+        if(!x.occupied||!x.seenAlive||x.retiring||x.enemyTeam<0||now<x.teamRefreshAt)continue;
+        x.teamRefreshAt=now+std::chrono::milliseconds(500);
+        if(!LiveOwner(rt,h,manager,r,x.group)||!SameActor(rt,h,r,i))continue;
+        auto slot=r.table+size_t(r.initial+i)*0x38;
+        if(h.Read<int32_t>(slot+0x10)!=2||h.Read<int32_t>(x.actor+0x388)<=0)continue;
+        if(h.Read<int32_t>(x.actor+0xb0)==x.enemyTeam)continue;
+        // A native initialization/streaming refresh can restore the base
+        // NpcParam team. Reapply only our owned actor's verified selection.
+        // Do not remove special-effect overrides or bypass protected teams.
+        auto resolved=ResolveEnemyAlly(rt,h,manager);
+        if(resolved.team!=x.enemyTeam)continue;
+        const int effective=Call<int>(rt,0x2d46f4,x.actor);
+        if(effective!=h.Read<int32_t>(x.actor+0xb0))continue;
+        if(ApplyTeam(rt,h,x.actor,x.enemyTeam))
+            LOGI("EntityLab","enemy-ally team restored id=%d team=%d",x.id,x.enemyTeam);
+    }
+}
 struct Observation {
     uintptr_t group=0,actor=0,table=0,map=0,manager=0,controller=0;
     int slot=0,id=0,team=-1;
     uint32_t key=0;
     Clock::time_point deadline{};
+    bool enemyAlly=false,bossHostile=false;
 };
 inline std::optional<Observation> observing;
 inline void Observe(const Runtime& rt,const Heap& h,uint32_t selected){
@@ -1093,7 +1129,15 @@ inline void Observe(const Runtime& rt,const Heap& h,uint32_t selected){
         int actual=h.Read<int32_t>(o.actor+0xb0);char line[200];
         std::snprintf(line,sizeof(line),"Entity Lab: ator novo confirmado | ID %d | key %08x | slot %d | HP %d/%d | equipe %d%s",
             o.id,o.key,o.slot,h.Read<int32_t>(o.actor+0x388),h.Read<int32_t>(o.actor+0x38c),actual,faction?"":" (facção não confirmada)");
-        observing.reset();Done(line);return;
+        std::string result=line;
+        if(o.enemyAlly){
+            const int effective=Call<int>(rt,0x2d46f4,o.actor);
+            result+="\nHostil aos inimigos: ";
+            result+=(faction&&effective==o.team?"facção nativa confirmada":"facção efetiva não confirmada");
+            result+=" | desejada="+std::to_string(o.team)+" efetiva="+std::to_string(effective)+
+                " | inimigos comuns: matrizes OK | bosses: "+(o.bossHostile?"matrizes OK":"não confirmado");
+        }
+        observing.reset();Done(result);return;
     }
     if(Clock::now()>o.deadline){
         char detail[240];std::snprintf(detail,sizeof(detail),"Ator registrado, confirmação incompleta: recursos=%d registro=%d transform=%d HP=%d/%d | slot=%d ID=%d key=%08x",
@@ -1160,6 +1204,16 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
         Done("Grupo reservado, mas slot/cache ainda não está pronto. | "+ReservationForMap(currentMap));return;
     }
     if(!h.Contains(writer,0x38)){Done("Contexto gráfico não disponível.");return;}
+    const bool enemyAlly=req.team==TeamEnemyHostile;
+    EnemyAllyTeam selection;
+    int nativeTeam=req.team;
+    if(enemyAlly){
+        selection=ResolveEnemyAlly(rt,h,manager);
+        if(selection.team<0){
+            Done("Hostil aos inimigos: nenhuma facção nativa verificada contra inimigos comuns e amigável ao jogador. Spawn cancelado.");return;
+        }
+        nativeTeam=selection.team;
+    }
     if(!NpcRow(rt,h,a.npc)){Done("NpcParam não resolvido para esta variante.");return;}
     if(a.human>0){
         // Native PlayerIns factory fetches ChrInitParam before constructing a
@@ -1215,8 +1269,9 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
     if(!bind||!finish){Done("Ator criado; finalizadores gráficos não verificados.");return;}
     arch::GuestCall<void>(reinterpret_cast<const void*>(bind),actor,writer,handle);
     arch::GuestCall<void>(reinterpret_cast<const void*>(finish),actor,h.Read<uintptr_t>(ctl+0xa0));
-    ApplyTeam(rt,h,actor,req.team);
-    observing=Observation{r.group,actor,r.table,r.map,manager,ctl,slot,ap.id,req.team,key,Clock::now()+std::chrono::seconds(15)};
+    if(enemyAlly)record.enemyTeam=nativeTeam;
+    ApplyTeam(rt,h,actor,nativeTeam);
+    observing=Observation{r.group,actor,r.table,r.map,manager,ctl,slot,ap.id,nativeTeam,key,Clock::now()+std::chrono::seconds(15),enemyAlly,selection.bosses};
     Status("Ator novo registrado: "+VariantInfo(a)+"\nAguardando recursos e inicialização nativos...");
     LOGI("EntityLab","new actor model=%s id=%d group=%d slot=%d key=%x",a.model.c_str(),ap.id,group,slot,key);
 }
@@ -1282,7 +1337,7 @@ inline void Tick(const Runtime& rt,uintptr_t manager,uint32_t map,bool safe,uint
     if(!installed)return;
     if(!armed&&!scanning&&!observing)return;
     const Heap h;std::lock_guard<std::recursive_mutex> lock(nativeMutex);
-    if(safe&&access&&armed&&!netEnabled)CollectRecyclable(rt,h,manager);
+    if(safe&&access&&armed&&!netEnabled){CollectRecyclable(rt,h,manager);MaintainEnemyAllies(rt,h,manager);}
     bool spawnPending=false;
     {std::lock_guard<std::mutex> l(uiMutex);spawnPending=request.has_value();}
     // Do not start/advance unrelated MSB loading in the same tick as a spawn.

@@ -22,13 +22,49 @@ constexpr int MaxSlots=2047; // compact native slot key uses 11 bits
 constexpr int MaxParts=32768;
 constexpr int MaxCatalog=8192;
 constexpr int TeamDefault=-1;
+constexpr int TeamEnemyHostile=-2; // UI intent, never a native TeamType
+constexpr int NativeTeamCount=19;
+constexpr int NativeRelationBytes=NativeTeamCount*NativeTeamCount;
+constexpr std::array<int,3> PlayerAllies{1,2,4};
+constexpr std::array<int,4> EnemyAllyCandidates{12,1,2,4};
+constexpr bool NormalPlayerTeam(int t){return t==1||t==2||t==4;}
+struct EnemyAllyTeam {int team=-1;bool bosses=false;};
+inline bool NativeRelationShape(const uint8_t* attack,const uint8_t* hostile){
+    if(!attack||!hostile)return false;
+    for(int i=0;i<NativeRelationBytes;++i)if(attack[i]>1||hostile[i]>1)return false;
+    // Same exact-build anchor already used by the native invasion policy.
+    for(int a:{1,2,3,4})for(int b:{1,2,3,4}){
+        const uint8_t expected=uint8_t((a==3)!=(b==3));
+        if(attack[a*NativeTeamCount+b]!=expected||hostile[a*NativeTeamCount+b]!=expected)return false;
+    }
+    return true;
+}
+inline bool MutualRelation(const uint8_t* attack,const uint8_t* hostile,int a,int b,bool expected){
+    return attack[a*NativeTeamCount+b]==expected&&hostile[a*NativeTeamCount+b]==expected&&
+           attack[b*NativeTeamCount+a]==expected&&hostile[b*NativeTeamCount+a]==expected;
+}
+inline EnemyAllyTeam SelectEnemyAlly(const uint8_t* attack,const uint8_t* hostile){
+    if(!NativeRelationShape(attack,hostile))return {};
+    EnemyAllyTeam ordinaryOnly;
+    // Prefer the dedicated native candidate 12, but never assume its
+    // semantics: the loaded attack AND hostility cells must prove them.
+    for(int team:EnemyAllyCandidates){
+        bool friendly=MutualRelation(attack,hostile,team,team,false);
+        for(int ally:PlayerAllies)friendly&=MutualRelation(attack,hostile,team,ally,false);
+        if(!friendly||!MutualRelation(attack,hostile,team,6,true))continue;
+        if(MutualRelation(attack,hostile,team,7,true))return {team,true};
+        if(ordinaryOnly.team<0)ordinaryOnly={team,false};
+    }
+    return ordinaryOnly;
+}
 inline bool ValidShadowLayout(int slots,int base,int parts,int models){
     return slots>0&&slots<=MaxSlots-ReserveCount&&base>=0&&parts>=slots&&base<=parts-slots&&
         parts<=MaxParts-ReserveCount&&models>=0&&models<=MaxParts-ModelReserveCount;
 }
 inline size_t ShadowHeaderBytes(int rows){return 0x18+size_t(rows+ReserveCount+1)*8;}
 inline size_t ShadowCategoryBytes(int slots){return size_t(slots+ReserveCount)*8;}
-inline bool ValidTeam(int t){return t==TeamDefault||t==0||t==1||t==6||t==13;}
+inline bool ValidTeam(int t){return t==TeamEnemyHostile||t==TeamDefault||t==0||t==1||t==6||t==13;}
+inline bool ValidNativeTeam(int t){return t==0||t==1||t==2||t==4||t==6||t==12||t==13;}
 inline bool ValidDistance(int cm){return cm>=100&&cm<=1000;}
 inline bool ValidCount(int n){return n>0&&n<=MaxSlots-ReserveCount;}
 // Reserving hidden native storage must not depend on when the Java developer

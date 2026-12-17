@@ -21,8 +21,8 @@ import java.io.File;
 
 /** Developer-only offline native entity constructor. A successful queue is not a completed spawn. */
 final class EntityLab {
-    private static final int[] TEAMS={-1,1,13,0,6};
-    private static final String[] TEAM_NAMES={"Padrão do inimigo","Amigável ao host/aliados","Hostil aos jogadores","Neutro","Inimigo padrão"};
+    private static final int[] TEAMS={-1,1,13,0,6,-2};
+    private static final String[] TEAM_NAMES={"Padrão do inimigo","Amigável ao host/aliados","Hostil aos jogadores","Neutro","Inimigo padrão","Hostil aos inimigos (aliado)"};
     private final GameActivity activity;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private EnhancedDialog dialog;

@@ -28,7 +28,27 @@ int main(){
     assert(FirstFree(occupied)==1);occupied[1]=true;
     assert(FirstFree(occupied)==-1);
     assert(ModelName("c1234")&&!ModelName("c1/34")&&!ModelName("c12345"));
-    assert(ValidTeam(-1)&&ValidTeam(13)&&!ValidTeam(5)&&!ValidTeam(19));
+    assert(ValidTeam(-1)&&ValidTeam(13)&&ValidTeam(TeamEnemyHostile)&&!ValidTeam(5)&&!ValidTeam(19));
+    assert(!ValidNativeTeam(TeamEnemyHostile)&&ValidNativeTeam(12)&&!ValidNativeTeam(5));
+    // Simulated native matrices: prove both directions, player safety,
+    // dedicated candidate preference, verified fallback, and malformed data.
+    std::array<uint8_t,NativeRelationBytes> attack{},hostile{};
+    auto relation=[&](int a,int b,uint8_t value){
+        attack[a*NativeTeamCount+b]=attack[b*NativeTeamCount+a]=value;
+        hostile[a*NativeTeamCount+b]=hostile[b*NativeTeamCount+a]=value;
+    };
+    for(int ally:PlayerAllies)relation(ally,3,1);
+    assert(SelectEnemyAlly(attack.data(),hostile.data()).team==-1);
+    relation(12,6,1);relation(12,7,1);
+    auto selected=SelectEnemyAlly(attack.data(),hostile.data());
+    assert(selected.team==12&&selected.bosses);
+    relation(12,1,1);relation(1,6,1);
+    selected=SelectEnemyAlly(attack.data(),hostile.data());
+    assert(selected.team==1&&!selected.bosses);
+    relation(1,7,1);assert(SelectEnemyAlly(attack.data(),hostile.data()).bosses);
+    hostile[6*NativeTeamCount+1]=0;
+    assert(SelectEnemyAlly(attack.data(),hostile.data()).team==-1);
+    attack[0]=2;assert(!NativeRelationShape(attack.data(),hostile.data()));
     assert(ValidDistance(300)&&!ValidDistance(0)&&!ValidDistance(1001));
     assert(GlobalPart(60,12,300,11)==71&&GlobalPart(60,12,300,12)==300);
     assert(SlotFromPart(60,12,300,2,301)==13&&SlotFromPart(60,12,300,2,72)==-1);
