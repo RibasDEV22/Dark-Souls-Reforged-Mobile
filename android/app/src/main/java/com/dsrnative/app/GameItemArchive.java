@@ -541,8 +541,8 @@ final class GameItemArchive {
     }
     // Original NpcParam row labels are a secondary source when the localized
     // game FMG does not contain a display name. The data stays on-device.
-    Map<Integer,String> npcParamLabels(){
-        Map<Integer,String> names=new HashMap<>();
+    Map<Integer,EntityLabMetadata.Npc> npcParamMetadata(){
+        Map<Integer,EntityLabMetadata.Npc> names=new HashMap<>();
         try{
             byte[] raw=resource("param/gameparam/gameparam.parambnd.dcx");
             if(raw==null)raw=resource("param/gameparam/gameparam.parambnd");
@@ -560,21 +560,68 @@ final class GameItemArchive {
                 else if(!paramType(param,"NPC_PARAM_ST")&&full>0&&full<=8*1024*1024)param=inflate(param,0,param.length,full);
                 if(!paramType(param,"NPC_PARAM_ST"))continue;
                 ByteBuffer rows=le(param);int n=rows.getShort(10)&65535,strings=rows.getInt(0);
-                if(n<1||n>16000||!fits(48,n*12L,param.length)||strings<48+n*12||strings>=param.length)continue;
-                // DS1 PARAM row headers: ID, data offset, name offset. Label
-                // encoding bit is at 0x2e (Unicode vs Shift-JIS).
+                if(n<1||n>16000||!fits(48,n*12L,param.length)||strings<48+n*12||strings>param.length)continue;
+                int endRows=48+n*12;
+                TreeSet<Integer> offsets=new TreeSet<>();
+                for(int j=0;j<n;j++){
+                    int at=rows.getInt(48+j*12+4);
+                    if(at>=endRows&&at<strings)offsets.add(at);
+                }
                 boolean wide=(param[0x2e]&1)!=0;
                 Charset encoding=wide?StandardCharsets.UTF_16LE:Charset.forName("Shift_JIS");
                 for(int j=0;j<n;j++){
-                    int at=48+j*12,id=rows.getInt(at),label=rows.getInt(at+8);
-                    if(id<0||label<strings||label>=param.length||(wide&&(label&1)!=0))continue;
-                    String value=zstr(param,label,param.length,wide,encoding).replaceAll("[\\p{Cntrl}]"," ").trim();
-                    if(!value.isEmpty()&&value.length()<=128&&value.indexOf('\uFFFD')<0)names.putIfAbsent(id,value);
+                    int at=48+j*12,id=rows.getInt(at),data=rows.getInt(at+4),label=rows.getInt(at+8);
+                    if(id<0||!offsets.contains(data))continue;
+                    Integer next=offsets.higher(data);int end=next==null?strings:next;
+                    if(!fits(data,0x12f,end))continue;
+                    int nameId=rows.getInt(data+8),npcType=param[data+0x12e]&255;
+                    if(npcType>5)npcType=-1;
+                    String value="";
+                    if(label>=strings&&label<param.length&&(!wide||(label&1)==0)){
+                        value=zstr(param,label,param.length,wide,encoding).replaceAll("[\\p{Cntrl}]"," ").trim();
+                        if(value.length()>128||value.indexOf('\uFFFD')>=0)value="";
+                    }
+                    int noRespawn=fits(data,0x149,end)?((param[data+0x148]&2)!=0?1:0):-1;
+                    names.putIfAbsent(id,new EntityLabMetadata.Npc(nameId,npcType,noRespawn,value));
                 }
                 break;
             }
         }catch(RuntimeException e){Log.w("EntityLab","Local NPC PARAM labels unavailable",e);}
         return names;
+    }
+    EntityLabMetadata entityLabMetadata(String lang){
+        EntityLabMetadata result=new EntityLabMetadata();
+        result.params.putAll(npcParamMetadata());
+        // Installed FMG, not embedded text. Prefer requested language over English.
+        if(!"en-US".equals(lang)&&!"en".equals(lang))result.names.putAll(ItemNameTable.decode(names("en-US","npc")));
+        result.names.putAll(ItemNameTable.decode(names(lang,"npc")));
+        index();
+        Map<Integer,String> maps=new LinkedHashMap<>();
+        File[] loose=new File(dir,"event").listFiles();
+        if(loose!=null)for(File f:loose){
+            String n=f.getName();
+            if(!f.isFile()||!n.matches("(?i)m[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}\\.emevd(\\.dcx)?"))continue;
+            try{
+                int id=(Integer.parseInt(n.substring(1,3))<<24)|(Integer.parseInt(n.substring(4,6))<<16)|
+                       (Integer.parseInt(n.substring(7,9))<<8)|Integer.parseInt(n.substring(10,12));
+                maps.putIfAbsent(id,"event/"+n);
+            }catch(NumberFormatException ignored){}
+        }
+        for(int a=1;a<100;a++)for(int m=0;m<100;m++){
+            int id=(a<<24)|(m<<16);
+            if(maps.containsKey(id))continue;
+            String path="event/m"+(a<10?"0":"")+a+"_"+(m<10?"0":"")+m+"_00_00.emevd";
+            if(index.containsKey(hash(path+".dcx")))maps.put(id,path+".dcx");
+            else if(index.containsKey(hash(path)))maps.put(id,path);
+        }
+        int budget=512;
+        for(Map.Entry<Integer,String> map:maps.entrySet()){
+            if(--budget<0||Thread.currentThread().isInterrupted())break;
+            byte[] data=resource(map.getValue());
+            for(Map.Entry<Integer,Integer> bar:EntityLabMetadata.readBossBars(data).entrySet())
+                result.bossBars.merge(EntityLabMetadata.key(map.getKey(),bar.getKey()),bar.getValue(),(a,b)->a.equals(b)?a:0);
+        }
+        return result;
     }
     // Switch retail icon sheets (dvdbnd1 path hashes, independently documented).
     // No texture assets are embedded; the bytes always come from the installed game.

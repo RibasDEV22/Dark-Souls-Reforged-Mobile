@@ -5,6 +5,7 @@ import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.widget.ArrayAdapter;
+import android.widget.AdapterView;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -13,8 +14,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Collections;
 import java.util.Comparator;
 import java.text.Normalizer;
 import java.io.File;
@@ -28,23 +27,30 @@ final class EntityLab {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private EnhancedDialog dialog;
     private TextView status, count, spawn;
-    private Spinner catalog, team;
+    private Spinner catalog, team, category;
+    private static final int[] FILTERS={-1,EntityLabMetadata.COMMON,EntityLabMetadata.MINIBOSS,EntityLabMetadata.BOSS,EntityLabMetadata.OTHER,EntityLabMetadata.UNKNOWN};
+    private static final String[] FILTER_NAMES={"Todas as entidades","Inimigos comuns","Mini-bosses / fortes","Bosses","NPCs / outros","Não classificados"};
     private EditText search;
     private SeekBar distance;
     private final ArrayList<Row> rows=new ArrayList<>(),filtered=new ArrayList<>();
     private String lastCatalog="";
     private String labelsPath="";
     private boolean labelsLoading;
-    private Map<Integer,String> labels=Collections.emptyMap();
+    private EntityLabMetadata metadata=new EntityLabMetadata();
+    private int pollCount;
+    private String lastSpawnName="";
     private static String normalize(String s){
         return Normalizer.normalize(s,Normalizer.Form.NFD).replaceAll("\\p{M}+","").toLowerCase(Locale.ROOT);
     }
     private int chosen=-1;
     private static final class Row {
         final int index;
-        final String text,search,name;
-        Row(int i,String title,String details,boolean named){
-            index=i;name=named?title:"";text=title+" | "+details;search=normalize(text);
+        final String text,search,name,sortName;
+        final int category;
+        Row(int i,EntityLabMetadata.Display title,String details,String aliases){
+            index=i;name=title.name;sortName=normalize(name);category=title.category;
+            text=title.name+" | "+details+" · "+title.source;
+            search=normalize(text+" "+EntityLabMetadata.CATEGORIES[category]+" "+aliases);
         }
     }
     EntityLab(GameActivity activity){this.activity=activity;}
@@ -70,7 +76,11 @@ final class EntityLab {
                 close();
             }else toast("Runtime indisponível ou sessão online.");
         });
-        body.addView(EnhancedDialog.text(activity,"Inimigo / variante",14,SettingsMenu.TEXT));
+        body.addView(EnhancedDialog.text(activity,"Categoria da entidade",14,SettingsMenu.TEXT));
+        category=new Spinner(activity);
+        ArrayAdapter<String> categories=new ArrayAdapter<>(activity,android.R.layout.simple_spinner_item,FILTER_NAMES);
+        categories.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);category.setAdapter(categories);body.addView(category);
+        body.addView(EnhancedDialog.text(activity,"Entidade / variante",14,SettingsMenu.TEXT));
         search=new EditText(activity);search.setSingleLine(true);search.setHint("Pesquisar nome, modelo, NpcParam, mapa...");
         search.setTextColor(SettingsMenu.TEXT);search.setHintTextColor(0xFF969DA5);body.addView(search);
         catalog=new Spinner(activity);body.addView(catalog);
@@ -91,6 +101,7 @@ final class EntityLab {
             if(i<0||i>=filtered.size()||t<0||t>=TEAMS.length){toast("Selecione uma variante do catálogo.");return;}
             chosen=filtered.get(i).index;
             if(SettingsMenu.nativeEntityLabSpawn(chosen,TEAMS[t],100+distance.getProgress()*50)){
+                lastSpawnName=filtered.get(i).name;
                 toast("Spawn enfileirado. Reabra o Lab para consultar o resultado.");close();
             }else toast("Spawn recusado: verifique preparo, catálogo e solicitação anterior.");
         });
@@ -99,17 +110,21 @@ final class EntityLab {
         button(body,"Atualizar catálogo / relatório",()->refresh(true));
         button(body,"Copiar resultado",()->{
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
-            if(clipboard!=null)clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Entity Lab",SettingsMenu.nativeEntityLabStatus()));
+            if(clipboard!=null)clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Entity Lab",report()));
         });
         search.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int c,int a){}
             public void onTextChanged(CharSequence s,int start,int before,int c){filter();}
             public void afterTextChanged(Editable e){}
         });
+        category.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(AdapterView<?> parent,android.view.View view,int position,long id){if(dialog!=null)filter();}
+            public void onNothingSelected(AdapterView<?> parent){}
+        });
         dialog=new EnhancedDialog.Builder(activity).setTitle("Entity Lab").setView(body)
                 .setPositiveButton("Voltar ao jogo",null).create();
         dialog.setOnDismissListener(d->{dialog=null;handler.removeCallbacks(poll);});
-        dialog.show();loadLabels();refresh(true);handler.postDelayed(poll,1000);
+        dialog.show();pollCount=0;loadLabels();refresh(true);handler.postDelayed(poll,1000);
     }
     private void batch(int action){
         if(!allowed()){toast("Entity Lab disponível somente offline.");return;}
@@ -121,65 +136,85 @@ final class EntityLab {
         }
     }
     private final Runnable poll=new Runnable(){
-        public void run(){if(dialog==null)return;if(!allowed()){close();return;}refresh(false);handler.postDelayed(this,1000);}
+        public void run(){if(dialog==null)return;if(!allowed()){close();return;}refresh(++pollCount%2==0);handler.postDelayed(this,1000);}
     };
     private void loadLabels(){
-        String path=SettingsMenu.itemGameDirectory();
-        if(path==null||path.isEmpty()||path.equals(labelsPath)||labelsLoading)return;
+        String path=SettingsMenu.itemGameDirectory(),lang=Strings.itemLanguage();
+        if(path==null||path.isEmpty()||labelsLoading)return;
+        String key=path+"|"+lang;
+        if(key.equals(labelsPath))return;
         labelsLoading=true;
         new Thread(()->{
-            Map<Integer,String> result;
-            try{result=new GameItemArchive(new File(path)).npcParamLabels();}
-            catch(RuntimeException e){result=Collections.emptyMap();}
-            final Map<Integer,String> ready=result;
+            EntityLabMetadata result;
+            try{result=new GameItemArchive(new File(path)).entityLabMetadata(lang);}
+            catch(RuntimeException e){result=new EntityLabMetadata();}
+            final EntityLabMetadata ready=result;
             handler.post(()->{
-                labelsLoading=false;labelsPath=path;labels=ready;
-                lastCatalog="";if(dialog!=null)refresh(true);
+                labelsLoading=false;labelsPath=key;metadata=ready;
+                lastCatalog="";if(dialog!=null){refresh(true);loadLabels();}
             });
         },"EntityLab-Names").start();
+    }
+    private String report(){
+        String nativeStatus=SettingsMenu.nativeEntityLabStatus();
+        return lastSpawnName.isEmpty()?nativeStatus:nativeStatus+"\nÚltima entidade solicitada: "+lastSpawnName;
     }
     private void refresh(boolean catalogToo){
         if(dialog==null||!allowed())return;
         try{
-            status.setText(SettingsMenu.nativeEntityLabStatus());
-            if(catalogToo){
-                String raw=SettingsMenu.nativeEntityLabCatalog();
-                if(raw==null)raw="";
-                if(!raw.equals(lastCatalog)||rows.isEmpty()){
-                    lastCatalog=raw;rows.clear();
-                    for(String line:raw.split("\n")){
-                        String[] a=line.split("\t",-1);
-                        if(a.length!=7&&a.length!=9)continue;
-                        try{
-                            String original=a.length==9?a[7]:"";
-                            String label=labels.get(Integer.parseInt(a[2]));
-                            String title=!original.isEmpty()?original:(label!=null&&!label.isEmpty()?label+" (PARAM)":a[1]+" (sem nome registrado)");
-                            String details=a[1]+" · "+a[6]+" | NPC "+a[2]+" | Think "+a[3]+
-                                ("-1".equals(a[4])||"0".equals(a[4])?"":" | Human "+a[4])+" | "+a[5]+
-                                (a.length==9&&!"-1".equals(a[8])?" | NameID "+a[8]:"");
-                            rows.add(new Row(Integer.parseInt(a[0]),title,details,!original.isEmpty()||label!=null));
-                        }
-                        catch(NumberFormatException ignored){}
-                    }
-                    rows.sort(Comparator.comparing((Row r)->r.name.isEmpty()).thenComparing(r->normalize(r.name)).thenComparingInt(r->r.index));
-                }
-                filter();
+            status.setText(report());
+            if(!catalogToo)return;
+            String raw=SettingsMenu.nativeEntityLabCatalog();
+            if(raw==null)raw="";
+            if(raw.equals(lastCatalog)&&!rows.isEmpty())return;
+            lastCatalog=raw;rows.clear();
+            for(String line:raw.split("\n")){
+                String[] a=line.split("\t",-1);
+                if(a.length!=7&&a.length!=9&&a.length!=11&&a.length!=12)continue;
+                try{
+                    int index=Integer.parseInt(a[0]),npc=Integer.parseInt(a[2]);
+                    int map=(int)Long.parseLong(a[5],16);
+                    int nameId=a.length>=9?Integer.parseInt(a[8]):-1;
+                    int npcType=a.length>=11?Integer.parseInt(a[9]):-1,entity=a.length>=11?Integer.parseInt(a[10]):-1;
+                    int noRespawn=a.length==12?Integer.parseInt(a[11]):-1;
+                    EntityLabMetadata.Display title=metadata.resolve(a[1],npc,map,entity,nameId,npcType,noRespawn,a.length>=9?a[7]:"");
+                    EntityLabMetadata.Npc param=metadata.params.get(npc);
+                    String label=param!=null?param.label:"";
+                    String details=a[1]+" · "+a[6]+" | NPC "+a[2]+" | Think "+a[3]+
+                        ("-1".equals(a[4])||"0".equals(a[4])?"":" | Human "+a[4])+" | "+a[5]+
+                        (nameId>0?" | NameID "+nameId:"");
+                    if(EntityLabMetadata.validName(label)&&!label.equals(title.name))details+=" | PARAM "+label;
+                    rows.add(new Row(index,title,details,label+" "+EntityLabMetadata.family(a[1])));
+                }catch(NumberFormatException ignored){}
             }
+            rows.sort(Comparator.comparingInt((Row r)->r.category==EntityLabMetadata.UNKNOWN?99:r.category)
+                .thenComparing(r->r.sortName).thenComparingInt(r->r.index));
+            filter();
         }catch(RuntimeException|UnsatisfiedLinkError error){status.setText("Entity Lab indisponível neste executável.");spawn.setEnabled(false);}
     }
     private void filter(){
         String q=normalize(search.getText().toString().trim());
+        int cat=category.getSelectedItemPosition();
+        int type=cat>=0&&cat<FILTERS.length?FILTERS[cat]:-1;
         int old=catalog.getSelectedItemPosition();
         if(old>=0&&old<filtered.size())chosen=filtered.get(old).index;
         filtered.clear();ArrayList<String> names=new ArrayList<>();int selected=0,total=0;
-        for(Row row:rows)if(matches(row.search,q)){
+        int[] totals=new int[EntityLabMetadata.CATEGORIES.length];
+        for(Row row:rows){
+            totals[row.category]++;
+            if((type!=-1&&type!=row.category)||!matches(row.search,q))continue;
             total++;if(filtered.size()>=500)continue;
-            if(row.index==chosen)selected=filtered.size();filtered.add(row);names.add(row.text);
+            if(row.index==chosen)selected=filtered.size();
+            filtered.add(row);names.add(type==-1?EntityLabMetadata.CATEGORIES[row.category]+" · "+row.text:row.text);
         }
         ArrayAdapter<String> adapter=new ArrayAdapter<>(activity,android.R.layout.simple_spinner_item,names);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);catalog.setAdapter(adapter);
         if(!names.isEmpty())catalog.setSelection(selected);
-        count.setText(total+" variantes encontradas / "+rows.size()+" no catálogo"+(total>500?" · refine a pesquisa (500 visíveis)":""));
+        count.setText(total+" variantes encontradas / "+rows.size()+" no catálogo"+
+            (total>500?" · refine a pesquisa (500 visíveis)":"")+
+            "\nComuns: "+totals[EntityLabMetadata.COMMON]+" · Mini-bosses: "+totals[EntityLabMetadata.MINIBOSS]+
+            " · Bosses: "+totals[EntityLabMetadata.BOSS]+" · Outros: "+totals[EntityLabMetadata.OTHER]+
+            (totals[EntityLabMetadata.UNKNOWN]>0?" · Não classificados: "+totals[EntityLabMetadata.UNKNOWN]:""));
         spawn.setEnabled(!filtered.isEmpty());
     }
     private static boolean matches(String text,String query){

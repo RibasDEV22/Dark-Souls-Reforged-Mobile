@@ -87,9 +87,12 @@ inline bool ModelName(const std::string& s){
     return s.size()==5&&(s[0]=='c'||s[0]=='C')&&
         std::all_of(s.begin()+1,s.end(),[](char c){return c>='0'&&c<='9';});
 }
+// NPC_PARAM_ST.npcType is the original per-variant classification.
+constexpr int NpcTypeUnknown=-1;
+constexpr bool ValidNpcType(int t){return t>=0&&t<=5;}
 struct Variant {
     std::string model,path,label,partPath,name;
-    int32_t nameId=-1;
+    int32_t nameId=-1, npcType=NpcTypeUnknown, entityId=-1, noRespawn=-1;
     int32_t npc=-1,think=-1,human=-1,modelType=-1;
     uint32_t map=0;
     std::array<uint8_t,0x78> part{};

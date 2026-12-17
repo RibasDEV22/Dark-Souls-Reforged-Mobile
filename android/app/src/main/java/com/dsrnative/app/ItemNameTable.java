@@ -25,7 +25,7 @@ final class ItemNameTable {
     static boolean validName(String name){
         if(name==null||name.isEmpty()||name.length()>256)return false;
         for(int i=0;i<name.length();i++)if(Character.isISOControl(name.charAt(i)))return false;
-        return !name.matches("(?i)\\?(Weapon|Protector|Accessory|Goods|Item)Name\\?");
+        return !name.matches("(?i)\\?(Weapon|Protector|Accessory|Goods|Item|Npc)Name\\?");
     }
     static String category(int packed){
         switch(packed>>>28){
@@ -41,6 +41,7 @@ final class ItemNameTable {
         if(!f.endsWith(".fmg"))return false;
         String stem=f.substring(0,f.length()-4).replace("_","").replace(" ","");
         switch(type){
+            case "npc":return stem.equals("npc名")||stem.equals("titlecharacters")||stem.equals("characters")||alias(stem,"npc","character","char");
             case "goods":return stem.equals("アイテム名")||alias(stem,"goods","item","items");
             case "weapon":return stem.equals("武器名")||alias(stem,"weapon","weapons");
             case "protector":return stem.equals("防具名")||alias(stem,"armor","armour","protector");

@@ -57,7 +57,7 @@ inline std::string ReservationForMap(uint32_t map){
 inline std::string VariantInfo(const Variant& a){
     return (a.name.empty()?a.label:a.name)+" | "+a.model+" | NPC "+std::to_string(a.npc)
         +" | Think "+std::to_string(a.think)+" | Human "+std::to_string(a.human)
-        +" | nameId "+std::to_string(a.nameId);
+        +" | nameId "+std::to_string(a.nameId)+" | npcType "+std::to_string(a.npcType);
 }
 struct Request {size_t index; int team,cm; Clock::time_point at;};
 inline std::optional<Request> request;
@@ -107,7 +107,7 @@ inline std::string Catalog(){
     for(size_t i=0;i<catalog.size();++i){
         const auto& a=catalog[i];char s[112];
         std::snprintf(s,sizeof(s),"%zu\t%s\t%d\t%d\t%d\t%08x\t",i,a.model.c_str(),a.npc,a.think,a.human,a.map);
-        out+=s;out+=a.label;out+='\t';out+=a.name;out+='\t';out+=std::to_string(a.nameId);out+='\n';
+        out+=s;out+=a.label;out+='\t';out+=a.name;out+='\t';out+=std::to_string(a.nameId);out+='\t';out+=std::to_string(a.npcType);out+='\t';out+=std::to_string(a.entityId);out+='\t';out+=std::to_string(a.noRespawn);out+='\n';
     }
     return out;
 }
@@ -213,15 +213,18 @@ inline std::string NativeName(const Runtime& rt,const Heap& h,int32_t nameId){
     return {};
 }
 inline size_t nameCursor=0;
-inline uintptr_t nameManager=0, namePrimary=0, nameFallback=0;
-inline std::map<int,std::pair<int32_t,std::string>> namesByNpc;
+inline uintptr_t nameManager=0, namePrimary=0, nameFallback=0, nameParamManager=0;
+struct NpcMetadata {int32_t nameId=-1,npcType=NpcTypeUnknown,noRespawn=-1;std::string name;};
+inline std::map<int,NpcMetadata> namesByNpc;
 inline void ResolveNames(const Runtime& rt,const Heap& h){
     auto manager=Root(rt,0x2313468);
-    if(!h.Contains(manager,0x3c8))return;
-    auto primary=h.Read<uintptr_t>(manager+0x3c0),fallback=h.Read<uintptr_t>(manager+0x98);
-    if(!primary&&!fallback)return;
-    if(manager!=nameManager||primary!=namePrimary||fallback!=nameFallback){
-        nameManager=manager;namePrimary=primary;nameFallback=fallback;
+    auto pm=Root(rt,0x2313a00);
+    if(!h.Contains(pm,0xb10)||h.Read<int32_t>(pm+6*0x48+0x10)<=0)return;
+    const bool messagesReady=h.Contains(manager,0x3c8);
+    auto primary=messagesReady?h.Read<uintptr_t>(manager+0x3c0):0,
+         fallback=messagesReady?h.Read<uintptr_t>(manager+0x98):0;
+    if(manager!=nameManager||primary!=namePrimary||fallback!=nameFallback||pm!=nameParamManager){
+        nameManager=manager;namePrimary=primary;nameFallback=fallback;nameParamManager=pm;
         nameCursor=0;namesByNpc.clear();
     }
     // Bounded work on the guest frame; no guest calls from the Android UI.
@@ -235,16 +238,28 @@ inline void ResolveNames(const Runtime& rt,const Heap& h){
         auto found=namesByNpc.find(npc);
         if(found==namesByNpc.end()){
             auto row=NpcRow(rt,h,npc);
-            const auto paramManager=Root(rt,0x2313a00);
-            if(!h.Contains(paramManager,0xb10)||h.Read<int32_t>(paramManager+6*0x48+0x10)<=0)return;
-            int32_t id=-1;if(row)std::memcpy(&id,reinterpret_cast<const void*>(row+8),4);
-            found=namesByNpc.emplace(npc,std::make_pair(id,NativeName(rt,h,id))).first;
+            NpcMetadata metadata;
+            if(row){
+                // 0x2F518C consumes NPC_PARAM_ST +0x12e and branches on
+                // boss type 1 / villager type 2. Param schema also defines
+                // type 4 as strong enemy. No model or HP heuristics.
+                std::memcpy(&metadata.nameId,reinterpret_cast<const void*>(row+8),4);
+                const int npcType=h.Read<uint8_t>(row+0x12e);
+                if(ValidNpcType(npcType))metadata.npcType=npcType;
+                // Regional reset 0x2EC71C/0x2EC81C tests row+0x145 bit 25:
+                // byte 0x148 bit 1, the original skip-respawn flag.
+                metadata.noRespawn=(h.Read<uint8_t>(row+0x148)&2)?1:0;
+                metadata.name=NativeName(rt,h,metadata.nameId);
+            }
+            found=namesByNpc.emplace(npc,std::move(metadata)).first;
         }
         {
             std::lock_guard<std::mutex> l(uiMutex);
             if(nameCursor>=catalog.size()||catalog[nameCursor].npc!=npc)return;
-            catalog[nameCursor].nameId=found->second.first;
-            catalog[nameCursor++].name=found->second.second;
+            catalog[nameCursor].nameId=found->second.nameId;
+            catalog[nameCursor].npcType=found->second.npcType;
+            catalog[nameCursor].noRespawn=found->second.noRespawn;
+            catalog[nameCursor++].name=found->second.name;
         }
     }
 }
@@ -270,6 +285,7 @@ inline bool ReadVariant(const Heap& h,uintptr_t map,int slot,Variant& a,uint32_t
     if(a.label.rfind("dsrm_lab_",0)==0)return false;
     a.partPath=String(h,h.Read<uintptr_t>(p+0x18));
     a.npc=h.Read<int32_t>(t+0xc);a.think=h.Read<int32_t>(t+8);a.human=h.Read<int32_t>(t+0x18);
+    std::memcpy(&a.entityId,reinterpret_cast<const void*>(c),sizeof(a.entityId));
     a.modelType=h.Read<int32_t>(m+8);a.map=requestedMap?requestedMap:h.Read<uint32_t>(map+0x288);
     if(a.npc<0||a.modelType<0||a.modelType>=9||!a.map)return false;
     std::memcpy(a.part.data(),reinterpret_cast<const void*>(p),a.part.size());
