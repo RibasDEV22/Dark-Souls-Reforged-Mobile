@@ -13,6 +13,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Collections;
+import java.util.Comparator;
+import java.text.Normalizer;
+import java.io.File;
 
 /** Developer-only offline native entity constructor. A successful queue is not a completed spawn. */
 final class EntityLab {
@@ -27,11 +32,19 @@ final class EntityLab {
     private SeekBar distance;
     private final ArrayList<Row> rows=new ArrayList<>(),filtered=new ArrayList<>();
     private String lastCatalog="";
+    private String labelsPath="";
+    private boolean labelsLoading;
+    private Map<Integer,String> labels=Collections.emptyMap();
+    private static String normalize(String s){
+        return Normalizer.normalize(s,Normalizer.Form.NFD).replaceAll("\\p{M}+","").toLowerCase(Locale.ROOT);
+    }
     private int chosen=-1;
     private static final class Row {
         final int index;
-        final String text,search;
-        Row(int i,String t){index=i;text=t;search=t.toLowerCase(Locale.ROOT);}
+        final String text,search,name;
+        Row(int i,String title,String details,boolean named){
+            index=i;name=named?title:"";text=title+" | "+details;search=normalize(text);
+        }
     }
     EntityLab(GameActivity activity){this.activity=activity;}
     private boolean allowed(){return activity.developerActive()&&activity.multiplayer().room==null;}
@@ -52,12 +65,12 @@ final class EntityLab {
         button(body,"Preparar catálogo / reservar slots",()->{
             if(!allowed())return;
             if(SettingsMenu.nativeEntityLabPrepare()){
-                toast("Volte ao jogo para indexar. Mude de região/recarregue o mapa para reservar slots.");
+                toast("Volte ao jogo para indexar. Se não houver reserva, faça uma recarga completa da região.");
                 close();
             }else toast("Runtime indisponível ou sessão online.");
         });
         body.addView(EnhancedDialog.text(activity,"Inimigo / variante",14,SettingsMenu.TEXT));
-        search=new EditText(activity);search.setSingleLine(true);search.setHint("Pesquisar modelo, NpcParam, mapa...");
+        search=new EditText(activity);search.setSingleLine(true);search.setHint("Pesquisar nome, modelo, NpcParam, mapa...");
         search.setTextColor(SettingsMenu.TEXT);search.setHintTextColor(0xFF969DA5);body.addView(search);
         catalog=new Spinner(activity);body.addView(catalog);
         count=EnhancedDialog.text(activity,"",12,SettingsMenu.TEXT);body.addView(count);
@@ -92,12 +105,27 @@ final class EntityLab {
         });
         dialog=new EnhancedDialog.Builder(activity).setTitle("Entity Lab").setView(body)
                 .setPositiveButton("Voltar ao jogo",null).create();
-        dialog.setOnDismissListener(d->{dialog=null;handler.removeCallbacksAndMessages(null);});
-        dialog.show();refresh(true);handler.postDelayed(poll,1000);
+        dialog.setOnDismissListener(d->{dialog=null;handler.removeCallbacks(poll);});
+        dialog.show();loadLabels();refresh(true);handler.postDelayed(poll,1000);
     }
     private final Runnable poll=new Runnable(){
         public void run(){if(dialog==null)return;if(!allowed()){close();return;}refresh(false);handler.postDelayed(this,1000);}
     };
+    private void loadLabels(){
+        String path=SettingsMenu.itemGameDirectory();
+        if(path==null||path.isEmpty()||path.equals(labelsPath)||labelsLoading)return;
+        labelsLoading=true;
+        new Thread(()->{
+            Map<Integer,String> result;
+            try{result=new GameItemArchive(new File(path)).npcParamLabels();}
+            catch(RuntimeException e){result=Collections.emptyMap();}
+            final Map<Integer,String> ready=result;
+            handler.post(()->{
+                labelsLoading=false;labelsPath=path;labels=ready;
+                lastCatalog="";if(dialog!=null)refresh(true);
+            });
+        },"EntityLab-Names").start();
+    }
     private void refresh(boolean catalogToo){
         if(dialog==null||!allowed())return;
         try{
@@ -108,23 +136,31 @@ final class EntityLab {
                 if(!raw.equals(lastCatalog)||rows.isEmpty()){
                     lastCatalog=raw;rows.clear();
                     for(String line:raw.split("\n")){
-                        String[] a=line.split("\t",7);
-                        if(a.length!=7)continue;
-                        try{rows.add(new Row(Integer.parseInt(a[0]),a[1]+" · "+a[6]+" | NPC "+a[2]+" | Think "+a[3]+
-                            ("-1".equals(a[4])||"0".equals(a[4])?"":" | Human "+a[4])+" | "+a[5]));}
+                        String[] a=line.split("\t",-1);
+                        if(a.length!=7&&a.length!=9)continue;
+                        try{
+                            String original=a.length==9?a[7]:"";
+                            String label=labels.get(Integer.parseInt(a[2]));
+                            String title=!original.isEmpty()?original:(label!=null&&!label.isEmpty()?label+" (PARAM)":a[1]+" (sem nome registrado)");
+                            String details=a[1]+" · "+a[6]+" | NPC "+a[2]+" | Think "+a[3]+
+                                ("-1".equals(a[4])||"0".equals(a[4])?"":" | Human "+a[4])+" | "+a[5]+
+                                (a.length==9&&!"-1".equals(a[8])?" | NameID "+a[8]:"");
+                            rows.add(new Row(Integer.parseInt(a[0]),title,details,!original.isEmpty()||label!=null));
+                        }
                         catch(NumberFormatException ignored){}
                     }
+                    rows.sort(Comparator.comparing((Row r)->r.name.isEmpty()).thenComparing(r->normalize(r.name)).thenComparingInt(r->r.index));
                 }
                 filter();
             }
         }catch(RuntimeException|UnsatisfiedLinkError error){status.setText("Entity Lab indisponível neste executável.");spawn.setEnabled(false);}
     }
     private void filter(){
-        String q=search.getText().toString().trim().toLowerCase(Locale.ROOT);
+        String q=normalize(search.getText().toString().trim());
         int old=catalog.getSelectedItemPosition();
         if(old>=0&&old<filtered.size())chosen=filtered.get(old).index;
         filtered.clear();ArrayList<String> names=new ArrayList<>();int selected=0,total=0;
-        for(Row row:rows)if(row.search.contains(q)){
+        for(Row row:rows)if(matches(row.search,q)){
             total++;if(filtered.size()>=500)continue;
             if(row.index==chosen)selected=filtered.size();filtered.add(row);names.add(row.text);
         }
@@ -134,6 +170,9 @@ final class EntityLab {
         count.setText(total+" variantes encontradas / "+rows.size()+" no catálogo"+(total>500?" · refine a pesquisa (500 visíveis)":""));
         spawn.setEnabled(!filtered.isEmpty());
     }
-    void close(){handler.removeCallbacksAndMessages(null);if(dialog!=null)dialog.dismiss();}
+    private static boolean matches(String text,String query){
+        for(String term:query.split("\\s+"))if(!text.contains(term))return false;return true;
+    }
+    void close(){handler.removeCallbacks(poll);if(dialog!=null)dialog.dismiss();}
     private void toast(String text){Toast.makeText(activity,text,Toast.LENGTH_LONG).show();}
 }

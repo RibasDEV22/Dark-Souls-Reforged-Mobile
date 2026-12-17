@@ -539,6 +539,43 @@ final class GameItemArchive {
             paramIcons.put(cat|id,icon);
         }
     }
+    // Original NpcParam row labels are a secondary source when the localized
+    // game FMG does not contain a display name. The data stays on-device.
+    Map<Integer,String> npcParamLabels(){
+        Map<Integer,String> names=new HashMap<>();
+        try{
+            byte[] raw=resource("param/gameparam/gameparam.parambnd.dcx");
+            if(raw==null)raw=resource("param/gameparam/gameparam.parambnd");
+            if(raw==null||raw.length<32||raw.length>16*1024*1024||!tag(raw,0,4).equals("BND3")||raw[13]!=0)return names;
+            int format=raw[12]&255;if(format!=0x5c&&format!=0x7c)return names;
+            ByteBuffer b=le(raw);int count=b.getInt(16);
+            if(count<1||count>4096||!fits(32,count*28L,raw.length))return names;
+            for(int i=0;i<count;i++){
+                int p=32+i*28,size=b.getInt(p+4),name=b.getInt(p+20),full=b.getInt(p+24);
+                long off=b.getLong(p+8);
+                String path=zstr(raw,name,raw.length,false,Charset.forName("Shift_JIS")).replace((char)92,'/').toLowerCase(Locale.ROOT);
+                if(!path.substring(path.lastIndexOf('/')+1).equals("npcparam.param")||size<1||size>8*1024*1024||!fits(off,size,raw.length))continue;
+                byte[] param=Arrays.copyOfRange(raw,(int)off,(int)off+size);
+                if(tag(param,0,4).equals("DCX\0"))param=unpack(param);
+                else if(!paramType(param,"NPC_PARAM_ST")&&full>0&&full<=8*1024*1024)param=inflate(param,0,param.length,full);
+                if(!paramType(param,"NPC_PARAM_ST"))continue;
+                ByteBuffer rows=le(param);int n=rows.getShort(10)&65535,strings=rows.getInt(0);
+                if(n<1||n>16000||!fits(48,n*12L,param.length)||strings<48+n*12||strings>=param.length)continue;
+                // DS1 PARAM row headers: ID, data offset, name offset. Label
+                // encoding bit is at 0x2e (Unicode vs Shift-JIS).
+                boolean wide=(param[0x2e]&1)!=0;
+                Charset encoding=wide?StandardCharsets.UTF_16LE:Charset.forName("Shift_JIS");
+                for(int j=0;j<n;j++){
+                    int at=48+j*12,id=rows.getInt(at),label=rows.getInt(at+8);
+                    if(id<0||label<strings||label>=param.length||(wide&&(label&1)!=0))continue;
+                    String value=zstr(param,label,param.length,wide,encoding).replaceAll("[\\p{Cntrl}]"," ").trim();
+                    if(!value.isEmpty()&&value.length()<=128&&value.indexOf('\uFFFD')<0)names.putIfAbsent(id,value);
+                }
+                break;
+            }
+        }catch(RuntimeException e){Log.w("EntityLab","Local NPC PARAM labels unavailable",e);}
+        return names;
+    }
     // Switch retail icon sheets (dvdbnd1 path hashes, independently documented).
     // No texture assets are embedded; the bytes always come from the installed game.
     private static final int[] ICON_PACKS={0x505A064C,0xC09F3EEF};

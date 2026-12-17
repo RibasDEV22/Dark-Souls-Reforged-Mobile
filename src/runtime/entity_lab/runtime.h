@@ -24,11 +24,20 @@ inline std::mutex uiMutex;
 inline std::recursive_mutex nativeMutex;
 inline std::vector<Variant> catalog;
 inline std::string status="Entity Lab: aguardando runtime.";
+inline std::string lastResult, requestInfo, reservationReport="Nenhuma reserva observada nesta execução.";
+inline void ReservationStatus(std::string s){
+    std::lock_guard<std::mutex> l(uiMutex);reservationReport=std::move(s);
+}
+inline std::string VariantInfo(const Variant& a){
+    return (a.name.empty()?a.label:a.name)+" | "+a.model+" | NPC "+std::to_string(a.npc)
+        +" | Think "+std::to_string(a.think)+" | Human "+std::to_string(a.human)
+        +" | nameId "+std::to_string(a.nameId);
+}
 struct Request {size_t index; int team,cm; Clock::time_point at;};
 inline std::optional<Request> request;
 inline bool busy=false;
 inline void Status(std::string s){std::lock_guard<std::mutex> l(uiMutex);status=std::move(s);}
-inline void Done(std::string s){std::lock_guard<std::mutex> l(uiMutex);status=std::move(s);busy=false;}
+inline void Done(std::string s){std::lock_guard<std::mutex> l(uiMutex);lastResult=s;status=std::move(s);busy=false;}
 inline void SetAccess(bool allowed){
     access=allowed;
     if(!allowed){armed=false;scanRequested=false;std::lock_guard<std::mutex> l(uiMutex);request.reset();busy=false;}
@@ -44,16 +53,16 @@ inline bool Queue(int index,int team,int cm){
     std::lock_guard<std::mutex> l(uiMutex);
     if(busy||request||size_t(index)>=catalog.size())return false;
     request=Request{size_t(index),team,cm,Clock::now()};busy=true;
-    status="Spawn solicitado. Volte ao jogo para executar no frame nativo.";
+    lastResult.clear();requestInfo=VariantInfo(catalog[size_t(index)]);status="Spawn solicitado: "+requestInfo+"\nVolte ao jogo para executar no frame nativo.";
     return true;
 }
-inline std::string Report(){if(!installed)return "Entity Lab: hooks indisponíveis para esta build.";std::lock_guard<std::mutex> l(uiMutex);return status;}
+inline std::string Report(){if(!installed)return "Entity Lab: hooks indisponíveis para esta build.";std::lock_guard<std::mutex> l(uiMutex);return status+"\nReserva: "+reservationReport+(requestInfo.empty()?"":"\nVariante: "+requestInfo)+(lastResult.empty()||lastResult==status?"":"\nÚltimo spawn: "+lastResult);}
 inline std::string Catalog(){
     std::lock_guard<std::mutex> l(uiMutex);std::string out;
     for(size_t i=0;i<catalog.size();++i){
         const auto& a=catalog[i];char s[112];
         std::snprintf(s,sizeof(s),"%zu\t%s\t%d\t%d\t%d\t%08x\t",i,a.model.c_str(),a.npc,a.think,a.human,a.map);
-        out+=s;out+=a.label;out+='\n';
+        out+=s;out+=a.label;out+='\t';out+=a.name;out+='\t';out+=std::to_string(a.nameId);out+='\n';
     }
     return out;
 }
@@ -86,6 +95,76 @@ inline std::string String(const Heap& h,uintptr_t addr,size_t limit=240){
         s+=c;
     }
     return {};
+}
+// The game's own NPC display-name consumers dereference NpcParam row +8
+// and call 0x5e98a8. Do not mistake the row ID or MSB part name for nameId.
+inline uintptr_t NpcRow(const Runtime& rt,const Heap& h,int npc){
+    const auto manager=Root(rt,0x2313a00);
+    if(npc<0||!h.Contains(manager,0xb10)||h.Read<int32_t>(manager+6*0x48+0x10)<=0)return 0;
+    alignas(8) std::array<uint64_t,2> ref{uint32_t(-1),0};
+    Call(rt,0x5fa5a8,ref.data(),uint32_t(npc));
+    return h.Contains(ref[1],0x150,1)?uintptr_t(ref[1]):0;
+}
+inline std::string NativeName(const Runtime& rt,const Heap& h,int32_t nameId){
+    if(nameId<=0)return {};
+    auto messages=Root(rt,0x2313468);
+    if(!h.Contains(messages,0x3c8))return {};
+    bool available=false;
+    for(auto offset:{0x98,0x3c0}){
+        auto fmg=h.Read<uintptr_t>(messages+offset);
+        if(!fmg)continue;
+        if(!h.Contains(fmg,0x28,4))return {};
+        int groups=h.Read<int32_t>(fmg+0xc);
+        if(groups<=0||groups>65536||!h.Contains(fmg+0x1c,size_t(groups)*12,4))return {};
+        available=true;
+    }
+    if(!available)return {};
+    auto addr=Call<uintptr_t>(rt,0x5e98a8,uint32_t(nameId));
+    // Missing-name sentinel lives in main read-only data; only read heap-backed resources.
+    std::u16string name;
+    for(size_t i=0;i<128;++i){
+        if(!h.Contains(addr+i*2,2,2))return {};
+        auto ch=h.Read<char16_t>(addr+i*2);
+        if(!ch)return CatalogName(name);
+        name+=ch;
+    }
+    return {};
+}
+inline size_t nameCursor=0;
+inline uintptr_t nameManager=0, namePrimary=0, nameFallback=0;
+inline std::map<int,std::pair<int32_t,std::string>> namesByNpc;
+inline void ResolveNames(const Runtime& rt,const Heap& h){
+    auto manager=Root(rt,0x2313468);
+    if(!h.Contains(manager,0x3c8))return;
+    auto primary=h.Read<uintptr_t>(manager+0x3c0),fallback=h.Read<uintptr_t>(manager+0x98);
+    if(!primary&&!fallback)return;
+    if(manager!=nameManager||primary!=namePrimary||fallback!=nameFallback){
+        nameManager=manager;namePrimary=primary;nameFallback=fallback;
+        nameCursor=0;namesByNpc.clear();
+    }
+    // Bounded work on the guest frame; no guest calls from the Android UI.
+    for(int budget=0;budget<24;++budget){
+        int npc;
+        {
+            std::lock_guard<std::mutex> l(uiMutex);
+            if(nameCursor>=catalog.size())return;
+            npc=catalog[nameCursor].npc;
+        }
+        auto found=namesByNpc.find(npc);
+        if(found==namesByNpc.end()){
+            auto row=NpcRow(rt,h,npc);
+            const auto paramManager=Root(rt,0x2313a00);
+            if(!h.Contains(paramManager,0xb10)||h.Read<int32_t>(paramManager+6*0x48+0x10)<=0)return;
+            int32_t id=-1;if(row)std::memcpy(&id,reinterpret_cast<const void*>(row+8),4);
+            found=namesByNpc.emplace(npc,std::make_pair(id,NativeName(rt,h,id))).first;
+        }
+        {
+            std::lock_guard<std::mutex> l(uiMutex);
+            if(nameCursor>=catalog.size()||catalog[nameCursor].npc!=npc)return;
+            catalog[nameCursor].nameId=found->second.first;
+            catalog[nameCursor++].name=found->second.second;
+        }
+    }
 }
 template<class T,size_t N> inline void Put(std::array<uint8_t,N>& b,size_t offset,T value){
     if(offset+sizeof(T)<=N)std::memcpy(b.data()+offset,&value,sizeof(T));
@@ -185,26 +264,40 @@ inline void ReleaseGroup(uintptr_t g,uintptr_t b,uintptr_t c,uintptr_t d,uintptr
     auto it=reservations.find(g);
     if(it!=reservations.end()){Restore(rt,it->second);reservations.erase(it);}
 }
+inline uintptr_t ReleaseGroupIncremental(uintptr_t g,uintptr_t n,uintptr_t c,uintptr_t d,uintptr_t e,uintptr_t f,uintptr_t j,uintptr_t k){
+    const auto& rt=GetRuntime();std::lock_guard<std::recursive_mutex> lock(nativeMutex);
+    auto result=dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(0x2ec664)),g,n,c,d,e,f,j,k);
+    if(result&1){
+        auto it=reservations.find(g);
+        if(it!=reservations.end()){Restore(rt,it->second);reservations.erase(it);}
+    }
+    return result;
+}
 inline void ReserveGroup(uintptr_t g,uintptr_t map,uintptr_t c,uintptr_t d,uintptr_t e,uintptr_t f,uintptr_t j,uintptr_t k){
     const auto& rt=GetRuntime();const Heap h;
     std::lock_guard<std::recursive_mutex> lock(nativeMutex);
     const auto call=[&]{dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(0x2ebffc)),g,map,c,d,e,f,j,k);};
-    if(!installed||!access||!armed||netEnabled||!h.Contains(g,0x18)||!h.Contains(map,0x3b0)||
+    if(!installed||!access||netEnabled||!h.Contains(g,0x18)||!h.Contains(map,0x3b0)||
        h.Read<int32_t>(g)!=0||reservations.count(g)){call();return;}
     int n=h.Read<int32_t>(map+0x1e8);int base=h.Read<int32_t>(map+0x1ec);
     int pc=0,mc=0;auto ph=h.Read<uintptr_t>(map+0x48),mh=h.Read<uintptr_t>(map+0x30);
     const auto cat=h.Read<uintptr_t>(map+0x1f0);
     if(!ValidCount(n)||base<0||!Header(h,ph,pc)||!Header(h,mh,mc)||base+n>pc||
-       pc+ReserveCount>MaxParts||mc+ReserveCount>MaxParts||!h.Contains(cat,size_t(n)*8)){call();return;}
+       pc+ReserveCount>MaxParts||mc+ReserveCount>MaxParts||(n&&!h.Contains(cat,size_t(n)*8))){
+        ReservationStatus("Grupo não reservado: contagens/cabeçalhos inválidos, mapa "+std::to_string(h.Read<uint32_t>(map+0x288))+
+          " NPCs="+std::to_string(n)+" base="+std::to_string(base)+" PARTS="+std::to_string(pc)+" MODEL="+std::to_string(mc));
+        call();return;
+    }
     // Allocation is larger, logical count still original after the native initializer.
     Write(map+0x1e8,n+ReserveCount);call();Write(map+0x1e8,n);
     auto entries=h.Read<uintptr_t>(g+8);
-    if(h.Read<int32_t>(g)!=n+ReserveCount)return;
+    if(h.Read<int32_t>(g)!=n+ReserveCount){ReservationStatus("Alocador nativo não retornou a capacidade solicitada.");return;}
     Write(g,n);
-    if(!h.Contains(entries,size_t(n+ReserveCount)*0x38))return;
+    if(!h.Contains(entries,size_t(n+ReserveCount)*0x38)){ReservationStatus("Tabela de slots não está no heap esperado.");return;}
     Reservation r;r.map=map;r.group=g;r.table=entries;r.initial=n;r.base=base;r.parts=pc;r.models=mc;
     r.originalParts=ph;r.originalModels=mh;r.originalCategory=cat;
     reservations.emplace(g,std::move(r));
+    ReservationStatus("Slots reservados em mapa "+std::to_string(h.Read<uint32_t>(map+0x288))+"; aguardando caches.");
     LOGI("EntityLab","reserved %d additional hidden slots in map %08x",ReserveCount,h.Read<uint32_t>(map+0x288));
 }
 inline void ReserveCache(uintptr_t cache,uintptr_t manager,uintptr_t group){
@@ -215,7 +308,10 @@ inline void ReserveCache(uintptr_t cache,uintptr_t manager,uintptr_t group){
     auto& r=it->second;int visible=h.Read<int32_t>(group);
     if(visible!=r.initial+r.used){Call(rt,0x2faadc,cache,manager,group);return;}
     Write(group,r.initial+ReserveCount);Call(rt,0x2faadc,cache,manager,group);Write(group,visible);
-    if(h.Read<int32_t>(cache+0x10)==r.initial+ReserveCount){Write(cache+0x10,visible);r.cache=cache;}
+    if(h.Read<int32_t>(cache+0x10)==r.initial+ReserveCount){
+        Write(cache+0x10,visible);r.cache=cache;
+        ReservationStatus("Slots e caches reservados no grupo; "+std::to_string(ReserveCount-r.used)+" disponíveis.");
+    }else ReservationStatus("Cache nativo não confirmou a capacidade extra.");
 }
 // Only the constructor call which knows the true slot gets a translated base.
 inline thread_local uintptr_t factoryMap=0;
@@ -251,7 +347,7 @@ inline uint32_t ReverseKey(uintptr_t manager,uintptr_t actor){
 }
 inline bool Install(Runtime& rt){
     struct Site{uint64_t pc,target;const void* hook;};
-    const Site sites[]={
+    std::vector<Site> sites={
         {0x31c30c,0x2ebffc,reinterpret_cast<const void*>(&ReserveGroup)},
         {0x2fb938,0x2faadc,reinterpret_cast<const void*>(&ReserveCache)},
         {0x31c1cc,0x2ebf5c,reinterpret_cast<const void*>(&ReleaseGroup)},
@@ -268,6 +364,17 @@ inline bool Install(Runtime& rt){
         {0x3171d8,0x324554,reinterpret_cast<const void*>(&ReverseKey)}
     };
     const auto expected=[](const Site& s){return uint32_t(0x94000000u|((uint64_t(int64_t(s.target)-int64_t(s.pc))>>2)&0x3ffffffu));};
+    // 0x31cadc is the incremental regional unload wrapper; find its one exact
+    // call to 0x2ec664 instead of guessing the instruction position.
+    std::optional<Site> incremental;
+    for(uint64_t pc=0x31cadc;pc<0x31cb38;pc+=4){
+        Site site{pc,0x2ec664,reinterpret_cast<const void*>(&ReleaseGroupIncremental)};
+        if(!TextTarget(rt,rt.main.Addr(pc)))return false;
+        uint32_t ins=0;std::memcpy(&ins,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+        if(ins==expected(site)){if(incremental)return false;incremental=site;}
+    }
+    if(!incremental){LOGW("EntityLab","incremental release call unavailable");return false;}
+    sites.push_back(*incremental);
     for(const auto& s:sites){
         if(!TextTarget(rt,rt.main.Addr(s.pc))||!TextTarget(rt,rt.main.Addr(s.target)))return false;
         uint32_t ins=0;std::memcpy(&ins,reinterpret_cast<const void*>(rt.main.Addr(s.pc)),4);
@@ -290,7 +397,7 @@ inline bool BuildShadow(const Runtime& rt,const Heap& h,Reservation& r){
     }
     std::memcpy(reinterpret_cast<void*>(r.partHeader),reinterpret_cast<const void*>(r.originalParts),0x18+size_t(r.parts+1)*8);
     std::memcpy(reinterpret_cast<void*>(r.modelHeader),reinterpret_cast<const void*>(r.originalModels),0x18+size_t(r.models+1)*8);
-    std::memcpy(reinterpret_cast<void*>(r.category),reinterpret_cast<const void*>(r.originalCategory),size_t(r.initial)*8);
+    if(r.initial)std::memcpy(reinterpret_cast<void*>(r.category),reinterpret_cast<const void*>(r.originalCategory),size_t(r.initial)*8);
     for(int i=0;i<9;++i){
         r.originalModelCount[i]=h.Read<int32_t>(r.map+0x58+size_t(i)*16);
         r.originalModelCategory[i]=h.Read<uintptr_t>(r.map+0x60+size_t(i)*16);
@@ -323,7 +430,7 @@ inline bool Prepare(const Runtime& rt,const Heap& h,Reservation& r,const Variant
     ap.oldModels=mc;ap.modelType=cat;
     for(int i=0;i<mc;++i){
         auto m=Entry(h,r.modelHeader,mc,i);
-        if(h.Contains(m,0x20)&&String(h,h.Read<uintptr_t>(m))==a.model&&String(h,h.Read<uintptr_t>(m+0x10))==a.path){
+        if(h.Contains(m,0x20)&&h.Read<int32_t>(m+8)==cat&&String(h,h.Read<uintptr_t>(m))==a.model&&String(h,h.Read<uintptr_t>(m+0x10))==a.path){
             ap.modelIndex=i;break;
         }
     }
@@ -341,8 +448,8 @@ inline bool Prepare(const Runtime& rt,const Heap& h,Reservation& r,const Variant
     }
     // Native script table is sorted by signed entity ID (8-byte rows: ID/key).
     ap.oldScriptCount=h.Read<int32_t>(controller+0x70);ap.oldScript=h.Read<uintptr_t>(controller+0x78);
-    if(ap.oldScriptCount<0||ap.oldScriptCount>MaxSlots||
-       (ap.oldScriptCount&&!h.Contains(ap.oldScript,size_t(ap.oldScriptCount)*8)))return fail("tabela de scripts: contagem/ponteiro inválido");
+    if(!ValidScriptCount(ap.oldScriptCount,r.initial,r.used)||
+       (ap.oldScriptCount&&!h.Contains(ap.oldScript,size_t(ap.oldScriptCount)*8,4)))return fail("tabela de scripts: contagem/ponteiro inválido");
     int last=INT32_MIN;
     for(int i=0;i<ap.oldScriptCount;++i){
         int id=h.Read<int32_t>(ap.oldScript+size_t(i)*8);
@@ -450,7 +557,7 @@ inline bool ApplyTeam(const Runtime& rt,const Heap& h,uintptr_t actor,int team){
     return h.Read<int32_t>(actor+0xb0)==team;
 }
 struct Observation {
-    uintptr_t group=0,actor=0,table=0,map=0;
+    uintptr_t group=0,actor=0,table=0,map=0,manager=0,controller=0;
     int slot=0,id=0,team=-1;
     uint32_t key=0;
     Clock::time_point deadline{};
@@ -459,8 +566,13 @@ inline std::optional<Observation> observing;
 inline void Observe(const Runtime& rt,const Heap& h,uint32_t selected){
     if(!observing)return;
     auto o=*observing;auto it=reservations.find(o.group);
+    const auto live=h.Contains(o.manager,0x68)?h.Read<uintptr_t>(o.manager+0x60):0;
+    const auto region=h.Contains(live,0x330)?h.Read<uintptr_t>(live+0x328):0;
+    const auto descriptor=h.Contains(region,0x18)?h.Read<uintptr_t>(region+0x10):0;
+    if(h.Contains(descriptor,0x28c))selected=h.Read<uint32_t>(descriptor+0x288);
     if(!access||netEnabled||it==reservations.end()||!h.Contains(o.map,0x3b0)||
-       h.Read<uint32_t>(o.map+0x288)!=selected||!h.Contains(o.table+size_t(o.slot)*0x38,0x38)||
+       it->second.table!=o.table||!h.Contains(o.group,0x18)||h.Read<uintptr_t>(o.group+8)!=o.table||
+       (selected&&h.Read<uint32_t>(o.map+0x288)!=selected)||!h.Contains(o.table+size_t(o.slot)*0x38,0x38)||
        h.Read<uintptr_t>(o.table+size_t(o.slot)*0x38)!=o.actor||
        !h.Contains(o.actor,0x540)||h.Read<uint32_t>(o.actor+8)!=o.key){
         observing.reset();Done("Observação encerrada: entidade/mapa mudou. O ciclo de vida permanece nativo.");return;
@@ -470,8 +582,12 @@ inline void Observe(const Runtime& rt,const Heap& h,uint32_t selected){
     bool ready=h.Contains(data,0xf8)&&h.Read<uint8_t>(data+0xd6);
     auto component=h.Read<uintptr_t>(o.actor+0x48);
     auto transform=h.Contains(component,0x28)?h.Read<uintptr_t>(component+0x20):0;
-    if(ready&&h.Contains(transform,0x20)&&h.Read<int32_t>(o.actor+0x38c)>0&&
-       h.Read<int32_t>(o.actor+0x280)==o.id){
+    // The engine indexes EntityID through the controller's sorted ID/key
+    // table, not the actor's +0x280 field (initialized to -1 by ChrIns).
+    const bool registered=h.Contains(o.manager,0x1e18)&&h.Contains(o.controller,0x80)&&
+        Call<uint32_t>(rt,0x31cd00,o.controller,o.id)==o.key&&
+        Call<uintptr_t>(rt,0x323b58,o.manager,o.key)==o.actor;
+    if(ready&&registered&&h.Contains(transform,0x20)&&h.Read<int32_t>(o.actor+0x38c)>0){
         bool faction=ApplyTeam(rt,h,o.actor,o.team);
         int actual=h.Read<int32_t>(o.actor+0xb0);char line[200];
         std::snprintf(line,sizeof(line),"Entity Lab: ator novo confirmado | ID %d | key %08x | slot %d | HP %d/%d | equipe %d%s",
@@ -479,24 +595,47 @@ inline void Observe(const Runtime& rt,const Heap& h,uint32_t selected){
         observing.reset();Done(line);return;
     }
     if(Clock::now()>o.deadline){
-        observing.reset();Done("Ator novo registrado; recursos/HP/ID não confirmados no prazo. Consulte o log. Não foi substituído um NPC existente.");
+        char detail[240];std::snprintf(detail,sizeof(detail),"Ator registrado, confirmação incompleta: recursos=%d registro=%d transform=%d HP=%d/%d | slot=%d ID=%d key=%08x",
+            int(ready),int(registered),int(h.Contains(transform,0x20)),h.Read<int32_t>(o.actor+0x388),h.Read<int32_t>(o.actor+0x38c),o.slot,o.id,o.key);
+        observing.reset();Done(detail);
     }
 }
 inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t currentMap,
                   uintptr_t writer,uint32_t handle,const std::array<float,4>& position,
                   const std::array<float,4>& rotation,const Request& req,const Variant& a){
     Reservation* target=nullptr;int group=-1;uintptr_t ctl=0;
+    const auto local=h.Read<uintptr_t>(manager+0x60);
+    const auto region=h.Contains(local,0x330)?h.Read<uintptr_t>(local+0x328):0;
+    const auto localMap=h.Contains(region,0x18)?h.Read<uintptr_t>(region+0x10):0;
+    const bool exactLocal=h.Contains(localMap,0x28c)&&h.Read<uint32_t>(localMap+0x288)!=0;
+    if(exactLocal)currentMap=h.Read<uint32_t>(localMap+0x288);
+    int matching=0, contextMismatch=0, registryMismatch=0;
     for(auto& [g,r]:reservations){
         if(!h.Contains(r.map,0x3b0)||h.Read<uint32_t>(r.map+0x288)!=currentMap||
-           !h.Contains(g,0x18)||h.Read<uintptr_t>(g+8)!=r.table||!h.Contains(g-0x48,0xe0))continue;
+           (exactLocal&&r.map!=localMap))continue;
+        ++matching;
+        if(!h.Contains(g,0x18)||h.Read<uintptr_t>(g+8)!=r.table||g<0x48||!h.Contains(g-0x48,0xe0)){++contextMismatch;continue;}
         auto c=g-0x48,ctx=h.Read<uintptr_t>(c+8);
-        if(!h.Contains(ctx,0x58)||h.Read<uintptr_t>(ctx+0x28)!=r.map||h.Read<uint32_t>(ctx+0x50)!=handle)continue;
+        if(!h.Contains(ctx,0x59)||h.Read<uintptr_t>(ctx+0x28)!=r.map||!h.Read<uint8_t>(ctx+0x58)){
+            ++contextMismatch;continue;
+        }
         int id=h.Read<int32_t>(ctx+0x20);
-        if(id<0||id>=29||!h.Contains(manager+0x430+size_t(id)*8,8)||
-           h.Read<uintptr_t>(manager+0x430+size_t(id)*8)!=g)continue;
-        if(target){Done("Mapa ambíguo: aguarde a transição.");return;}target=&r;group=id;ctl=c;
+        uint32_t ctxHandle=h.Read<uint32_t>(ctx+0x50);
+        if(id<0||id>=29||!(ctxHandle&0x80000000u)||ctxHandle==0xffffffffu||
+           !h.Contains(manager+0x430+size_t(id)*8,8)||h.Read<uintptr_t>(manager+0x430+size_t(id)*8)!=g){
+            ++registryMismatch;continue;
+        }
+        // The native regional finalizer uses this controller's own HG handle.
+        // A selected neighboring region must never veto the actual local region.
+        if(!exactLocal&&ctxHandle!=handle){++contextMismatch;continue;}
+        if(target){Done("Mapa ambíguo: aguarde a transição.");return;}
+        target=&r;group=id;ctl=c;handle=ctxHandle;
     }
-    if(!target){Done("Capacidade ainda não reservada: prepare o Lab e recarregue/mude de mapa antes de spawnar.");return;}
+    if(!target){
+        char info[300];std::snprintf(info,sizeof(info),"Capacidade não reservada para o mapa %08x | grupos=%zu correspondentes=%d contexto=%d registro=%d | prepare e faça uma recarga COMPLETA da região.",
+            currentMap,reservations.size(),matching,contextMismatch,registryMismatch);
+        Done(std::string(info)+"\n"+VariantInfo(a));return;
+    }
     auto& r=*target;int slot=r.initial+r.used;
     if(r.used>=ReserveCount){Done("Capacidade experimental esgotada neste mapa. Recarregue a região para novos testes.");return;}
     if(!h.Contains(r.cache,0x50)||h.Read<uintptr_t>(r.cache+8)!=r.group||
@@ -507,12 +646,20 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
     }
     constexpr size_t strides[]={2,24,8,4,2,20};
     for(size_t i=0;i<6;++i){auto p=h.Read<uintptr_t>(r.cache+0x18+i*8);
-        if(!h.Contains(p,size_t(r.initial+ReserveCount)*strides[i],2)){Done("Cache auxiliar incompleto.");return;}}
+        if(!h.Contains(p,size_t(r.initial+ReserveCount)*strides[i],i==0||i==3||i==4?2:4)){Done("Cache auxiliar incompleto.");return;}}
     if(!h.Contains(writer,0x38)){Done("Contexto gráfico não disponível.");return;}
-    alignas(8) std::array<uint8_t,0x20> param{};Put(param,0,uint32_t(-1));
-    Call(rt,0x5fa5a8,param.data(),uint32_t(a.npc));
-    uintptr_t row=0;std::memcpy(&row,param.data()+8,8);
-    if(!h.Contains(row,0x150,1)){Done("NpcParam não resolvido para esta variante.");return;}
+    if(!NpcRow(rt,h,a.npc)){Done("NpcParam não resolvido para esta variante.");return;}
+    if(a.human>0){
+        // Native PlayerIns factory fetches ChrInitParam before constructing a
+        // profile; never enter that branch with a missing source param.
+        const auto pm=Root(rt,0x2313a00);
+        if(!h.Contains(pm,0xb10)||h.Read<int32_t>(pm+0x15*0x48+0x10)<=0){
+            Done("ChrInitParam indisponível para a variante humana.");return;
+        }
+        alignas(8) std::array<uint64_t,2> humanRef{uint32_t(-1),0};
+        Call(rt,0x5f4308,humanRef.data(),uint32_t(a.human));
+        if(!h.Contains(humanRef[1],1,1)){Done("ChrInitParam ausente para a variante humana.");return;}
+    }
     float yaw=std::atan2(2.f*(rotation[3]*rotation[1]+rotation[0]*rotation[2]),
                          1.f-2.f*(rotation[1]*rotation[1]+rotation[2]*rotation[2]));
     auto pos=position;float distance=req.cm/100.f;pos[0]+=std::sin(yaw)*distance;pos[2]+=std::cos(yaw)*distance;
@@ -523,13 +670,14 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
     Write(r.group,slot+1);Write(r.cache+0x10,slot+1);
     Call<bool>(rt,0x2ec0e0,r.group,r.map,uint32_t(group),slot,1);
     auto actor=h.Read<uintptr_t>(r.table+size_t(slot)*0x38);
-    if(!actor){Write(r.group,slot);Write(r.cache+0x10,slot);Rollback(rt,h,r,ap);Done("Construtor nativo não registrou entidade no slot novo.");return;}
+    if(!actor){Write(r.group,slot);Write(r.cache+0x10,slot);Rollback(rt,h,r,ap);Done("Construtor nativo não registrou entidade no slot novo. | "+VariantInfo(a));return;}
     // Native owns a new actor from this point. Never free its descriptor under it, even if validation fails.
     r.allocations[r.used++]=ap.blob;if(ap.newModel)++r.addedModelCount[ap.modelType];
     Write(ctl+0x78,ap.script);Write(ctl+0x70,ap.oldScriptCount+1);Free(rt,ap.oldScript);
     auto expectedVt=rt.main.Addr(a.human>0?0x1b02b20:0x1b02148);
     uint32_t key=NativeKey(group,slot);
     if(!h.Contains(actor,0x540)||h.Read<uintptr_t>(actor)!=expectedVt||h.Read<uint32_t>(actor+8)!=key||
+       h.Read<uintptr_t>(actor+0x18)!=r.table+size_t(slot)*0x38||
        h.Read<uintptr_t>(actor+0x88)!=r.map||h.Read<int32_t>(actor+0x90)!=r.parts+r.used-1||
        Call<uintptr_t>(rt,0x323b58,manager,key)!=actor){
         Done("Registro nativo retornou identidade/classe inesperada. Descritor retido; recarregue o mapa.");return;
@@ -543,8 +691,8 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
     arch::GuestCall<void>(reinterpret_cast<const void*>(bind),actor,writer,handle);
     arch::GuestCall<void>(reinterpret_cast<const void*>(finish),actor,h.Read<uintptr_t>(ctl+0xa0));
     ApplyTeam(rt,h,actor,req.team);
-    observing=Observation{r.group,actor,r.table,r.map,slot,ap.id,req.team,key,Clock::now()+std::chrono::seconds(15)};
-    Status("Ator novo registrado; aguardando recursos e inicialização nativos...");
+    observing=Observation{r.group,actor,r.table,r.map,manager,ctl,slot,ap.id,req.team,key,Clock::now()+std::chrono::seconds(15)};
+    Status("Ator novo registrado: "+VariantInfo(a)+"\nAguardando recursos e inicialização nativos...");
     LOGI("EntityLab","new actor model=%s id=%d group=%d slot=%d key=%x",a.model.c_str(),ap.id,group,slot,key);
 }
 inline std::u16string MapPath(uint32_t id){
@@ -572,6 +720,7 @@ inline void ScanTick(const Runtime& rt,const Heap& h,bool safe){
     if(!access||!armed||netEnabled){if(scanResource){Call(rt,0x1b3394,scanResource);scanResource=0;}scanning=false;return;}
     if(!safe)return;
     if(scanRequested.exchange(false)&&!scanning){
+        nameCursor=0;namesByNpc.clear();
         for(const auto& [g,r]:reservations)if(h.Contains(g,0x18)&&h.Read<uintptr_t>(g+8)==r.table&&h.Contains(r.map,0x3b0))CaptureMap(h,r.map);
         StartScan(rt,h);
     }
@@ -609,15 +758,27 @@ inline void Tick(const Runtime& rt,uintptr_t manager,uint32_t map,bool safe,uint
     if(!armed&&!scanning&&!observing)return;
     const Heap h;std::lock_guard<std::recursive_mutex> lock(nativeMutex);
     ScanTick(rt,h,safe);
+    if(safe&&access&&armed&&!netEnabled)ResolveNames(rt,h);
+    // The writer is shared by the native regional bind routine (0x66d10c).
+    // Recover it independently if the selected graphics block differs from the
+    // player's map; Spawn still requires an exact live controller and handle.
+    if(safe&&!writer){
+        const auto root=Root(rt,0x2317588);
+        const auto first=h.Contains(root,0x10)?h.Read<uintptr_t>(root+8):0;
+        const auto second=h.Contains(first,8)?h.Read<uintptr_t>(first):0;
+        const auto recovered=h.Contains(second,0x58)?h.Read<uintptr_t>(second+0x50):0;
+        if(h.Contains(recovered,0x38))writer=recovered;
+    }
     if(observing){if(safe||!access||netEnabled)Observe(rt,h,map);return;}
     std::optional<Request> work;Variant variant;
     {
         std::lock_guard<std::mutex> l(uiMutex);
         if(!request)return;
         if(!access||!armed||netEnabled||Clock::now()-request->at>std::chrono::seconds(30)){
-            request.reset();busy=false;status="Solicitação cancelada: acesso, sessão ou mapa mudou.";return;
+            request.reset();busy=false;status="Solicitação cancelada: acesso, sessão ou mapa mudou.";lastResult=status;return;
         }
-        if(!safe||!writer)return;
+        if(!safe)return;
+        if(!writer){status="Aguardando o contexto gráfico da região para executar o spawn.";return;}
         work=request;variant=catalog[work->index];request.reset();
     }
     Spawn(rt,h,manager,map,writer,handle,pos,rot,*work,variant);

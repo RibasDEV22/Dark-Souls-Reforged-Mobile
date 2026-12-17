@@ -19,7 +19,8 @@ inline bool ModelName(const std::string& s){
         std::all_of(s.begin()+1,s.end(),[](char c){return c>='0'&&c<='9';});
 }
 struct Variant {
-    std::string model,path,label,partPath;
+    std::string model,path,label,partPath,name;
+    int32_t nameId=-1;
     int32_t npc=-1,think=-1,human=-1,modelType=-1;
     uint32_t map=0;
     std::array<uint8_t,0x78> part{};
@@ -28,6 +29,32 @@ struct Variant {
     std::array<uint8_t,0x60> specific{};
     auto Key()const{return std::tie(model,npc,think,human,modelType);}
 };
+// JNI NewStringUTF expects modified UTF-8: encode UTF-16 code units, not
+// four-byte UTF-8 codepoints. Tabs/newlines may not escape the catalog row.
+inline std::string CatalogName(const std::u16string& source){
+    if(source.empty()||source==u"?NpcName?")return {};
+    std::string result;
+    for(size_t i=0;i<source.size();++i){
+        uint16_t ch=source[i];
+        if(ch<32||ch==127)ch=' ';
+        if(ch>=0xd800&&ch<=0xdbff){
+            if(i+1>=source.size()||source[i+1]<0xdc00||source[i+1]>0xdfff)return {};
+        }else if(ch>=0xdc00&&ch<=0xdfff){
+            if(!i||source[i-1]<0xd800||source[i-1]>0xdbff)return {};
+        }
+        if(ch<0x80)result+=char(ch);
+        else if(ch<0x800){
+            result+=char(0xc0|(ch>>6));result+=char(0x80|(ch&63));
+        }else{
+            result+=char(0xe0|(ch>>12));result+=char(0x80|((ch>>6)&63));result+=char(0x80|(ch&63));
+        }
+    }
+    if(result.find_first_not_of(' ')==std::string::npos)return {};
+    return result;
+}
+inline bool ValidScriptCount(int n,int originalSlots,int used){
+    return n>=0&&originalSlots>=0&&used>=0&&n<=originalSlots+used;
+}
 inline uint32_t NativeKey(int group,int slot){
     return 0x10000000u|(uint32_t(group)&63u)<<14|(uint32_t(slot)&0x3fffu);
 }

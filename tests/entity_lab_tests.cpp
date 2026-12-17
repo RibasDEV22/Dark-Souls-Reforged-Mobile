@@ -10,5 +10,14 @@ int main(){
     assert(SlotFromPart(60,12,300,2,301)==13&&SlotFromPart(60,12,300,2,72)==-1);
     assert(SlotFromPart(60,12,300,2,302)==-1);
     assert(NativeKey(7,12)!=NativeKey(7,13)&&CompactKey(7,12)!=CompactKey(7,13));
+    assert(ValidScriptCount(0,12,0)&&ValidScriptCount(14,12,2)&&!ValidScriptCount(15,12,2));
+    assert(!ValidScriptCount(-1,12,0));
+    assert(CatalogName(u"Original Name")=="Original Name");
+    assert(CatalogName(u"?NpcName?").empty()&&CatalogName(u"   ").empty());
+    assert(CatalogName(u"Nome\tA\nB")=="Nome A B");
+    assert(CatalogName(u"\u00e9")=="\xc3\xa9");
+    assert(CatalogName(u"\u65e5\u672c")=="\xe6\x97\xa5\xe6\x9c\xac");
+    assert(CatalogName(u"\U0001f600")=="\xed\xa0\xbd\xed\xb8\x80");
+    assert(CatalogName(std::u16string(1,char16_t(0xd800))).empty());
     Variant a,b;a.model=b.model="c1234";a.npc=100;b.npc=101;assert(a.Key()!=b.Key());
 }
