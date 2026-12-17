@@ -1269,7 +1269,7 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
     auto& r=*target;int index=r.FreeSlot();
     ReservationStatus("NPCs no mapa alvo: "+std::to_string(r.initial)+
         " | slots livres="+std::to_string(ReserveCount-r.Occupied())+" | "+r.shadowStorageStatus,currentMap);
-    if(activeCount>=ReserveCount||index<0){Done("Limite de 4 entidades simultâneas. Aguarde a remoção nativa de um inimigo para liberar vaga.");return;}
+    if(index<0){Done("Limite de 4 entidades simultâneas. Aguarde a remoção nativa de um inimigo para liberar vaga.");return;}
     int slot=r.initial+index,visible=r.initial+r.used;
     auto slotAddress=r.table+size_t(slot)*0x38;
     if(index>r.used||!CacheValid(h,r)||h.Read<int32_t>(r.group)!=visible||
