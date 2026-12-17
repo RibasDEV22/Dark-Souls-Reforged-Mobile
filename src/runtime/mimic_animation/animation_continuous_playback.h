@@ -7,7 +7,7 @@ namespace dsr::player_mimic::animation {
 template<class RequestLoops,class ReleaseLoop,class SubmitClip>
 inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,RemoteState& n,const NetState& v,const NetHints& hints,
     uintptr_t entity,uintptr_t dc,uintptr_t ds,uintptr_t dp,Clock::time_point now,int l,int id,int slot,int iw,
-    bool timed,bool ending,bool sourceTrigger,bool loop,bool sourceBodyPair,bool independentUpper,bool splitUpperTrigger,
+    bool timed,bool ending,bool sourceTrigger,bool loop,bool sourceBodyPair,bool independentUpper,bool splitUpperTrigger,bool nativeFirstEligible,
     network_animation::TriggerIds& triggerIds,std::array<bool,29>& reserved,unsigned& budget,uint32_t actionMask,
     RequestLoops&& requestLoops,ReleaseLoop&& releaseLoop,SubmitClip&& submitClip){
             // Locomotion/behavior is a persistent state, not a trigger. It
@@ -188,9 +188,23 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             }
             if(!stable&&n.layerId[l]>=0)return;
             if(!budget||now<n.tokenRetry[l])return;
-            n.tokenRetry[l]=now+std::chrono::milliseconds(150);
             // A matching cached ID alone is not evidence of playback.
             const bool adopt=live||pending;
+            if(l==0&&slot==0&&nativeFirstEligible&&timed&&!ending&&!sourceTrigger&&
+               id==raw&&id==v[iw]&&!triggerIds.Contains(id)&&!network_animation::OrdinaryAttack(id)&&
+               !network_animation::LoopBlocked(actionMask,14)){
+                const auto stamp=TickStamp();
+                if(!adopt&&n.nativeLoop.Wait(id,stamp)){
+                    remoteNativeLoopGrant[index]=hybrid_animation::LoopGrant(id,n.nativeLoop.until);
+                    return; // one bounded native turn; no legacy write yet
+                }
+                if(n.nativeLoop.id==id&&n.nativeLoop.until){
+                    if(adopt)++netNativeLoopAdopted;else ++netNativeLoopFallback;
+                    n.nativeLoop.Finish();
+                }
+                remoteNativeLoopGrant[index]=0;
+            }
+            n.tokenRetry[l]=now+std::chrono::milliseconds(150);
             if(adopt||submitClip(id,slot,l,pair,loop)){
                 if(!adopt){--budget;++netAnimRestarts;}
                 else {n.clips[slot]=id;n.clipLoop[slot]=loop;remoteWanted[index][slot]=id;

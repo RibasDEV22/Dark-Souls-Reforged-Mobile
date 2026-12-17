@@ -27,6 +27,8 @@ std::array<std::atomic<unsigned>,kNetPeers> remoteTicks{};
 std::atomic<bool> remoteManual{false};
 std::array<std::atomic<int64_t>,kNetPeers> remoteLastTick{},remoteLease{};
 std::array<std::atomic<uint32_t>,kNetPeers> remoteProtected{},remoteActionMask{};
+std::array<std::atomic<uint64_t>,kNetPeers> remoteNativeLoopGrant{};
+std::atomic<unsigned> netNativeLoopAllowed{0},netNativeLoopAdopted{0},netNativeLoopFallback{0};
 std::array<std::array<std::atomic<int32_t>,29>,kNetPeers> remoteWanted{};
 std::atomic<unsigned> netNativeSuppressed{0},netManualUpdates{0},netLoopRecoveries{0};
 std::atomic<unsigned> netTriggersPlayed{0},netTriggersIgnored{0},netTriggersExpired{0},netTriggerLoopsStopped{0};
@@ -231,6 +233,25 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
         // Cosmetic overlays stay native. Everything else under lease is gated.
         if(overlay)return {};
 
+        // Native-first permission does not execute any unverified guest entry.
+        // It only admits the exact request from an already installed, verified
+        // native Play call site, under the existing actor/graph isolation.
+        const auto grant=remoteNativeLoopGrant[i].load();
+        if(slot==0&&hybrid_animation::GrantMatches(grant,id,flag,stamp)&&
+           !network_animation::LoopBlocked(actionMask,0)&&!network_animation::LoopBlocked(actionMask,14)){
+            const auto rec=slots;
+            if(heap.Contains(rec,0xa8)){
+                const int current=heap.Read<int32_t>(rec);
+                const bool pending=heap.Read<uint8_t>(rec+0xa1)!=0,loop=SlotLoops(heap,slots,0);
+                const auto track=ReadTimeline(heap,component,0);
+                const bool known=track.id>=0&&track.state>=0;
+                if(current==id&&loop&&(pending||(known&&track.id==id&&track.loop&&track.state<3)))
+                    return uint64_t(uint32_t(id)); // exact existing slot-0 handle
+                if(hybrid_animation::NativeLoopMayReplace(false,pending,current<0,known&&(track.id==current||loop),known&&track.loop,known&&track.id==current&&track.state>=3)){
+                    ++netNativeLoopAllowed;return {};
+                }
+            }
+        }
         // Free slot with no network claim: allow native (e.g. transient effects).
         if(!slotOwned)return {};
 
@@ -244,6 +265,10 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
         const bool currentLoop=SlotLoops(heap,slots,slot);
         const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
         const bool owned=(protectedMask&(1u<<slot))!=0 || wanted>=0;
+        // During handoff, do not return the previous network handle for a
+        // different native request after the granted loop displaced it.
+        if(slot==0&&currentLoop&&hybrid_animation::GrantMatches(grant,currentId,1,stamp)&&
+           (id!=currentId||flag!=1)){++netNativeSuppressed;return uint64_t(0x1effffffffull);}
 
         // Network wants a specific clip on this slot. Refuse any competing
         // native request (different id, different loop mode, or stop).
@@ -447,6 +472,7 @@ std::string LocalStatus() {
 }
 std::string NetworkStatus(){
     return
+        "\nMimic native-first · permitidos "+std::to_string(netNativeLoopAllowed.load())+" · adotados "+std::to_string(netNativeLoopAdopted.load())+" · fallback "+std::to_string(netNativeLoopFallback.load())+
         "\nMimic actions · comandos observados "+std::to_string(richCapture.load())+" · instâncias "+std::to_string(richObserved.load())+" · captura ocupada "+std::to_string(richMissed.load())+
         "\nP2P animação · amostras "+std::to_string(netAnimSamples.load())+" · fallback "+std::to_string(netAnimFallbackSamples.load())+
         " · grafo indisponível "+std::to_string(netAnimUnavailable.load())+" · comandos recusados "+std::to_string(netAnimRejected.load())+

@@ -319,8 +319,8 @@ void TickLocalPassive(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
 void TickLocalClips(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,bool following,Clock::time_point now){
     if(now>=state.nextAnim){state.nextAnim=now+std::chrono::milliseconds(50);MirrorClips(rt,heap,local,entity,state,following,now);}
 }
-void SuspendRemote(size_t index){remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;}
-void DetachRemote(size_t index){death::ClearDeath(int(index));remoteLease[index]=0;remoteActionMask[index]=0;remoteProtected[index]=0;remoteSlots[index]=0;remoteComponents[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;}
+void SuspendRemote(size_t index){remoteNativeLoopGrant[index]=0;remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;}
+void DetachRemote(size_t index){remoteNativeLoopGrant[index]=0;death::ClearDeath(int(index));remoteLease[index]=0;remoteActionMask[index]=0;remoteProtected[index]=0;remoteSlots[index]=0;remoteComponents[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;}
 RemoteState PreserveOnRetirement(const RemoteState& previous){RemoteState state;state.triggers=previous.triggers;return state;}
 void StartRemote(size_t index,RemoteState& state,bool generationChanged){
     death::ClearDeath(int(index));
@@ -337,7 +337,7 @@ RemoteGraph BindRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,u
     if(ds==updateMimicSlots.load()){SuspendRemote(index);++netAnimUnavailable;return {};}
     for(size_t other=0;other<kNetPeers;++other)if(other!=index&&ds==remoteSlots[other].load()){SuspendRemote(index);++netAnimUnavailable;return {};}
     if(remoteSlots[index].load()!=ds||remoteComponents[index].load()!=dc){
-        remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;
+        remoteNativeLoopGrant[index]=0;n.nativeLoop.Cancel();remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;
         for(auto& wanted:remoteWanted[index])wanted=-1;
         remoteComponents[index]=dc;
         remoteSlots[index]=ds;
@@ -388,7 +388,7 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     if(!n.passiveOwnership){
         // Native paired playback may replace a request with the same ID.
         // Discard stale writer ownership, but never reset source token ledgers.
-        n.passiveOwnership=true;
+        n.passiveOwnership=true;n.nativeLoop.Cancel();
         for(auto& wanted:remoteWanted[index])wanted=-1;
         n.clips.fill(-1);n.clipLoop={};n.playingTriggers={};n.suspendedLoops={};n.pairRepair={};
         n.layerId.fill(-1);n.layerSlot.fill(-1);n.layerLoop={};
@@ -436,7 +436,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     using namespace network_animation;
     NetState snapshot=rawSnapshot;
     const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-sampled).count();
-    if(!PlaybackSampleUsable(age)){SuspendRemote(index);return;}
+    if(!PlaybackSampleUsable(age)){n.nativeLoop.Cancel();SuspendRemote(index);return;}
     const auto equip=heap.Read<uintptr_t>(entity+0x7d8);
     const int currentGrip=heap.Contains(equip,0x80)?heap.Read<int32_t>(equip+8):-1;
     std::array<ActionEvent,2> evidence{};
@@ -461,6 +461,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     }
     if(hints[0]<0&&snapshot[108]<0&&snapshot[111]<0&&snapshot[68]<0&&
        std::all_of(snapshot.begin()+8,snapshot.begin()+37,[](int x){return x<0;})){
+        n.nativeLoop.Cancel();remoteNativeLoopGrant[index]=0;
         AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now);return;
     }
     pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,TickStamp(),n.lastUnpairedToken);
@@ -574,6 +575,19 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     if(!validSample){SuspendRemote(index);return;}
     // Refresh action ownership on the frame thread even without packets.
     refreshActions();
+    const bool nativeFirstEligible=ActionSampleUsable(age)&&snapshot[1]>0&&snapshot[57]>=0&&
+        currentGrip==snapshot[57]&&snapshot[109]==0&&snapshot[108]>=0&&snapshot[108]==snapshot[8]&&
+        snapshot[113]>=0&&(snapshot[116]&1)&&snapshot[116]/2<3&&ExplicitSlotRepeat(hints[0],0)&&
+        (snapshot[111]<0||(snapshot[118]>=0&&(snapshot[121]&1)&&snapshot[121]/2<3))&&
+        !hybrid_animation::CriticalClip(snapshot[108])&&!hybrid_animation::CriticalClip(snapshot[111])&&
+        !OrdinaryAttack(snapshot[108])&&!remoteTriggerIds[index].Contains(snapshot[108])&&
+        (snapshot[22]<0||ExplicitSlotRepeat(hints[0],14))&&
+        !LoopBlocked(actionMask,0)&&!LoopBlocked(actionMask,14)&&
+        (animationHooks.load()>0||animationSimpleHooks.load()>0);
+    const bool hadNativeWindow=n.nativeLoop.until!=0;
+    if(!nativeFirstEligible||n.nativeLoop.id!=snapshot[108]){
+        n.nativeLoop.Cancel();remoteNativeLoopGrant[index]=0;
+    }
     auto& repair=n.pairRepair;
     if(repair.id>=0){
         const bool same=now<repair.until&&ActionSampleUsable(age)&&snapshot[108]==repair.id&&snapshot[117]==repair.token&&
@@ -614,7 +628,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     remoteLease[index]=TickStamp()+network_animation::PlaybackLeaseRemaining(age);
     // Trigger finished: restore bools immediately, do not wait the 35 ms gate.
     if(released)n.nextAnim={};
-    if((pendingAction||network_animation::ReprocessContinuous(newSnapshot,previousMask,actionMask))&&
+    if((pendingAction||hadNativeWindow||n.nativeLoop.until||network_animation::ReprocessContinuous(newSnapshot,previousMask,actionMask))&&
        (released||now>=n.nextAnim)){
         n.nextAnim=now+std::chrono::milliseconds(released?15:45);n.lastAnimSample=sampled;
         NetState v=snapshot;
@@ -754,10 +768,10 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             if(upperReplacement){
                 reserved[slot]=false;
                 ReplayContinuous(rt,heap,index,n,v,hints,entity,dc,ds,dp,now,l,v[22],slot,iw,
-                    false,false,false,true,false,true,false,
+                    false,false,false,true,false,true,false,false,
                     triggerIds,reserved,budget,actionMask,requestLoops,releaseLoop,submitClip);
             }else ReplayContinuous(rt,heap,index,n,v,hints,entity,dc,ds,dp,now,l,id,slot,iw,
-                timed,ending,sourceTrigger,loop,sourceBodyPair,independentContinuousUpper,splitUpperTrigger,
+                timed,ending,sourceTrigger,loop,sourceBodyPair,independentContinuousUpper,splitUpperTrigger,nativeFirstEligible,
                 triggerIds,reserved,budget,actionMask,requestLoops,releaseLoop,submitClip);
         }
         // A suspension is retried only if a previously owned repeat survived

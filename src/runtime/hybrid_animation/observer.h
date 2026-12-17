@@ -34,14 +34,17 @@ inline bool MatchWord(const Runtime& rt, uint64_t offset, uint32_t expected){
     std::memcpy(&actual,reinterpret_cast<const void*>(p),sizeof(actual));
     return actual==expected;
 }
-inline bool ProfileVerified(const Runtime& rt){
-    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return false;
-    return MatchWord(rt,0x2958d8,0xa9bd57f6)&&MatchWord(rt,0x2958f8,0xf94016c0)&&
+enum class ProfileStatus { UnsupportedBuild, SignatureMismatch, Verified };
+inline ProfileStatus InspectProfile(const Runtime& rt){
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return ProfileStatus::UnsupportedBuild;
+    const bool matches=MatchWord(rt,0x2958d8,0xa9bd57f6)&&MatchWord(rt,0x2958f8,0xf94016c0)&&
            MatchWord(rt,0x295900,0x941b7efe)&&MatchWord(rt,0x294d38,0xa9bd57f6)&&
            MatchWord(rt,0x294d60,0xf94016d3)&&MatchWord(rt,0x9754f8,0xa9420001)&&
            MatchWord(rt,0x976cfc,0xb9401109)&&MatchWord(rt,0x976d04,0xf9400508)&&
            MatchWord(rt,0x976d14,0x91012108)&&MatchWord(rt,0x975500,0xa9be4ff4);
+    return matches?ProfileStatus::Verified:ProfileStatus::SignatureMismatch;
 }
+inline bool ProfileVerified(const Runtime& rt){return InspectProfile(rt)==ProfileStatus::Verified;}
 inline Machine ReadMachine(const Heap& heap, uintptr_t ctl, size_t layer){
     Machine m;
     if(layer>1||!heap.Contains(ctl,0x60)){m.status="controlador inválido";return m;}
@@ -120,14 +123,17 @@ public:
                        unsigned epoch,uint32_t map){
         if(epoch_!=epoch||map_!=map){history_={};samples_=0;epoch_=epoch;map_=map;}
         if(!map)return "HAC 0.2 · aguardando mapa estável · playback legacy";
-        if(!ProfileVerified(rt))return "HAC 0.2 · perfil/assinaturas recusados · playback legacy";
+        const auto profile=InspectProfile(rt);
+        if(profile!=ProfileStatus::Verified)return std::string("HAC · ")+
+            (profile==ProfileStatus::UnsupportedBuild?"build sem perfil EzState validado":"assinaturas EzState divergentes")+
+            " · build "+rt.main_nso.build_id_hex+" · escrita EzState bloqueada";
         ++samples_;
         std::array<Snapshot,2+kNetworkPeers> snapshots{};
         for(size_t i=0;i<actors.size();++i)snapshots[i]=ReadActor(heap,actors[i]);
         const auto& local=snapshots[0];
         std::ostringstream out;
         out<<"HAC 0.2 · somente leitura · perfil 1.0.0 verificado · amostras "<<samples_;
-        out<<"\nBackend multiplayer: legacy · teste nativo offline separado · mapa 0x"<<std::hex<<map<<std::dec;
+        out<<"\nBackend multiplayer: arbitragem de Play validado + fallback · teste EzState offline separado · mapa 0x"<<std::hex<<map<<std::dec;
         unsigned comparable=0, isolated=0;
         for(size_t i=0;i<actors.size();++i){
             const auto& a=actors[i];const auto& s=snapshots[i];auto& h=history_[i];
