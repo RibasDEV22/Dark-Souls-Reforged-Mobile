@@ -243,8 +243,13 @@ void InstallGameHooks();
 std::vector<int> PollAchievementTriggers();
 // The game version the hooks recognised ("1.0.0", "1.0.3"), or null for an unknown build.
 const char* GameVersion();
-// The game's current per-frame time step in seconds (1/30 unless the 60 fps patches are active).
+// The physical per-frame step in seconds, kept positive for host/render diagnostics
+// even when the guest's simulation delta is experimentally held at zero.
 float GameFrameTime();
+// Live pause is available only after the checked timestep and limiter hooks
+// are installed and running; Android lifecycle pause remains independent.
+bool CanRenderPause();
+void SetRenderPauseRequested(bool requested);
 // The game's movie player shows one video frame per game frame (30 fps on the Switch): while a video
 // plays, frames are paced at 30 instead of the configured rate (at 60 the video ran at double speed and
 // stopped every few frames to wait for its sound).

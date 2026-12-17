@@ -13,11 +13,14 @@ public final class MenuPausePolicyTest {
             else if(updater)expected=true;
             else expected=menu&&!tab;
             check(MenuPausePolicy.hold(menu,updater,tab,session,admission),expected,"pause mask "+mask);
+            for(boolean experimental:new boolean[]{false,true})
+                check(MenuPausePolicy.live(menu,updater,tab,session,admission,experimental),
+                    experimental&&menu&&!updater&&!tab&&!session&&!admission,"live pause mask "+mask);
         }
         for(int stage=0;stage<=5;stage++){
             check(MenuPausePolicy.sessionActive(true,stage),true,"room "+stage);
             check(MenuPausePolicy.sessionActive(false,stage),stage==3||stage==4,"return "+stage);
         }
-        System.out.println("Menu pause policy: all 44 cases passed");
+        System.out.println("Menu pause policy: all 108 cases passed");
     }
 }

@@ -52,6 +52,7 @@
 #include "hle/nvn/backend.h"
 #include "hle/video.h"
 #include "runtime/runtime.h"
+#include "runtime/render_pause.h"
 #include "hle/nvn/enhanced_rendering/live_settings.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "runtime/player_reader.h"
@@ -447,6 +448,7 @@ std::atomic<uint64_t> g_pad_buttons{0};    // the controller's buttons (copy of 
 std::atomic<uint64_t> g_touch_buttons{0};  // the on-screen buttons
 std::atomic<bool> g_menu_open{false}; // input ownership, independent of simulation pause
 bool g_menu_hold = false; // guarded by g_pad_mutex
+bool g_menu_live_requested = false, g_menu_live_selected = false; // guarded by g_pad_mutex
 bool g_activity_paused = false;  // guarded by g_pad_mutex
 // Set by a swipe in from the left edge (no touch controls) or the Back key: MenuWatcher opens the menu.
 std::atomic<bool> g_menu_request{false};
@@ -1309,10 +1311,30 @@ std::string JString(JNIEnv* env, jstring js) {
     return r;
 }
 
+// Called only with g_pad_mutex held; background always overrides live pause.
+void SyncMenuPauseLocked() {
+    if (!g_game_started) return;
+    const auto mode = dsr::render_pause::Resolve(g_activity_paused, g_menu_hold,
+        g_menu_live_requested, g_diagnostic_access.load(), g_menu_live_selected);
+    const bool live = mode == dsr::render_pause::Mode::Live;
+    const bool hard = mode == dsr::render_pause::Mode::Hard;
+    // Establish hard hold before releasing the live request, and establish
+    // live hold before waking the old hard pause.
+    if (hard) dsr::platform::SetPaused(true);
+    dsr::SetRenderPauseRequested(live);
+    if (!hard) dsr::platform::SetPaused(false);
+}
 // A setting changed in the menu (already saved to settings.txt by the menu): applied now if it can be, else at the
 // next start. Returns whether it took effect now.
 void JNICALL MenuDeveloperAccess(JNIEnv*, jclass, jboolean allowed) {
-    g_diagnostic_access.store(allowed == JNI_TRUE);
+    {
+        std::lock_guard<std::mutex> lock(g_pad_mutex);
+        g_diagnostic_access.store(allowed == JNI_TRUE);
+        if (allowed != JNI_TRUE) {
+            g_menu_live_requested = g_menu_live_selected = false;
+            SyncMenuPauseLocked();
+        }
+    }
     dsr::input_context::SetDeveloperAccess(allowed == JNI_TRUE);
     dsr::player_mimic::SetEnemyHealthAccess(allowed == JNI_TRUE);
     dsr::player_mimic::SetEntityLabAccess(allowed == JNI_TRUE);
@@ -1370,10 +1392,13 @@ jboolean JNICALL MenuApply(JNIEnv* env, jclass, jstring jkey, jstring jvalue) {
 
 // The menu opened or closed: the game is held while it shows, and buttons held when it opened are let go (their
 // releases go to the menu).
-void ApplyMenuState(bool open, bool hold) {
+void ApplyMenuState(bool open, bool hold, bool requestLive = false) {
     std::lock_guard<std::mutex> lock(g_pad_mutex);
     g_menu_open = open;
     g_menu_hold = hold;
+    const bool keepLive = g_menu_live_selected && g_menu_live_requested;
+    g_menu_live_requested = open && hold && requestLive && g_diagnostic_access.load();
+    g_menu_live_selected = g_menu_live_requested && (keepLive || dsr::CanRenderPause());
     if (g_menu_open) {
         g_pad = {};
         g_pad_buttons = 0;
@@ -1381,15 +1406,15 @@ void ApplyMenuState(bool open, bool hold) {
         g_touch_buttons = 0;
         dsr::input::SetTouch(0, 0, 0, 0, 0);
     }
-    if (g_game_started) dsr::platform::SetPaused(g_menu_hold || g_activity_paused);
-    LOGI(kTag, "settings menu open=%d held=%d activityPaused=%d",
-         int(open), int(hold), int(g_activity_paused));
+    SyncMenuPauseLocked();
+    LOGI(kTag, "settings menu open=%d held=%d activityPaused=%d livePause=%d",
+         int(open), int(hold), int(g_activity_paused), int(g_menu_live_selected && !g_activity_paused));
 }
 void JNICALL MenuOpen(JNIEnv*, jclass, jboolean open) {
     ApplyMenuState(open != JNI_FALSE, open != JNI_FALSE);
 }
-void JNICALL MenuState(JNIEnv*, jclass, jboolean open, jboolean hold) {
-    ApplyMenuState(open != JNI_FALSE, hold != JNI_FALSE);
+void JNICALL MenuState(JNIEnv*, jclass, jboolean open, jboolean hold, jboolean live) {
+    ApplyMenuState(open != JNI_FALSE, hold != JNI_FALSE, live != JNI_FALSE);
 }
 
 // Frames shown so far, for the FPS counter (SettingsMenu polls it twice a second).
@@ -1765,7 +1790,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeRenderTraceStatus"), const_cast<char*>("()Ljava/lang/String;"), reinterpret_cast<void*>(&MenuRenderTraceStatus)},
         {const_cast<char*>("nativeRenderTraceReport"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuRenderTraceReport)},
         {const_cast<char*>("nativeMenuOpen"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOpen)},
-        {const_cast<char*>("nativeMenuState"), const_cast<char*>("(ZZ)V"), reinterpret_cast<void*>(&MenuState)},
+        {const_cast<char*>("nativeMenuState"), const_cast<char*>("(ZZZ)V"), reinterpret_cast<void*>(&MenuState)},
         {const_cast<char*>("nativeBenchmark"), const_cast<char*>("(Z)[I"), reinterpret_cast<void*>(&MenuBenchmark)},
         {const_cast<char*>("nativeOutputSize"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuOutputSize)},
         {const_cast<char*>("nativeOverlay"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOverlay)},
@@ -2434,7 +2459,7 @@ void OnCmd(android_app* app, int32_t cmd) {
             {
                 std::lock_guard<std::mutex> lock(g_pad_mutex);
                 g_activity_paused = false;
-                dsr::platform::SetPaused(g_menu_hold);
+                SyncMenuPauseLocked();
             }
             if (app->window) StartGame(app);  // back from the storage access screen
             break;
@@ -2446,7 +2471,7 @@ void OnCmd(android_app* app, int32_t cmd) {
             {
                 std::lock_guard<std::mutex> lock(g_pad_mutex);
                 g_activity_paused = true;
-                if (g_game_started) dsr::platform::SetPaused(true);
+                SyncMenuPauseLocked();
             }
             break;
         case APP_CMD_LOW_MEMORY:

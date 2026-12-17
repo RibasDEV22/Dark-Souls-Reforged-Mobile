@@ -66,15 +66,20 @@ public final class SettingsMenu {
     private static boolean sEnhancedVisualTest = false, sEnhancedUnlitTest = false;
     /** The menu opened (true) or closed: the game is held while it shows. */
     static native void nativeMenuOpen(boolean open);
-    private static native void nativeMenuState(boolean open, boolean hold);
+    private static native void nativeMenuState(boolean open, boolean hold, boolean live);
     private static boolean normalHold, updaterHold, admissionFrames, multiplayerSession;
+    // Experimental, process-local and intentionally off after a restart.
+    private static boolean livePauseExperiment;
     private static void applyMenuState(){
         // Input ownership is independent of simulation. Never pause an online
         // room or its admission/return, even on a different settings tab.
         boolean open=normalHold||updaterHold;
         boolean multiplayerTab=sOpen!=null&&sOpen.mTab==TAB_MULTIPLAYER;
-        nativeMenuState(open,MenuPausePolicy.hold(normalHold,updaterHold,
-                multiplayerTab,multiplayerSession,admissionFrames));
+        boolean hold=MenuPausePolicy.hold(normalHold,updaterHold,
+                multiplayerTab,multiplayerSession,admissionFrames);
+        boolean live=MenuPausePolicy.live(normalHold,updaterHold,multiplayerTab,
+                multiplayerSession,admissionFrames,livePauseExperiment)&&sOpen!=null&&!TouchControls.sEditing;
+        nativeMenuState(open,hold,live);
     }
     static void multiplayerSession(boolean active){
         if(multiplayerSession==active)return;
@@ -1870,10 +1875,15 @@ public final class SettingsMenu {
 
     private static boolean syncEnhancedDeveloperAccess(GameActivity game) {
         boolean allowed = game.developerActive();
-        if (!allowed) sEnhancedVisualTest = sEnhancedUnlitTest = false;
+        if (!allowed) {
+            sEnhancedVisualTest = sEnhancedUnlitTest = false;
+            if(livePauseExperiment){livePauseExperiment=false;applyMenuState();}
+        }
         try { nativeDeveloperAccess(allowed); }
         catch (Throwable e) {
             sEnhancedVisualTest = sEnhancedUnlitTest = false;
+            livePauseExperiment=false;
+            try { applyMenuState(); } catch (Throwable ignored) {}
             android.util.Log.w("DSRNative", "Enhanced developer gate unavailable", e);
             return false;
         }
@@ -1891,6 +1901,15 @@ public final class SettingsMenu {
         MenuIcons.apply(access,"lock");
         mBody.addView(access);
         if(game.developerActive()){
+            TextView livePause=chip("Live Pause · Experimental: "+Strings.t(livePauseExperiment?"on":"off"),false);
+            livePause.setOnClickListener(v->{
+                if(!syncEnhancedDeveloperAccess(game))return;
+                livePauseExperiment=!livePauseExperiment;
+                livePause.setText("Live Pause · Experimental: "+Strings.t(livePauseExperiment?"on":"off"));
+                applyMenuState();
+                if(livePauseExperiment)toast("Live Pause: test in offline gameplay. Unsupported states use the original pause.");
+            });
+            mBody.addView(livePause);
             TextView world=chip("World Research · Eventos do mundo",false);
             world.setOnClickListener(v->{if(!game.developerActive())return;mDialog.dismiss();game.runtimePanel().openWorld();});
             mBody.addView(world);

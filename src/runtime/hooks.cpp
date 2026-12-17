@@ -30,6 +30,7 @@
 #include <atomic>
 
 #include "runtime/runtime.h"
+#include "runtime/render_pause.h"
 #include "runtime/achievement_trigger_queue.h"
 #include "arch/arch.h"
 #include "hle/nvn/enhanced_rendering/policy.h"
@@ -37,6 +38,9 @@
 namespace dsr {
 namespace {
 float* g_game_step = nullptr;  // the game's per-frame time step (scratch page), when patched
+std::atomic<float> g_physical_step{1.0f / 30.0f}; // render/host timing stays positive
+std::atomic<bool> g_pause_hook_ready{false}, g_pause_limiter_running{false};
+render_pause::Request g_render_pause;
 std::atomic<bool> g_efg_cap_active{false};
 uint32_t* g_post_bypass = nullptr; // four independent words: AO, DOF, camera blur, shafts
 uint32_t* g_post_observed = nullptr; // two separate words: original AO and DOF bytes + 1
@@ -820,10 +824,22 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
     static clock::time_point last;
     if (b.limiter_global ? *reinterpret_cast<const int32_t*>(rt.main.base() + b.limiter_global) != 0
                          : self[b.limiter_enabled] == 0) {
+        g_pause_limiter_running.store(false, std::memory_order_release);
+        if (g_render_pause.Active()) g_render_pause.WaitForRelease();
+        if (g_game_step && *g_game_step == 0.0f) {
+            *g_game_step = g_physical_step.load(std::memory_order_relaxed);
+            SetGrazeFactors(*g_game_step);
+        }
         last = {};
         g_dyn.fast=g_dyn.slow=0;
         g_dyn.over=g_dyn.under=0;
         return;
+    }
+    g_pause_limiter_running.store(true, std::memory_order_release);
+    if (g_render_pause.Active() && (MoviePlaying() || performance::WorldTransition())) {
+        // Do not drive a native movie or loader with a zero delta.
+        g_render_pause.WaitForRelease();
+        last = {};
     }
     // The frame deadlines: one period after the previous deadline, not after the moment the previous sleep ended.
     // Measured from the wake-up, every frame came out a little late (the sleep overshoots by up to a few tenths of
@@ -958,8 +974,17 @@ void FrameLimiter(uint8_t* self, int /*fps*/) {
     // Down to 1/60 s (fps = unlocked: one period of the screen's refresh rate).
     const double fastest = frame_gen ? 30.0 : (rt.config.unlocked_fps && !rt.config.dynamic_fps ? std::max(60, FixedFps(rt.config)) : 60);
     if (g_game_step) {
-        *g_game_step = float(std::clamp(seconds, 1.0 / fastest, 1.0 / slowest));
-        SetGrazeFactors(*g_game_step);
+        const float physical = float(std::clamp(seconds, 1.0 / fastest, 1.0 / slowest));
+        g_physical_step.store(physical, std::memory_order_relaxed);
+        const bool frozen = g_render_pause.Active();
+        // The renderer, GPU deadlines and host monotonic clock remain live.
+        // Only the already validated guest simulation delta is set to zero.
+        *g_game_step = render_pause::SimulationStep(physical, frozen);
+        SetGrazeFactors(physical);
+        if (frozen && g_graze) {
+            // Never divide by zero or decay sprint speed on every paused frame.
+            g_graze[1] = g_graze[2] = 1.0f;
+        }
     }
     *reinterpret_cast<int64_t*>(self + b.last_tick) = hle::os::NowTicks();
     self[b.skip_active] = 0;
@@ -1083,7 +1108,13 @@ std::vector<int> PollAchievementTriggers() {
     return g_original_award.load(std::memory_order_acquire) ? g_achievement_events.Drain() : std::vector<int>{};
 }
 
-float GameFrameTime() { return g_game_step ? *g_game_step : 1.0f / 30.0f; }
+float GameFrameTime() { return g_physical_step.load(std::memory_order_relaxed); }
+bool CanRenderPause() {
+    return g_pause_hook_ready.load(std::memory_order_acquire) &&
+           g_pause_limiter_running.load(std::memory_order_acquire) &&
+           !MoviePlaying() && !performance::WorldTransition();
+}
+void SetRenderPauseRequested(bool requested) { g_render_pause.Set(requested); }
 bool LimiterPacedRecently() {
     return std::chrono::steady_clock::now().time_since_epoch().count() - g_limiter_paced_at.load(std::memory_order_relaxed) <
            100'000'000;
@@ -1280,6 +1311,7 @@ void InstallGameHooks() {
         if (ok) {
             g_game_step = step;
             ApplyGrazeFix(rt, step + 1);
+            g_pause_hook_ready.store(true, std::memory_order_release);
             if (rt.config.dynamic_fps)
                 LOGI("hooks", "frame rate: own frame limiter, fps auto (60 / 30 / 20 fps, not below %d; changeable in game), "
                      "game time step follows the frame time", MinFps());

@@ -228,6 +228,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/menu-pause-test"
           javac -d "$RUNNER_TEMP/menu-pause-test" android/app/src/main/java/com/dsrnative/app/MenuPausePolicy.java tests/MenuPausePolicyTest.java
           java -cp "$RUNNER_TEMP/menu-pause-test" com.dsrnative.app.MenuPausePolicyTest
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/render_pause_policy_test.cpp -o "$RUNNER_TEMP/render-pause-test"
+          "$RUNNER_TEMP/render-pause-test"
 
       - name: Verify join transition lifecycle
         if: steps.reuse.outputs.reused != 'true'
