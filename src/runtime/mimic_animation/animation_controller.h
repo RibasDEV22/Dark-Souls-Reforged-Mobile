@@ -14,8 +14,11 @@ void ReplayLocalAttacks(const Runtime&,const Heap&,uintptr_t local,uintptr_t ent
 void TickLocalPassive(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,LocalState&,Clock::time_point spawned,Clock::time_point now);
 void TickLocalClips(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,LocalState&,bool following,Clock::time_point now);
 CriticalObservation ReadActiveCritical(const Heap&,uintptr_t actor);
-void CaptureSnapshot(const Runtime&,const Heap&,uintptr_t local,NetState&,NetHints&);
-void TickRemote(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState&,const NetState&,const NetHints&,Clock::time_point sampled,Clock::time_point now);
+void CaptureSnapshot(const Runtime&,const Heap&,uintptr_t local,NetState&,NetHints&,unsigned epoch=0,uint32_t map=0);
+void ObserveNetworkActions(const Heap&,uintptr_t local,uint32_t map,unsigned epoch,const NetState&,Clock::time_point now);
+network_animation::ActionBatch NetworkActionBatch(Clock::time_point now);
+void ResetNetworkActions();
+void TickRemote(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState&,const NetState&,const NetHints&,const network_animation::ActionBatch&,Clock::time_point sampled,Clock::time_point now);
 void TickPassiveRemote(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState&,Clock::time_point now);
 std::string PassiveGraphStatus();
 void SuspendRemote(size_t index);

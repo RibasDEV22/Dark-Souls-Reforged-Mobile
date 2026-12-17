@@ -86,7 +86,7 @@ CriticalObservation ReadActiveCritical(const Heap& heap,uintptr_t actor){
     return {};
 }
 
-void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState& v,NetHints& hints){
+void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState& v,NetHints& hints,unsigned epoch,uint32_t map){
     auto sc=Component(heap,local),ss=Slots(heap,sc);
     if(ss){
         hints[0]=0;
@@ -105,14 +105,15 @@ void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState
         auto read=[&](uint64_t p,void* out,size_t n){if(!heap.Contains(p,n,1))return false;memcpy(out,reinterpret_cast<const void*>(p),n);return true;};
         auto ids=player_reader::ReadAnimationIds(sc,heap.base,heap.size,read);
         auto controller=Controller(heap,local);
-        static uintptr_t previousActor=0;
+        static uintptr_t previousActor=0,previousSlots=0;
+        static unsigned previousEpoch=0;static uint32_t previousMap=0;
         static std::array<Timeline,2> previous{};
         static std::array<Clock::time_point,2> previousAt{};
         static std::array<float,2> rates{-1.f,-1.f};
         static std::array<network_animation::InstanceId,2> instances{};
         const auto sampleAt=Clock::now();
-        if(previousActor!=local){
-            previousActor=local;previous={};previousAt={};rates.fill(-1.f);
+        if(previousActor!=local||previousSlots!=ss||previousEpoch!=epoch||previousMap!=map){
+            previousActor=local;previousSlots=ss;previousEpoch=epoch;previousMap=map;previous={};previousAt={};rates.fill(-1.f);
             for(auto& instance:instances)instance.ResetTracks();
         }
         // Resolve both normal layer handles first; special paired actions

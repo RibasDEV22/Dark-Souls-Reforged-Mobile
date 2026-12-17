@@ -17,6 +17,8 @@ inline constexpr size_t kNetworkCombatWords=64;
 inline constexpr size_t kNetworkCombatFrameWords=kNetworkPeers*(kNetworkStateWords+kNetworkHintWords+kNetworkCombatWords+3)+2;
 void Install(Runtime& runtime);
 inline constexpr size_t kNetworkRoleFrameWords=kNetworkCombatFrameWords+1+kNetworkPeers;
+inline constexpr size_t kNetworkActionWords=36;
+inline constexpr size_t kNetworkActionFrameWords=kNetworkRoleFrameWords+1+kNetworkPeers*kNetworkActionWords;
 bool SetWanted(bool wanted,bool invader=false,int palette=-1);
 bool MimicPendingOrPresent();
 void SetReplayAttacks(bool enabled);

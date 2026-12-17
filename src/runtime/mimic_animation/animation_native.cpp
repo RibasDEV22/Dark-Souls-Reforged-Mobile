@@ -46,6 +46,89 @@ void ClearAnimation() {
     std::lock_guard lock(animationMutex);
     animationQueue.clear();
 }
+// Only the guest frame owns the journal; hooks publish bounded value-only
+// command evidence under a nonblocking lock. Scope is reset on map/actor/epoch.
+namespace {
+using namespace network_animation;
+struct CommandEvidence {int id=-1,kind=0,blend=100,rate=0;Clock::time_point at{};};
+std::atomic<uintptr_t> actionSourceSlots{0};
+std::mutex actionCaptureMutex;
+std::array<CommandEvidence,2> actionCommands{};
+struct JournalEntry {ActionEvent event{};Clock::time_point at{};};
+std::array<JournalEntry,kActionEventCount> actionJournal{};
+uintptr_t actionActor=0;uint32_t actionMap=0;unsigned actionEpoch=0;
+std::atomic<unsigned> richCapture{0},richObserved{0},richMissed{0};
+void CaptureNetworkCommand(uintptr_t slots,int id,int slot,int flag,int variant,float blend,float rate,
+                           int kind,uint64_t handle){
+    if(networkPlay||!slots||slots!=actionSourceSlots.load()||
+       (slot!=0&&slot!=14)||!OrdinaryAttack(id)||flag!=0||variant!=0||
+       int32_t(handle)!=id||uint32_t(handle>>32)!=uint32_t(slot)||
+       !std::isfinite(blend)||blend<0.f||blend>1.f||!std::isfinite(rate)||rate<0.f||rate>4.f)return;
+    std::unique_lock lock(actionCaptureMutex,std::try_to_lock);
+    if(!lock){++richMissed;return;}
+    if(slots!=actionSourceSlots.load())return;
+    actionCommands[slot==0?0:1]={id,kind,int(std::round(blend*1000.f)),int(std::round(rate*1000.f)),Clock::now()};
+    ++richCapture;
+}
+}
+void ResetNetworkActions(){
+    actionSourceSlots=0;actionActor=0;actionMap=0;actionEpoch=0;actionJournal={};
+    std::lock_guard lock(actionCaptureMutex);actionCommands={};
+}
+void ObserveNetworkActions(const Heap& heap,uintptr_t local,uint32_t map,unsigned epoch,const NetState& v,Clock::time_point now){
+    using namespace network_animation;
+    const auto slots=Slots(heap,Component(heap,local));
+    if(!slots||!map||!local){ResetNetworkActions();return;}
+    if(actionActor!=local||actionMap!=map||actionEpoch!=epoch||actionSourceSlots.load()!=slots){
+        ResetNetworkActions();actionActor=local;actionMap=map;actionEpoch=epoch;actionSourceSlots=slots;
+    }
+    const auto equip=heap.Read<uintptr_t>(local+0x7d8);
+    if(!heap.Contains(equip,0x80))return;
+    const int grip=heap.Read<int32_t>(equip+8);
+    std::array<CommandEvidence,2> commands{};
+    {std::unique_lock lock(actionCaptureMutex,std::try_to_lock);if(lock)commands=actionCommands;}
+    for(int l=0;l<2;++l){
+        const int iw=l==0?108:111,b=l==0?113:118,slot=v[iw+1];
+        if(slot!=(l==0?0:14)||v[b+3]<2||(v[b+3]&1)||v[b+3]/2>=3)continue;
+        ActionEvent e{l,v[b+4],v[iw],slot,v[8+slot],v[b],v[b+1],0,grip,0,100,0};
+        if(!ValidAction(e))continue;
+        const auto& cmd=commands[l];
+        const auto commandAge=std::chrono::duration_cast<std::chrono::milliseconds>(now-cmd.at).count();
+        // Match the known start of this resolved instance, not a previous
+        // command with the same animation ID or an unobserved request.
+        if(cmd.id==e[Request]&&e[Clip]==e[Request]&&commandAge>=0&&commandAge<=350&&
+           std::abs(commandAge-e[Time])<=85){
+            e[Kind]=cmd.kind;e[Blend]=cmd.blend;e[Rate]=cmd.rate;
+        }
+        bool existing=false;
+        for(auto& row:actionJournal)if(row.at!=Clock::time_point{}&&row.event[Layer]==l&&row.event[Token]==e[Token]){
+            if(!e[Kind]&&row.event[Kind]&&row.event[Clip]==e[Clip]&&row.event[Grip]==grip){
+                e[Kind]=row.event[Kind];e[Blend]=row.event[Blend];e[Rate]=row.event[Rate];
+            }
+            row={e,now};existing=true;break;
+        }
+        if(!existing){
+            auto oldest=std::min_element(actionJournal.begin(),actionJournal.end(),[](const auto& a,const auto& b){return a.at<b.at;});
+            *oldest={e,now};++richObserved;
+        }
+    }
+}
+network_animation::ActionBatch NetworkActionBatch(Clock::time_point now){
+    using namespace network_animation;
+    ActionBatch result{};
+    size_t i=0;
+    for(const auto& row:actionJournal){
+        if(row.at==Clock::time_point{})continue;
+        auto e=row.event;
+        const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-row.at).count();
+        if(age<0||age>300)continue;
+        e[Age]=int(age);
+        if(!FreshActionEvent(e,0))continue;
+        std::copy(e.begin(),e.end(),result.begin()+i++*kActionEventWords);
+    }
+    return result;
+}
+
 void CaptureAnimation(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int32_t variant,float blend,float rate,
                       AnimationCommand::Kind kind=AnimationCommand::Kind::Normal,int32_t overlayIndex=0) {
     if(!hasInstance.load(std::memory_order_relaxed) || !slots ||
@@ -214,6 +297,7 @@ uint64_t NativePlayHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag,int
     if(auto h=SuppressRemotePlay(slots,id,slot,flag)){death::TraceRequest(slots,id,slot,flag,variant,blend,rate,*h,true);return *h;}
     const auto result=Call<uint64_t>(GetRuntime(),kNativePlay,slots,id,slot,flag,variant,blend,rate);
     death::TraceRequest(slots,id,slot,flag,variant,blend,rate,result,false);
+    CaptureNetworkCommand(slots,id,slot,flag,variant,blend,rate,1,result);
     CaptureAnimation(slots,id,slot,flag,variant,blend,rate);
     return result;
 }
@@ -221,6 +305,7 @@ uint64_t NativeSimpleHook(uintptr_t slots,int32_t id,int32_t slot,int32_t flag) 
     if(auto h=SuppressRemotePlay(slots,id,slot,flag)){death::TraceRequest(slots,id,slot,flag,0,0.f,0.f,*h,true);return *h;}
     const auto result=Call<uint64_t>(GetRuntime(),kNativePlaySimple,slots,id,slot,flag);
     death::TraceRequest(slots,id,slot,flag,0,0.f,0.f,result,false);
+    CaptureNetworkCommand(slots,id,slot,flag,0,0.f,0.f,2,result);
     CaptureAnimation(slots,id,slot,flag,0,0.f,0.f,AnimationCommand::Kind::Simple);
     return result;
 }
@@ -362,6 +447,7 @@ std::string LocalStatus() {
 }
 std::string NetworkStatus(){
     return
+        "\nMimic actions · comandos observados "+std::to_string(richCapture.load())+" · instâncias "+std::to_string(richObserved.load())+" · captura ocupada "+std::to_string(richMissed.load())+
         "\nP2P animação · amostras "+std::to_string(netAnimSamples.load())+" · fallback "+std::to_string(netAnimFallbackSamples.load())+
         " · grafo indisponível "+std::to_string(netAnimUnavailable.load())+" · comandos recusados "+std::to_string(netAnimRejected.load())+
         "\nP2P animação · correções de fase "+std::to_string(netPhaseCorrections.load())+" · novas instâncias "+std::to_string(netAnimRestarts.load())+

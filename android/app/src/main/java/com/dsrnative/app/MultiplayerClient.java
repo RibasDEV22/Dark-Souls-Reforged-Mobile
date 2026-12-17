@@ -118,13 +118,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private static final int STATE_WORDS=123, STATE_SLOTS=5;
     private static final int STATE_WORDS_WITH_HINTS=STATE_WORDS+4;
     private static final int COMBAT_WORDS=64, STATE_WORDS_WITH_COMBAT=STATE_WORDS_WITH_HINTS+COMBAT_WORDS;
+    private static final int ACTION_WORDS=36, ACTION_OFFSET=STATE_WORDS_WITH_COMBAT+2, STATE_EXTENDED=ACTION_OFFSET+ACTION_WORDS;
     private static final long STATE_TTL=1200;
     private final Map<String,PlayerState> playerStates=new HashMap<>();
     private final String[] nativeIds=new String[STATE_SLOTS];
     private final int[] nativeGenerations=new int[STATE_SLOTS];
     // JNI copies this synchronously before returning. Clear all slots on every tick
     // to retain the fresh-array semantics without allocating ~4 KB at 18 Hz.
-    private final int[] nativeFrame=new int[STATE_SLOTS*(STATE_WORDS_WITH_COMBAT+3)+3+STATE_SLOTS+1];
+    private final int[] nativeFrame=new int[STATE_SLOTS*(STATE_WORDS_WITH_COMBAT+3)+3+STATE_SLOTS+1+STATE_SLOTS*ACTION_WORDS];
     private int nextNativeGeneration=1, stateSeq;
     private long stateSent,stateReceived,stateInvalid,bridgeFrames;
     private String stateError="nenhum";
@@ -663,7 +664,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         final int seq;final int[] data;final long at;
         // The validated snapshot is never mutated; forwarding it can reuse
         // its encoded payload while each envelope still carries its own age.
-        private volatile String encodedState,encodedAttack;
+        private volatile String encodedState,encodedAttack,encodedActions;
         PlayerState(int seq,int[] data,long at){this.seq=seq;this.data=data;this.at=at;}
         private String encodeWords(int offset,int count){
             byte[] bytes=new byte[count*4];
@@ -675,6 +676,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
         String statePayload(){if(encodedState==null)encodedState=encodeWords(0,STATE_WORDS);return encodedState;}
         String attackPayload(){if(encodedAttack==null)encodedAttack=encodeWords(STATE_WORDS_WITH_HINTS,COMBAT_WORDS);return encodedAttack;}
+        String actionPayload(){
+            if(data.length!=STATE_EXTENDED)return null;
+            if(data[ACTION_OFFSET+1]<=0&&data[ACTION_OFFSET+13]<=0&&data[ACTION_OFFSET+25]<=0)return null;
+            if(encodedActions==null)encodedActions=encodeWords(ACTION_OFFSET,ACTION_WORDS);
+            return encodedActions;
+        }
     }
     private static JSONObject encodeState(JSONObject envelope,PlayerState state,boolean hostLanding){
         int[] data=state.data;
@@ -689,6 +696,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(data.length>=STATE_WORDS_WITH_COMBAT){
             put(envelope,"attack",state.attackPayload());
         }
+        String actions=state.actionPayload();if(actions!=null)put(envelope,"actions",actions);
         return envelope;
     }
     private static final class StateRow {
@@ -698,7 +706,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
     }
     private static JSONObject encodeStatePacket(String room,PlayerState local,List<StateRow> rows){
-        if(rows==null)return encodeState(json("psv",3,"room",room,"seq",local.seq),local,false);
+        if(rows==null)return encodeState(json("psv",3,"room",room,"seq",local.seq,"sampleAge",Math.max(0,Math.min(STATE_TTL,android.os.SystemClock.elapsedRealtime()-local.at))),local,false);
         JSONArray payload=new JSONArray();
         for(StateRow row:rows)
             payload.put(encodeState(json("id",row.id,"seq",row.state.seq,"age",row.age),
@@ -712,7 +720,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             byte[] bytes=android.util.Base64.decode(encoded,android.util.Base64.NO_WRAP);
             if(bytes.length!=STATE_WORDS*4)return null;
             java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            int[] v=new int[STATE_WORDS_WITH_COMBAT+1];
+            int[] v=new int[STATE_EXTENDED];
             int checkpoint=hostLanding?envelope.optInt("checkpoint",Integer.MIN_VALUE):Integer.MIN_VALUE;
             v[STATE_WORDS_WITH_COMBAT]=validCheckpoint(checkpoint)?checkpoint:Integer.MIN_VALUE;
             for(int i=0;i<STATE_WORDS;i++)v[i]=b.getInt();
@@ -734,6 +742,16 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     }
                 }catch(IllegalArgumentException ignored){}
             }
+            String actions=envelope.optString("actions","");
+            if(actions.length()==((ACTION_WORDS*4+2)/3)*4){
+                try{
+                    byte[] raw=android.util.Base64.decode(actions,android.util.Base64.NO_WRAP);
+                    if(raw.length==ACTION_WORDS*4){
+                        java.nio.ByteBuffer ab=java.nio.ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                        for(int i=0;i<ACTION_WORDS;i++)v[ACTION_OFFSET+i]=ab.getInt();
+                    }
+                }catch(IllegalArgumentException ignored){}
+            }
             return validState(v)?v:null;
         }catch(IllegalArgumentException e){return null;}
     }
@@ -746,7 +764,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
     }
     private static boolean validState(int[] v){
-        if(v==null||(v.length!=STATE_WORDS_WITH_COMBAT&&v.length!=STATE_WORDS_WITH_COMBAT+1)||v[0]<=0||!Health.valid(v[1],v[2])||v[2]>1000000||
+        if(v==null||(v.length!=STATE_WORDS_WITH_COMBAT&&v.length!=STATE_WORDS_WITH_COMBAT+1&&v.length!=STATE_EXTENDED)||v[0]<=0||!Health.valid(v[1],v[2])||v[2]>1000000||
            (v[3]!=0&&v[3]!=8)||v[7]<-6400||v[7]>6400)return false;
         for(int i=4;i<7;i++)if(v[i]<-20000000||v[i]>20000000)return false;
         for(int i=8;i<37;i++)if(v[i]<-1||v[i]>0xffffff)return false;
@@ -880,7 +898,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             // While the host waits, enable only the empty native sampling bridge;
             // never submit peer frames, report combat or run Java world sync.
             if(host()&&!hostGameplayReady(own,now))return;
-            if(ownValid)playerStates.put(self,new PlayerState(++stateSeq,own,now));else playerStates.remove(self);
+            if(ownValid)playerStates.put(self,new PlayerState(++stateSeq,own,now-(own.length==STATE_EXTENDED?Math.max(0,Math.min(500,own[STATE_WORDS_WITH_COMBAT+1])):0)));else playerStates.remove(self);
             playerStates.entrySet().removeIf(e->{
                 if(now-e.getValue().at>STATE_TTL)return true;
                 Member m=member(e.getKey());
@@ -937,6 +955,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 int at=slot*(STATE_WORDS_WITH_COMBAT+3);frame[at]=nativeGenerations[slot];frame[at+1]=v.seq;
                 frame[at+2]=(int)Math.max(0,now-v.at);
                 System.arraycopy(v.data,0,frame,at+3,STATE_WORDS_WITH_COMBAT);
+                if(v.data.length==STATE_EXTENDED)System.arraycopy(v.data,ACTION_OFFSET,frame,trailer+3+STATE_SLOTS+1+slot*ACTION_WORDS,ACTION_WORDS);
                 frame[trailer+3+slot]=nativeRole(m);
                 if(slot==0&&sessionHost!=null&&m.id.equals(sessionHost.id)&&v.data.length>STATE_WORDS_WITH_COMBAT)
                     frame[trailer+3+STATE_SLOTS]=v.data[STATE_WORDS_WITH_COMBAT];
@@ -1119,7 +1138,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             int seq=o.getInt("seq");int[] v=decodeState(o,false);
             PlayerState old=playerStates.get(sender.id);
             if(seq<=0||v==null){stateInvalid++;return;}
-            if(old==null||seq>old.seq){playerStates.put(sender.id,new PlayerState(seq,v,now));stateReceived++;}
+            if(old==null||seq>old.seq){playerStates.put(sender.id,new PlayerState(seq,v,now-Math.max(0,Math.min(STATE_TTL,o.optLong("sampleAge",0)))));stateReceived++;}
         }else if("host".equals(sender.role)){
             JSONArray rows=o.getJSONArray("states");if(rows.length()>6)return;
             for(int i=0;i<rows.length();i++){

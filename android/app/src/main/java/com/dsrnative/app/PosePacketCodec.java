@@ -9,7 +9,7 @@ import java.util.UUID;
 /** Compact, lossless representation of psv=3 snapshots. No quantization,
  * cross-packet delta dependencies or changes to the gameplay decoder. */
 final class PosePacketCodec {
-    private static final int STATE=492, ATTACK=256, MAX=8192;
+    private static final int STATE=492, ATTACK=256, ACTIONS=144, MAX=8192;
     private static void uuid(ByteBuffer b,String id){UUID u=UUID.fromString(id);b.putLong(u.getMostSignificantBits()).putLong(u.getLeastSignificantBits());}
     private static String uuid(ByteBuffer b){return new UUID(b.getLong(),b.getLong()).toString();}
     static byte[] pack(byte[] json){
@@ -24,7 +24,7 @@ final class PosePacketCodec {
             int n=rows==null?1:rows.length();
             if(n<1||n>6)return null;
             // Upper bound for this row count, not a fixed 8 KiB allocation.
-            int rowMax=4+1+STATE+4+12+ATTACK+4+(rows==null?0:24);
+            int rowMax=4+1+STATE+4+12+ATTACK+4+ACTIONS+4+(rows==null?0:24);
             ByteBuffer b=ByteBuffer.allocate(17+n*rowMax);
             b.put((byte)(rows==null?0:n));uuid(b,root.getString("room"));
             for(int i=0;i<n;i++){
@@ -35,14 +35,18 @@ final class PosePacketCodec {
                 if(state.length!=STATE)return null;
                 byte[] attack=row.has("attack")?Base64.decode(row.getString("attack"),Base64.NO_WRAP):null;
                 if(attack!=null&&attack.length!=ATTACK)return null;
+                byte[] actions=row.has("actions")?Base64.decode(row.getString("actions"),Base64.NO_WRAP):null;
+                if(actions!=null&&actions.length!=ACTIONS)return null;
                 JSONArray landing=row.optJSONArray("landing");
                 if(landing!=null&&landing.length()!=3)return null;
-                int flags=(row.has("loopMask")?1:0)|(landing!=null?2:0)|(attack!=null?4:0)|(row.has("checkpoint")?8:0);
+                int flags=(row.has("loopMask")?1:0)|(landing!=null?2:0)|(attack!=null?4:0)|(row.has("checkpoint")?8:0)|(actions!=null?16:0)|(row.has("sampleAge")?32:0);
                 b.put((byte)flags).put(state);
                 if((flags&1)!=0)b.putInt(row.getInt("loopMask"));
                 if(landing!=null)for(int j=0;j<3;j++)b.putInt(landing.getInt(j));
                 if(attack!=null)b.put(attack);
                 if((flags&8)!=0)b.putInt(row.getInt("checkpoint"));
+                if(actions!=null)b.put(actions);
+                if((flags&32)!=0)b.putInt(row.getInt("sampleAge"));
             }
             return java.util.Arrays.copyOf(b.array(),b.position());
         }catch(Exception ex){return null;}
@@ -56,12 +60,14 @@ final class PosePacketCodec {
             for(int i=0;i<Math.max(n,1);i++){
                 JSONObject row=n==0?root:new JSONObject();
                 if(n!=0){row.put("id",uuid(b));row.put("age",b.getLong());}
-                row.put("seq",b.getInt());int flags=b.get()&255;if(flags>15)return null;
+                row.put("seq",b.getInt());int flags=b.get()&255;if(flags>63)return null;
                 byte[] state=new byte[STATE];b.get(state);row.put("s",Base64.encodeToString(state,Base64.NO_WRAP));
                 if((flags&1)!=0)row.put("loopMask",b.getInt());
                 if((flags&2)!=0){JSONArray landing=new JSONArray();for(int j=0;j<3;j++)landing.put(b.getInt());row.put("landing",landing);}
                 if((flags&4)!=0){byte[] attack=new byte[ATTACK];b.get(attack);row.put("attack",Base64.encodeToString(attack,Base64.NO_WRAP));}
                 if((flags&8)!=0)row.put("checkpoint",b.getInt());
+                if((flags&16)!=0){byte[] actions=new byte[ACTIONS];b.get(actions);row.put("actions",Base64.encodeToString(actions,Base64.NO_WRAP));}
+                if((flags&32)!=0)row.put("sampleAge",b.getInt());
                 if(rows!=null)rows.put(row);
             }
             if(b.hasRemaining())return null;

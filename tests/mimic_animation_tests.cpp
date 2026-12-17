@@ -1,3 +1,4 @@
+#include "runtime/mimic_animation/action_events.h"
 #include "runtime/mimic_animation/pair_clip_policy.h"
 namespace pc=dsr::player_mimic::animation::pair_clip;
 static_assert(pc::EntryFromInitiator({10,0x0201}));
@@ -207,6 +208,18 @@ int main(){
     CHECK(ids.Observe(200,0,12,3,.8f,false)==action);
     const int next=ids.Observe(200,0,14,2,.05f,false);
     CHECK(next!=action);CHECK(!triggers.Seen(next));
+    InstanceId interrupted;
+    const int shortAttack=interrupted.Observe(3000,0,42,2,.04f,false);
+    interrupted.Observe(100,0,10,2,.08f,true);
+    CHECK(interrupted.Observe(3000,0,42,2,.02f,false)!=shortAttack);
+    ActionEvent event{0,42,3000,0,3000,50,700,20,1,1,100,0};
+    CHECK(ValidAction(event)&&FreshActionEvent(event,100));
+    CHECK(SameAction(event,0,42,3000,0,3000,1));
+    CHECK(!SameAction(event,0,43,3000,0,3000,1));
+    CHECK(!FreshActionEvent(event,281));
+    event[Slot]=14;CHECK(!ValidAction(event));event[Slot]=0;
+    event[Rate]=4001;CHECK(!ValidAction(event));event[Rate]=0;
+    event[Clip]=9000;CHECK(!ValidAction(event));
     // Same native allocation, new one-shot clock: continuation, not duplicate.
     InstanceId repeated;
     const int first=repeated.Observe(300,0,42,2,.45f,false);

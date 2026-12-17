@@ -20,6 +20,7 @@
 #include <utility>
 #include <mutex>
 #include <optional>
+#include <initializer_list>
 #include <sstream>
 
 #include "arch/arch.h"
@@ -147,6 +148,7 @@ struct NetInput {
     NetHints hints=kEmptyHints;
     combat::Packet combatAttack{};
     invasion::Role role=invasion::Role::Offline;
+    network_animation::ActionBatch actions{};
 };
 struct NetActor {
     Instance actor;
@@ -155,6 +157,7 @@ struct NetActor {
     std::array<int32_t,20> gear{};
     std::array<int32_t,3> selectors{};
     std::deque<Pose> history;
+    std::deque<NetInput> visualHistory;
     bool appearance=false;
     std::array<int32_t,39> appearanceWords{};
     int32_t hair=-1;
@@ -186,6 +189,8 @@ std::mutex netMutex;
 std::array<NetInput,kNetPeers> netInputs{};
 NetState netLocal{};
 NetHints netLocalHints=kEmptyHints;
+network_animation::ActionBatch netLocalActions{};
+static_assert(kNetworkActionWords==network_animation::kActionBatchWords);
 constexpr int32_t kUnknownCheckpoint=INT32_MIN;
 int32_t netLocalCheckpoint=kUnknownCheckpoint,netHostCheckpoint=kUnknownCheckpoint; // netMutex
 static_assert(kNetworkCombatWords==combat::kWords);
@@ -1291,7 +1296,8 @@ bool NetValid(const NetState& v){
     const bool noGear=v[57]==-1&&v[58]==-1&&v[59]==-1;
     if(!noGear&&(v[57]<0||v[57]>3||v[58]<0||v[58]>1||v[59]<0||v[59]>1))return false;
     for(size_t i=37;i<57;++i)if(v[i]<-2)return false;
-    for(size_t i=60;i<68;++i)if(v[i]!=-1&&!MirrorableEffect(v[i]))return false;
+    for(size_t i=60;i<68;++i)if(v[i]!=-1&&!(i==60&&v[i]==-2)&&!MirrorableEffect(v[i]))return false;
+    if(v[60]==-2&&std::any_of(v.begin()+61,v.begin()+68,[](int x){return x!=-1;}))return false;
     if(v[68]<-1||v[68]>0xffffff||v[108]<-1||v[108]>0xffffff||v[109]<-1||v[109]>28)return false;
     if((v[108]<0)!=(v[109]<0))return false;
     if(v[69]!=-1&&!NetLooks(v))return false;
@@ -1304,7 +1310,7 @@ bool NetValid(const NetState& v){
     }
     return true;
 }
-bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,NetState& v,NetHints& hints){
+bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,NetState& v,NetHints& hints,const NetState* anim=nullptr,const NetHints* animHints=nullptr){
     if(!w.local||!map){netSampleStatus="aguardando mapa/jogador";return false;}
     if(!heap.Contains(w.local,0x7e0)||heap.Read<uintptr_t>(w.local)!=rt.main.Addr(kPlayerVtable)){
         netSampleStatus="identidade local inválida";return false;
@@ -1330,7 +1336,11 @@ bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Net
     if(hp[0]<0||hp[1]<=0||hp[0]>hp[1]||hp[1]>1000000){netSampleStatus="HP local inválido";return false;}
     if(v[3]!=0&&v[3]!=8){netSampleStatus="tipo do personagem local inválido";return false;}
     v[7]=int32_t(std::round(std::remainder(pose.rotation[1],6.28318530718f)*1000.f));
-    animation::CaptureSnapshot(rt,heap,w.local,v,hints);
+    if(anim&&animHints){
+        std::copy_n(anim->begin()+8,29,v.begin()+8);v[68]=(*anim)[68];
+        v[108]=(*anim)[108];v[109]=(*anim)[109];std::copy_n(anim->begin()+111,12,v.begin()+111);
+        hints[0]=(*animHints)[0];
+    }else animation::CaptureSnapshot(rt,heap,w.local,v,hints,resetGeneration.load(),map);
     const auto profile=heap.Read<uintptr_t>(w.dataManager+0x10),equip=heap.Read<uintptr_t>(w.local+0x7d8);
     // Equipment is optional. Missing appearance must never suppress position,
     // HP, map or animation snapshots. -2 is unknown, not an empty gear slot.
@@ -1354,17 +1364,27 @@ bool BuildNet(const Runtime& rt,const Heap& heap,const World& w,uint32_t map,Net
     }
     auto effects=Effects(heap,heap.Read<uintptr_t>(w.local+0x248));
     if(effects){size_t n=60;for(const auto& x:*effects){if(n>=68)break;v[n++]=x.id;}}
+    else v[60]=-2; // unavailable, not an empty effect list
     if(!NetValid(v)){
         // Animation, equipment and appearance are best-effort. Never lose a
         // valid core player sample merely because an auxiliary reader failed.
+        const auto original=v;
         std::fill(v.begin()+8,v.end(),-1);
-        std::fill(v.begin()+37,v.begin()+57,-2);
-        hints=kEmptyHints;
+        std::fill(v.begin()+37,v.begin()+57,-2);v[60]=-2;
         if(!NetValid(v)){
             netSampleStatus="estado principal inválido (HP/corpo/posição)";
             return false;
         }
-        netSampleStatus="válido · snapshot básico";
+        // Retain each independently valid optional domain.
+        auto group=[&](std::initializer_list<std::pair<int,int>> ranges){
+            auto candidate=v;
+            for(auto [first,last]:ranges)std::copy(original.begin()+first,original.begin()+last,candidate.begin()+first);
+            if(!NetValid(candidate))return false;
+            v=candidate;return true;
+        };
+        if(!group({{8,37},{68,69},{108,110},{111,123}}))hints=kEmptyHints;
+        group({{37,60}});group({{60,68}});group({{69,108},{110,111}});
+        netSampleStatus="válido · domínios opcionais filtrados";
     }else netSampleStatus=v[57]<0?"válido · equipamento pendente":"válido";
     ++netSamples;
     return true;
@@ -1519,6 +1539,7 @@ void NetAppearance(const Runtime& rt,const Heap& heap,const World& w,NetActor& n
     LOGI("PlayerMimic","P2P appearance applied key=%d face=%d",a.key,int(NetLooks(v)));
 }
 void NetEffects(const Runtime& rt,const Heap& heap,NetActor& n,const NetState& v){
+    if(v[60]==-2)return;
     auto& a=n.actor;auto mgr=heap.Read<uintptr_t>(a.entity+0x248);
     const auto live=ReadLivePlayerTable(rt,heap);
     if(!RegisteredMimic(rt,heap,live,a.entity,a.profile,a.key)||
@@ -2973,16 +2994,19 @@ bool RnmOwnsMotion(const Runtime& rt,const Heap& heap,NetActor& n,const NetInput
 
 void TickNetwork(const Runtime& rt){
     const auto now=Clock::now();
-    static Clock::time_point nextSample{},nextMap{},nextSpawn{};
+    static Clock::time_point nextSample{},nextMap{},nextSpawn{},nextActionSample{};
+    static NetState sampledAnim{};static NetHints sampledAnimHints=kEmptyHints;
+    static uintptr_t sampledActor=0,sampledWorld=0;static uint32_t sampledMap=0;static unsigned sampledEpoch=0;
+    const auto clearActions=[&](){if(sampledActor){animation::ResetNetworkActions();sampledActor=0;nextActionSample={};}};
     static std::optional<uint32_t> map;
     static uintptr_t lastWorld=0;
-    if(!netEnabled.load()&&!netCount.load()&&!joinWarpActive.load()&&!gateOverrideActive.load())return;
+    if(!netEnabled.load()&&!netCount.load()&&!joinWarpActive.load()&&!gateOverrideActive.load()){clearActions();return;}
     Heap heap;auto w=ReadWorld(rt,heap);
     // During a join warp, do not run rest reconstruction or touch remote
     // actors against a world that is being unloaded. The admission state
     // survives a missing manager and gets the freshest host snapshot.
     if(joinWarpActive.load()){
-        combat::Reset();
+        clearActions();combat::Reset();
         NetInput host{};int32_t admission=0,checkpoint=kUnknownCheckpoint;
         {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;
          host=netInputs[0];checkpoint=netHostCheckpoint;admission=netEnabled.load()?joinSpawnToken:0;netLocalAt={};}
@@ -2996,25 +3020,41 @@ void TickNetwork(const Runtime& rt){
         }
         return;
     }
-    if(!w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";if(netEnabled.load()&&!netHosting.load())joinSpawnStatus="warp: gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
+    if(!w.manager){clearActions();for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";if(netEnabled.load()&&!netHosting.load())joinSpawnStatus="warp: gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
     if(lastWorld!=w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();lastWorld=w.manager;map.reset();nextMap={};}
     if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=ReadFrameMap(rt,heap);netMap=map.value_or(0);}
     bool enabled=netEnabled.load();
     if(!enabled||!map)combat::Reset();
+    const bool actionReady=enabled&&map&&w.local&&heap.Contains(w.local,0x7e0)&&
+        heap.Read<uintptr_t>(w.local)==rt.main.Addr(kPlayerVtable)&&heap.Read<int32_t>(w.local+0x388)>0&&
+        heap.Read<int32_t>(w.manager+0x544)==0&&!resetPending.load()&&resetStage.load()<=0;
+    const auto epoch=resetGeneration.load();
+    if(!actionReady)clearActions();
+    else {
+        if(sampledActor!=w.local||sampledWorld!=w.manager||sampledMap!=*map||sampledEpoch!=epoch){
+            clearActions();sampledActor=w.local;sampledWorld=w.manager;sampledMap=*map;sampledEpoch=epoch;nextActionSample={};
+        }
+        if(now>=nextActionSample){
+            nextActionSample=now+std::chrono::milliseconds(25);
+            sampledAnim.fill(-1);sampledAnimHints=kEmptyHints;
+            animation::CaptureSnapshot(rt,heap,w.local,sampledAnim,sampledAnimHints,epoch,*map);
+            animation::ObserveNetworkActions(heap,w.local,*map,epoch,sampledAnim,now);
+        }
+    }
     if(enabled&&now>=nextSample){
         if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
         nextSample+=kPoseInterval;
         if(nextSample<=now)nextSample=now+kPoseInterval;
         NetState v{};NetHints hints=kEmptyHints;
         if(!map)netSampleStatus="mapa local indisponível";
-        const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints);
+        const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints,actionReady?&sampledAnim:nullptr,actionReady?&sampledAnimHints:nullptr);
         const auto attack=ok&&heap.Read<int32_t>(w.manager+0x544)==0?combat::ReadLocal(rt,heap,w.local,heap.Read<uintptr_t>(w.local+0x508)):combat::Packet{};
         if(ok)PublishHostLanding(rt,heap,w,v,hints,now);
         const bool hosting=netHosting.load();
         const auto checkpoint=ok&&hosting?ReadCheckpoint(rt,heap):kUnknownCheckpoint;
         std::unique_lock lock(netMutex,std::try_to_lock);
         if(lock&&netEnabled.load()){
-            if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalCheckpoint=hosting&&netHosting.load()?checkpoint:kUnknownCheckpoint;netLocalAt=now;}
+            if(ok){netLocal=v;netLocalHints=hints;netLocalCombat=attack;netLocalActions=actionReady&&v[1]>0?animation::NetworkActionBatch(now):network_animation::ActionBatch{};netLocalCheckpoint=hosting&&netHosting.load()?checkpoint:kUnknownCheckpoint;netLocalAt=now;}
             else netLocalAt={};
         }
     }
@@ -3166,7 +3206,7 @@ void TickNetwork(const Runtime& rt){
         // An unreadable map can be a transient load; suspend writes, but
         // still remove expired or disconnected actors if ownership is proven.
         if(!map&&enabled&&in.generation>0&&now-in.at<std::chrono::milliseconds(1500)&&Owned(heap,w,a)){
-            combat::Suspend(index);animation::SuspendRemote(index);++count;n.history.clear();n.lastPose={};continue;
+            combat::Suspend(index);animation::SuspendRemote(index);++count;n.history.clear();n.visualHistory.clear();n.lastPose={};continue;
         }
         if(a.entity&&(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||!fresh||n.generation!=in.generation||a.role!=in.role||a.local!=w.local||a.map!=*map)){
             RetireRemote(rt,heap,w,index,n);if(a.entity){++count;continue;}
@@ -3210,7 +3250,7 @@ void TickNetwork(const Runtime& rt){
             }
             ++netSpawnSuccess;
             animation::StartRemote(index,n.animation,n.generation!=in.generation);
-            n.generation=in.generation;n.history.clear();n.appearance=false;n.criticalMotion={};
+            n.generation=in.generation;n.history.clear();n.visualHistory.clear();n.appearance=false;n.criticalMotion={};
             n.nativePairParam=0xffffffffu;n.publishedPair={};n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
             n.receivedReaction=n.receivedReactionSlot=n.receivedReactionParam=-1;n.receivedReactionAt={};n.nextPairProbe={};
             n.pairFallbackToken=n.pairFallbackParam=-1;n.publishedPairReaction=-1;n.pairWatch={};
@@ -3221,7 +3261,7 @@ void TickNetwork(const Runtime& rt){
         if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
             ++localIsolationBlocks;
             combat::Suspend(index);animation::SuspendRemote(index);
-            n.history.clear();n.lastPose={};netPeerStatus[index]="movimento suspenso · isolamento local";continue;
+            n.history.clear();n.visualHistory.clear();n.lastPose={};netPeerStatus[index]="movimento suspenso · isolamento local";continue;
         }
         const auto pair=animation::native_pair::Read(rt,heap,w.local,a.entity);
         const auto pairEvidence=pair.Evidence();
@@ -3319,17 +3359,29 @@ void TickNetwork(const Runtime& rt){
             // Preserve consumed tokens so completed actions are not replayed.
             animation::SuspendRemote(index);n.animation.nextAnim={};
             n.animation.lastAnimSample={};
-            n.history.clear();n.lastPose={};n.rnmDiverged={};
+            n.history.clear();n.visualHistory.clear();n.lastPose={};n.rnmDiverged={};
         }
         const auto criticalTrack=animation::ReadActiveCritical(heap,a.entity);
         const bool criticalHold=n.criticalMotion.Update(criticalTrack,
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
-        if(pair||criticalHold||independentHold){n.history.clear();n.lastPose={};n.rnmDiverged={};}
-        else if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.lastPose={};}
+        const NetInput* visualInput=&in;
+        if(pair||criticalHold||independentHold){n.history.clear();n.visualHistory.clear();n.lastPose={};n.rnmDiverged={};}
+        else if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.visualHistory.clear();n.lastPose={};}
         else {
         if(n.history.empty()||n.history.back().time!=in.at){n.history.push_back(NetPose(v,in.at));while(n.history.size()>16)n.history.pop_front();}
         auto when=now-std::chrono::milliseconds(110);
         while(n.history.size()>1&&n.history[1].time<=when)n.history.pop_front();
+        if(n.visualHistory.empty()||n.visualHistory.back().sequence!=in.sequence){n.visualHistory.push_back(in);while(n.visualHistory.size()>6)n.visualHistory.pop_front();}
+        while(n.visualHistory.size()>1&&n.visualHistory[1].at<=when)n.visualHistory.pop_front();
+        const auto& candidate=n.visualHistory.front();
+        const auto continuous=[](const NetState& state){return state[113]>=0&&(state[116]&1)&&
+            (state[111]<0||(state[118]>=0&&(state[121]&1)));};
+        // Only smooth verified continuous visuals on the movement clock.
+        // Actions, health, critical pairs, changed equipment and RNM remain current.
+        if(candidate.state[0]==v[0]&&candidate.state[1]>0&&v[1]>0&&candidate.at==n.history.front().time&&candidate.at>=n.animation.lastAnimSample&&
+           now-candidate.at<=std::chrono::milliseconds(250)&&continuous(v)&&continuous(candidate.state)&&
+           std::equal(v.begin()+37,v.begin()+60,candidate.state.begin()+37)&&
+           !hybrid_animation::CriticalClip(v[108])&&!hybrid_animation::CriticalClip(v[111]))visualInput=&candidate;
         auto target=n.history.front();
         if(n.history.size()>1){
             const auto& b=n.history[1];float span=std::chrono::duration<float>(b.time-target.time).count();
@@ -3409,7 +3461,7 @@ void TickNetwork(const Runtime& rt){
         const bool sourceCritical=hybrid_animation::CriticalClip(v[108])||hybrid_animation::CriticalClip(v[111]);
         if(pair||(criticalHold&&!sourceCritical)||independentHold)
             animation::TickPassiveRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,Clock::now());
-        else animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.hints,in.at,Clock::now());
+        else animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,visualInput->state,visualInput->hints,visualInput->actions,visualInput->at,Clock::now());
     }
     netCount=count;
 }
@@ -5105,10 +5157,13 @@ std::vector<int32_t> NetworkLocal(){
     snapshot.insert(snapshot.end(),netLocalHints.begin(),netLocalHints.end());
     snapshot.insert(snapshot.end(),netLocalCombat.begin(),netLocalCombat.end());
     snapshot.push_back(netLocalCheckpoint);
+    snapshot.push_back(int32_t(std::clamp<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-netLocalAt).count(),0,500)));
+    snapshot.insert(snapshot.end(),netLocalActions.begin(),netLocalActions.end());
     return snapshot;
 }
 void NetworkSubmit(const int32_t* words,size_t count){
-    const bool withCheckpoint=count==kNetworkRoleFrameWords+1;
+    const bool withActions=count==kNetworkActionFrameWords;
+    const bool withCheckpoint=withActions||count==kNetworkRoleFrameWords+1;
     const bool withRoles=withCheckpoint||count==kNetworkRoleFrameWords;
     const bool withCombat=withRoles||count==kNetworkCombatFrameWords;
     const bool oldCombat=count==kNetworkOldCombatFrameWords;
@@ -5157,7 +5212,9 @@ void NetworkSubmit(const int32_t* words,size_t count){
             std::copy_n(p+3+kNetWords+kNetworkHintWords,kNetworkCombatWords,attack.begin());
             attack=combat::Normalize(attack);
         }
-        old={p[0],p[1],v,now-std::chrono::milliseconds(p[2]),hints,attack,role};++netAccepted;
+        network_animation::ActionBatch actions{};
+        if(withActions)std::copy_n(words+kNetworkRoleFrameWords+1+i*kNetworkActionWords,kNetworkActionWords,actions.begin());
+        old={p[0],p[1],v,now-std::chrono::milliseconds(p[2]),hints,attack,role,actions};++netAccepted;
     }
 }
 const char* Status() { return status.load(); }

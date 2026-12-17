@@ -12,6 +12,7 @@
 #include <string>
 #include "runtime/player_mimic.h"
 #include "runtime/network_animation.h"
+#include "runtime/mimic_animation/action_events.h"
 #include "runtime/mimic_animation/pair_clip_policy.h"
 namespace dsr::player_mimic::animation {
 using Clock = std::chrono::steady_clock;
@@ -70,6 +71,8 @@ struct RemoteState {
     std::array<bool,2> layerLoop{};
     std::array<int,2> continuousRaw{-1,-1},continuousGrip{-1,-1};
     uint64_t lastManualSourceTick=0;
+    struct PairRepair {int id=-1,token=-1;Clock::time_point until{},retry{};};
+    PairRepair pairRepair{};
     pair_clip::VisualRepair nativeVisual{},localPairVisual{};
     bool passiveOwnership=false;
     int lastUnpairedToken=-1;
