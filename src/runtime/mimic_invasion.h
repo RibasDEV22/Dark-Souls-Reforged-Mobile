@@ -22,6 +22,13 @@ constexpr uint32_t RestBody(uint32_t nativeBody,bool blocked){
 }
 enum class Target { Other, Npc, Player };
 enum class HitDecision { Native, Authorize, Block };
+// NPC immunity is scoped to an admitted local invader or an owned online
+// invader replica. Unknown actors, offline bots and environmental damage
+// must retain native behavior.
+constexpr bool BlockIncomingNpcHit(bool online, bool nativeNpc, Role victim, bool validated){
+    return online&&nativeNpc&&victim==Role::Invader&&validated;
+}
+bool LocalInvaderProtectionActive();
 constexpr HitDecision DecideHit(Role attacker, Role victim, Target target,
                                 bool attackerReplica, bool victimReplica){
     if(target==Target::Npc)

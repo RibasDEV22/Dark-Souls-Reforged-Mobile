@@ -18,6 +18,14 @@ static_assert(!RecoverLocalBody(2,2)&&!RecoverLocalBody(1,-1));
 static_assert(!RecoverLocalBody(3,0)&&!RecoverLocalBody(99,8));
 static_assert(!SessionRole(0)&&SessionRole(1)&&SessionRole(2)&&SessionRole(3)&&!SessionRole(4)&&!SessionRole(-1));
 static_assert(kNetworkRoleFrameWords==kNetworkCombatFrameWords+kNetworkPeers+1);
+// Only validated online invaders are protected from native NPC contacts.
+constexpr bool IncomingNpcPolicyMatrix(){
+    constexpr Role roles[]={Role::Offline,Role::Host,Role::Ally,Role::Invader};
+    for(auto role:roles)for(bool online:{false,true})for(bool npc:{false,true})for(bool valid:{false,true})
+        if(BlockIncomingNpcHit(online,npc,role,valid)!=(online&&npc&&valid&&role==Role::Invader))return false;
+    return true;
+}
+static_assert(IncomingNpcPolicyMatrix());
 static_assert(DecideHit(Role::Invader,Role::Offline,Target::Npc,true,false)==HitDecision::Block);
 static_assert(DecideHit(Role::Invader,Role::Offline,Target::Npc,false,false)==HitDecision::Block);
 static_assert(DecideHit(Role::Ally,Role::Offline,Target::Npc,true,false)==HitDecision::Authorize);

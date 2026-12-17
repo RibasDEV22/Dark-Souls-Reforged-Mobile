@@ -31,6 +31,7 @@ struct IncomingPairScope {
 };
 inline std::atomic<unsigned> processHits{0},applyHits{0},visualHits{0},hpChanged{0},hpUnchanged{0},otherTargets{0},identityRejected{0};
 inline std::atomic<unsigned> invasionBlocked{0},pvpHits{0},pvpHpChanged{0};
+inline std::atomic<unsigned> npcInvaderLocalBlocked{0},npcInvaderReplicaBlocked{0};
 inline std::atomic<unsigned> pvpIncoming{0},pvpOutgoing{0},pvpIncomingReduced{0},pvpOutgoingReduced{0},pvpProcessed{0};
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
 inline std::atomic<unsigned> pvpNativeEntries{0},pvpNativeApply{0},pvpPolicyNative{0},pvpRecovery{0},pvpNoHp{0};
@@ -101,8 +102,42 @@ inline bool FreshBinding(const Binding& b){
     const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-b.at).count();
     return b.at!=Clock::time_point{}&&age>=0&&age<=kMaxAge;
 }
+// Resolve the NPC -> player direction before Eligible's player-attacker
+// binding gate. NPCs deliberately have no player combat binding.
+inline bool BlockNpcInvaderContact(const Runtime& rt,const Heap& heap,uintptr_t victim,uintptr_t attacker){
+    if(!netEnabled.load()||!victim||!attacker||victim==attacker||
+       !heap.Contains(attacker,sizeof(uintptr_t))||!heap.Contains(victim,0x510)||
+       heap.Read<uintptr_t>(attacker)!=rt.main.Addr(kNpcVtable)||
+       heap.Read<uintptr_t>(victim)!=rt.main.Addr(kPlayerVtable))return false;
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live)return false;
+    if(victim==live.local){
+        const auto key=heap.Read<int32_t>(live.local+0x500);
+        const bool valid=!ReservedMimicKey(key)&&key==heap.Read<int32_t>(live.profile+0x10)&&
+            invasion::LocalInvaderProtectionActive();
+        if(!invasion::BlockIncomingNpcHit(netEnabled.load(),true,invasion::localRole.load(),valid))return false;
+        ++npcInvaderLocalBlocked;return true;
+    }
+    // Never protect an offline diagnostic bot, an arbitrary phantom, or a
+    // recycled slot. Only the active online combat binding determines role.
+    std::lock_guard lock(combatMutex);
+    if(!netEnabled.load())return false;
+    for(const auto& b:targets){
+        if(b.actor!=victim||b.role!=invasion::Role::Invader||b.generation<=0||
+           b.receiptEpoch!=receiptEpoch.load())continue;
+        const bool valid=Registered(rt,heap,b,live.manager,live.entries,live.local,false)&&
+            heap.Read<int32_t>(b.profile+0x10)==b.key;
+        if(invasion::BlockIncomingNpcHit(true,true,b.role,valid)){
+            ++npcInvaderReplicaBlocked;return true;
+        }
+    }
+    return false;
+}
 inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim,uintptr_t attacker,Binding* accepted=nullptr){
     if(!victim||!attacker||victim==attacker)return HitAuthority::None;
+    // Also enforce at Process and Apply: not all native contacts traverse the
+    // early faction predicate (e.g. a different native hit mode).
+    if(BlockNpcInvaderContact(rt,heap,victim,attacker))return HitAuthority::Blocked;
     const bool online=netEnabled.load(),offline=offlineBound.load()&&hasInstance.load();
     if(!online&&!offline)return HitAuthority::None;
     if(!heap.Contains(victim,0x4b8)||!heap.Contains(attacker,0x510))return HitAuthority::None;
@@ -167,6 +202,7 @@ inline uintptr_t FactionAllows(uintptr_t attacker,uintptr_t victim){
     const auto native=Call<uintptr_t>(rt,kNativeFactionAllows,attacker,victim);
     if(!netEnabled.load()||!invasion::SessionRole(int32_t(invasion::localRole.load())))return native;
     Heap heap;
+    if(BlockNpcInvaderContact(rt,heap,victim,attacker)){++factionBlocked;return 0;}
     if(!PlayerContact(rt,heap,victim,attacker))return native;
     Binding b{};
     const auto decision=Eligible(rt,heap,victim,attacker,&b);
@@ -466,6 +502,8 @@ inline std::string StatusLine(){
         " · HP inalterado "+std::to_string(clientHpUnchanged.load())+
         " · Mimic sem vínculo "+std::to_string(unboundHits.load())+
         "\nInvasion combat · bloqueios "+std::to_string(invasionBlocked.load())+" · PvP "+std::to_string(pvpHits.load())+" · HP reduzido "+std::to_string(pvpHpChanged.load())+
+        "\nInvasion NPC · bloqueios local "+std::to_string(npcInvaderLocalBlocked.load())+
+        " · réplicas "+std::to_string(npcInvaderReplicaBlocked.load())+
         "\nPvP · processamento "+std::to_string(pvpProcessed.load())+
         " · recebido "+std::to_string(pvpIncoming.load())+" / HP reduzido "+std::to_string(pvpIncomingReduced.load())+
         " · causado "+std::to_string(pvpOutgoing.load())+" / HP reduzido "+std::to_string(pvpOutgoingReduced.load())+

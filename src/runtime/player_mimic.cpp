@@ -4755,6 +4755,12 @@ void FrameCall(uintptr_t object, float step) {
 }
 } // namespace
 
+bool invasion::LocalInvaderProtectionActive(){
+    const auto role=netLocalRole.load();
+    return role==Role::Invader&&faction::SessionReady(netEnabled.load(),netHosting.load(),role,
+        clientSaveRole.load(),clientReturnStage.load(),clientInvaderAdmitted.load(),clientDefeatSeen.load());
+}
+
 void Install(Runtime& runtime) {
     if (runtime.main_nso.build_id_hex != player_reader::kSwitch100BuildId) {
         status = "Build ID incompatível";
