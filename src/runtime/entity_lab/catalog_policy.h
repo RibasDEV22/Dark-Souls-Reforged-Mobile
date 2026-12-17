@@ -14,6 +14,14 @@ constexpr int TeamDefault=-1;
 inline bool ValidTeam(int t){return t==TeamDefault||t==0||t==1||t==6||t==13;}
 inline bool ValidDistance(int cm){return cm>=100&&cm<=1000;}
 inline bool ValidCount(int n){return n>0&&n<=MaxSlots-ReserveCount;}
+// Reserving hidden native storage must not depend on when the Java developer
+// grant arrives; only the actual spawn command is authorization-gated.
+inline bool CanReservePassive(bool installed,bool online){
+    return installed&&!online;
+}
+inline bool CanReserveBeforeActors(int originalSlots,int first,bool registered,bool zeroEntries){
+    return ValidCount(originalSlots)&&first==0&&!registered&&zeroEntries;
+}
 inline bool ModelName(const std::string& s){
     return s.size()==5&&(s[0]=='c'||s[0]=='C')&&
         std::all_of(s.begin()+1,s.end(),[](char c){return c>='0'&&c<='9';});

@@ -3,6 +3,10 @@
 using namespace dsr::entity_lab;
 int main(){
     assert(ValidCount(1)&&ValidCount(2043)&&!ValidCount(2044)&&!ValidCount(0));
+    assert(CanReservePassive(true,false)&&!CanReservePassive(true,true)&&!CanReservePassive(false,false));
+    assert(CanReserveBeforeActors(12,0,false,true));
+    assert(!CanReserveBeforeActors(12,1,false,true)&&!CanReserveBeforeActors(12,0,true,true));
+    assert(!CanReserveBeforeActors(12,0,false,false)&&!CanReserveBeforeActors(0,0,false,true));
     assert(ModelName("c1234")&&!ModelName("c1/34")&&!ModelName("c12345"));
     assert(ValidTeam(-1)&&ValidTeam(13)&&!ValidTeam(5)&&!ValidTeam(19));
     assert(ValidDistance(300)&&!ValidDistance(0)&&!ValidDistance(1001));

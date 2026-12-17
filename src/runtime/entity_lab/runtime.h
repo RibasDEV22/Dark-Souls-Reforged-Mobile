@@ -24,9 +24,22 @@ inline std::mutex uiMutex;
 inline std::recursive_mutex nativeMutex;
 inline std::vector<Variant> catalog;
 inline std::string status="Entity Lab: aguardando runtime.";
-inline std::string lastResult, requestInfo, reservationReport="Nenhuma reserva observada nesta execução.";
-inline void ReservationStatus(std::string s){
-    std::lock_guard<std::mutex> l(uiMutex);reservationReport=std::move(s);
+inline std::string lastResult, requestInfo, reservationReport="Nenhum carregamento de grupo interceptado nesta execução.";
+inline std::atomic<unsigned> reserveCalls{0},batchCalls{0},cacheCalls{0},reserveSuccess{0},cacheSuccess{0},reserveSkipped{0};
+inline std::map<uint32_t,std::string> reservationByMap; // uiMutex, bounded by native maps
+inline std::string ReservationCounters(){
+    return "Hooks: grupos="+std::to_string(reserveCalls.load())+" lotes="+std::to_string(batchCalls.load())+
+        " caches="+std::to_string(cacheCalls.load())+" reservas="+std::to_string(reserveSuccess.load())+
+        " caches completos="+std::to_string(cacheSuccess.load())+" ignorados="+std::to_string(reserveSkipped.load());
+}
+inline void ReservationStatus(std::string s,uint32_t map=0){
+    std::lock_guard<std::mutex> l(uiMutex);
+    if(map&&(reservationByMap.size()<1024||reservationByMap.count(map)))reservationByMap[map]=s;
+    reservationReport=std::move(s);
+}
+inline std::string ReservationForMap(uint32_t map){
+    std::lock_guard<std::mutex> l(uiMutex);auto it=reservationByMap.find(map);
+    return it==reservationByMap.end()?"Mapa ainda não observado pelos hooks de reserva.":it->second;
 }
 inline std::string VariantInfo(const Variant& a){
     return (a.name.empty()?a.label:a.name)+" | "+a.model+" | NPC "+std::to_string(a.npc)
@@ -45,7 +58,7 @@ inline void SetAccess(bool allowed){
 inline bool Arm(){
     if(!access||!installed||netEnabled)return false;
     armed=true;scanRequested=true;
-    Status("Preparando catálogo. Volte ao jogo; mude de mapa para reservar capacidade nativa.");
+    Status("Preparando catálogo. Volte ao jogo; regiões carregadas offline já recebem capacidade passiva.");
     return true;
 }
 inline bool Queue(int index,int team,int cm){
@@ -56,7 +69,7 @@ inline bool Queue(int index,int team,int cm){
     lastResult.clear();requestInfo=VariantInfo(catalog[size_t(index)]);status="Spawn solicitado: "+requestInfo+"\nVolte ao jogo para executar no frame nativo.";
     return true;
 }
-inline std::string Report(){if(!installed)return "Entity Lab: hooks indisponíveis para esta build.";std::lock_guard<std::mutex> l(uiMutex);return status+"\nReserva: "+reservationReport+(requestInfo.empty()?"":"\nVariante: "+requestInfo)+(lastResult.empty()||lastResult==status?"":"\nÚltimo spawn: "+lastResult);}
+inline std::string Report(){if(!installed)return "Entity Lab: hooks indisponíveis para esta build.";std::lock_guard<std::mutex> l(uiMutex);return status+"\nReserva: "+reservationReport+"\n"+ReservationCounters()+(requestInfo.empty()?"":"\nVariante: "+requestInfo)+(lastResult.empty()||lastResult==status?"":"\nÚltimo spawn: "+lastResult);}
 inline std::string Catalog(){
     std::lock_guard<std::mutex> l(uiMutex);std::string out;
     for(size_t i=0;i<catalog.size();++i){
@@ -273,45 +286,128 @@ inline uintptr_t ReleaseGroupIncremental(uintptr_t g,uintptr_t n,uintptr_t c,uin
     }
     return result;
 }
+// Snapshot of an original parsed MSB before any Lab descriptor is published.
+// Called under nativeMutex. The game owns the original table and all actors.
+inline std::optional<Reservation> InspectReservation(const Heap& h,uintptr_t g,uintptr_t map,std::string& error){
+    if(!h.Contains(g,0x18)||!h.Contains(map,0x3b0)){error="grupo ou MSB fora do heap";return {};}
+    Reservation r;r.map=map;r.group=g;
+    r.initial=h.Read<int32_t>(map+0x1e8);r.base=h.Read<int32_t>(map+0x1ec);
+    r.originalParts=h.Read<uintptr_t>(map+0x48);r.originalModels=h.Read<uintptr_t>(map+0x30);
+    r.originalCategory=h.Read<uintptr_t>(map+0x1f0);
+    if(!ValidCount(r.initial)){error="contagem NPC inválida: "+std::to_string(r.initial);return {};}
+    if(!Header(h,r.originalParts,r.parts)){error="cabeçalho PARTS inválido";return {};}
+    if(!Header(h,r.originalModels,r.models)){error="cabeçalho MODEL inválido";return {};}
+    if(r.base<0||r.base>r.parts-r.initial||r.parts+ReserveCount>MaxParts||r.models+ReserveCount>MaxParts||
+       !h.Contains(r.originalCategory,size_t(r.initial)*8)){
+        error="categoria/base PARTS inválida: NPC="+std::to_string(r.initial)+" base="+std::to_string(r.base)+
+            " PARTS="+std::to_string(r.parts)+" MODEL="+std::to_string(r.models);return {};
+    }
+    return r;
+}
+inline void TrackReservation(const Heap& h,Reservation r,const char* source){
+    uint32_t id=h.Read<uint32_t>(r.map+0x288);
+    const int initial=r.initial;
+    reservations.emplace(r.group,std::move(r));++reserveSuccess;
+    ReservationStatus(std::string(source)+": "+std::to_string(initial)+" NPCs nativos + "+
+        std::to_string(ReserveCount)+" slots ocultos; aguardando caches.",id);
+    LOGI("EntityLab","%s: reserve %d hidden slots, map=%08x",source,ReserveCount,id);
+}
 inline void ReserveGroup(uintptr_t g,uintptr_t map,uintptr_t c,uintptr_t d,uintptr_t e,uintptr_t f,uintptr_t j,uintptr_t k){
     const auto& rt=GetRuntime();const Heap h;
     std::lock_guard<std::recursive_mutex> lock(nativeMutex);
+    ++reserveCalls;
     const auto call=[&]{dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(0x2ebffc)),g,map,c,d,e,f,j,k);};
-    if(!installed||!access||netEnabled||!h.Contains(g,0x18)||!h.Contains(map,0x3b0)||
-       h.Read<int32_t>(g)!=0||reservations.count(g)){call();return;}
-    int n=h.Read<int32_t>(map+0x1e8);int base=h.Read<int32_t>(map+0x1ec);
-    int pc=0,mc=0;auto ph=h.Read<uintptr_t>(map+0x48),mh=h.Read<uintptr_t>(map+0x30);
-    const auto cat=h.Read<uintptr_t>(map+0x1f0);
-    if(!ValidCount(n)||base<0||!Header(h,ph,pc)||!Header(h,mh,mc)||base+n>pc||
-       pc+ReserveCount>MaxParts||mc+ReserveCount>MaxParts||(n&&!h.Contains(cat,size_t(n)*8))){
-        ReservationStatus("Grupo não reservado: contagens/cabeçalhos inválidos, mapa "+std::to_string(h.Read<uint32_t>(map+0x288))+
-          " NPCs="+std::to_string(n)+" base="+std::to_string(base)+" PARTS="+std::to_string(pc)+" MODEL="+std::to_string(mc));
-        call();return;
-    }
-    // Allocation is larger, logical count still original after the native initializer.
+    const auto id=h.Contains(map,0x28c)?h.Read<uint32_t>(map+0x288):0;
+    const auto skip=[&](std::string why){++reserveSkipped;ReservationStatus("Inicializador: "+std::move(why),id);call();};
+    // Runtime initialization installs this hook before the guest starts.
+    // Java authorization arrives later, so access/armed must NOT gate storage
+    // reservation. Offline construction publishes only the original count.
+    if(!CanReservePassive(installed.load(),netEnabled.load())){skip("runtime indisponível ou sessão online");return;}
+    if(!h.Contains(g,0x18)||!h.Contains(map,0x3b0)){skip("grupo/MSB inválido");return;}
+    if(h.Read<int32_t>(g)!=0||reservations.count(g)){skip("grupo já inicializado/rastreado");return;}
+    std::string error;auto r=InspectReservation(h,g,map,error);
+    if(!r){skip(error);return;}
+    const int n=r->initial;
+    // The native allocator sees a larger count only inside its constructor.
+    // Restore count before the native actor batches see the map.
     Write(map+0x1e8,n+ReserveCount);call();Write(map+0x1e8,n);
     auto entries=h.Read<uintptr_t>(g+8);
-    if(h.Read<int32_t>(g)!=n+ReserveCount){ReservationStatus("Alocador nativo não retornou a capacidade solicitada.");return;}
+    if(h.Read<int32_t>(g)!=n+ReserveCount){
+        // A failed extra allocation must not remove the region's original enemies.
+        ++reserveSkipped;ReservationStatus("Alocação extra recusada; repetindo inicializador com contagem original.",id);
+        call();return;
+    }
     Write(g,n);
-    if(!h.Contains(entries,size_t(n+ReserveCount)*0x38)){ReservationStatus("Tabela de slots não está no heap esperado.");return;}
-    Reservation r;r.map=map;r.group=g;r.table=entries;r.initial=n;r.base=base;r.parts=pc;r.models=mc;
-    r.originalParts=ph;r.originalModels=mh;r.originalCategory=cat;
-    reservations.emplace(g,std::move(r));
-    ReservationStatus("Slots reservados em mapa "+std::to_string(h.Read<uint32_t>(map+0x288))+"; aguardando caches.");
-    LOGI("EntityLab","reserved %d additional hidden slots in map %08x",ReserveCount,h.Read<uint32_t>(map+0x288));
+    if(!h.Contains(entries,size_t(n+ReserveCount)*0x38)){
+        ++reserveSkipped;ReservationStatus("Tabela reservada fora do heap verificável; mantendo contagem original.",id);return;
+    }
+    r->table=entries;TrackReservation(h,std::move(*r),"Reserva passiva no inicializador");
+}
+// Native region loader 0x31c330 calls 0x2ec0e0 in batches, before final
+// registration (0x31c394). Retry reservation on the first batch only.
+// Never relocate an existing actor's slot or a published group.
+inline bool GroupPublished(const Heap& h,uintptr_t manager,uintptr_t g){
+    if(!h.Contains(manager,0x518))return true;
+    for(int i=0;i<29;++i)if(h.Read<uintptr_t>(manager+0x430+size_t(i)*8)==g)return true;
+    return false;
+}
+inline bool AllZeroSlots(const Heap& h,uintptr_t entries,int n){
+    if(!ValidCount(n)||!h.Contains(entries,size_t(n)*0x38))return false;
+    const auto ptr=reinterpret_cast<const uint8_t*>(entries);
+    return std::all_of(ptr,ptr+size_t(n)*0x38,[](uint8_t v){return v==0;});
+}
+inline bool ReserveBeforeConstruction(uintptr_t g,uintptr_t map,uint32_t group,int first,int count){
+    const auto& rt=GetRuntime();const Heap h;
+    std::lock_guard<std::recursive_mutex> lock(nativeMutex);++batchCalls;
+    const auto call=[&](){return Call<bool>(rt,0x2ec0e0,g,map,group,first,count);};
+    if(!CanReservePassive(installed.load(),netEnabled.load())||first!=0||reservations.count(g))return call();
+    const auto id=h.Contains(map,0x28c)?h.Read<uint32_t>(map+0x288):0;
+    std::string error;auto r=InspectReservation(h,g,map,error);
+    if(!r){++reserveSkipped;ReservationStatus("Primeiro lote: "+error,id);return call();}
+    auto manager=Root(rt,0x22cf620),entries=h.Read<uintptr_t>(g+8);
+    if(group>=29||h.Read<int32_t>(g)!=r->initial||
+       !CanReserveBeforeActors(r->initial,first,GroupPublished(h,manager,g),AllZeroSlots(h,entries,r->initial))){
+        ++reserveSkipped;ReservationStatus("Primeiro lote: grupo já publicado, slots não vazios ou contagem divergente; não realocado.",id);return call();
+    }
+    auto expanded=Alloc(rt,h,size_t(r->initial+ReserveCount)*0x38);
+    if(!expanded){++reserveSkipped;ReservationStatus("Primeiro lote: alocação de fallback recusada.",id);return call();}
+    // Verify the native owner again before publishing the replacement.
+    if(h.Read<uintptr_t>(g+8)!=entries||h.Read<int32_t>(g)!=r->initial||
+       GroupPublished(h,manager,g)||!AllZeroSlots(h,entries,r->initial)){
+        Free(rt,expanded);++reserveSkipped;ReservationStatus("Primeiro lote: grupo mudou durante a reserva; cancelado.",id);return call();
+    }
+    Write(g+8,expanded);Free(rt,entries);
+    r->table=expanded;TrackReservation(h,std::move(*r),"Reserva de fallback antes do primeiro ator");
+    return call();
 }
 inline void ReserveCache(uintptr_t cache,uintptr_t manager,uintptr_t group){
-    const auto& rt=GetRuntime();const Heap h;std::lock_guard<std::recursive_mutex> lock(nativeMutex);
+    const auto& rt=GetRuntime();const Heap h;std::lock_guard<std::recursive_mutex> lock(nativeMutex);++cacheCalls;
     auto it=reservations.find(group);
     if(!installed||it==reservations.end()||!h.Contains(cache,0x50)||
        h.Read<uintptr_t>(group+8)!=it->second.table){Call(rt,0x2faadc,cache,manager,group);return;}
     auto& r=it->second;int visible=h.Read<int32_t>(group);
-    if(visible!=r.initial+r.used){Call(rt,0x2faadc,cache,manager,group);return;}
+    const auto id=h.Contains(r.map,0x28c)?h.Read<uint32_t>(r.map+0x288):0;
+    if(visible!=r.initial+r.used){
+        ReservationStatus("Cache: contagem visível divergente.",id);Call(rt,0x2faadc,cache,manager,group);return;
+    }
     Write(group,r.initial+ReserveCount);Call(rt,0x2faadc,cache,manager,group);Write(group,visible);
     if(h.Read<int32_t>(cache+0x10)==r.initial+ReserveCount){
-        Write(cache+0x10,visible);r.cache=cache;
-        ReservationStatus("Slots e caches reservados no grupo; "+std::to_string(ReserveCount-r.used)+" disponíveis.");
-    }else ReservationStatus("Cache nativo não confirmou a capacidade extra.");
+        Write(cache+0x10,visible);
+        constexpr size_t stride[]={2,24,8,4,2,20};
+        bool complete=true;
+        for(size_t i=0;i<6;++i){
+            auto ptr=h.Read<uintptr_t>(cache+0x18+i*8);
+            complete&=h.Contains(ptr,size_t(r.initial+ReserveCount)*stride[i],i==0||i==3||i==4?2:4);
+        }
+        if(complete&&h.Read<uintptr_t>(cache+8)==group){
+            r.cache=cache;++cacheSuccess;
+            ReservationStatus("Reserva completa: "+std::to_string(r.initial)+" NPCs nativos, "+std::to_string(ReserveCount-r.used)+" slots livres.",id);
+            return;
+        }
+    }
+    // Do not expose extra logical capacity if any of the six native caches failed.
+    Write(cache+0x10,visible);r.cache=0;
+    ReservationStatus("Cache nativo não confirmou todos os buffers extra.",id);
 }
 // Only the constructor call which knows the true slot gets a translated base.
 inline thread_local uintptr_t factoryMap=0;
@@ -375,6 +471,20 @@ inline bool Install(Runtime& rt){
     }
     if(!incremental){LOGW("EntityLab","incremental release call unavailable");return false;}
     sites.push_back(*incremental);
+    // Independent pre-actor fallback; a missed initial reservation must not
+    // silently leave every subsequent spawn without capacity.
+    std::optional<Site> firstBatch;
+    for(uint64_t pc=0x31c330;pc<0x31c38c;pc+=4){
+        Site site{pc,0x2ec0e0,reinterpret_cast<const void*>(&ReserveBeforeConstruction)};
+        if(!TextTarget(rt,rt.main.Addr(pc)))return false;
+        uint32_t ins=0;std::memcpy(&ins,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+        if(ins==expected(site)){if(firstBatch)return false;firstBatch=site;}
+    }
+    // Optional verified fallback: the primary reservation still works if the
+    // call site is absent on a different build. Never guess a replacement.
+    if(firstBatch)sites.push_back(*firstBatch);
+    else LOGW("EntityLab","first actor batch hook unavailable; using initializer only");
+
     for(const auto& s:sites){
         if(!TextTarget(rt,rt.main.Addr(s.pc))||!TextTarget(rt,rt.main.Addr(s.target)))return false;
         uint32_t ins=0;std::memcpy(&ins,reinterpret_cast<const void*>(rt.main.Addr(s.pc)),4);
@@ -382,7 +492,10 @@ inline bool Install(Runtime& rt){
     }
     for(const auto& s:sites){std::string why;if(!rt.main.HookCall(s.pc,expected(s),s.hook,&why)){
         LOGW("EntityLab","hook failed: %s",why.c_str());return false;}}
-    installed=true;Status("Entity Lab: pronto para preparar catálogo e mapa de teste.");return true;
+    installed=true;
+    ReservationStatus(firstBatch?"Hooks de reserva e primeiro lote instalados; aguardando carregamento nativo.":
+        "Hook do inicializador instalado; fallback do primeiro lote indisponível.");
+    Status("Entity Lab: reserva passiva offline ativa; prepare o catálogo.");return true;
 }
 inline bool BuildShadow(const Runtime& rt,const Heap& h,Reservation& r){
     if(r.shadow)return h.Read<uintptr_t>(r.map+0x48)==r.partHeader&&h.Read<uintptr_t>(r.map+0x30)==r.modelHeader;
@@ -632,9 +745,20 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
         target=&r;group=id;ctl=c;handle=ctxHandle;
     }
     if(!target){
-        char info[300];std::snprintf(info,sizeof(info),"Capacidade não reservada para o mapa %08x | grupos=%zu correspondentes=%d contexto=%d registro=%d | prepare e faça uma recarga COMPLETA da região.",
-            currentMap,reservations.size(),matching,contextMismatch,registryMismatch);
-        Done(std::string(info)+"\n"+VariantInfo(a));return;
+        int nativeGroups=0,nativeSlots=0;
+        for(int id=0;id<29;++id){
+            auto g=h.Read<uintptr_t>(manager+0x430+size_t(id)*8);
+            if(!h.Contains(g,0x18)||g<0x48||!h.Contains(g-0x48,0xe0))continue;
+            auto ctx=h.Read<uintptr_t>(g-0x48+8);
+            if(!h.Contains(ctx,0x59)||h.Read<int32_t>(ctx+0x20)!=id)continue;
+            auto msb=h.Read<uintptr_t>(ctx+0x28);
+            if(!h.Contains(msb,0x28c)||h.Read<uint32_t>(msb+0x288)!=currentMap)continue;
+            ++nativeGroups;nativeSlots+=std::max(0,h.Read<int32_t>(g));
+        }
+        char info[410];std::snprintf(info,sizeof(info),"Capacidade não reservada para o mapa %08x | reservas=%zu correspondentes=%d contexto=%d registro=%d | grupos nativos=%d slots nativos=%d",
+            currentMap,reservations.size(),matching,contextMismatch,registryMismatch,nativeGroups,nativeSlots);
+        Done(std::string(info)+"\n"+ReservationForMap(currentMap)+"\n"+ReservationCounters()+
+            "\nA reserva não move grupos já ativos. Saia ao menu/tela inicial e carregue a região em uma sessão offline.\n"+VariantInfo(a));return;
     }
     auto& r=*target;int slot=r.initial+r.used;
     if(r.used>=ReserveCount){Done("Capacidade experimental esgotada neste mapa. Recarregue a região para novos testes.");return;}
@@ -642,11 +766,13 @@ inline void Spawn(const Runtime& rt,const Heap& h,uintptr_t manager,uint32_t cur
        h.Read<int32_t>(r.cache+0x10)!=slot||h.Read<int32_t>(r.group)!=slot||
        !h.Contains(r.table,size_t(r.initial+ReserveCount)*0x38)||
        h.Read<uintptr_t>(r.table+size_t(slot)*0x38)){
-        Done("Reserva/caches nativos não confirmados; nenhuma entidade alterada.");return;
+        Done("Grupo reservado, mas cache/contagem ainda não está pronto: inicial="+std::to_string(r.initial)+
+            " usados="+std::to_string(r.used)+" cache="+std::to_string(r.cache!=0)+
+            " contagem grupo="+std::to_string(h.Read<int32_t>(r.group))+"\n"+ReservationForMap(currentMap));return;
     }
     constexpr size_t strides[]={2,24,8,4,2,20};
     for(size_t i=0;i<6;++i){auto p=h.Read<uintptr_t>(r.cache+0x18+i*8);
-        if(!h.Contains(p,size_t(r.initial+ReserveCount)*strides[i],i==0||i==3||i==4?2:4)){Done("Cache auxiliar incompleto.");return;}}
+        if(!h.Contains(p,size_t(r.initial+ReserveCount)*strides[i],i==0||i==3||i==4?2:4)){Done("Cache auxiliar incompleto no índice "+std::to_string(i)+".");return;}}
     if(!h.Contains(writer,0x38)){Done("Contexto gráfico não disponível.");return;}
     if(!NpcRow(rt,h,a.npc)){Done("NpcParam não resolvido para esta variante.");return;}
     if(a.human>0){
