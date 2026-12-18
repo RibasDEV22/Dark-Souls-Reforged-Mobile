@@ -33,10 +33,10 @@ constexpr bool ValidAction(const ActionEvent& e){
         e[Kind]>=0&&e[Kind]<=2&&e[Blend]>=0&&e[Blend]<=1000&&e[Rate]>=0&&e[Rate]<=4000;
 }
 inline ActionEvent EventAt(const ActionBatch& b,size_t i){
-    ActionEvent e{};std::copy_n(b.begin()+i*kActionEventWords,kActionEventWords,e.begin());return e;
+    ActionEvent e{};if(i>=kActionEventCount)return e;std::copy_n(b.begin()+i*kActionEventWords,kActionEventWords,e.begin());return e;
 }
 constexpr bool FreshActionEvent(const ActionEvent& e,int64_t sampleAge){
-    return ValidAction(e)&&sampleAge>=0&&sampleAge+e[Age]<=300&&
+    return ValidAction(e)&&sampleAge>=0&&sampleAge<=300&&sampleAge+e[Age]<=300&&
         int64_t(e[Time])+e[Age]+sampleAge<e[Duration]-35;
 }
 constexpr bool SameAction(const ActionEvent& e,int layer,int token,int id,int slot,int raw,int grip){
