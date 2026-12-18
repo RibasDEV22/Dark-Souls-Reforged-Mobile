@@ -86,29 +86,27 @@ void main() {
             float total=0.65;
             // Fixed golden-angle disk: no sparse rings or directional spokes.
             const int count=24;
+            const vec2 disk[24]=vec2[](vec2(0.14433757,0.00000000),vec2(-0.18434222,0.16887257),vec2(0.02821653,-0.32151282),vec2(0.23235143,0.30306129),vec2(-0.42639345,-0.07542300),vec2(0.40391710,-0.25693899),vec2(-0.13510236,0.50257406),vec2(-0.25765486,-0.49609875),vec2(0.55900798,0.20414882),vec2(-0.58155466,0.24005731),vec2(0.28034778,-0.59908691),vec2(0.20716987,0.66049020),vec2(-0.62441240,-0.36185975),vec2(0.73250683,-0.16103957),vec2(-0.44703752,0.63586486),vec2(-0.10327601,-0.79697390),vec2(0.63401345,0.53434721),vec2(-0.85318337,0.03528181),vec2(0.62233178,-0.61930323),vec2(-0.04163641,0.90042568),vec2(-0.59215068,-0.70959442),vec2(0.93803206,0.12621089),vec2(-0.79479267,0.55299603),vec2(0.21718308,-0.96540053));
+            const float diskWeight[24]=float[](0.95918946,0.88249690,0.81193635,0.74701750,0.68728928,0.63233666,0.58177781,0.53526143,0.49246429,0.45308902,0.41686202,0.38353157,0.35286608,0.32465247,0.29869469,0.27481238,0.25283960,0.23262366,0.21402410,0.19691168,0.18116749,0.16668213,0.15335497,0.14109338);
             highp float centerQ=invDistance(z);
             float centerSign=sign(signedC);
             for(int i=0;i<count;i++) {
-                highp float radius=sqrt((float(i)+0.5)/float(count));
-                highp float angle=float(i)*2.39996323;
-                highp vec2 p=uv+vec2(cos(angle),sin(angle))*radius*r;
+                highp vec2 p=uv+disk[i]*r;
                 if(any(lessThan(p,0.5*t))||any(greaterThan(p,vec2(1.0)-0.5*t))) continue;
                 highp float other=depthAt(p);
                 float neighborSigned=signedCircleOfConfusion(other,proximity);
                 float neighborC=abs(neighborSigned);
-                float ringWeight=exp(-2.0*radius*radius);
+                float ringWeight=diskWeight[i];
                 float weight=ringWeight*
                     (1.0-smoothstep(0.035,0.23,max(c-neighborC,0.0)));
                 weight*=1.0-smoothstep(0.025,0.22,max(-centerSign*neighborSigned,0.0));
                 weight*=dofSampleWeight(centerQ,invDistance(other),signedC);
                 weight*=1.0-smoothstep(0.25,0.80,depthDifference(z,other));
                 if(weight>0.005) {
-                    // Shade each accepted source sample before optical integration.
-                    float lighting=1.0;
-                    if((pc.effects&1u)!=0u&&pc.aoIntensity>0.0) {
-                        highp ivec2 tap=clamp(ivec2(floor(p*vec2(size))),ivec2(0),size-1);
-                        lighting=aoLighting(contactAO(tap,size,other));
-                    }
+                    // Apply local AO before optical integration (depth-compatible approximation).
+                    // Reuse center visibility for depth-compatible optical taps.
+                    // Avoid nesting the 16-fetch AO kernel inside the DOF gather.
+                    float lighting=aoLighting(ao);
                     sum+=textureLod(scene,p,0.0).rgb*(weight*lighting);
                     total+=weight;
                 }
