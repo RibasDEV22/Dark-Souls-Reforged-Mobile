@@ -3486,9 +3486,21 @@ void TickNetwork(const Runtime& rt){
             if(predicted){
                 const motion::Vec3 desired{target.position[0],target.position[1],target.position[2]};
                 const motion::Vec3 current{actual.position[0],actual.position[1],actual.position[2]};
-                if(!n.predictionReady||n.predictionSequence!=in.sequence){
-                    const auto error=current-desired;
-                    n.predictionOffset=motion::Len(error)<=2.5f?error:motion::Vec3{};
+                const auto error=current-desired;
+                const float distance=motion::Len(error);
+                if(!std::isfinite(distance)||distance>2.5f){
+                    n.predictionOffset={};
+                }else if(!n.predictionReady){
+                    n.predictionOffset=error;
+                }else if(n.predictionSequence!=in.sequence){
+                    // Preserve the decaying correction instead of restarting
+                    // the full position error on every network snapshot.
+                    const auto residual=error-n.predictionOffset;
+                    const float residualLength=motion::Len(residual);
+                    if(std::isfinite(residualLength)&&residualLength>.15f){
+                        const float weight=std::min(.35f,.25f/residualLength);
+                        n.predictionOffset=n.predictionOffset+residual*weight;
+                    }
                 }
                 n.predictionReady=true;n.predictionSequence=in.sequence;
                 n.predictionOffset=n.predictionOffset*std::exp(-dt/.09f);
