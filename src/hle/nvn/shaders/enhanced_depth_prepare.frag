@@ -78,7 +78,7 @@ void main() {
         blur=center;
         if(c>0.025) {
             // Weighted disk: inner samples fill the gaps between outer taps.
-            highp vec2 r=t*(1.0+mix(13.0,29.0,proximity)*c);
+            highp vec2 r=t*(1.0+mix(8.0,17.0,proximity)*c);
             vec3 sum=center*0.65;
             float total=0.65;
             const vec2 disk[20]=vec2[](
@@ -87,20 +87,22 @@ void main() {
                 vec2(0.59,0.59),vec2(-0.59,0.59),vec2(-0.59,-0.59),vec2(0.59,-0.59),
                 vec2(0.50,0.0),vec2(-0.50,0.0),vec2(0.0,0.50),vec2(0.0,-0.50),
                 vec2(0.92,0.38),vec2(-0.92,-0.38),vec2(-0.38,0.92),vec2(0.38,-0.92));
-            int count=proximity>0.05?20:12;
+            int count=20;
             highp float centerQ=invDistance(z);
             float centerSign=sign(signedC);
             for(int i=0;i<count;i++) {
                 highp vec2 p=uv+disk[i]*r;
+                if(any(lessThan(p,0.5*t))||any(greaterThan(p,vec2(1.0)-0.5*t))) continue;
                 highp float other=depthAt(p);
                 float neighborSigned=signedCircleOfConfusion(other,proximity);
                 float neighborC=abs(neighborSigned);
-                float ringWeight=i<4?1.0:(i<12?0.58:0.55*smoothstep(0.05,0.5,proximity));
+                float ringWeight=i<4?1.0:(i<12?0.58:0.55);
                 if(i>=4) ringWeight*=smoothstep(0.10,0.35,c);
                 float weight=ringWeight*
                     (1.0-smoothstep(0.035,0.23,max(c-neighborC,0.0)));
                 weight*=1.0-smoothstep(0.025,0.22,max(-centerSign*neighborSigned,0.0));
                 weight*=dofSampleWeight(centerQ,invDistance(other),signedC);
+                weight*=1.0-smoothstep(0.12,0.55,depthDifference(z,other));
                 if(weight>0.005) {
                     sum+=textureLod(scene,p,0.0).rgb*weight;
                     total+=weight;

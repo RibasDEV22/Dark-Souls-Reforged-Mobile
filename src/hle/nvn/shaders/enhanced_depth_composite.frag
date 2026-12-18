@@ -66,7 +66,7 @@ void main() {
     if(!ao&&c<0.025) {outColor=raw;return;}
     vec4 data=reconstruct(z,raw.rgb,centerCoC,ao,proximity);
     vec3 color=raw.rgb;
-    if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.025,mix(0.85,0.58,proximity),c));
+    if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.025,0.90,c));
     if(ao) {
         float visibility = (isnan(data.a) || isinf(data.a)) ? 1.0 : clamp(data.a,0.68,1.0);
         color*=1.0-clamp((1.0-visibility)*pc.aoIntensity,0.0,0.55);
