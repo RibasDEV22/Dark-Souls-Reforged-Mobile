@@ -164,6 +164,7 @@ struct NetActor {
     motion::PresentationClock presentation;
     motion::AdaptiveDelay motionDelay;
     int32_t motionSequence=0;
+    Clock::time_point motionReceipt{};
     bool appearance=false;
     std::array<int32_t,39> appearanceWords{};
     int32_t hair=-1;
@@ -186,7 +187,7 @@ struct NetActor {
     bool rnmRejected=false;
     void ResetMotion(){
         history.clear();visualHistory.clear();motionHistory.Clear();
-        presentation.Reset();motionDelay=motion::AdaptiveDelay{};lastPose={};motionSequence=0;
+        presentation.Reset();motionDelay=motion::AdaptiveDelay{};lastPose={};motionSequence=0;motionReceipt={};
     }
 };
 std::array<NetActor,kNetPeers> remote;
@@ -3402,14 +3403,23 @@ void TickNetwork(const Runtime& rt){
                         sample.vel=delta*(1000.f/float(gap));
                         sample.moving=continuousMotion(v)&&motion::Len(sample.vel)>.15f;
                     }
-                    n.motionDelay.OnArrival(std::abs(gap-55),false);
+
                 }
             }
             // Do not interpolate across a discontinuity or a regressing receive clock.
             if(n.motionHistory.Size()&&(sample.t<n.motionHistory.Newest().t||
                motion::Len(sample.pos-n.motionHistory.Newest().pos)>2.5f)){
                 n.motionHistory.Clear();n.history.clear();n.visualHistory.clear();n.presentation.Reset();
-                n.motionDelay=motion::AdaptiveDelay{};sample.vel={};sample.moving=false;
+                n.motionDelay=motion::AdaptiveDelay{};n.motionReceipt={};n.motionSequence=0;sample.vel={};sample.moving=false;
+            }
+            // Use reconstructed sample age at JNI receipt, not a fixed
+            // assumed packet cadence. Sequence gaps are a loss proxy only.
+            if(in.receivedAt!=Clock::time_point{}&&in.receivedAt>=in.at&&
+               (n.motionReceipt==Clock::time_point{}||in.receivedAt>=n.motionReceipt)){
+                const auto ageMs=millis(in.receivedAt)-millis(in.at);
+                const bool skipped=n.motionSequence>0&&int64_t(in.sequence)-n.motionSequence>1;
+                n.motionDelay.OnArrival(ageMs,skipped);
+                n.motionReceipt=in.receivedAt;
             }
             n.motionHistory.Add(sample);
             n.motionSequence=in.sequence;
