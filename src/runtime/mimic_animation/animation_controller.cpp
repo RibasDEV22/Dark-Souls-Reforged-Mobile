@@ -632,7 +632,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     bool pendingRecovery=false;
     // Recovery cannot submit before the arbitration gate opens. Avoid
     // redundant native timeline reads on intervening render frames.
-    if(!released&&!pendingAction&&now>=n.nextAnim&&!newSnapshot&&!hadNativeWindow&&!n.nativeLoop.until)
+    if(released||now>=n.nextAnim)
     for(int l=0;l<2;++l){
         // The last owned slot may still be the retired action's special
         // slot. Inspect the desired repeat independently of that ownership.
