@@ -48,7 +48,8 @@ constexpr bool ActionRestart(bool active,bool ended,bool newAllocation,bool left
 // continuous pose until its old wall-clock deadline.
 constexpr bool UpperActionBlocksPair(bool tracked,bool requestMatches,bool pending,
                                      bool resolved,bool finished,bool repeating,bool beforeDeadline){
-    // A positively resolved terminal action cannot retain a stale pending claim.
+    // Pending requests can refer to a newer native instance: preserve them
+    // during their bounded lease, even when the previous track has ended.
     if(!tracked||!requestMatches)return false;
     if(pending)return beforeDeadline;
     if(!resolved)return beforeDeadline;
@@ -56,7 +57,7 @@ constexpr bool UpperActionBlocksPair(bool tracked,bool requestMatches,bool pendi
 }
 constexpr bool UpperAvailableForPair(bool independent,bool splitAction,bool sourcePair,
                                      bool continuous,bool upperObsolete){
-    return !independent&&!splitAction&&(sourcePair||(continuous&&upperObsolete));
+    return continuous&&!independent&&!splitAction&&(sourcePair||upperObsolete);
 }
 // Native blend must never lose the last base pose. A completed lower
 // handle is replaced by the normal body writer; a retired upper/auxiliary
