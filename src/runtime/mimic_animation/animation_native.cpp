@@ -155,6 +155,7 @@ uintptr_t SlotPool(const Heap& heap,uintptr_t slots) {
     return heap.Contains(pool,0x74)&&heap.Contains(heap.Read<uintptr_t>(pool+0x10),0x10)?pool:0;
 }
 bool SlotLoops(const Heap& heap,uintptr_t slots,int slot){
+    if(slot<0||slot>28||!slots||!heap.Contains(slots+size_t(slot)*0xa8,0xa8))return false;
     // Native Play stores w3 at slot+0x24. The slot consumer passes it
     // through to the clip constructor as the Havok repeat flag.
     return (heap.Read<uint8_t>(slots+size_t(slot)*0xa8+0x24)&1)!=0;
@@ -191,7 +192,7 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
     if(networkPlay||!netEnabled.load()||!slots||slot<0||slot>28||slots==updateLocalSlots.load()||slots==updateMimicSlots.load())return {};
     const auto stamp=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
     for(size_t i=0;i<kNetPeers;++i){
-        if(remoteSlots[i].load()!=slots||remoteLease[i].load()<stamp)continue;
+        if(remoteSlots[i].load()!=slots||remoteLease[i].load()<=stamp)continue;
 
         // A lease may outlive a native allocation during warp or respawn.
         Heap heap;
@@ -207,7 +208,7 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
                     ownedActor=actor;break;
                 }
             }
-        if(!ownedActor)return {};
+        if(!ownedActor||remoteSlots[i].load()!=slots||remoteComponents[i].load()!=component||remoteLease[i].load()<=stamp)return {};
         // The native paired controller, not a stale network lease, owns
         // animation selection while the engine confirms both participants.
         if(native_pair::Read(rt,heap,live.local,ownedActor))return {};
@@ -294,8 +295,10 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
                         heap.Read<uintptr_t>(manager+8+(key&0xffff)*8):0;
                     if(!heap.Contains(track,0x180)||heap.Read<uint32_t>(track)!=key||
                        FinishedRemoteTrigger(heap,remoteComponents[i].load(),slots,slot)){
-                        // Track really gone — allow network recovery path only.
-                        return {};
+                        // A missing track is recoverable by the frame-thread
+                        // network writer, not by repeated native submissions.
+                        ++netNativeSuppressed;
+                        return uint64_t(0x1effffffffull);
                     }
                 }
             }else{
