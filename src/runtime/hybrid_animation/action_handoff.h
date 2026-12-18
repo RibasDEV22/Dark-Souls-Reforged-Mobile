@@ -16,7 +16,7 @@ struct NativeLoopWindow {
     constexpr void Cancel(){id=-1;until=0;}
     constexpr void Finish(){until=0;}
     constexpr bool Wait(int desired,int64_t now){
-        if(desired<0||desired>0xffffff||now<0)return false;
+        if(desired<0||desired>0xffffff||now<0||now>=((int64_t(1)<<39)-45)){Cancel();return false;}
         if(id!=desired){id=desired;until=now+45;}
         return until>now;
     }
@@ -48,7 +48,11 @@ constexpr bool ActionRestart(bool active,bool ended,bool newAllocation,bool left
 // continuous pose until its old wall-clock deadline.
 constexpr bool UpperActionBlocksPair(bool tracked,bool requestMatches,bool pending,
                                      bool resolved,bool finished,bool repeating,bool beforeDeadline){
-    return tracked&&requestMatches&&(pending?beforeDeadline:(resolved?(!finished&&(!repeating||beforeDeadline)):beforeDeadline));
+    // A positively resolved terminal action cannot retain a stale pending claim.
+    if(!tracked||!requestMatches)return false;
+    if(pending)return beforeDeadline;
+    if(!resolved)return beforeDeadline;
+    return !finished&&(!repeating||beforeDeadline);
 }
 constexpr bool UpperAvailableForPair(bool independent,bool splitAction,bool sourcePair,
                                      bool continuous,bool upperObsolete){
