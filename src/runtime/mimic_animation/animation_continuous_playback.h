@@ -12,6 +12,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
     RequestLoops&& requestLoops,ReleaseLoop&& releaseLoop,SubmitClip&& submitClip){
             // Locomotion/behavior is a persistent state, not a trigger. It
             // remains authoritative when the optional clip clock is missing.
+            if(l<0||l>1)return;
             bool fallback=!timed;
             // Preserve a confirmed repeat request across a temporary loss of
             // the resolved clip clock. Never infer a loop from an action token.
@@ -35,7 +36,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 (uint32_t(hints[0])&(1u<<sourceSlot));
             const bool keepGripClip=!timed&&repeatRequested&&n.layerLoop[l]&&
                 n.layerSlot[l]==sourceSlot&&n.continuousRaw[l]==raw&&
-                (v[57]<0||n.continuousGrip[l]==v[57])&&
+                (v[57]<0||v[57]>3||n.continuousGrip[l]==v[57])&&
                 (n.continuousGrip[l]==2||n.continuousGrip[l]==3);
             const bool keepPersistentRequest=!timed&&repeatRequested&&
                 (keepGripClip||(n.layerLoop[l]&&n.layerSlot[l]==sourceSlot&&n.layerId[l]==raw)||
@@ -49,7 +50,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             }
             if(id<0||slot<0||slot>28){
                 const int previous=n.layerSlot[l];
-                if(previous>=0){
+                if(previous>=0&&previous<=28){
                     if(l==1&&n.layerCandidate[l].Observe(-1)&&v[8+previous]!=n.layerId[l]&&previous!=n.layerSlot[0]){
                         if(n.layerLoop[l]&&!releaseLoop(previous)&&
                            remoteWanted[index][previous].load()==n.clips[previous]&&
@@ -63,7 +64,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             if(network_animation::LoopBlocked(actionMask,slot))return;
             if(l==1&&(slot==n.layerSlot[0]||(reserved[slot]&&!(slot==14&&independentUpper))))return;
             reserved[slot]=true;
-            if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l])reserved[n.layerSlot[l]]=true;
+            if(n.layerSlot[l]>=0&&n.layerSlot[l]<=28&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l])reserved[n.layerSlot[l]]=true;
             if(fallback)loop=keepPersistentRequest||requestLoops(id,slot);
             // Continuous arbitration has no action token. Never start a
             // one-shot here, even if its ID has not reached the catalog yet.
@@ -150,7 +151,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 if(submitClip(id,14,1,false,true)){++netLoopRecoveries;clearRetiredUpper();}
             };
             if(same){
-                if(loop){n.continuousRaw[l]=raw;if(v[57]>=0)n.continuousGrip[l]=v[57];}
+                if(loop){n.continuousRaw[l]=raw;if(v[57]>=0&&v[57]<=3)n.continuousGrip[l]=v[57];}
                 const bool requestMatches=heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot)==loop;
                 // An unavailable timeline is not evidence of a stopped loop.
                 // Re-arm only when the engine actually displaced or ended it.
@@ -219,7 +220,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)
                         Write(ctl+(l==0?0x78:0x70),uint64_t(uint32_t(id))|(uint64_t(uint32_t(slot))<<32));
                     if(pair&&heap.Read<int32_t>(ds+14*0xa8)==id){n.clips[14]=id;n.clipLoop[14]=loop;remoteWanted[index][14]=id;}}
-                if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l]){
+                if(n.layerSlot[l]>=0&&n.layerSlot[l]<=28&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l]){
                     const int old=n.layerSlot[l];
                     // Stop the actual old repeating request before dropping
                     // ownership. If budget is exhausted, auxiliary arbitration
@@ -230,7 +231,9 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 }
                 n.layerId[l]=id;n.layerSlot[l]=slot;
                 n.layerLoop[l]=loop;n.layerMissing[l]={};
-                if(loop){n.continuousRaw[l]=raw;n.continuousGrip[l]=v[57];}
+                if(loop){n.continuousRaw[l]=raw;
+                    if(v[57]>=0&&v[57]<=3)n.continuousGrip[l]=v[57];
+                    else n.continuousGrip[l]=-1;}
                 if(loop&&pair)ensurePair();
             }
 }
