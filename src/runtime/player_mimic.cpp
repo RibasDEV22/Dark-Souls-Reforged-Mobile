@@ -1,5 +1,6 @@
 #include "runtime/player_mimic.h"
 #include "runtime/rnm_native_player.h"
+#include "runtime/mimic_motion/motion_engine.h"
 #include "runtime/entity_sync/health_registry.h"
 #include "runtime/entity_lab/runtime.h"
 #include "runtime/ground_items/ground_item_sync.h"
@@ -158,6 +159,9 @@ struct NetActor {
     std::array<int32_t,3> selectors{};
     std::deque<Pose> history;
     std::deque<NetInput> visualHistory;
+    motion::SnapshotRing motionHistory;
+    motion::PresentationClock presentation;
+    motion::AdaptiveDelay motionDelay;
     bool appearance=false;
     std::array<int32_t,39> appearanceWords{};
     int32_t hair=-1;
@@ -3206,7 +3210,7 @@ void TickNetwork(const Runtime& rt){
         // An unreadable map can be a transient load; suspend writes, but
         // still remove expired or disconnected actors if ownership is proven.
         if(!map&&enabled&&in.generation>0&&now-in.at<std::chrono::milliseconds(1500)&&Owned(heap,w,a)){
-            combat::Suspend(index);animation::SuspendRemote(index);++count;n.history.clear();n.visualHistory.clear();n.lastPose={};continue;
+            combat::Suspend(index);animation::SuspendRemote(index);++count;n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.lastPose={};continue;
         }
         if(a.entity&&(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||!fresh||n.generation!=in.generation||a.role!=in.role||a.local!=w.local||a.map!=*map)){
             RetireRemote(rt,heap,w,index,n);if(a.entity){++count;continue;}
@@ -3250,7 +3254,7 @@ void TickNetwork(const Runtime& rt){
             }
             ++netSpawnSuccess;
             animation::StartRemote(index,n.animation,n.generation!=in.generation);
-            n.generation=in.generation;n.history.clear();n.visualHistory.clear();n.appearance=false;n.criticalMotion={};
+            n.generation=in.generation;n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.appearance=false;n.criticalMotion={};
             n.nativePairParam=0xffffffffu;n.publishedPair={};n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
             n.receivedReaction=n.receivedReactionSlot=n.receivedReactionParam=-1;n.receivedReactionAt={};n.nextPairProbe={};
             n.pairFallbackToken=n.pairFallbackParam=-1;n.publishedPairReaction=-1;n.pairWatch={};
@@ -3261,7 +3265,7 @@ void TickNetwork(const Runtime& rt){
         if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
             ++localIsolationBlocks;
             combat::Suspend(index);animation::SuspendRemote(index);
-            n.history.clear();n.visualHistory.clear();n.lastPose={};netPeerStatus[index]="movimento suspenso · isolamento local";continue;
+            n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.lastPose={};netPeerStatus[index]="movimento suspenso · isolamento local";continue;
         }
         const auto pair=animation::native_pair::Read(rt,heap,w.local,a.entity);
         const auto pairEvidence=pair.Evidence();
@@ -3359,17 +3363,41 @@ void TickNetwork(const Runtime& rt){
             // Preserve consumed tokens so completed actions are not replayed.
             animation::SuspendRemote(index);n.animation.nextAnim={};
             n.animation.lastAnimSample={};
-            n.history.clear();n.visualHistory.clear();n.lastPose={};n.rnmDiverged={};
+            n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.lastPose={};n.rnmDiverged={};
         }
         const auto criticalTrack=animation::ReadActiveCritical(heap,a.entity);
         const bool criticalHold=n.criticalMotion.Update(criticalTrack,
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
         const NetInput* visualInput=&in;
-        if(pair||criticalHold||independentHold){n.history.clear();n.visualHistory.clear();n.lastPose={};n.rnmDiverged={};}
-        else if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.visualHistory.clear();n.lastPose={};}
+        if(pair||criticalHold||independentHold){n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.lastPose={};n.rnmDiverged={};}
+        else if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.lastPose={};}
         else {
-        if(n.history.empty()||n.history.back().time!=in.at){n.history.push_back(NetPose(v,in.at));while(n.history.size()>16)n.history.pop_front();}
-        auto when=now-std::chrono::milliseconds(110);
+        const auto millis=[](Clock::time_point at){return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();};
+        const auto continuousMotion=[](const NetState& s){return s[113]>=0&&s[116]>=0&&(s[116]&1)&&s[116]/2<3&&
+            (s[111]<0||(s[118]>=0&&s[121]>=0&&(s[121]&1)&&s[121]/2<3));};
+        if(n.history.empty()||n.history.back().time!=in.at){
+            const auto raw=NetPose(v,in.at);
+            motion::Pose sample{};
+            sample.t=millis(in.at);sample.seq=uint32_t(in.sequence);
+            sample.pos={raw.position[0],raw.position[1],raw.position[2]};
+            if(!n.history.empty()){
+                const auto& prev=n.history.back();
+                const auto gap=millis(in.at)-millis(prev.time);
+                if(gap>=5&&gap<=250){
+                    const motion::Vec3 old{prev.position[0],prev.position[1],prev.position[2]};
+                    const auto delta=sample.pos-old;
+                    if(motion::Len(delta)<=2.5f){
+                        sample.vel=delta*(1000.f/float(gap));
+                        sample.moving=continuousMotion(v)&&motion::Len(sample.vel)>.15f;
+                    }
+                    n.motionDelay.OnArrival(std::abs(gap-55),false);
+                }
+            }
+            n.motionHistory.Add(sample);
+            n.history.push_back(raw);while(n.history.size()>16)n.history.pop_front();
+        }
+        const auto presented=n.presentation.Advance(millis(now),std::clamp<int64_t>(n.motionDelay.DelayMs()+55,75,150));
+        auto when=Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds(presented)));
         while(n.history.size()>1&&n.history[1].time<=when)n.history.pop_front();
         if(n.visualHistory.empty()||n.visualHistory.back().sequence!=in.sequence){n.visualHistory.push_back(in);while(n.visualHistory.size()>6)n.visualHistory.pop_front();}
         while(n.visualHistory.size()>1&&n.visualHistory[1].at<=when)n.visualHistory.pop_front();
@@ -3388,6 +3416,10 @@ void TickNetwork(const Runtime& rt){
             float f=span>0?std::clamp(std::chrono::duration<float>(when-target.time).count()/span,0.f,1.f):0.f;
             for(int k=0;k<3;++k)target.position[k]+=(b.position[k]-target.position[k])*f;
             target.rotation[1]+=std::remainder(b.rotation[1]-target.rotation[1],6.28318530718f)*f;
+        }
+        if(continuousMotion(v)&&n.motionHistory.Size()>=2){
+            const auto sample=motion::SampleAt(n.motionHistory,presented,motion::Tuning{});
+            if(sample.valid){target.position[0]=sample.pose.pos.x;target.position[1]=sample.pose.pos.y;target.position[2]=sample.pose.pos.z;}
         }
         Pose actual{};
         if(ReadPose(heap,a.entity,actual)){
