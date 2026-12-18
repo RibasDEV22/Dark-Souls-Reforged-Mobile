@@ -33,10 +33,16 @@ public:
         offset_=ready_?offset_+std::clamp<int64_t>(m-offset_,-2,2):m;ready_=true;
     }
     bool Ready()const{return ready_;}
-    int64_t ToLocal(int64_t remoteMs)const{return remoteMs+offset_;}
+    int64_t ToLocal(int64_t remoteMs)const{
+        if(remoteMs<0||remoteMs>(int64_t(1)<<55))return -1;
+        return std::max<int64_t>(0,remoteMs+offset_);
+    }
     int64_t Offset()const{return offset_;}
     // atraso instantâneo acima do mínimo = fila/jitter de rede
-    int64_t QueueDelay(int64_t remoteSendMs,int64_t localRecvMs)const{return localRecvMs-remoteSendMs-offset_;}
+    int64_t QueueDelay(int64_t remoteSendMs,int64_t localRecvMs)const{
+        if(!ready_||remoteSendMs<0||localRecvMs<0||remoteSendMs>(int64_t(1)<<55)||localRecvMs>(int64_t(1)<<55))return -1;
+        return std::max<int64_t>(0,localRecvMs-remoteSendMs-offset_);
+    }
     void Reset(){*this=ClockSync{};}
 private:
     std::array<int64_t,16> win_{};size_t head_=0,count_=0;int64_t offset_=0;bool ready_=false;
@@ -47,6 +53,7 @@ class AdaptiveDelay {
 public:
     explicit AdaptiveDelay(const Tuning& t=Tuning{}):t_(t),delay_(float(t.jitterMinMs)*2){}
     void OnArrival(int64_t queueDelayMs,bool lostBefore){
+        if(queueDelayMs<0)return;
         const float sample=float(std::clamp<int64_t>(queueDelayMs,0,1000));
         const float d=seen_?std::fabs(sample-last_):0.f;last_=sample;seen_=true;
         jitter_+= (d-jitter_)*(1.f/16.f);
@@ -148,7 +155,7 @@ struct Sample{Pose pose;bool valid=false,extrapolated=false,held=false;};
 
 // Amostra no tempo de render (já com atraso do jitter buffer). Extrapola só locomoção.
 inline Sample SampleAt(const SnapshotRing& r,int64_t renderMs,const Tuning& t){
-    Sample out;if(!r.Size())return out;
+    Sample out;if(!r.Size()||renderMs<0||renderMs>(int64_t(1)<<55))return out;
     const auto& first=r.at(0);
     if(renderMs<=first.t){out.pose=first;out.valid=true;out.held=true;return out;}
     for(size_t i=0;i+1<r.Size();++i){
