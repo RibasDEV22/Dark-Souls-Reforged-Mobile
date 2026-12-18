@@ -53,6 +53,8 @@ Timeline ReadTimeline(const Heap& heap,uintptr_t component,int slot){
     const auto track=heap.Read<uintptr_t>(manager+8+(key&0xffff)*8);
     if(!heap.Contains(track,0x180)||heap.Read<uint32_t>(track)!=key)return t;
     t=ReadClipTimeline(heap,pool,heap.Read<uint32_t>(track+0x150));
+    // Reject a track recycled while its clip was being resolved.
+    if(heap.Read<uint32_t>(slots+size_t(slot)*0xa8+4)!=key||heap.Read<uint32_t>(track)!=key)return {};
     t.slot=slot;
     return t;
 }
@@ -184,13 +186,18 @@ void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState
             // A queued request may still point at the previous track until
             // the native consumer advances. Do not publish that combination.
             if(t.id!=resolved||(!t.loop&&t.id!=request&&heap.Read<uint8_t>(ss+size_t(slot)*0xa8+0xa1)))continue;
+            // Keep raw identity available, but never publish an invalid clock.
+            if(!std::isfinite(t.time)||!std::isfinite(t.duration)||t.time<0.f||
+               t.duration<=0.f||t.duration>120.f||t.time>t.duration+.25f||t.state<0||t.state>0x3fffffff)continue;
             const auto& old=previous[layer];
             const float dt=std::chrono::duration<float>(sampleAt-previousAt[layer]).count();
             float rate=-1;
             const int logical=instances[layer].Observe(t.id,t.slot,t.token,t.state,t.time,t.loop);
-            if(old.id==t.id&&old.token==logical&&dt>=.015f&&dt<=.25f){
+            if(logical<0)continue;
+            if(old.id==t.id&&old.token==logical&&old.slot==t.slot&&old.loop==t.loop&&dt>=.015f&&dt<=.25f){
                 float delta=t.time-old.time;
-                if(t.loop&&delta<-.05f)delta+=t.duration;
+                if(t.loop&&delta<-.05f&&old.time>=old.duration-.25f&&t.time<=.25f&&
+                   std::abs(old.duration-t.duration)<.05f)delta+=t.duration;
                 if(delta>=-.005f&&delta/dt<=4.f){
                     const float measured=std::max(0.f,delta/dt);
                     rate=rates[layer]<0?measured:(rates[layer]*.6f+measured*.4f);
