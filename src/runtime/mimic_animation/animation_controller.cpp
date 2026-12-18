@@ -623,12 +623,26 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             !(snapshot[b+3]&1)&&snapshot[b+3]/2<3&&snapshot[b]<snapshot[b+1]-35&&
             snapshot[b+4]>=0&&!n.triggers[l].Seen(snapshot[b+4]);
     }
+    // Retry persistent recovery even when the sender's snapshot is unchanged.
+    // Never use this path to replay a consumed action; the ledger remains authoritative.
+    bool pendingRecovery=false;
+    for(int l=0;l<2;++l){
+        const int slot=n.layerSlot[l];
+        if(slot<0||slot>28||network_animation::LoopBlocked(actionMask,slot))continue;
+        const int raw=snapshot[8+slot];
+        const bool desired=raw>=0&&network_animation::ExplicitSlotRepeat(hints[0],slot);
+        if(!desired)continue;
+        const auto track=ReadTimeline(heap,dc,slot);
+        const bool live=track.id>=0&&track.loop&&track.state>=0&&track.state<3&&
+            SlotLoops(heap,ds,slot)&&heap.Read<int32_t>(ds+size_t(slot)*0xa8)==raw;
+        pendingRecovery|=!live;
+    }
     // Restore the lease after a transient component suspension only while
     // the same accepted snapshot is still valid; expire on disconnect.
     remoteLease[index]=TickStamp()+network_animation::PlaybackLeaseRemaining(age);
     // Trigger finished: restore bools immediately, do not wait the 35 ms gate.
     if(released)n.nextAnim={};
-    if((pendingAction||hadNativeWindow||n.nativeLoop.until||network_animation::ReprocessContinuous(newSnapshot,previousMask,actionMask))&&
+    if((pendingAction||pendingRecovery||hadNativeWindow||n.nativeLoop.until||network_animation::ReprocessContinuous(newSnapshot,previousMask,actionMask))&&
        (released||now>=n.nextAnim)){
         n.nextAnim=now+std::chrono::milliseconds(released?15:45);n.lastAnimSample=sampled;
         NetState v=snapshot;
@@ -648,6 +662,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             }
         }
         const auto requestLoops=[&](int id,int slot){
+            if(id<0||slot<0||slot>28)return false;
             // The behavior/locomotion fallback is persistent, even when
             // the clip clock or asset metadata is temporarily unavailable.
             if(network_animation::LocomotionRepeat(id,slot,v[68]))return true;
@@ -661,7 +676,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         // A pending/requested ID can differ from the resolved clip ID.
         auto& triggerIds=remoteTriggerIds[index];
         const auto isTrigger=[&](int base){
-            if(v[base]<0||(v[base+3]&1))return false;
+            if(v[base]<0||v[base+3]<0||(v[base+3]&1))return false;
             const int iw=base==113?108:111,slot=v[iw+1];
             if(slot<0||slot>28||v[iw]<0)return false;
             // Only override inconsistent clock metadata when the lower
