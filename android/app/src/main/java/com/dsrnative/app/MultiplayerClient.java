@@ -1034,8 +1034,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             }else previousSnapshotState=null;
             if(changed)activeSnapshotUntil=now+350;
             final boolean snapshotDue=host()||now<activeSnapshotUntil||now-lastSnapshotSend>=125||lastSnapshotSend==0;
-            if(peers!=null&&!targets.isEmpty()&&snapshotDue&&(host()||ownValid)){
-                lastSnapshotSend=now;
+            if(peers!=null&&!targets.isEmpty()&&(host()||ownValid)){
                 final String stateRoomId=room.id;
                 if(host()){
                     List<StateRow> rows=new ArrayList<>(members.size()+1);
@@ -1052,12 +1051,18 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                         for(String id:playerStates.keySet())urgent|=hasNewFastAction(id,playerStates.get(id),now);
                         if(urgent)sendFastActionSnapshot(targets,encodeStatePacket(stateRoomId,null,rows),now);
                     }
-                    peers.sendState(targets,()->encodeStatePacket(stateRoomId,null,rows));stateSent++;
+                    if(snapshotDue){
+                        lastSnapshotSend=now;
+                        peers.sendState(targets,()->encodeStatePacket(stateRoomId,null,rows));stateSent++;
+                    }
                 }else if(ownValid){
                     PlayerState v=playerStates.get(self);
                     if(now-lastFastActionSend>=25&&hasNewFastAction(self,v,now))
                         sendFastActionSnapshot(targets,encodeStatePacket(stateRoomId,v,null),now);
-                    peers.sendState(targets,()->encodeStatePacket(stateRoomId,v,null));stateSent++;
+                    if(snapshotDue){
+                        lastSnapshotSend=now;
+                        peers.sendState(targets,()->encodeStatePacket(stateRoomId,v,null));stateSent++;
+                    }
                 }
             }
             prepareNs=android.os.SystemClock.elapsedRealtimeNanos()-tickStartNs-bridgeNs;
