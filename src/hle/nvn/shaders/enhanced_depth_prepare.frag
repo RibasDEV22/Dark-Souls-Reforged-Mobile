@@ -69,28 +69,34 @@ void main() {
     vec3 blur=vec3(0.0);
     // AO-only path does not sample scene color at all.
     if((pc.effects&2u)!=0u) {
+        highp float proximity=dofProximity();
+        uv=(vec2(center)+0.5)/vec2(size);
         vec3 center=textureLod(scene,uv,0.0).rgb;
-        float signedC=signedCircleOfConfusion(z);
+        float signedC=signedCircleOfConfusion(z,proximity);
         float c=abs(signedC);
         blur=center;
         if(c>0.025) {
             // Weighted disk: inner samples fill the gaps between outer taps.
-            highp vec2 r=t*(1.0+13.0*c);
+            highp vec2 r=t*(1.0+mix(13.0,29.0,proximity)*c);
             vec3 sum=center*0.65;
             float total=0.65;
-            const vec2 disk[12]=vec2[](
+            const vec2 disk[20]=vec2[](
                 vec2(0.30,0.30),vec2(-0.30,0.30),vec2(-0.30,-0.30),vec2(0.30,-0.30),
                 vec2(0.83,0.0),vec2(0.0,0.83),vec2(-0.83,0.0),vec2(0.0,-0.83),
-                vec2(0.59,0.59),vec2(-0.59,0.59),vec2(-0.59,-0.59),vec2(0.59,-0.59));
-            int count=c<0.24?4:12;
+                vec2(0.59,0.59),vec2(-0.59,0.59),vec2(-0.59,-0.59),vec2(0.59,-0.59),
+                vec2(0.50,0.0),vec2(-0.50,0.0),vec2(0.0,0.50),vec2(0.0,-0.50),
+                vec2(0.92,0.38),vec2(-0.92,-0.38),vec2(-0.38,0.92),vec2(0.38,-0.92));
+            int count=proximity>0.05?20:12;
             highp float centerQ=invDistance(z);
             float centerSign=sign(signedC);
             for(int i=0;i<count;i++) {
                 highp vec2 p=uv+disk[i]*r;
                 highp float other=depthAt(p);
-                float neighborSigned=signedCircleOfConfusion(other);
+                float neighborSigned=signedCircleOfConfusion(other,proximity);
                 float neighborC=abs(neighborSigned);
-                float weight=(i<4?1.0:0.58)*
+                float ringWeight=i<4?1.0:(i<12?0.58:0.55*smoothstep(0.05,0.5,proximity));
+                if(i>=4) ringWeight*=smoothstep(0.10,0.35,c);
+                float weight=ringWeight*
                     (1.0-smoothstep(0.035,0.23,max(c-neighborC,0.0)));
                 weight*=1.0-smoothstep(0.025,0.22,max(-centerSign*neighborSigned,0.0));
                 weight*=dofSampleWeight(centerQ,invDistance(other),signedC);

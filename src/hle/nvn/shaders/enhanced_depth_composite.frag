@@ -10,7 +10,7 @@ layout(push_constant) uniform Params { uint effects; highp float invW; highp flo
     highp float aoRadius; highp float aoBias; highp float aoPower; highp float aoIntensity; } pc;
 layout(location=0) out vec4 outColor;
 #include "enhanced_depth_common.glsl"
-vec4 reconstruct(highp float z, vec3 original, float centerCoC, bool ao) {
+vec4 reconstruct(highp float z, vec3 original, float centerCoC, bool ao, highp float proximity) {
     // Four half-resolution texel centers. Weight by both bilinear footprint
     // and relative depth; the nearest color alone can be on the wrong surface.
     highp ivec2 size=textureSize(depthImage,0);
@@ -38,7 +38,7 @@ vec4 reconstruct(highp float z, vec3 original, float centerCoC, bool ao) {
         highp float aw=ao&&!sky(other)?footprint*(1.0-smoothstep(0.018,0.12,depthDifference(z,other))):0.0;
         float bw=0.0;
         if(blur) {
-            bw=footprint*(1.0-smoothstep(0.055,0.28,abs(centerCoC-signedCircleOfConfusion(other))));
+            bw=footprint*(1.0-smoothstep(0.055,0.28,abs(centerCoC-signedCircleOfConfusion(other,proximity))));
             bw*=dofSampleWeight(centerQ,invDistance(other),centerCoC);
         }
         if(max(aw,bw)>0.001) {
@@ -59,13 +59,14 @@ void main() {
     vec4 raw=textureLod(scene,uv,0.0);
     highp float z=texelFetch(depthImage,ivec2(gl_FragCoord.xy),0).r;
     z=(isnan(z)||isinf(z))?1.0:clamp(z,0.0,1.0);
-    float centerCoC=(pc.effects&2u)!=0u?signedCircleOfConfusion(z):0.0;
+    highp float proximity=(pc.effects&2u)!=0u?dofProximity():0.0;
+    float centerCoC=(pc.effects&2u)!=0u?signedCircleOfConfusion(z,proximity):0.0;
     float c=abs(centerCoC);
     bool ao=(pc.effects&1u)!=0u&&pc.aoIntensity>0.0&&!sky(z)&&aoDistanceWeight(invDistance(z))>0.001;
     if(!ao&&c<0.025) {outColor=raw;return;}
-    vec4 data=reconstruct(z,raw.rgb,centerCoC,ao);
+    vec4 data=reconstruct(z,raw.rgb,centerCoC,ao,proximity);
     vec3 color=raw.rgb;
-    if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.025,0.85,c));
+    if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.025,mix(0.85,0.58,proximity),c));
     if(ao) {
         float visibility = (isnan(data.a) || isinf(data.a)) ? 1.0 : clamp(data.a,0.68,1.0);
         color*=1.0-clamp((1.0-visibility)*pc.aoIntensity,0.0,0.55);
