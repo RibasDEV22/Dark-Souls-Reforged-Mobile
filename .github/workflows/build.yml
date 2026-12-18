@@ -53,7 +53,7 @@ jobs:
       HISTORICAL_SHA: ${{ inputs.historical_sha }}
       FORCE_REBUILD: ${{ inputs.force_rebuild }}
     outputs:
-      apk-url: ${{ steps.final_freshness.outputs.stale != 'true' && (steps.apk.outputs.artifact-url || steps.reuse.outputs.apk_url) || '' }}
+      apk-url: ${{ steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && (steps.apk.outputs.artifact-url || steps.reuse.outputs.apk_url) || '' }}
       source-sha: ${{ steps.source.outputs.sha }}
       stale: ${{ steps.preflight.outputs.stale == 'true' || steps.freshness.outputs.stale == 'true' || steps.final_freshness.outputs.stale == 'true' }}
       reused: ${{ steps.reuse.outputs.reused }}
@@ -363,13 +363,13 @@ jobs:
               echo 'stale=true' >> "$GITHUB_OUTPUT"
               printf '::notice::Snapshot %s superseded by %s; requesting a fresh build.\n' "$DSRM_SOURCE_SHA" "$head"
               printf '\nSnapshot superseded by %s; not validated as Latest Main.\n' "$head" >> "$GITHUB_STEP_SUMMARY"
-              exit 1
+              exit 0
             fi
           fi
           echo 'stale=false' >> "$GITHUB_OUTPUT"
 
       - name: Build community Release APK (public development key)
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
         working-directory: android
         run: |
           set -euo pipefail
@@ -377,7 +377,7 @@ jobs:
           printf 'DSRM_EXPECTED_CERT=%s\n' '53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f' >> "$GITHUB_ENV"
 
       - name: Verify website is excluded from APK
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -411,7 +411,7 @@ jobs:
           PY
 
       - name: Name the APK
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
         run: |
           mkdir -p dist
           filename="Dark-Souls-Reforged-Mobile-${BUILD_MODE}-${DSRM_SOURCE_SHA:0:12}.apk"
@@ -422,7 +422,7 @@ jobs:
           printf 'DSRM_APK=dist/%s\n' "$filename" >> "$GITHUB_ENV"
 
       - name: Verify APK structure, signing and ARM64 compatibility
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
         run: |
           set -euo pipefail
           apk="$DSRM_APK"
@@ -491,7 +491,7 @@ jobs:
           (cd dist && name=$(basename "$DSRM_APK") && sha256sum "$name" > "$name.sha256")
 
       - name: Record APK provenance and security notice
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
         run: |
           {
             echo '### Community Release build — PUBLIC signing key'
@@ -514,14 +514,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify launcher build ordering
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
         run: |
           javac -d "$RUNNER_TEMP/update-tests" android/app/src/main/java/com/dsrnative/app/UpdateBuild.java tests/UpdateBuildTest.java
           java -cp "$RUNNER_TEMP/update-tests" com.dsrnative.app.UpdateBuildTest
 
       - name: Validate current main before uploading
         id: freshness
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -532,13 +532,13 @@ jobs:
               echo 'stale=true' >> "$GITHUB_OUTPUT"
               printf '::notice::Snapshot %s superseded by %s; requesting a fresh build.\n' "$DSRM_SOURCE_SHA" "$head"
               printf '\nSnapshot superseded by %s; not validated as Latest Main.\n' "$head" >> "$GITHUB_STEP_SUMMARY"
-              exit 1
+              exit 0
             fi
           fi
           echo 'stale=false' >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
         id: apk
         with:
           path: ${{ env.DSRM_APK }}
@@ -547,7 +547,7 @@ jobs:
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
         with:
           path: ${{ env.DSRM_APK }}.sha256
           archive: false
@@ -556,7 +556,7 @@ jobs:
 
       - name: Recheck main after APK and checksum upload
         id: final_freshness
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -567,13 +567,13 @@ jobs:
               echo 'stale=true' >> "$GITHUB_OUTPUT"
               printf '::notice::Snapshot %s superseded by %s; requesting a fresh build.\n' "$DSRM_SOURCE_SHA" "$head"
               printf '\nSnapshot superseded by %s; not validated as Latest Main.\n' "$head" >> "$GITHUB_STEP_SUMMARY"
-              exit 1
+              exit 0
             fi
           fi
           echo 'stale=false' >> "$GITHUB_OUTPUT"
 
       - name: Create build provenance
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true'
         run: |
           set -euo pipefail
           prefix="$BUILD_MODE"
@@ -587,7 +587,7 @@ jobs:
           echo "DSRM_PROVENANCE=$marker" >> "$GITHUB_ENV"
 
       - name: Upload validated build provenance
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true'
         uses: actions/upload-artifact@v7
         with:
           path: ${{ env.DSRM_PROVENANCE }}
@@ -597,7 +597,7 @@ jobs:
 
       # Function addresses of this build's native library, in the job log (the profiler logs dsr+0x... offsets).
       - name: Symbol table
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         continue-on-error: true
         run: |
           NM=$(ls $ANDROID_HOME/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm | head -1)
@@ -608,7 +608,7 @@ jobs:
 
       # Source lines of the render path's hot functions by profiler bucket (64 bytes), for reading profiles.
       - name: Hot function lines
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         continue-on-error: true
         run: |
           BIN=$(dirname $(ls $ANDROID_HOME/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm | head -1))
