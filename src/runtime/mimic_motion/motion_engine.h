@@ -164,9 +164,27 @@ inline Sample SampleAt(const SnapshotRing& r,int64_t renderMs,const Tuning& t){
     const int64_t ahead=renderMs-n.t;
     out.pose=n;out.valid=true;
     if(!n.moving){out.held=true;return out;}                // parado: segura, não inventa movimento
-    const int64_t ms=std::clamp<int64_t>(ahead,0,std::clamp<int64_t>(t.extrapolateMaxMs,0,150));
-    out.pose.pos=n.pos+n.vel*(float(ms)*.001f);out.pose.t=n.t+ms;
-    out.extrapolated=true;out.held=ahead>t.extrapolateMaxMs;
+    // Confidence is based only on observed locomotion, never action tokens.
+    float confidence=.35f;
+    if(r.Size()>=2){
+        const auto& prev=r.at(r.Size()-2);
+        const auto gap=n.t-prev.t;
+        if(gap>=5&&gap<=250&&prev.moving&&Len(n.pos-prev.pos)<=t.snapDistance){
+            const float speed=Len(n.vel),oldSpeed=Len(prev.vel);
+            const float change=Len(n.vel-prev.vel);
+            if(std::isfinite(speed)&&std::isfinite(oldSpeed)&&std::isfinite(change)){
+                confidence=std::clamp(1.f-change/std::max(.25f,std::max(speed,oldSpeed)),0.f,1.f);
+                if(speed<oldSpeed*.5f)confidence*=.5f;
+                confidence*=std::clamp(100.f/float(gap),0.f,1.f);
+            }
+        }else confidence=0.f;
+    }
+    const auto horizon=int64_t(float(std::clamp<int64_t>(t.extrapolateMaxMs,0,150))*confidence);
+    const int64_t ms=std::clamp<int64_t>(ahead,0,horizon);
+    const auto displacement=n.vel*(float(ms)*.001f);
+    if(!std::isfinite(Len(displacement))||Len(displacement)>t.snapDistance){out.held=true;return out;}
+    out.pose.pos=n.pos+displacement;out.pose.t=n.t+ms;
+    out.extrapolated=ms>0;out.held=ahead>horizon;
     return out;
 }
 
