@@ -658,6 +658,16 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private long statePerfWindowAt, statePerfTotalNs, statePerfBridgeNs, statePerfPrepareNs, statePerfWorldNs;
     private long statePerfMaxNs, statePerfLateMs;
     private int statePerfTicks;
+    private final long[] stateTickHistogram=new long[101];
+    private long stateTickCount;
+    private int tickPercentile(int percentile){
+        if(stateTickCount==0)return -1;
+        long rank=(stateTickCount*percentile+99)/100, sum=0;
+        for(int i=0;i<stateTickHistogram.length;i++){
+            sum+=stateTickHistogram[i];if(sum>=rank)return i;
+        }
+        return 100;
+    }
     private int stateFraction;
     private final Runnable statePoll=this::pollPlayerState;
     private long lastPriorityPoll;
@@ -805,6 +815,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(visible){nextStateAt=0;stateFraction=0;main.post(statePoll);}else resetPlayerState();
     }
     private void resetPlayerState(){
+        java.util.Arrays.fill(stateTickHistogram,0);stateTickCount=0;
         lastPriorityPoll=0;
         if(activity!=null)activity.clearAndroidMultiplayer();
         if(room==null)groundItems.leave();
@@ -1100,6 +1111,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         finally{
             if(activity!=null)activity.reportAndroidMultiplayer(androidOnlineVerified&&bridgeSubmitted);
             final long totalNs=android.os.SystemClock.elapsedRealtimeNanos()-tickStartNs;
+            if(bridgeSubmitted){
+                if(stateTickCount>=10000){java.util.Arrays.fill(stateTickHistogram,0);stateTickCount=0;}
+                stateTickHistogram[(int)Math.min(100,Math.max(0,(totalNs+999999)/1000000))]++;stateTickCount++;
+            }
             if(statePerfWindowAt==0)statePerfWindowAt=now;
             statePerfTotalNs+=totalNs;statePerfBridgeNs+=bridgeNs;
             statePerfPrepareNs+=prepareNs;statePerfWorldNs+=worldNs;
@@ -1174,6 +1189,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             .append(" · TX ").append(stateSent).append(" · RX ").append(stateReceived)
             .append(" · inválidos ").append(stateInvalid).append(" · JNI ").append(bridgeFrames)
             .append(" · erro ").append(stateError);
+        if(stateTickCount>0)b.append("\nState tick (ms, 100=100+) · P50 ").append(tickPercentile(50))
+            .append(" · P95 ").append(tickPercentile(95)).append(" · P99 ").append(tickPercentile(99))
+            .append(" · amostras ").append(stateTickCount);
         b.append("\nSinalização: ").append(status).append(" · ").append(iceReport);
         b.append("\nNexus: ").append(nexusControl==null?"SDK indisponível":nexusControl.enrollmentStatus())
             .append(nexusExclusive()?" · exclusivo (sem fallback)":" · transporte legado permitido");
