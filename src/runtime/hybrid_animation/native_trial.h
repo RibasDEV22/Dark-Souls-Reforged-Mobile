@@ -38,7 +38,7 @@ inline std::string Trial(const Runtime& rt,const Heap& heap,const Actor& local,c
     }
     auto report=[&](){return "HAC teste EZ1 · "+t.status+" · anterior "+std::to_string(t.prior)+" · destino "+std::to_string(t.target)+" · retorno "+std::to_string(t.accepted);};
     if(t.finished)return report();
-    if(!eligible||!map||map!=t.map||!bot.address||bot.address!=t.actor.address||bot.key!=t.actor.key||local.address==bot.address||!TransitionVerified(rt)){
+    if(!eligible||!map||map!=t.map||!bot.address||bot.address!=t.actor.address||bot.key!=t.actor.key||bot.generation!=t.actor.generation||local.address==bot.address||!TransitionVerified(rt)){
         t.finished=true;t.status="recusado: escopo/identidade/perfil/condições offline";return report();
     }
     const auto src=ReadActor(heap,local),dst=ReadActor(heap,bot);
@@ -63,7 +63,11 @@ inline std::string Trial(const Runtime& rt,const Heap& heap,const Actor& local,c
     }
     // Recheck actual object/table linkage immediately before the single call.
     const auto fresh=ReadMachine(heap,dst.controller,1);
+    const auto freshSource=ReadMachine(heap,src.controller,1);
     if(fresh.object!=dm.object||fresh.records!=sm.records||fresh.index!=dm.index||fresh.count!=sm.count||
+       fresh.sequence!=dm.sequence||freshSource.object!=sm.object||freshSource.records!=sm.records||
+       freshSource.count!=sm.count||freshSource.index!=sm.index||freshSource.sequence!=sm.sequence||
+       heap.Read<uintptr_t>(dst.controller+8)!=dst.component||heap.Read<uintptr_t>(src.controller+8)!=src.component||
        Controller(heap,bot.address)!=dst.controller||Controller(heap,local.address)!=src.controller||
        trialRequest.load()!=request)return report();
     t.attempted=true;t.controller=dst.controller;t.machine=dm.object;t.prior=dm.index;t.target=sm.index;
