@@ -3308,7 +3308,7 @@ void TickNetwork(const Runtime& rt){
                     pairClipPhaseDifferenceMs=int(std::round((remoteTrack.time-localTrack.time)*1000.f));
             }
         }
-        const bool independentHold=n.pairWatch.Holds(pairNow);
+        // Recompute after admission below, including the bounded startup window.
         if(n.receivedPair.Valid()){
             if(now-n.receivedPairAt>std::chrono::milliseconds(1500)){
                 n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
@@ -3334,7 +3334,7 @@ void TickNetwork(const Runtime& rt){
             const auto remoteTrack=animation::pair_clip::ExactTrack(heap,a.entity,source.id,source.slot);
             const int token=source.token;
             if(token>=0&&remoteTrack.token>=0&&
-               std::abs(remoteTrack.time-source.elapsed/1000.f)<=.40f&&
+               remoteTrack.time<=.70f&&std::abs(remoteTrack.time-source.elapsed/1000.f)<=.40f&&
                (token!=n.pairFallbackToken||n.receivedPair.param!=n.pairFallbackParam)&&
                animation::pair_clip::EntryEvidence(plan,n.receivedPair,n.receivedReaction,n.receivedReactionSlot,
                    n.receivedReactionParam==n.receivedPair.param&&n.receivedReactionAt!=Clock::time_point{}&&
@@ -3366,6 +3366,9 @@ void TickNetwork(const Runtime& rt){
                 }
             }
         }
+        const bool independentHold=n.pairWatch.Holds(pairNow)||
+            (!n.pairWatch.confirmed&&n.pairWatch.Busy(pairNow)&&
+             animation::pair_clip::Fresh(pairNow-n.pairWatch.start,300));
         if(pair){
             ++nativePairFrames;
             if(n.nativePairParam!=pair.param){
