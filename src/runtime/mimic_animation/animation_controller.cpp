@@ -631,7 +631,15 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     // Never use this path to replay a consumed action; the ledger remains authoritative.
     bool pendingRecovery=false;
     for(int l=0;l<2;++l){
-        const int slot=n.layerSlot[l];
+        // The last owned slot may still be the retired action's special
+        // slot. Inspect the desired repeat independently of that ownership.
+        const int canonical=l==0?0:14;
+        const int iw=l==0?108:111;
+        const int advertised=snapshot[iw+1];
+        int slot=n.layerSlot[l];
+        if(advertised>=0&&advertised<=28&&snapshot[8+advertised]>=0&&
+           network_animation::ExplicitSlotRepeat(hints[0],advertised))slot=advertised;
+        else if(snapshot[8+canonical]>=0&&network_animation::ExplicitSlotRepeat(hints[0],canonical))slot=canonical;
         if(slot<0||slot>28||network_animation::LoopBlocked(actionMask,slot))continue;
         const int raw=snapshot[8+slot];
         const bool desired=raw>=0&&network_animation::ExplicitSlotRepeat(hints[0],slot);
