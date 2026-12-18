@@ -92,6 +92,11 @@ inline bool IsolatedAnimation(const Runtime& rt,const Heap& heap,uintptr_t local
     const auto ss=heap.Read<uintptr_t>(src+0x18),ds=heap.Read<uintptr_t>(dst+0x18);
     if(!heap.Contains(ss,0x1338)||!heap.Contains(ds,0x1338)||ss==ds)return false;
     const auto lc=Controller(heap,local),rc=Controller(heap,actor);
-    return !lc||!rc||lc!=rc;
+    // Unknown controller ownership is not proof of isolation.
+    return lc&&rc&&lc!=rc&&
+        heap.Read<uintptr_t>(lc+8)==src&&heap.Read<uintptr_t>(rc+8)==dst&&
+        Component(heap,local)==src&&Component(heap,actor)==dst&&
+        Controller(heap,local)==lc&&Controller(heap,actor)==rc&&
+        heap.Read<uintptr_t>(src+0x18)==ss&&heap.Read<uintptr_t>(dst+0x18)==ds;
 }
 } // namespace dsr::player_mimic::runtime_access
