@@ -42,7 +42,7 @@ final class NexusUdpCongestion {
         long timeout=timeoutNs();
         long newestLoss=-1;
         for(int i=0;i<seq.length;i++){
-            if(seq[i]>=0&&now-sent[i]>=timeout){
+            if(seq[i]>=0&&now>=sent[i]&&now-sent[i]>=timeout){
                 newestLoss=Math.max(newestLoss,seq[i]);seq[i]=-1;inFlight--;lost++;
             }
         }
@@ -63,7 +63,7 @@ final class NexusUdpCongestion {
         return !failed()&&inFlight<(int)window&&now-nextData>=0;
     }
     void sent(long sequence,long now){
-        if(sequence<=highestSent||sequence>=NexusPacketCipher.PACKET_LIMIT||inFlight>=MAX_IN_FLIGHT)
+        if(sequence<0||sequence<=highestSent||sequence>=NexusPacketCipher.PACKET_LIMIT||inFlight>=MAX_IN_FLIGHT)
             throw new IllegalStateException("invalid congestion send accounting");
         for(int i=0;i<seq.length;i++)if(seq[i]<0){
             seq[i]=sequence;sent[i]=now;highestSent=sequence;inFlight++;
@@ -101,9 +101,11 @@ final class NexusUdpCongestion {
             if(srtt==0){srtt=sample;rttVar=sample/2;}
             else{rttVar=(3*rttVar+Math.abs(srtt-sample))/4;srtt=(7*srtt+sample)/8;}
         }
-        if(!failed()){backoff=0;lossRounds=0;}
+        // Delayed ACKs from the lost flight must not erase congestion backoff.
+        final boolean recovered=newest>lossEpochEnd;
+        if(!failed()&&recovered){backoff=0;lossRounds=0;}
         // Avoid increasing the flight window while measured queueing is high.
-        if(srtt-minRtt<=Math.max(25_000_000L,minRtt/2))
+        if(!failed()&&recovered&&srtt>0&&srtt-minRtt<=Math.max(25_000_000L,minRtt/2))
             for(int i=0;i<count;i++)window=Math.min(MAX_IN_FLIGHT,window+1/window);
         return true;
     }
