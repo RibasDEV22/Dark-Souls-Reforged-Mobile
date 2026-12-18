@@ -38,6 +38,10 @@ inline ClipPlan ReadPlan(const Runtime& rt,const Heap& heap,int32_t param){
         if(offset>0x4000000||offset<0x30||!heap.Contains(table+offset,0x3c,4))return {};
         const auto row=table+offset;
         ClipPlan plan{heap.Read<int32_t>(row+0x24),heap.Read<int32_t>(row+0x28)};
+        if(heap.Read<uintptr_t>(root+8)!=container||heap.Read<uintptr_t>(container+0x38)!=table||
+           heap.Read<uint16_t>(table+0xa)!=count||heap.Read<int32_t>(table-0x10)!=raw||
+           heap.Read<uint32_t>(entry)!=uint32_t(param)||heap.Read<int32_t>(entry+4)!=idx||
+           heap.Read<uint32_t>(record)!=uint32_t(param)||heap.Read<uint32_t>(record+4)!=offset)return {};
         return plan.Valid()?plan:ClipPlan{};
     }
     return {};
@@ -108,6 +112,8 @@ inline PlayResult DispatchRecipient(const Runtime& rt,const Heap& heap,uintptr_t
     // Ghidra 02de528 is the native actor-level paired clip dispatcher.
     // Unlike two bare component requests it records the special handles
     // and current action state. Do not create a ThrowNode or replay damage.
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId||id<0||id>0xffffff||
+       !heap.Contains(actor,0x3f0)||!heap.Contains(component,0x48)||Component(heap,actor)!=component)return PlayResult::Rejected;
     const auto action=heap.Read<uintptr_t>(actor+0x20);
     const auto context=heap.Read<uintptr_t>(component+0x40);
     const auto managerAddress=rt.main.Addr(0x22cf200);
@@ -141,7 +147,9 @@ inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t
             IsolatedAnimation(rt,heap,local,remote)&&Component(heap,recipient)==dc&&Slots(heap,dc)==ds&&
             heap.Read<int32_t>(remote+0x388)>0&&heap.Read<int32_t>(local+0x388)>0;
     };
-    if(!verified()||!ReadPlan(rt,heap,param).Valid()||ReadPlan(rt,heap,param).recipient!=id)return 0;
+    if(!verified())return 0;
+    const auto plan=ReadPlan(rt,heap,param);
+    if(!plan.Valid()||plan.recipient!=id)return 0;
     const auto sc=Component(heap,initiator),pool=heap.Read<uintptr_t>(dc+0x10);
     if(!heap.Contains(pool,0x74)||pool==heap.Read<uintptr_t>(sc+0x10)||
        !heap.Contains(heap.Read<uintptr_t>(pool+0x10),0x10)||
@@ -152,6 +160,8 @@ inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t
     if(wrapper!=rt.main.Addr(kComponentPlay)||!(Call<int>(rt,kAnimationKeyValid,pool,id)&1))return 0;
     const auto slots=InspectEntrySlots(heap,dc,id);
     if(slots.pending||slots.occupied||slots.matching||!verified())return 0;
+    const auto currentPlan=ReadPlan(rt,heap,param);
+    if(!currentPlan.Valid()||currentPlan.recipient!=id||currentPlan.initiator!=plan.initiator)return 0;
     const auto result=DispatchRecipient(rt,heap,recipient,id,dc);
     return result==PlayResult::Submitted?2u:result==PlayResult::Partial?1u:0u;
 }
@@ -201,6 +211,7 @@ inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t lo
     }
 }
 inline bool LocalNodeIdle(const Heap& heap,uintptr_t actor){
+    if(!heap.Contains(actor,0x3f0))return false;
     const auto node=heap.Read<uintptr_t>(actor+0x3e8);
     return heap.Contains(node,0xb0)&&heap.Read<uintptr_t>(node+8)==actor&&
            heap.Read<uint8_t>(node+0x20)==0;
