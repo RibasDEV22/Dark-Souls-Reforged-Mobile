@@ -182,6 +182,10 @@ struct NetActor {
     int32_t rnmSequence=0;
     Clock::time_point rnmConsumed{},rnmDiverged{};
     bool rnmRejected=false;
+    void ResetMotion(){
+        history.clear();visualHistory.clear();motionHistory.Clear();
+        presentation.Reset();motionDelay=motion::AdaptiveDelay{};lastPose={};
+    }
 };
 std::array<NetActor,kNetPeers> remote;
 std::atomic<unsigned> nativePairStarts{0},nativePairFrames{0};
@@ -1404,6 +1408,9 @@ void RetireRemote(const Runtime& rt,const Heap& heap,const World& w,size_t index
     combat::Suspend(index);
     animation::SuspendRemote(index);
     death::ClearDeath(int(index));
+    n.ResetMotion();
+    n.pairWatch={};n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
+    n.receivedReaction=n.receivedReactionSlot=n.receivedReactionParam=-1;n.receivedReactionAt={};
     if(a.entity){
         if(!w.manager)return;
         if(a.entity==w.local||a.profile==heap.Read<uintptr_t>(w.local+0x508)){a={};}
@@ -3210,12 +3217,12 @@ void TickNetwork(const Runtime& rt){
         // An unreadable map can be a transient load; suspend writes, but
         // still remove expired or disconnected actors if ownership is proven.
         if(!map&&enabled&&in.generation>0&&now-in.at<std::chrono::milliseconds(1500)&&Owned(heap,w,a)){
-            combat::Suspend(index);animation::SuspendRemote(index);++count;n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.lastPose={};continue;
+            combat::Suspend(index);animation::SuspendRemote(index);++count;n.ResetMotion();continue;
         }
         if(a.entity&&(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||!fresh||n.generation!=in.generation||a.role!=in.role||a.local!=w.local||a.map!=*map)){
             RetireRemote(rt,heap,w,index,n);if(a.entity){++count;continue;}
         }
-        if(!fresh){combat::Suspend(index);continue;}
+        if(!fresh){combat::Suspend(index);n.ResetMotion();continue;}
         if(a.entity){
             const auto fatalAt=combat::authority::TerminalAt(heap,a.entity);
             if(fatalAt!=Clock::time_point{}){
@@ -3254,7 +3261,10 @@ void TickNetwork(const Runtime& rt){
             }
             ++netSpawnSuccess;
             animation::StartRemote(index,n.animation,n.generation!=in.generation);
-            n.generation=in.generation;n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.appearance=false;n.criticalMotion={};
+            n.generation=in.generation;n.ResetMotion();n.appearance=false;n.criticalMotion={};
+            n.rnmSequence=0;n.rnmConsumed={};n.rnmDiverged={};n.rnmRejected=false;
+            n.watchLocalComponent=n.watchRemoteComponent=0;
+            n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
             n.nativePairParam=0xffffffffu;n.publishedPair={};n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
             n.receivedReaction=n.receivedReactionSlot=n.receivedReactionParam=-1;n.receivedReactionAt={};n.nextPairProbe={};
             n.pairFallbackToken=n.pairFallbackParam=-1;n.publishedPairReaction=-1;n.pairWatch={};
@@ -3265,7 +3275,7 @@ void TickNetwork(const Runtime& rt){
         if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
             ++localIsolationBlocks;
             combat::Suspend(index);animation::SuspendRemote(index);
-            n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.lastPose={};netPeerStatus[index]="movimento suspenso · isolamento local";continue;
+            n.ResetMotion();netPeerStatus[index]="movimento suspenso · isolamento local";continue;
         }
         const auto pair=animation::native_pair::Read(rt,heap,w.local,a.entity);
         const auto pairEvidence=pair.Evidence();
@@ -3363,14 +3373,14 @@ void TickNetwork(const Runtime& rt){
             // Preserve consumed tokens so completed actions are not replayed.
             animation::SuspendRemote(index);n.animation.nextAnim={};
             n.animation.lastAnimSample={};
-            n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.lastPose={};n.rnmDiverged={};
+            n.ResetMotion();n.rnmDiverged={};
         }
         const auto criticalTrack=animation::ReadActiveCritical(heap,a.entity);
         const bool criticalHold=n.criticalMotion.Update(criticalTrack,
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
         const NetInput* visualInput=&in;
-        if(pair||criticalHold||independentHold){n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.lastPose={};n.rnmDiverged={};}
-        else if(RnmOwnsMotion(rt,heap,n,in,now)){n.history.clear();n.visualHistory.clear();n.motionHistory.Clear();n.presentation.Reset();n.motionDelay=motion::AdaptiveDelay{};n.lastPose={};}
+        if(pair||criticalHold||independentHold){n.ResetMotion();n.rnmDiverged={};}
+        else if(RnmOwnsMotion(rt,heap,n,in,now)){n.ResetMotion();}
         else {
         const auto millis=[](Clock::time_point at){return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();};
         const auto continuousMotion=[](const NetState& s){return s[113]>=0&&s[116]>=0&&(s[116]&1)&&s[116]/2<3&&
