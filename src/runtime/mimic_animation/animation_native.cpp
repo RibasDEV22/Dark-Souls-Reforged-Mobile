@@ -248,7 +248,7 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
                 const bool known=track.id>=0&&track.state>=0;
                 if(current==id&&loop&&(pending||(known&&track.id==id&&track.loop&&track.state<3)))
                     return uint64_t(uint32_t(id)); // exact existing slot-0 handle
-                if(hybrid_animation::NativeLoopMayReplace(false,pending,current<0,known&&(track.id==current||loop),known&&track.loop,known&&track.id==current&&track.state>=3)){
+                if(hybrid_animation::NativeLoopMayReplace(false,pending,current<0,known&&track.id==current,known&&track.id==current&&track.loop,known&&track.id==current&&track.state>=3)){
                     ++netNativeLoopAllowed;return {};
                 }
             }
@@ -277,7 +277,7 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
             if(id!=wanted||bool(flag&1)!=currentLoop||currentId!=wanted){
                 // Preserve the live network request; return its real handle
                 // so callers that check the result do not treat it as failure.
-                if(owned||pending||currentId==wanted){
+                if(currentId==wanted&&(pending||owned)){
                     ++netNativeSuppressed;
                     return uint64_t(uint32_t(wanted))|(uint64_t(uint32_t(slot))<<32);
                 }
