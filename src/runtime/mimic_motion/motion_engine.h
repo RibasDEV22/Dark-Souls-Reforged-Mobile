@@ -1,0 +1,209 @@
+#pragma once
+// Motion Engine V2 — header-only, ring buffers pré-alocados, zero alocação no caminho crítico.
+// Movimento contínuo (snapshots) e eventos discretos (ações) são canais separados.
+// Nunca prevê ataque/roll: só locomoção é extrapolada.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+namespace dsr::player_mimic::motion {
+
+// ---- Parâmetros experimentais (ajustar com medição real) ----
+struct Tuning {
+    int captureHz=45;                 // 30–60
+    int moveHz=25,idleHz=8;           // 20–30 / 5–10
+    int64_t extrapolateMaxMs=120;     // 100–150
+    int64_t jitterMinMs=15,jitterMaxMs=150;
+    float phaseMin=.95f,phaseMax=1.05f;
+    float snapDistance=2.5f;          // acima disso, teleporte
+    float reconcileTauMs=90.f;
+};
+
+// ---- Relógio monotônico sincronizado ----
+// offset = menor (localRecv - remoteSend) numa janela: amostras de menor atraso.
+class ClockSync {
+public:
+    void Observe(int64_t remoteSendMs,int64_t localRecvMs){
+        const int64_t d=localRecvMs-remoteSendMs;
+        win_[head_++%win_.size()]=d;if(count_<win_.size())++count_;
+        int64_t m=win_[0];for(size_t i=1;i<count_;++i)m=std::min(m,win_[i]);
+        // deriva lenta: filtra para não "pular" o tempo visual
+        offset_=ready_?offset_+std::clamp<int64_t>(m-offset_,-2,2):m;ready_=true;
+    }
+    bool Ready()const{return ready_;}
+    int64_t ToLocal(int64_t remoteMs)const{return remoteMs+offset_;}
+    int64_t Offset()const{return offset_;}
+    // atraso instantâneo acima do mínimo = fila/jitter de rede
+    int64_t QueueDelay(int64_t remoteSendMs,int64_t localRecvMs)const{return localRecvMs-remoteSendMs-offset_;}
+    void Reset(){*this=ClockSync{};}
+private:
+    std::array<int64_t,16> win_{};size_t head_=0,count_=0;int64_t offset_=0;bool ready_=false;
+};
+
+// ---- Jitter buffer adaptativo (RFC3550 + slew limitado) ----
+class AdaptiveDelay {
+public:
+    explicit AdaptiveDelay(const Tuning& t=Tuning{}):t_(t),delay_(float(t.jitterMinMs)*2){}
+    void OnArrival(int64_t queueDelayMs,bool lostBefore){
+        const float d=std::fabs(float(queueDelayMs)-last_);last_=float(queueDelayMs);
+        jitter_+= (d-jitter_)*(1.f/16.f);
+        if(lostBefore)lossBoost_=std::min(40.f,lossBoost_+12.f);else lossBoost_*=.97f;
+        const float target=std::clamp(jitter_*2.5f+10.f+lossBoost_,float(t_.jitterMinMs),float(t_.jitterMaxMs));
+        // sobe rápido (evita underrun), desce devagar (evita variação visível)
+        delay_+=target>delay_?std::min(target-delay_,8.f):-std::min(delay_-target,1.f);
+    }
+    int64_t DelayMs()const{return int64_t(delay_+.5f);}
+    float Jitter()const{return jitter_;}
+private:
+    Tuning t_;float delay_,jitter_=0,last_=0,lossBoost_=0;
+};
+
+struct Vec3{float x=0,y=0,z=0;};
+struct Quat{float x=0,y=0,z=0,w=1;};
+inline Vec3 operator+(Vec3 a,Vec3 b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
+inline Vec3 operator-(Vec3 a,Vec3 b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
+inline Vec3 operator*(Vec3 a,float s){return {a.x*s,a.y*s,a.z*s};}
+inline float Len(Vec3 a){return std::sqrt(a.x*a.x+a.y*a.y+a.z*a.z);}
+
+inline Quat Slerp(Quat a,Quat b,float t){
+    float d=a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w;
+    if(d<0){b={-b.x,-b.y,-b.z,-b.w};d=-d;}                 // caminho mais curto
+    float s0,s1;
+    if(d>.9995f){s0=1-t;s1=t;}                              // quase paralelos: nlerp
+    else{const float th=std::acos(std::min(d,1.f)),sn=std::sin(th);s0=std::sin((1-t)*th)/sn;s1=std::sin(t*th)/sn;}
+    Quat q{a.x*s0+b.x*s1,a.y*s0+b.y*s1,a.z*s0+b.z*s1,a.w*s0+b.w*s1};
+    const float n=std::sqrt(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w);
+    return n>1e-6f?Quat{q.x/n,q.y/n,q.z/n,q.w/n}:Quat{};
+}
+// Hermite cúbico: p0,p1 posições; v0,v1 velocidades (u/s); dt em segundos; t em [0,1].
+inline Vec3 Hermite(Vec3 p0,Vec3 v0,Vec3 p1,Vec3 v1,float dt,float t){
+    const float t2=t*t,t3=t2*t;
+    const float h00=2*t3-3*t2+1,h10=t3-2*t2+t,h01=-2*t3+3*t2,h11=t3-t2;
+    return p0*h00+v0*(h10*dt)+p1*h01+v1*(h11*dt);
+}
+
+struct Pose{
+    int64_t t=0;          // tempo local (já convertido por ClockSync)
+    uint32_t seq=0;
+    Vec3 pos,vel;
+    Quat rot;
+    bool moving=false;
+};
+
+// Ring fixo de snapshots, ordenado por tempo. Duplicados e muito atrasados são descartados.
+class SnapshotRing {
+public:
+    enum class Push{Accepted,Duplicate,Late};
+    Push Add(const Pose& p){
+        for(size_t i=0;i<n_;++i)if(at(i).seq==p.seq)return Push::Duplicate;
+        if(n_&&p.t<at(0).t-1000)return Push::Late;           // mais de 1 s atrás do mais antigo
+        if(n_==kN){ // descarta o mais antigo
+            start_=(start_+1)%kN;--n_;
+        }
+        size_t i=n_;
+        buf_[(start_+n_)%kN]=p;++n_;
+        while(i>0&&at(i-1).t>at(i).t){std::swap(buf_[(start_+i-1)%kN],buf_[(start_+i)%kN]);--i;}   // fora de ordem
+        return Push::Accepted;
+    }
+    size_t Size()const{return n_;}
+    const Pose& at(size_t i)const{return buf_[(start_+i)%kN];}
+    const Pose& Newest()const{return at(n_-1);}
+    void Clear(){n_=0;start_=0;}
+    static constexpr size_t kN=32;
+private:
+    std::array<Pose,kN> buf_{};size_t start_=0,n_=0;
+};
+
+struct Sample{Pose pose;bool valid=false,extrapolated=false,held=false;};
+
+// Amostra no tempo de render (já com atraso do jitter buffer). Extrapola só locomoção.
+inline Sample SampleAt(const SnapshotRing& r,int64_t renderMs,const Tuning& t){
+    Sample out;if(!r.Size())return out;
+    const auto& first=r.at(0);
+    if(renderMs<=first.t){out.pose=first;out.valid=true;out.held=true;return out;}
+    for(size_t i=0;i+1<r.Size();++i){
+        const auto &a=r.at(i),&b=r.at(i+1);
+        if(renderMs>=a.t&&renderMs<=b.t){
+            const float dt=float(b.t-a.t)*.001f,u=b.t==a.t?1.f:float(renderMs-a.t)/float(b.t-a.t);
+            out.pose=a;out.pose.t=renderMs;out.pose.pos=Hermite(a.pos,a.vel,b.pos,b.vel,dt,u);
+            out.pose.vel=a.vel*(1-u)+b.vel*u;out.pose.rot=Slerp(a.rot,b.rot,u);
+            out.pose.moving=a.moving||b.moving;out.valid=true;return out;
+        }
+    }
+    const auto& n=r.Newest();                               // à frente do último snapshot
+    const int64_t ahead=renderMs-n.t;
+    out.pose=n;out.valid=true;
+    if(!n.moving){out.held=true;return out;}                // parado: segura, não inventa movimento
+    const int64_t ms=std::min(ahead,t.extrapolateMaxMs);
+    out.pose.pos=n.pos+n.vel*(float(ms)*.001f);out.pose.t=n.t+ms;
+    out.extrapolated=true;out.held=ahead>t.extrapolateMaxMs;
+    return out;
+}
+
+// Reconciliação suave: o erro visual decai exponencialmente, nunca "puxa" de uma vez.
+struct Reconciler{
+    Vec3 offset;
+    // visual = alvo + offset; chame a cada frame com o alvo novo.
+    Vec3 Step(Vec3 visual,Vec3 target,float dtMs,const Tuning& t){
+        const Vec3 err=visual-target;
+        if(Len(err)>t.snapDistance){offset={};return target;}       // teleporte real
+        offset=err;
+        const float k=std::exp(-dtMs/t.reconcileTauMs);
+        offset=offset*k;
+        return target+offset;
+    }
+};
+
+// Frequência adaptativa de snapshots (envio). lod: 0 perto .. 2 longe.
+inline int SnapshotHz(const Tuning& t,float speed,float turnRadPerSec,bool actionPending,int lod){
+    if(actionPending)return t.moveHz;
+    const bool moving=speed>.15f||std::fabs(turnRadPerSec)>.5f;
+    int hz=moving?t.moveHz:t.idleHz;
+    if(moving&&(speed>4.f||std::fabs(turnRadPerSec)>3.f))hz=std::min(30,hz+5);   // direção muda rápido
+    return std::max(5,hz>>std::clamp(lod,0,2));
+}
+// Correção de fase só em loop validado. Retorna multiplicador de velocidade da animação.
+inline float PhaseRate(float errorSec,bool loopValidated,const Tuning& t){
+    if(!loopValidated||!std::isfinite(errorSec)||std::fabs(errorSec)<.045f)return 1.f;
+    return std::clamp(1.f+errorSec*.25f,t.phaseMin,t.phaseMax);
+}
+
+// ---- Canal rápido de ações (eventos discretos) ----
+// Envio imediato; cada pacote leva as últimas 3 ações não confirmadas (redundância contra perda).
+struct ActionMsg{uint32_t seq=0;int32_t token=-1,clip=-1;uint8_t layer=0;int64_t at=0;};
+class ActionSender {
+public:
+    uint32_t Push(int32_t token,int32_t clip,uint8_t layer,int64_t now){
+        const uint32_t s=++seq_;ring_[s%ring_.size()]={s,token,clip,layer,now};return s;
+    }
+    // Preenche até 3 mensagens pendentes, mais novas primeiro. Retorna quantas.
+    size_t Fill(std::array<ActionMsg,3>& out,int64_t now,int64_t maxAgeMs=300)const{
+        size_t n=0;
+        for(uint32_t s=seq_;s>acked_&&n<out.size()&&seq_-s<ring_.size();--s){
+            const auto& m=ring_[s%ring_.size()];
+            if(m.seq==s&&now-m.at<=maxAgeMs)out[n++]=m;
+        }
+        return n;
+    }
+    void Ack(uint32_t s){if(s>acked_&&s<=seq_)acked_=s;}
+private:
+    std::array<ActionMsg,16> ring_{};uint32_t seq_=0,acked_=0;
+};
+// Janela de recepção: duplicado, atrasado e fora de ordem rejeitados por bitmap de 64.
+class ReceiveWindow {
+public:
+    enum class Verdict{New,Duplicate,TooOld};
+    Verdict Accept(uint32_t seq){
+        if(!init_){init_=true;top_=seq;bits_=1;return Verdict::New;}
+        if(seq>top_){const uint32_t sh=seq-top_;bits_=sh>=64?0:bits_<<sh;bits_|=1;top_=seq;return Verdict::New;}
+        const uint32_t back=top_-seq;
+        if(back>=64)return Verdict::TooOld;
+        const uint64_t bit=uint64_t(1)<<back;
+        if(bits_&bit)return Verdict::Duplicate;
+        bits_|=bit;return Verdict::New;     // chegou fora de ordem, mas inédito: o ledger decide se é Stale
+    }
+    void Reset(){*this=ReceiveWindow{};}
+private:
+    uint32_t top_=0;uint64_t bits_=0;bool init_=false;
+};
+} // namespace dsr::player_mimic::motion
