@@ -152,14 +152,31 @@ struct NetInput {
     network_animation::ActionBatch actions{};
     Clock::time_point receivedAt{};
 };
+// Fixed-capacity FIFO for render-thread presentation history.
+template<class T,size_t N> struct MotionHistoryFifo {
+    std::array<T,N> data{};
+    size_t head=0,count=0;
+    bool empty()const{return count==0;}
+    size_t size()const{return count;}
+    void clear(){head=count=0;}
+    T& operator[](size_t i){return data[(head+i)%N];}
+    const T& operator[](size_t i)const{return data[(head+i)%N];}
+    T& front(){return (*this)[0];}
+    T& back(){return (*this)[count-1];}
+    void pop_front(){if(count){head=(head+1)%N;--count;}}
+    void push_back(const T& value){
+        if(count==N)pop_front();
+        data[(head+count)%N]=value;++count;
+    }
+};
 struct NetActor {
     Instance actor;
     int32_t generation=0;
     Clock::time_point retry{},nextAppearance{},nextGrip{},lastPose{};
     std::array<int32_t,20> gear{};
     std::array<int32_t,3> selectors{};
-    std::deque<Pose> history;
-    std::deque<NetInput> visualHistory;
+    MotionHistoryFifo<Pose,16> history;
+    MotionHistoryFifo<NetInput,6> visualHistory;
     motion::SnapshotRing motionHistory;
     motion::PresentationClock presentation;
     motion::AdaptiveDelay motionDelay;
@@ -3434,12 +3451,12 @@ void TickNetwork(const Runtime& rt){
             }
             n.motionHistory.Add(sample);
             n.motionSequence=in.sequence;
-            n.history.push_back(raw);while(n.history.size()>16)n.history.pop_front();
+            n.history.push_back(raw);
         }
         const auto presented=n.presentation.Advance(millis(now),std::clamp<int64_t>(n.motionDelay.DelayMs()+55,75,150));
         auto when=Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds(presented)));
         while(n.history.size()>1&&n.history[1].time<=when)n.history.pop_front();
-        if(n.visualHistory.empty()||n.visualHistory.back().sequence!=in.sequence){n.visualHistory.push_back(in);while(n.visualHistory.size()>6)n.visualHistory.pop_front();}
+        if(n.visualHistory.empty()||n.visualHistory.back().sequence!=in.sequence){n.visualHistory.push_back(in);}
         while(n.visualHistory.size()>1&&n.visualHistory[1].at<=when)n.visualHistory.pop_front();
         const auto& candidate=n.visualHistory.front();
         const auto continuous=[](const NetState& state){return state[113]>=0&&(state[116]&1)&&
