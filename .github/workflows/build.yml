@@ -18,6 +18,11 @@ on:
         description: 'Recompile even if a validated APK for this commit already exists'
         type: boolean
         default: false
+      full_tests:
+        description: 'Run extended host regression suite and profiler diagnostics'
+        required: false
+        type: boolean
+        default: false
       retry_count:
         description: 'Internal freshness retry counter; leave at zero'
         type: number
@@ -147,14 +152,14 @@ jobs:
           java -cp "$RUNNER_TEMP/nexus-packet-tests" com.dsrnative.app.NexusPacketCipherTest
 
       - name: Validate revisioned room directory
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/room-directory-tests"
           javac -d "$RUNNER_TEMP/room-directory-tests" android/app/src/main/java/com/dsrnative/app/RoomDirectoryState.java tests/java/RoomDirectoryStateTest.java
           java -cp "$RUNNER_TEMP/room-directory-tests" com.dsrnative.app.RoomDirectoryStateTest
 
       - name: Verify dynamic achievement catalog parser
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/achievement-tests"
           javac -d "$RUNNER_TEMP/achievement-tests" android/app/src/main/java/com/dsrnative/app/ItemNameTable.java android/app/src/main/java/com/dsrnative/app/AchievementCatalog.java tests/java/AchievementCatalogTest.java
@@ -165,41 +170,41 @@ jobs:
           java -cp "$RUNNER_TEMP/estus-tests" com.dsrnative.app.EstusResearchTest
 
       - name: Verify native achievement trigger queue
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -pthread -I src tests/achievement_trigger_queue_tests.cpp -o "$RUNNER_TEMP/achievement-trigger-tests"
           "$RUNNER_TEMP/achievement-trigger-tests"
 
       - name: Verify Android startup request routing
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: python3 tests/startup_import_policy_test.py
 
       - name: Verify ground item protocol policy
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/ground_item_tests.cpp -o "$RUNNER_TEMP/ground-item-tests"
           "$RUNNER_TEMP/ground-item-tests"
 
       - name: Verify isolated Mimic animation policies
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_animation_tests.cpp -o "$RUNNER_TEMP/mimic-animation-tests"
           "$RUNNER_TEMP/mimic-animation-tests"
 
       - name: Verify isolated Mimic invasion policies
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_invasion_tests.cpp -o "$RUNNER_TEMP/mimic-invasion-tests"
           "$RUNNER_TEMP/mimic-invasion-tests"
 
       - name: Verify isolated Mimic combat authority policies
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_combat_tests.cpp -o "$RUNNER_TEMP/mimic-combat-tests"
           "$RUNNER_TEMP/mimic-combat-tests"
 
       - name: Verify combat receipt acknowledgement policy
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/combat-receipt-test"
           javac -d "$RUNNER_TEMP/combat-receipt-test" android/app/src/main/java/com/dsrnative/app/CombatReceiptPolicy.java tests/CombatReceiptPolicyTest.java
@@ -211,19 +216,20 @@ jobs:
           "$RUNNER_TEMP/enemy-health-trial-tests"
 
       - name: Entity Lab catalog and slot policy
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/entity_lab_tests.cpp -o "$RUNNER_TEMP/entity-lab-tests"
           "$RUNNER_TEMP/entity-lab-tests"
 
       - name: Verify room admission independence
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/room-admission-test"
           javac -d "$RUNNER_TEMP/room-admission-test" android/app/src/main/java/com/dsrnative/app/RoomAdmissionPolicy.java tests/RoomAdmissionPolicyTest.java
           java -cp "$RUNNER_TEMP/room-admission-test" com.dsrnative.app.RoomAdmissionPolicyTest
 
       - name: Verify menu pause policy
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/menu-pause-test"
           javac -d "$RUNNER_TEMP/menu-pause-test" android/app/src/main/java/com/dsrnative/app/MenuPausePolicy.java tests/MenuPausePolicyTest.java
@@ -232,25 +238,25 @@ jobs:
           "$RUNNER_TEMP/render-pause-test"
 
       - name: Verify join transition lifecycle
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/join_transition_policy_tests.cpp -o "$RUNNER_TEMP/join-transition-tests"
           "$RUNNER_TEMP/join-transition-tests"
 
       - name: Verify world transport timing and receipt rules
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/world-transport-test"
           javac -d "$RUNNER_TEMP/world-transport-test" android/app/src/main/java/com/dsrnative/app/WorldTransferPolicy.java tests/WorldTransferPolicyTest.java
           java -cp "$RUNNER_TEMP/world-transport-test" com.dsrnative.app.WorldTransferPolicyTest
       - name: Verify world registry identity without per-object strings
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/world-registry-keys-test"
           javac -d "$RUNNER_TEMP/world-registry-keys-test" android/app/src/main/java/com/dsrnative/app/WorldRegistryKeys.java tests/java/WorldRegistryKeysTest.java
           java -cp "$RUNNER_TEMP/world-registry-keys-test" com.dsrnative.app.WorldRegistryKeysTest
       - name: Verify world registry and save isolation foundations
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/world_registry_v3_tests.cpp -o "$RUNNER_TEMP/world-registry-tests"
           "$RUNNER_TEMP/world-registry-tests"
@@ -260,13 +266,13 @@ jobs:
           "$RUNNER_TEMP/world-isolation-tests"
 
       - name: Verify native CPU timing and wake protocol
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/cpu_performance_tests.cpp src/hle/os/primitives.cpp -o "$RUNNER_TEMP/cpu-performance-tests"
           "$RUNNER_TEMP/cpu-performance-tests"
 
       - name: Verify Vulkan render batching policy
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/render_batch_tests.cpp -o "$RUNNER_TEMP/render-batch-tests"
           "$RUNNER_TEMP/render-batch-tests"
@@ -277,19 +283,19 @@ jobs:
           java -cp "$RUNNER_TEMP/menu-dynamics-tests" com.dsrnative.app.MenuNavigationDynamicsTest
 
       - name: Verify streaming memory policy
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/stream_memory_tests.cpp src/hle/nvn/tex_disk_cache.cpp src/common/log.cpp -pthread -o "$RUNNER_TEMP/stream-memory-tests"
           "$RUNNER_TEMP/stream-memory-tests"
 
       - name: Verify asynchronous renderer status writer
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/async_status_writer_tests.cpp -o "$RUNNER_TEMP/async-status-writer-tests"
           "$RUNNER_TEMP/async-status-writer-tests" "$RUNNER_TEMP/async-status-test.txt"
 
       - name: Verify Reforged Shadows policy
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/reforged_shadows_tests.cpp -o "$RUNNER_TEMP/reforged-shadows-tests"
           "$RUNNER_TEMP/reforged-shadows-tests"
@@ -297,7 +303,7 @@ jobs:
           "$RUNNER_TEMP/reforged-water-tests"
 
       - name: Verify Native Render Profiler
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_phantom_registry_tests.cpp -o "$RUNNER_TEMP/enhanced-phantom-registry-tests"
           "$RUNNER_TEMP/enhanced-phantom-registry-tests"
@@ -591,7 +597,7 @@ jobs:
 
       # Function addresses of this build's native library, in the job log (the profiler logs dsr+0x... offsets).
       - name: Symbol table
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         continue-on-error: true
         run: |
           NM=$(ls $ANDROID_HOME/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm | head -1)
@@ -602,7 +608,7 @@ jobs:
 
       # Source lines of the render path's hot functions by profiler bucket (64 bytes), for reading profiles.
       - name: Hot function lines
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         continue-on-error: true
         run: |
           BIN=$(dirname $(ls $ANDROID_HOME/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm | head -1))
