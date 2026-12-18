@@ -13,7 +13,7 @@ final class NexusUdpCongestion {
     private static final long NS=1_000_000_000L, INITIAL_RTO=NS, MIN_RTO=250_000_000L, MAX_RTO=4*NS;
     private static final long ACK_INTERVAL=50_000_000L, MIN_PACING=28_000_000L;
     private final long[] seq=new long[MAX_IN_FLIGHT], sent=new long[MAX_IN_FLIGHT];
-    private long highestSent=-1,lossEpochEnd=-1,nextData,srtt,rttVar,backoff,acked,lost;
+    private long highestSent=-1,lossEpochEnd=-1,nextData,srtt,rttVar,backoff,acked,lost,minRtt;
     private double window=1;
     private int inFlight,lossRounds;
 
@@ -34,7 +34,9 @@ final class NexusUdpCongestion {
         return Math.max(base,backoff);
     }
     private long pacingNs(){
-        return srtt==0?250_000_000L:Math.max(MIN_PACING,(long)(srtt/window));
+        if(srtt==0)return 250_000_000L;
+        long queue=Math.max(0,srtt-minRtt);
+        return Math.max(MIN_PACING,(long)((srtt+Math.min(queue,srtt))/window));
     }
     void tick(long now){
         long timeout=timeoutNs();
@@ -94,11 +96,15 @@ final class NexusUdpCongestion {
         }
         if(count==0)return false; // duplicate/stale/unmatched ACK cannot increase rate
         if(sample>0){
+            if(minRtt==0||sample<minRtt)minRtt=sample;
+            else minRtt+=Math.max(0,(sample-minRtt)/1024);
             if(srtt==0){srtt=sample;rttVar=sample/2;}
             else{rttVar=(3*rttVar+Math.abs(srtt-sample))/4;srtt=(7*srtt+sample)/8;}
         }
         if(!failed()){backoff=0;lossRounds=0;}
-        for(int i=0;i<count;i++)window=Math.min(MAX_IN_FLIGHT,window+1/window);
+        // Avoid increasing the flight window while measured queueing is high.
+        if(srtt-minRtt<=Math.max(25_000_000L,minRtt/2))
+            for(int i=0;i<count;i++)window=Math.min(MAX_IN_FLIGHT,window+1/window);
         return true;
     }
 
