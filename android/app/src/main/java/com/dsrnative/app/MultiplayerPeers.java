@@ -289,6 +289,34 @@ final class MultiplayerPeers {
             if(!target.post(this::drainState)){stateQueued.set(false);latestState.set(null);}
         }
     }
+    private final java.util.concurrent.atomic.AtomicReference<StateSend> latestAction=new java.util.concurrent.atomic.AtomicReference<>();
+    private final java.util.concurrent.atomic.AtomicBoolean actionQueued=new java.util.concurrent.atomic.AtomicBoolean();
+    void sendActionSnapshot(Map<String,String> recipients,org.json.JSONObject packet){
+        Handler target=worker;
+        if(communication||target==null||recipients.isEmpty())return;
+        latestAction.set(new StateSend(new HashMap<>(recipients),()->packet));
+        if(actionQueued.compareAndSet(false,true)&&!target.post(this::drainAction)){
+            actionQueued.set(false);latestAction.set(null);
+        }
+    }
+    private void drainAction(){
+        try{
+            StateSend action=latestAction.getAndSet(null);
+            if(action!=null){
+                byte[] bytes=action.encode.get().toString().getBytes(StandardCharsets.UTF_8);
+                if(bytes.length<=8192)for(Map.Entry<String,String> e:action.recipients.entrySet()){
+                    Peer peer=peers.get(e.getKey());
+                    if(peer!=null&&e.getValue().equals(peer.link))peer.sendCombat(bytes);
+                }
+            }
+        }finally{
+            actionQueued.set(false);
+            Handler target=worker;
+            if(latestAction.get()!=null&&target!=null&&actionQueued.compareAndSet(false,true)&&!target.post(this::drainAction)){
+                actionQueued.set(false);latestAction.set(null);
+            }
+        }
+    }
     // Diagnostic traffic never queues ahead of a pending state or a busy
     // channel. The receipt protocol retries with a bounded window.
     void sendCombat(String id,String link,String value){
