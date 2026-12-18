@@ -162,6 +162,17 @@ inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t
     if(slots.pending||slots.occupied||slots.matching||!verified())return 0;
     const auto currentPlan=ReadPlan(rt,heap,param);
     if(!currentPlan.Valid()||currentPlan.recipient!=id||currentPlan.initiator!=plan.initiator)return 0;
+    // Revalidate the initiator's live entry immediately before dispatch.
+    // A reciprocal node alone can survive the end of its animation.
+    bool initiatorLive=false;
+    for(int slot:{28,12}){
+        if(ExactTrack(heap,initiator,currentPlan.initiator,slot).id==currentPlan.initiator){
+            initiatorLive=true;break;
+        }
+    }
+    if(!initiatorLive||!verified())return 0;
+    const auto finalSlots=InspectEntrySlots(heap,dc,id);
+    if(finalSlots.pending||finalSlots.occupied||finalSlots.matching)return 0;
     const auto result=DispatchRecipient(rt,heap,recipient,id,dc);
     return result==PlayResult::Submitted?2u:result==PlayResult::Partial?1u:0u;
 }
