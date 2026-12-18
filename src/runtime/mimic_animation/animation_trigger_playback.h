@@ -12,11 +12,13 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
     network_animation::TriggerLedger& ledger,network_animation::TriggerIds& triggerIds,
     std::array<bool,29>& reserved,unsigned& budget,SubmitClip&& submitClip){
 
+                if(l<0||l>1||slot<0||slot>28||id<0||base<0||size_t(base)+4>=v.size())return true;
                 const int token=v[base+4];
                 // Missing tokens cannot be deduplicated. Leave the native
                 // track alone until the sender provides a real instance.
                 if(token<0){reserved[slot]=true;return true;}
-                const bool expired=ending||v[base]>=v[base+1]-35;
+                const int duration=v[base+1],elapsed=v[base];
+                const bool expired=ending||duration<=35||duration>120000||elapsed<0||elapsed>=duration-35;
                 const bool duplicate=ledger.Seen(token)||(l==1&&sharedTrigger);
                 if(expired||duplicate){
                     // A paired upper action is represented by the lower
@@ -31,7 +33,8 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                     const bool upperOnFreePairSlot=slot==14&&splitUpperTrigger;
                     const bool slotAvailable=l==0||(slot!=n.layerSlot[0]&&(!reserved[slot]||upperOnFreePairSlot));
                     if(slotAvailable&&budget&&(n.failedTrigger[l]!=token||now>=n.triggerRetry[l])){
-                        const auto deadline=now+std::chrono::milliseconds(v[base+1]+250);
+                        // Lease only the remaining source lifetime, with bounded native grace.
+                        const auto deadline=now+std::chrono::milliseconds(duration-elapsed+250);
                         const auto record=ds+size_t(slot)*0xa8;
                         const int requested=heap.Read<int32_t>(record);
                         const auto current=ReadTimeline(heap,dc,slot);
@@ -43,7 +46,7 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                         // Do not adopt just its lower track and leave a bool on 14.
                         const bool adopt=!pair&&hybrid_animation::CanAdoptAction(ledger.consumed>=0,n.layerId[l]==id)&&
                             n.playingTriggers[slot].id<0&&requested>=0&&n.clips[slot]==requested&&matches&&
-                            ((current.id==id&&current.state<3&&!current.loop)||
+                            ((current.id==id&&current.state>=0&&current.state<3&&!current.loop)||
                              (heap.Read<uint8_t>(record+0xa1)&&!SlotLoops(heap,ds,slot)));
                         if(!adopt)--budget;
                         if(adopt||submitClip(id,slot,l,pair,false,deadline)){
@@ -58,6 +61,8 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                             else ++netAnimRestarts;
                             if(ledger.consumed>=0&&n.layerId[l]==id)++netTriggerContinuations;
                             ledger.Consume(token);++netTriggersPlayed;
+                            n.failedTrigger[l]=-1;n.triggerRetry[l]={};n.tokenRetry[l]={};
+                            n.loopWatch[slot].Reset();
                             if(hybrid_animation::CriticalClip(id)){++netCriticalPlayed;netLastCriticalId=id;}
                             // Keep the previous loop's ownership until the
                             // controller explicitly stops it after submission.
@@ -75,7 +80,19 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                 reserved[slot]=true;
                 if(l==0&&slot==0&&sourceBodyPair&&!independentUpper&&!splitUpperTrigger)reserved[14]=true;
                 if(n.layerSlot[l]>=0)reserved[n.layerSlot[l]]=true;
-                if(l!=0||!ending)return true;
+                // A consumed or expired source action is not proof of live ownership.
+                // Lower locomotion may recover from explicit repeat evidence.
+                if(l!=0||(!ending&&!expired&&!duplicate))return true;
+                if(l==0&&(expired||duplicate)){
+                    const auto& claim=n.playingTriggers[slot];
+                    const auto record=ds+size_t(slot)*0xa8;
+                    const auto track=ReadTimeline(heap,dc,slot);
+                    const bool resolved=track.id==claim.id;
+                    if(claim.id>=0&&now<claim.deadline+std::chrono::milliseconds(500)&&
+                       network_animation::ActionOwnsSlot(true,heap.Read<int32_t>(record)==claim.requested,
+                           heap.Read<uint8_t>(record+0xa1)!=0,resolved,resolved&&track.state>=3,
+                           resolved&&track.loop,now<claim.deadline))return true;
+                }
             
     return false;
 }
