@@ -80,19 +80,23 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                 reserved[slot]=true;
                 if(l==0&&slot==0&&sourceBodyPair&&!independentUpper&&!splitUpperTrigger)reserved[14]=true;
                 if(n.layerSlot[l]>=0&&n.layerSlot[l]<=28)reserved[n.layerSlot[l]]=true;
-                // A consumed or expired source action is not proof of live ownership.
-                // Lower locomotion may recover from explicit repeat evidence.
-                if(l!=0||(!ending&&!expired&&!duplicate))return true;
-                if(l==0&&(expired||duplicate)){
-                    const auto& claim=n.playingTriggers[slot];
-                    const auto record=ds+size_t(slot)*0xa8;
-                    const auto track=ReadTimeline(heap,dc,slot);
-                    const bool resolved=track.id==claim.id;
-                    if(claim.id>=0&&now<claim.deadline+std::chrono::milliseconds(500)&&
-                       network_animation::ActionOwnsSlot(true,heap.Read<int32_t>(record)==claim.requested,
-                           heap.Read<uint8_t>(record+0xa1)!=0,resolved,resolved&&track.state>=3,
-                           resolved&&track.loop,now<claim.deadline))return true;
-                }
+                // Both layers use the same ownership rule after a consumed
+                // or expired event. Shared upper actions still defer to a
+                // live lower claim when the native body pair owns both.
+                if(!ending&&!expired&&!duplicate)return true;
+                const auto owns=[&](int s){
+                    if(s<0||s>28)return false;
+                    const auto& claim=n.playingTriggers[s];
+                    if(claim.id<0||now>=claim.deadline+std::chrono::milliseconds(500))return false;
+                    const auto record=ds+size_t(s)*0xa8;
+                    const auto track=ReadTimeline(heap,dc,s);
+                    const bool resolved=track.id==claim.id&&track.state>=0;
+                    return network_animation::ActionOwnsSlot(true,heap.Read<int32_t>(record)==claim.requested,
+                        heap.Read<uint8_t>(record+0xa1)!=0,resolved,resolved&&track.state>=3,
+                        resolved&&track.loop,now<claim.deadline);
+                };
+                if(owns(slot))return true;
+                if(l==1&&sharedTrigger&&n.layerId[0]==id&&owns(n.layerSlot[0]))return true;
             
     return false;
 }
