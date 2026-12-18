@@ -65,7 +65,8 @@ inline Machine ReadMachine(const Heap& heap, uintptr_t ctl, size_t layer){
        heap.Read<uintptr_t>(m.object+0x28)!=m.table||
        heap.Read<uintptr_t>(ctl+0x28+layer*0x20)!=m.object||
        heap.Read<uintptr_t>(m.table+8)!=m.records||
-       heap.Read<uint32_t>(m.table+0x10)!=m.count){
+       heap.Read<uint32_t>(m.table+0x10)!=m.count||
+       heap.Read<uint32_t>(ctl+0x38+layer*0x20)!=m.sequence){
         m.index=-1;m.status="estrutura mudou durante leitura";return m;
     }
     m.status="índice observado";
@@ -102,6 +103,10 @@ inline Snapshot ReadActor(const Heap& heap, const Actor& actor){
             const auto ids=player_reader::ReadAnimationIds(s.component,heap.base,heap.size,read);
             s.clips[i]=ids[1-i];
         }
+    }
+    if(Component(heap,actor.address)!=s.component||Controller(heap,actor.address)!=s.controller||
+       heap.Read<uintptr_t>(s.controller+8)!=s.component){
+        Snapshot invalid;invalid.status="vínculo mudou durante leitura";return invalid;
     }
     return s;
 }
