@@ -73,7 +73,7 @@ public:
         const int64_t dt=now-last_;last_=now;
         if(dt>1000){presented_=std::max(presented_,target);return presented_;}
         const int64_t step=std::clamp<int64_t>(target-presented_,dt/2,dt+std::max<int64_t>(1,dt/4));
-        presented_+=step;
+        presented_=std::min(now,presented_+step);
         return presented_;
     }
     void Reset(){*this=PresentationClock{};}
@@ -128,7 +128,10 @@ public:
             start_=(start_+1)%kN;--n_;
         }
         size_t i=n_;
-        buf_[(start_+n_)%kN]=p;++n_;
+        auto normalized=p;
+        const float inv=1.f/std::sqrt(norm);
+        normalized.rot={p.rot.x*inv,p.rot.y*inv,p.rot.z*inv,p.rot.w*inv};
+        buf_[(start_+n_)%kN]=normalized;++n_;
         while(i>0&&at(i-1).t>at(i).t){std::swap(buf_[(start_+i-1)%kN],buf_[(start_+i)%kN]);--i;}   // fora de ordem
         return Push::Accepted;
     }
@@ -155,7 +158,7 @@ inline Sample SampleAt(const SnapshotRing& r,int64_t renderMs,const Tuning& t){
             if(Len(b.pos-a.pos)>t.snapDistance){out.pose=renderMs<b.t?a:b;out.valid=true;out.held=true;return out;}
             out.pose=a;out.pose.t=renderMs;out.pose.pos=Hermite(a.pos,a.vel,b.pos,b.vel,dt,u);
             const auto linear=a.pos*(1-u)+b.pos*u;
-            if(Len(out.pose.pos-linear)>Len(b.pos-a.pos)*.25f)out.pose.pos=linear;
+            if(!std::isfinite(Len(out.pose.pos-linear))||Len(out.pose.pos-linear)>Len(b.pos-a.pos)*.25f)out.pose.pos=linear;
             out.pose.vel=a.vel*(1-u)+b.vel*u;out.pose.rot=Slerp(a.rot,b.rot,u);
             out.pose.moving=a.moving||b.moving;out.valid=true;return out;
         }
@@ -194,9 +197,9 @@ struct Reconciler{
     // visual = alvo + offset; chame a cada frame com o alvo novo.
     Vec3 Step(Vec3 visual,Vec3 target,float dtMs,const Tuning& t){
         const Vec3 err=visual-target;
-        if(Len(err)>t.snapDistance){offset={};return target;}       // teleporte real
+        if(!std::isfinite(Len(err))||Len(err)>t.snapDistance){offset={};return target;}       // teleporte real
         offset=err;
-        const float k=std::exp(-dtMs/t.reconcileTauMs);
+        const float k=std::exp(-std::clamp(std::isfinite(dtMs)?dtMs:0.f,0.f,100.f)/std::max(1.f,t.reconcileTauMs));
         offset=offset*k;
         return target+offset;
     }
