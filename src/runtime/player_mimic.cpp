@@ -179,7 +179,7 @@ struct NetActor {
     MotionHistoryFifo<NetInput,6> visualHistory;
     motion::SnapshotRing motionHistory;
     motion::PresentationClock presentation;
-    motion::AdaptiveDelay motionDelay;
+    motion::AdaptiveDelay motionDelay{};
     int32_t motionSequence=0;
     Clock::time_point motionReceipt{};
     motion::Vec3 predictionOffset{};
