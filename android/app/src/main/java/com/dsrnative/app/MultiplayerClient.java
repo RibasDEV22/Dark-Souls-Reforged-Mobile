@@ -663,19 +663,19 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private int statePerfTicks;
     private final long[] stateTickHistogram=new long[101];
     private long stateTickCount;
-    private final long[][] stageHistogram=new long[5][101];
+    private final long[][] stageHistogram=new long[5][1201];
     private final long[] stageCount=new long[5];
     private void recordStage(int stage,long ns){
         if(ns<0)return;
         if(stageCount[stage]>=10000){java.util.Arrays.fill(stageHistogram[stage],0);stageCount[stage]=0;}
-        stageHistogram[stage][(int)Math.min(100,(ns+999999)/1000000)]++;
+        stageHistogram[stage][(int)Math.min(stageHistogram[stage].length-1,(ns+999999)/1000000)]++;
         stageCount[stage]++;
     }
     private int stagePercentile(int stage,int percentile){
         if(stageCount[stage]==0)return -1;
         long rank=(stageCount[stage]*percentile+99)/100,sum=0;
-        for(int i=0;i<101;i++){sum+=stageHistogram[stage][i];if(sum>=rank)return i;}
-        return 100;
+        for(int i=0;i<stageHistogram[stage].length;i++){sum+=stageHistogram[stage][i];if(sum>=rank)return i;}
+        return stageHistogram[stage].length-1;
     }
 
     private int tickPercentile(int percentile){
@@ -934,7 +934,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         for(long[] h:stageHistogram)java.util.Arrays.fill(h,0);
         java.util.Arrays.fill(stageCount,0);
         lastPriorityPoll=0;priorityTokens.clear();fastActionTokens.clear();lastFastActionSend=0;
-        lastSnapshotSend=0;activeSnapshotUntil=0;previousSnapshotState=null;actionPending.clear();peerClocks.clear();
+        lastSnapshotSend=0;activeSnapshotUntil=0;previousSnapshotState=null;actionPending.clear();peerClocks.clear();actionPacketAcks=0;
         if(activity!=null)activity.clearAndroidMultiplayer();
         if(room==null)groundItems.leave();
         hostReadySince=-1;
@@ -1350,7 +1350,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             .append(" · amostras ").append(stateTickCount);
         String[] stageNames={"Captura JNI","Preparação","World sync","ACK pacote prioritário (ida e volta)","Idade declarada do snapshot recebido"};
         for(int i=0;i<stageNames.length;i++)if(stageCount[i]>0)b.append("\n").append(stageNames[i])
-            .append(" (ms) · P50 ").append(stagePercentile(i,50)).append(" · P95 ").append(stagePercentile(i,95))
+            .append(" (ms, 1200=1200+) · P50 ").append(stagePercentile(i,50)).append(" · P95 ").append(stagePercentile(i,95))
             .append(" · P99 ").append(stagePercentile(i,99)).append(" · amostras ").append(stageCount[i]);
         for(Map.Entry<String,PeerClock> e:peerClocks.entrySet())if(e.getValue().rtt>=0)
             b.append("\nClock ").append(e.getKey()).append(" · RTT ").append(e.getValue().rtt)
