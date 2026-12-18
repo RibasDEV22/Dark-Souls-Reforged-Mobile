@@ -12,7 +12,7 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
     network_animation::TriggerLedger& ledger,network_animation::TriggerIds& triggerIds,
     std::array<bool,29>& reserved,unsigned& budget,SubmitClip&& submitClip){
 
-                if(l<0||l>1||slot<0||slot>28||id<0||base<0||size_t(base)+4>=v.size())return true;
+                if(l<0||l>1||slot<0||slot>28||id<0||id>0xffffff||base<0||size_t(base)+4>=v.size()||!heap.Contains(ds,29*0xa8))return true;
                 const int token=v[base+4];
                 // Missing tokens cannot be deduplicated. Leave the native
                 // track alone until the sender provides a real instance.
@@ -66,7 +66,7 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                             if(hybrid_animation::CriticalClip(id)){++netCriticalPlayed;netLastCriticalId=id;}
                             // Keep the previous loop's ownership until the
                             // controller explicitly stops it after submission.
-                            if(n.layerSlot[l]>=0&&n.layerSlot[l]!=slot&&
+                            if(n.layerSlot[l]>=0&&n.layerSlot[l]<=28&&n.layerSlot[l]!=slot&&
                                n.layerSlot[l]!=n.layerSlot[1-l]&&!n.clipLoop[n.layerSlot[l]])
                                 remoteWanted[index][n.layerSlot[l]]=-1;
                             n.layerId[l]=id;n.layerSlot[l]=slot;n.layerLoop[l]=false;
@@ -79,7 +79,7 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                 }
                 reserved[slot]=true;
                 if(l==0&&slot==0&&sourceBodyPair&&!independentUpper&&!splitUpperTrigger)reserved[14]=true;
-                if(n.layerSlot[l]>=0)reserved[n.layerSlot[l]]=true;
+                if(n.layerSlot[l]>=0&&n.layerSlot[l]<=28)reserved[n.layerSlot[l]]=true;
                 // A consumed or expired source action is not proof of live ownership.
                 // Lower locomotion may recover from explicit repeat evidence.
                 if(l!=0||(!ending&&!expired&&!duplicate))return true;
