@@ -671,12 +671,24 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private int stateFraction;
     private final Runnable statePoll=this::pollPlayerState;
     private long lastPriorityPoll;
-    private void prioritizeActionState(int[] data,long now){
-        if(data.length!=STATE_EXTENDED||now-lastPriorityPoll<25||!gameplayForeground||closed)return;
+    private final java.util.HashMap<String,int[]> priorityTokens=new java.util.HashMap<>();
+    private void prioritizeActionState(String id,int[] data,long now,long sampleAge){
+        if(data.length!=STATE_EXTENDED||now-lastPriorityPoll<25||!gameplayForeground||closed||
+           sampleAge<0||sampleAge>100)return;
+        int[] seen=priorityTokens.get(id);
+        if(seen==null){
+            if(priorityTokens.size()>=STATE_SLOTS+1)return;
+            seen=new int[2];priorityTokens.put(id,seen);
+        }
         boolean fresh=false;
         for(int i=0;i<3;i++){
             int base=ACTION_OFFSET+i*12;
-            if(data[base+1]>0&&data[base+7]>=0&&data[base+7]<=100){fresh=true;break;}
+            int layer=data[base],token=data[base+1],age=data[base+7];
+            if(layer<0||layer>1||token<=0||age<0||age>100-sampleAge)continue;
+            int previous=seen[layer];
+            long delta=((long)token-previous+2147483647L)%2147483647L;
+            if(previous!=0&&(delta==0||delta>1073741823L))continue;
+            seen[layer]=token;fresh=true;
         }
         if(!fresh)return;
         lastPriorityPoll=now;
@@ -816,7 +828,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private void resetPlayerState(){
         java.util.Arrays.fill(stateTickHistogram,0);stateTickCount=0;
-        lastPriorityPoll=0;
+        lastPriorityPoll=0;priorityTokens.clear();
         if(activity!=null)activity.clearAndroidMultiplayer();
         if(room==null)groundItems.leave();
         hostReadySince=-1;
@@ -1169,7 +1181,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             int seq=o.getInt("seq");int[] v=decodeState(o,false);
             PlayerState old=playerStates.get(sender.id);
             if(seq<=0||v==null){stateInvalid++;return;}
-            if(old==null||seq>old.seq){playerStates.put(sender.id,new PlayerState(seq,v,now-Math.max(0,Math.min(STATE_TTL,o.optLong("sampleAge",0)))));stateReceived++;prioritizeActionState(v,now);}
+            if(old==null||seq>old.seq){playerStates.put(sender.id,new PlayerState(seq,v,now-Math.max(0,Math.min(STATE_TTL,o.optLong("sampleAge",0)))));stateReceived++;prioritizeActionState(sender.id,v,now,o.optLong("sampleAge",0));}
         }else if("host".equals(sender.role)){
             JSONArray rows=o.getJSONArray("states");if(rows.length()>6)return;
             for(int i=0;i<rows.length();i++){
@@ -2224,7 +2236,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         while (ids.hasNext()) {
             String id = ids.next();
             if (!active.containsKey(id)) {
-                health.remove(id);playerStates.remove(id);
+                health.remove(id);playerStates.remove(id);priorityTokens.remove(id);
                 peers.close(id);
                 ids.remove();
                 retries.remove(id);
@@ -2233,7 +2245,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         for (Map.Entry<String, String> entry : active.entrySet()) {
             String id = entry.getKey(), generation = entry.getValue();
             if (match(id, generation)) continue;
-            health.remove(id);playerStates.remove(id);localNetwork.remove(id);roomNetwork.remove(id);
+            health.remove(id);playerStates.remove(id);priorityTokens.remove(id);localNetwork.remove(id);roomNetwork.remove(id);
             Link next=new Link(generation);links.put(id,next);
             if (peers == null) peers = new MultiplayerPeers(context, this);
             Member remote=member(id);
@@ -2306,7 +2318,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         main.post(() -> {
             if (!match(id, link)) return;
             links.get(id).state = state;
-            if (state != MultiplayerPeers.State.CONNECTED) {health.remove(id);playerStates.remove(id);localNetwork.remove(id);roomNetwork.remove(id);}
+            if (state != MultiplayerPeers.State.CONNECTED) {health.remove(id);playerStates.remove(id);priorityTokens.remove(id);localNetwork.remove(id);roomNetwork.remove(id);}
             if (state == MultiplayerPeers.State.CONNECTED) retries.remove(id);
             if (state == MultiplayerPeers.State.FAILED && retries.getOrDefault(id, 0) < 2) {
                 retries.merge(id, 1, Integer::sum);
