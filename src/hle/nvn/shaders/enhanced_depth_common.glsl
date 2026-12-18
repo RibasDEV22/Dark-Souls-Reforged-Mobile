@@ -21,29 +21,36 @@ bool dofNative() {
     return (pc.nativeValid&2u)!=0u && pc.clipNear>0.0 && pc.clipFar>pc.clipNear;
 }
 highp float dofProximity() {
-    // Without calibrated projection, do not guess physical proximity.
-    if(!dofNative()) return 0.0;
+    // Cover the edges as well as the center. Raw reciprocal depth provides
+    // a conservative near-plane fallback when native projection is absent.
     highp float sum=0.0;
     for(int i=0;i<16;i++) {
-        highp vec2 p=vec2(0.14)+vec2(float(i%4),float(i/4))*0.24;
+        highp vec2 p=vec2(0.065)+vec2(float(i%4),float(i/4))*0.29;
         highp float z=depthAt(p);
         if(sky(z)) continue;
-        sum+=1.0-smoothstep(0.45,1.35,dofDistance(z));
+        highp float q=invDistance(z);
+        highp float rawNear=smoothstep(0.075,0.23,q);
+        highp float calibrated=dofNative()?1.0-smoothstep(0.55,1.8,dofDistance(z)):0.0;
+        sum+=max(rawNear,calibrated);
     }
-    return smoothstep(0.35,5.0,sum);
+    return smoothstep(0.45,3.5,sum);
 }
 float signedCircleOfConfusion(highp float z, highp float proximity) {
+    highp float q=invDistance(z);
+    highp float ratio=q/max(pc.focusQ,0.000001);
+    highp float farMask=(1.0-smoothstep(0.35,1.25,ratio))*
+                        (1.0-smoothstep(0.025,0.075,q));
+    highp float base=0.22*farMask;
+    highp float boosted=0.92*farMask;
     if(dofNative()) {
         highp float distance=dofDistance(z);
         highp float nativeFar=smoothstep(pc.farBegin,max(pc.farEnd,pc.farBegin+0.001),distance);
         highp float protect=smoothstep(3.0,9.0,distance);
-        highp float strength=clamp(pc.farStrength,0.0,1.0);
-        highp float base=0.40*nativeFar*strength;
-        highp float boosted=max(base,0.78*smoothstep(7.0,30.0,distance)*strength);
-        return float(mix(base,boosted,proximity)*protect);
+        base=max(base,0.30*nativeFar*clamp(pc.farStrength,0.0,1.0)*protect*farMask);
     }
-    highp float ratio=invDistance(z)/max(pc.focusQ,0.000001);
-    return float(0.35*(1.0-smoothstep(0.15,0.70,ratio)));
+    // Proximity enhancement is independent of native far strength; the
+    // caller still honors the actual DOF enable bit.
+    return float(mix(base,max(base,boosted),proximity));
 }
 // Reject cross-layer color bleeding: foreground cannot borrow distant color,
 // and background cannot borrow foreground silhouettes. Preserve same-side blur.
