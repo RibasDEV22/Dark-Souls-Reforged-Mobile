@@ -6,8 +6,13 @@ namespace dsr::network_animation {
 // Native allocation keys are not reliable playback instance identities.
 // A loop crossing its boundary or a recycled track must not restart a clip.
 struct InstanceId {
-    void ResetTracks() { actionId_=-1; loopId_=-1; leftAction_=false; }
+    void ResetTracks() {
+        actionId_=actionSlot_=actionRaw_=actionState_=loopId_=-1;
+        actionToken_=loopToken_=0;actionTime_=0.f;leftAction_=false;
+        // Preserve sequence across actor/map changes for remote deduplication.
+    }
     int Observe(int id,int slot,int raw,int state,float time,bool loop){
+        if(id<0||slot<0||slot>28||state<0||!std::isfinite(time)||time<0.f)return -1;
         if(loop){
             leftAction_=true;
             if(id!=loopId_){loopId_=id;loopToken_=NextToken();}
@@ -37,7 +42,7 @@ private:
 };
 // No artificial loop wrap and no non-loop rewind. Native playback owns endings.
 inline float PhaseStep(float time,float duration,float error,bool loop,bool initial){
-    if(duration<=.001f||!std::isfinite(error)||std::abs(error)<.045f)return time;
+    if(!std::isfinite(time)||!std::isfinite(duration)||time<0.f||duration<=.001f||!std::isfinite(error)||std::abs(error)<.045f)return time;
     const float correction=initial&&error>0.f?std::min(error,.18f):
         std::clamp(error*.18f,loop?-.006f:0.f,.012f);
     if(time>=duration-.02f)return time;
