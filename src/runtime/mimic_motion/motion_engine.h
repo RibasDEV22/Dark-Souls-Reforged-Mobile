@@ -6,9 +6,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstddef>
 namespace dsr::player_mimic::motion {
 
-// ---- Parâmetros experimentais (ajustar com medição real) ----
+// ---- Parâmetros padrão (ajustáveis por medição) ----
 struct Tuning {
     int captureHz=45;                 // 30–60
     int moveHz=25,idleHz=8;           // 20–30 / 5–10
@@ -24,6 +25,7 @@ struct Tuning {
 class ClockSync {
 public:
     void Observe(int64_t remoteSendMs,int64_t localRecvMs){
+        if(remoteSendMs<0||localRecvMs<0||remoteSendMs>(int64_t(1)<<55)||localRecvMs>(int64_t(1)<<55))return;
         const int64_t d=localRecvMs-remoteSendMs;
         win_[head_++%win_.size()]=d;if(count_<win_.size())++count_;
         int64_t m=win_[0];for(size_t i=1;i<count_;++i)m=std::min(m,win_[i]);
@@ -93,8 +95,12 @@ struct Pose{
 // Ring fixo de snapshots, ordenado por tempo. Duplicados e muito atrasados são descartados.
 class SnapshotRing {
 public:
-    enum class Push{Accepted,Duplicate,Late};
+    enum class Push{Accepted,Duplicate,Late,Invalid};
     Push Add(const Pose& p){
+        const auto finite=[](Vec3 v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);};
+        const float norm=p.rot.x*p.rot.x+p.rot.y*p.rot.y+p.rot.z*p.rot.z+p.rot.w*p.rot.w;
+        if(p.t<0||p.t>(int64_t(1)<<55)||!finite(p.pos)||!finite(p.vel)||!std::isfinite(norm)||norm<.25f||norm>4.f)return Push::Invalid;
+        if(n_==kN&&p.t<=at(0).t)return Push::Late;
         for(size_t i=0;i<n_;++i)if(at(i).seq==p.seq)return Push::Duplicate;
         if(n_&&p.t<at(0).t-1000)return Push::Late;           // mais de 1 s atrás do mais antigo
         if(n_==kN){ // descarta o mais antigo
@@ -125,7 +131,10 @@ inline Sample SampleAt(const SnapshotRing& r,int64_t renderMs,const Tuning& t){
         const auto &a=r.at(i),&b=r.at(i+1);
         if(renderMs>=a.t&&renderMs<=b.t){
             const float dt=float(b.t-a.t)*.001f,u=b.t==a.t?1.f:float(renderMs-a.t)/float(b.t-a.t);
+            if(Len(b.pos-a.pos)>t.snapDistance){out.pose=renderMs<b.t?a:b;out.valid=true;out.held=true;return out;}
             out.pose=a;out.pose.t=renderMs;out.pose.pos=Hermite(a.pos,a.vel,b.pos,b.vel,dt,u);
+            const auto linear=a.pos*(1-u)+b.pos*u;
+            if(Len(out.pose.pos-linear)>Len(b.pos-a.pos)*.25f)out.pose.pos=linear;
             out.pose.vel=a.vel*(1-u)+b.vel*u;out.pose.rot=Slerp(a.rot,b.rot,u);
             out.pose.moving=a.moving||b.moving;out.valid=true;return out;
         }
@@ -134,7 +143,7 @@ inline Sample SampleAt(const SnapshotRing& r,int64_t renderMs,const Tuning& t){
     const int64_t ahead=renderMs-n.t;
     out.pose=n;out.valid=true;
     if(!n.moving){out.held=true;return out;}                // parado: segura, não inventa movimento
-    const int64_t ms=std::min(ahead,t.extrapolateMaxMs);
+    const int64_t ms=std::clamp<int64_t>(ahead,0,std::clamp<int64_t>(t.extrapolateMaxMs,0,150));
     out.pose.pos=n.pos+n.vel*(float(ms)*.001f);out.pose.t=n.t+ms;
     out.extrapolated=true;out.held=ahead>t.extrapolateMaxMs;
     return out;
@@ -181,7 +190,7 @@ public:
         size_t n=0;
         for(uint32_t s=seq_;s>acked_&&n<out.size()&&seq_-s<ring_.size();--s){
             const auto& m=ring_[s%ring_.size()];
-            if(m.seq==s&&now-m.at<=maxAgeMs)out[n++]=m;
+            if(m.seq==s&&now>=m.at&&now-m.at<=maxAgeMs)out[n++]=m;
         }
         return n;
     }
@@ -195,7 +204,7 @@ public:
     enum class Verdict{New,Duplicate,TooOld};
     Verdict Accept(uint32_t seq){
         if(!init_){init_=true;top_=seq;bits_=1;return Verdict::New;}
-        if(seq>top_){const uint32_t sh=seq-top_;bits_=sh>=64?0:bits_<<sh;bits_|=1;top_=seq;return Verdict::New;}
+        if(seq!=top_&&uint32_t(seq-top_)<0x80000000u){const uint32_t sh=seq-top_;bits_=sh>=64?0:bits_<<sh;bits_|=1;top_=seq;return Verdict::New;}
         const uint32_t back=top_-seq;
         if(back>=64)return Verdict::TooOld;
         const uint64_t bit=uint64_t(1)<<back;
