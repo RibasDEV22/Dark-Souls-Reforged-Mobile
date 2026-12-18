@@ -108,7 +108,10 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             const bool finishedForeign=repeatRequested&&actual.id>=0&&actual.id!=id&&
                 actual.state>=3&&!actual.loop&&!heap.Read<uint8_t>(record+0xa1)&&
                 (heap.Read<int32_t>(record)==actual.id||retiredFinished);
-            const bool recovery=retiredFinished||finishedForeign;
+            const bool finishedResolvedRepeat=repeatRequested&&ownedRepeat&&actual.id>=0&&
+                actual.state>=3&&!heap.Read<uint8_t>(record+0xa1)&&
+                (actual.id==id||actual.id==v[iw]);
+            const bool recovery=retiredFinished||finishedForeign||finishedResolvedRepeat;
             const bool stable=n.layerCandidate[l].Observe(id);
             // For a confirmed full-body repeat, repair its partner only,
             // not the healthy lower layer. Never replace an active trigger.
