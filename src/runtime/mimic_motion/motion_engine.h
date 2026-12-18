@@ -47,7 +47,8 @@ class AdaptiveDelay {
 public:
     explicit AdaptiveDelay(const Tuning& t=Tuning{}):t_(t),delay_(float(t.jitterMinMs)*2){}
     void OnArrival(int64_t queueDelayMs,bool lostBefore){
-        const float d=std::fabs(float(queueDelayMs)-last_);last_=float(queueDelayMs);
+        const float sample=float(std::clamp<int64_t>(queueDelayMs,0,1000));
+        const float d=seen_?std::fabs(sample-last_):0.f;last_=sample;seen_=true;
         jitter_+= (d-jitter_)*(1.f/16.f);
         if(lostBefore)lossBoost_=std::min(40.f,lossBoost_+12.f);else lossBoost_*=.97f;
         const float target=std::clamp(jitter_*2.5f+10.f+lossBoost_,float(t_.jitterMinMs),float(t_.jitterMaxMs));
@@ -57,7 +58,27 @@ public:
     int64_t DelayMs()const{return int64_t(delay_+.5f);}
     float Jitter()const{return jitter_;}
 private:
-    Tuning t_;float delay_,jitter_=0,last_=0,lossBoost_=0;
+    Tuning t_;float delay_,jitter_=0,last_=0,lossBoost_=0;bool seen_=false;
+};
+
+// Presentation time advances monotonically within a session. Delay changes
+// adjust its speed instead of rewinding already presented motion.
+class PresentationClock {
+public:
+    int64_t Advance(int64_t now,int64_t delay){
+        if(now<0||now>(int64_t(1)<<55))return presented_;
+        const int64_t target=std::max<int64_t>(0,now-std::clamp<int64_t>(delay,0,150));
+        if(!ready_){ready_=true;last_=now;presented_=target;return presented_;}
+        if(now<=last_)return presented_;
+        const int64_t dt=now-last_;last_=now;
+        if(dt>1000){presented_=std::max(presented_,target);return presented_;}
+        const int64_t step=std::clamp<int64_t>(target-presented_,dt/2,dt+std::max<int64_t>(1,dt/4));
+        presented_+=step;
+        return presented_;
+    }
+    void Reset(){*this=PresentationClock{};}
+private:
+    int64_t last_=0,presented_=0;bool ready_=false;
 };
 
 struct Vec3{float x=0,y=0,z=0;};
