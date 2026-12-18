@@ -18,46 +18,47 @@ highp float depthPixel(highp ivec2 p) {
     highp float z=texelFetch(depthImage,p,0).r;
     return (isnan(z)||isinf(z))?1.0:clamp(z,0.0,1.0);
 }
+// Evaluate symmetric integer pairs independently before interpolating their
+// responses. Interpolating depths across silhouettes would create false AO.
+highp float contactPair(highp ivec2 center, highp ivec2 size, highp ivec2 d,
+                        highp float q, highp float invQ, highp float bias) {
+    highp ivec2 lo=min(center-d,center+d), hi=max(center-d,center+d);
+    if(any(lessThan(lo,ivec2(0)))||any(greaterThanEqual(hi,size))) return 0.0;
+    highp float za=depthPixel(center+d),zb=depthPixel(center-d);
+    if(sky(za)||sky(zb)) return 0.0;
+    highp float a=(invDistance(za)-q)*invQ;
+    highp float b=(invDistance(zb)-q)*invQ;
+    highp float curve=max(a+b,0.0);
+    highp float front=max(max(a,b),0.0);
+    highp float back=max(-min(a,b),0.0);
+    highp float sameSurface=1.0-smoothstep(0.035,0.15,max(front,back));
+    highp float deadZone=max(0.0020*bias,0.00000036*invQ);
+    return smoothstep(deadZone,deadZone+0.027*bias,curve)*
+           smoothstep(0.002*bias,0.032*bias,front)*sameSurface;
+}
 float contactAO(highp ivec2 center, highp ivec2 size, highp float z) {
     if(sky(z)||pc.aoIntensity<=0.0) return 1.0;
     bool nativeAO=(pc.nativeValid&1u)!=0u;
     if(nativeAO&&(pc.aoRadius<=0.0||pc.aoPower<=0.0)) return 1.0;
     highp float q=invDistance(z);
-    // Close to the near plane, screen-space depth is an unreliable proxy for
-    // contact shading. Fade smoothly rather than darkening the whole wall.
-    highp float fade=aoDistanceWeight(q)*(1.0-smoothstep(0.18,0.65,q));
+    highp float fade=aoDistanceWeight(q)*(1.0-smoothstep(0.14,0.60,q));
     if(fade<0.001) return 1.0;
     highp float radiusScale=nativeAO?clamp(pc.aoRadius/0.56,0.15,2.0):1.0;
     highp float radius=clamp(5.0*radiusScale*sqrt(q/0.018),2.0,12.0);
-    int inner=max(1,int(floor(radius*0.45+0.5)));
-    int outer=max(1,int(floor(radius*0.7071068+0.5)));
     const ivec2 dirs[4]=ivec2[](ivec2(1,0),ivec2(0,1),ivec2(1,1),ivec2(-1,1));
     highp float bias=nativeAO?clamp(pc.aoBias/0.30,0.3,2.0):1.0;
     highp float occ=0.0;
     highp float invQ=1.0/q;
     for(int i=0;i<4;i++) {
-        // Opposite offsets MUST be exact integers around the sampled center.
-        // Fractional UV + floor() made the two taps asymmetric on sloped
-        // planes, creating false curvature and periodic vertical stripes.
-        highp ivec2 d=dirs[i]*(i<2?inner:outer);
-        highp ivec2 lo=min(center-d,center+d), hi=max(center-d,center+d);
-        if(any(lessThan(lo,ivec2(0)))||any(greaterThanEqual(hi,size))) continue;
-        highp float za=depthPixel(center+d),zb=depthPixel(center-d);
-        if(sky(za)||sky(zb)) continue;
-        highp float a=(invDistance(za)-q)*invQ;
-        highp float b=(invDistance(zb)-q)*invQ;
-        highp float curve=max(a+b,0.0);
-        highp float front=max(max(a,b),0.0);
-        highp float back=max(-min(a,b),0.0);
-        highp float sameSurface=1.0-smoothstep(0.045,0.18,max(front,back));
-        // Account for depth quantization and a steep but planar slope.
-        highp float deadZone=max(0.0015*bias,0.00000024*invQ);
-        highp float contact=smoothstep(deadZone,deadZone+0.0185*bias,curve)*
-                           smoothstep(0.001*bias,0.025*bias,front);
-        occ+=contact*sameSurface;
+        highp float r=max(1.0,radius*(i<2?0.65:0.4596194));
+        int lower=int(floor(r));
+        highp float blend=fract(r);
+        highp float a=contactPair(center,size,dirs[i]*lower,q,invQ,bias);
+        highp float b=contactPair(center,size,dirs[i]*(lower+1),q,invQ,bias);
+        occ+=mix(a,b,blend);
     }
     highp float power=nativeAO?clamp(pc.aoPower/0.31,0.0,2.0):1.0;
-    return 1.0-fade*0.42*(1.0-exp(-occ*0.85*power));
+    return 1.0-fade*0.32*(1.0-exp(-occ*0.68*power));
 }
 void main() {
     highp vec2 uv=gl_FragCoord.xy*vec2(pc.invW,pc.invH);
