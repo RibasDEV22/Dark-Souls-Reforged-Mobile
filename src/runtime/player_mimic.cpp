@@ -3351,6 +3351,7 @@ void TickNetwork(const Runtime& rt){
             const auto remoteTrack=animation::pair_clip::ExactTrack(heap,a.entity,source.id,source.slot);
             const int token=source.token;
             if(token>=0&&remoteTrack.token>=0&&
+               std::isfinite(remoteTrack.time)&&remoteTrack.time>=0.f&&
                remoteTrack.time<=.70f&&std::abs(remoteTrack.time-source.elapsed/1000.f)<=.40f&&
                (token!=n.pairFallbackToken||n.receivedPair.param!=n.pairFallbackParam)&&
                animation::pair_clip::EntryEvidence(plan,n.receivedPair,n.receivedReaction,n.receivedReactionSlot,
@@ -3365,7 +3366,8 @@ void TickNetwork(const Runtime& rt){
                         if(graph.component){
                             combat::Binding bound{};
                             {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
-                            if(bound.actor==a.entity&&bound.generation==in.generation&&bound.map==int32_t(*map)&&
+                            if(Component(heap,w.local)==graph.component&&Component(heap,a.entity)!=graph.component&&
+                               bound.actor==a.entity&&bound.generation==in.generation&&bound.map==int32_t(*map)&&
                                combat::authority::FreshBinding(bound)&&combat::ConsumeIncomingContact(bound,w.local,now)){
                                 n.pairFallbackToken=token;n.pairFallbackParam=n.receivedPair.param;
                                 ++pairClipCandidates;pairClipLastId=plan.recipient;
