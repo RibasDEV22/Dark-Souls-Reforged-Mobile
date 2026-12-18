@@ -65,9 +65,9 @@ struct PlaybackWatch {
     bool confirmed=false;
     constexpr bool Busy(int64_t now)const{return start>=0&&Fresh(now-start,3500);}
     constexpr bool Holds(int64_t now)const{return confirmed&&Busy(now)&&Fresh(now-last,120);}
-    constexpr void Begin(int token,int64_t now){*this={-1,token,now,-1,false};}
+    constexpr void Begin(int token,int64_t now){if(token<0||now<0){*this={};return;}*this={-1,token,now,-1,false};}
     constexpr WatchResult Update(int local,int remote,int64_t now){
-        if(!Busy(now)||remote<0||remote!=remoteToken){*this={};return WatchResult::Failed;}
+        if(!Busy(now)||(last>=0&&now<last)||remote<0||remote!=remoteToken){*this={};return WatchResult::Failed;}
         if(!confirmed){
             if(!Fresh(now-start,300)){*this={};return WatchResult::Failed;}
             if(local<0)return WatchResult::Waiting;
@@ -80,7 +80,7 @@ struct PlaybackWatch {
 constexpr bool PairCaptureCandidate(ClipPlan plan,unsigned state,int request,int resolved,
                                     int slot,bool loop,bool pending,int trackState,float time,float duration){
     if(!plan.Valid()||!SpecialSlot(slot)||loop||pending||trackState<1||trackState>=3||
-       !(time>=0.f&&time<duration-.035f))return false;
+       !(duration>0.f&&duration<=120.f&&time>=0.f&&time<duration-.035f))return false;
     if(state==1)return InitiatorVariant(request,plan.initiator)&&InitiatorVariant(resolved,plan.initiator);
     if(state==2)return request==plan.recipient&&resolved==plan.recipient;
     return false;
