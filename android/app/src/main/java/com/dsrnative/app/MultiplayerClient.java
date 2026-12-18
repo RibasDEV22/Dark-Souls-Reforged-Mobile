@@ -697,6 +697,30 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         stateFraction=0;
         main.post(statePoll);
     }
+    private final java.util.HashMap<String,int[]> fastActionTokens=new java.util.HashMap<>();
+    private long lastFastActionSend;
+    private boolean hasNewFastAction(String id,PlayerState state,long now){
+        if(state==null||state.data.length!=STATE_EXTENDED||now<state.at||now-state.at>100)return false;
+        int[] seen=fastActionTokens.get(id);
+        if(seen==null){
+            if(fastActionTokens.size()>=STATE_SLOTS+1)return false;
+            seen=new int[2];fastActionTokens.put(id,seen);
+        }
+        boolean fresh=false;
+        for(int i=0;i<3;i++){
+            int b=ACTION_OFFSET+i*12,layer=state.data[b],token=state.data[b+1],age=state.data[b+7];
+            if(layer<0||layer>1||token<=0||age<0||age>100-(now-state.at))continue;
+            long delta=((long)token-seen[layer]+2147483647L)%2147483647L;
+            if(seen[layer]!=0&&(delta==0||delta>1073741823L))continue;
+            seen[layer]=token;fresh=true;
+        }
+        return fresh;
+    }
+    private void sendFastActionSnapshot(Map<String,String> targets,JSONObject packet,long now){
+        lastFastActionSend=now;
+        String value=packet.toString();
+        for(Map.Entry<String,String> e:targets.entrySet())peers.sendCombat(e.getKey(),e.getValue(),value);
+    }
     private static final class PlayerState {
         final int seq;final int[] data;final long at;
         // The validated snapshot is never mutated; forwarding it can reuse
@@ -828,7 +852,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private void resetPlayerState(){
         java.util.Arrays.fill(stateTickHistogram,0);stateTickCount=0;
-        lastPriorityPoll=0;priorityTokens.clear();
+        lastPriorityPoll=0;priorityTokens.clear();fastActionTokens.clear();lastFastActionSend=0;
         if(activity!=null)activity.clearAndroidMultiplayer();
         if(room==null)groundItems.leave();
         hostReadySince=-1;
@@ -958,9 +982,16 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                         PlayerState v=playerStates.get(m.id);
                         if(m.online&&v!=null)rows.add(new StateRow(m.id,v,now-v.at,false));
                     }
+                    if(now-lastFastActionSend>=25){
+                        boolean urgent=false;
+                        for(String id:playerStates.keySet())urgent|=hasNewFastAction(id,playerStates.get(id),now);
+                        if(urgent)sendFastActionSnapshot(targets,encodeStatePacket(stateRoomId,null,rows),now);
+                    }
                     peers.sendState(targets,()->encodeStatePacket(stateRoomId,null,rows));stateSent++;
                 }else if(ownValid){
                     PlayerState v=playerStates.get(self);
+                    if(now-lastFastActionSend>=25&&hasNewFastAction(self,v,now))
+                        sendFastActionSnapshot(targets,encodeStatePacket(stateRoomId,v,null),now);
                     peers.sendState(targets,()->encodeStatePacket(stateRoomId,v,null));stateSent++;
                 }
             }
@@ -2236,7 +2267,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         while (ids.hasNext()) {
             String id = ids.next();
             if (!active.containsKey(id)) {
-                health.remove(id);playerStates.remove(id);priorityTokens.remove(id);
+                health.remove(id);playerStates.remove(id);priorityTokens.remove(id);fastActionTokens.remove(id);
                 peers.close(id);
                 ids.remove();
                 retries.remove(id);
@@ -2245,7 +2276,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         for (Map.Entry<String, String> entry : active.entrySet()) {
             String id = entry.getKey(), generation = entry.getValue();
             if (match(id, generation)) continue;
-            health.remove(id);playerStates.remove(id);priorityTokens.remove(id);localNetwork.remove(id);roomNetwork.remove(id);
+            health.remove(id);playerStates.remove(id);priorityTokens.remove(id);fastActionTokens.remove(id);localNetwork.remove(id);roomNetwork.remove(id);
             Link next=new Link(generation);links.put(id,next);
             if (peers == null) peers = new MultiplayerPeers(context, this);
             Member remote=member(id);
@@ -2318,7 +2349,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         main.post(() -> {
             if (!match(id, link)) return;
             links.get(id).state = state;
-            if (state != MultiplayerPeers.State.CONNECTED) {health.remove(id);playerStates.remove(id);priorityTokens.remove(id);localNetwork.remove(id);roomNetwork.remove(id);}
+            if (state != MultiplayerPeers.State.CONNECTED) {health.remove(id);playerStates.remove(id);priorityTokens.remove(id);fastActionTokens.remove(id);localNetwork.remove(id);roomNetwork.remove(id);}
             if (state == MultiplayerPeers.State.CONNECTED) retries.remove(id);
             if (state == MultiplayerPeers.State.FAILED && retries.getOrDefault(id, 0) < 2) {
                 retries.merge(id, 1, Integer::sum);
