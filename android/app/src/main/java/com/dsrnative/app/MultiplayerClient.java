@@ -653,6 +653,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private long nextWorldProbe;
     private final Map<String,Long> worldRequests=new HashMap<>();
     private long nextStateAt;
+    private long lastSnapshotSend;
+    private long activeSnapshotUntil;
+    private int[] previousSnapshotState;
     private long nextStateErrorLogAt;
     // Per-window timings only: no per-tick allocations or file writes on the UI thread.
     private long statePerfWindowAt, statePerfTotalNs, statePerfBridgeNs, statePerfPrepareNs, statePerfWorldNs;
@@ -853,6 +856,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void resetPlayerState(){
         java.util.Arrays.fill(stateTickHistogram,0);stateTickCount=0;
         lastPriorityPoll=0;priorityTokens.clear();fastActionTokens.clear();lastFastActionSend=0;
+        lastSnapshotSend=0;activeSnapshotUntil=0;previousSnapshotState=null;
         if(activity!=null)activity.clearAndroidMultiplayer();
         if(room==null)groundItems.leave();
         hostReadySince=-1;
@@ -970,7 +974,23 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             Map<String,String> targets=new HashMap<>();
             for(Member m:members)if(m.online&&!m.id.equals(self)&&linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
             androidOnlineVerified=ownValid&&peers!=null&&!targets.isEmpty();
-            if(peers!=null&&!targets.isEmpty()){
+            // Keep capture/JNI cadence unchanged. Adapt only outgoing snapshots.
+            boolean changed=ownValid&&previousSnapshotState==null;
+            if(ownValid&&previousSnapshotState!=null)
+                for(int k=0;k<STATE_WORDS_WITH_COMBAT&&!changed;k++)changed=own[k]!=previousSnapshotState[k];
+            if(ownValid&&own.length==STATE_EXTENDED)
+                for(int k=0;k<3;k++){
+                    int b=ACTION_OFFSET+k*12;
+                    if(own[b+1]>0&&own[b+7]>=0&&own[b+7]<=100)changed=true;
+                }
+            if(ownValid){
+                if(previousSnapshotState==null)previousSnapshotState=new int[STATE_WORDS_WITH_COMBAT];
+                System.arraycopy(own,0,previousSnapshotState,0,STATE_WORDS_WITH_COMBAT);
+            }else previousSnapshotState=null;
+            if(changed)activeSnapshotUntil=now+350;
+            final boolean snapshotDue=host()||now<activeSnapshotUntil||now-lastSnapshotSend>=125;
+            if(peers!=null&&!targets.isEmpty()&&snapshotDue){
+                lastSnapshotSend=now;
                 final String stateRoomId=room.id;
                 if(host()){
                     List<StateRow> rows=new ArrayList<>(members.size()+1);
