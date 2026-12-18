@@ -150,6 +150,7 @@ struct NetInput {
     combat::Packet combatAttack{};
     invasion::Role role=invasion::Role::Offline;
     network_animation::ActionBatch actions{};
+    Clock::time_point receivedAt{};
 };
 struct NetActor {
     Instance actor;
@@ -162,6 +163,7 @@ struct NetActor {
     motion::SnapshotRing motionHistory;
     motion::PresentationClock presentation;
     motion::AdaptiveDelay motionDelay;
+    int32_t motionSequence=0;
     bool appearance=false;
     std::array<int32_t,39> appearanceWords{};
     int32_t hair=-1;
@@ -184,7 +186,7 @@ struct NetActor {
     bool rnmRejected=false;
     void ResetMotion(){
         history.clear();visualHistory.clear();motionHistory.Clear();
-        presentation.Reset();motionDelay=motion::AdaptiveDelay{};lastPose={};
+        presentation.Reset();motionDelay=motion::AdaptiveDelay{};lastPose={};motionSequence=0;
     }
 };
 std::array<NetActor,kNetPeers> remote;
@@ -3385,7 +3387,7 @@ void TickNetwork(const Runtime& rt){
         const auto millis=[](Clock::time_point at){return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();};
         const auto continuousMotion=[](const NetState& s){return s[113]>=0&&s[116]>=0&&(s[116]&1)&&s[116]/2<3&&
             (s[111]<0||(s[118]>=0&&s[121]>=0&&(s[121]&1)&&s[121]/2<3));};
-        if(n.history.empty()||n.history.back().time!=in.at){
+        if(n.history.empty()||n.motionSequence!=in.sequence){
             const auto raw=NetPose(v,in.at);
             motion::Pose sample{};
             sample.t=millis(in.at);sample.seq=uint32_t(in.sequence);
@@ -3410,6 +3412,7 @@ void TickNetwork(const Runtime& rt){
                 n.motionDelay=motion::AdaptiveDelay{};sample.vel={};sample.moving=false;
             }
             n.motionHistory.Add(sample);
+            n.motionSequence=in.sequence;
             n.history.push_back(raw);while(n.history.size()>16)n.history.pop_front();
         }
         const auto presented=n.presentation.Advance(millis(now),std::clamp<int64_t>(n.motionDelay.DelayMs()+55,75,150));
@@ -5269,7 +5272,7 @@ void NetworkSubmit(const int32_t* words,size_t count){
         }
         network_animation::ActionBatch actions{};
         if(withActions)std::copy_n(words+kNetworkRoleFrameWords+1+i*kNetworkActionWords,kNetworkActionWords,actions.begin());
-        old={p[0],p[1],v,now-std::chrono::milliseconds(p[2]),hints,attack,role,actions};++netAccepted;
+        old={p[0],p[1],v,now-std::chrono::milliseconds(p[2]),hints,attack,role,actions,now};++netAccepted;
     }
 }
 const char* Status() { return status.load(); }
