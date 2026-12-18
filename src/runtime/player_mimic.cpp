@@ -3393,6 +3393,12 @@ void TickNetwork(const Runtime& rt){
                     n.motionDelay.OnArrival(std::abs(gap-55),false);
                 }
             }
+            // Do not interpolate across a discontinuity or a regressing receive clock.
+            if(n.motionHistory.Size()&&(sample.t<n.motionHistory.Newest().t||
+               motion::Len(sample.pos-n.motionHistory.Newest().pos)>2.5f)){
+                n.motionHistory.Clear();n.history.clear();n.visualHistory.clear();n.presentation.Reset();
+                n.motionDelay=motion::AdaptiveDelay{};sample.vel={};sample.moving=false;
+            }
             n.motionHistory.Add(sample);
             n.history.push_back(raw);while(n.history.size()>16)n.history.pop_front();
         }
@@ -3417,9 +3423,9 @@ void TickNetwork(const Runtime& rt){
             for(int k=0;k<3;++k)target.position[k]+=(b.position[k]-target.position[k])*f;
             target.rotation[1]+=std::remainder(b.rotation[1]-target.rotation[1],6.28318530718f)*f;
         }
-        if(continuousMotion(v)&&n.motionHistory.Size()>=2){
+        if(continuousMotion(v)&&n.motionHistory.Size()>=2&&n.motionHistory.Newest().seq==uint32_t(in.sequence)){
             const auto sample=motion::SampleAt(n.motionHistory,presented,motion::Tuning{});
-            if(sample.valid){target.position[0]=sample.pose.pos.x;target.position[1]=sample.pose.pos.y;target.position[2]=sample.pose.pos.z;}
+            if(sample.valid&&std::isfinite(sample.pose.pos.x)&&std::isfinite(sample.pose.pos.y)&&std::isfinite(sample.pose.pos.z)){target.position[0]=sample.pose.pos.x;target.position[1]=sample.pose.pos.y;target.position[2]=sample.pose.pos.z;}
         }
         Pose actual{};
         if(ReadPose(heap,a.entity,actual)){
