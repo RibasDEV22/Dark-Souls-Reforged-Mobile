@@ -60,6 +60,9 @@ float contactAO(highp ivec2 center, highp ivec2 size, highp float z) {
     highp float power=nativeAO?clamp(pc.aoPower/0.31,0.0,2.0):1.0;
     return 1.0-fade*0.32*(1.0-exp(-occ*0.68*power));
 }
+float aoLighting(float visibility) {
+    return 1.0-clamp((1.0-clamp(visibility,0.68,1.0))*pc.aoIntensity,0.0,0.55);
+}
 void main() {
     highp vec2 uv=gl_FragCoord.xy*vec2(pc.invW,pc.invH);
     highp vec2 t=vec2(pc.srcW,pc.srcH);
@@ -72,14 +75,14 @@ void main() {
     if((pc.effects&2u)!=0u) {
         highp float proximity=dofProximity();
         uv=(vec2(center)+0.5)/vec2(size);
-        vec3 center=textureLod(scene,uv,0.0).rgb;
+        vec3 centerColor=textureLod(scene,uv,0.0).rgb*aoLighting(ao);
         float signedC=signedCircleOfConfusion(z,proximity);
         float c=abs(signedC);
-        blur=center;
+        blur=centerColor;
         if(c>0.025) {
             // Weighted disk: inner samples fill the gaps between outer taps.
             highp vec2 r=t*(1.0+mix(8.0,17.0,proximity)*c);
-            vec3 sum=center*0.65;
+            vec3 sum=centerColor*0.65;
             float total=0.65;
             const vec2 disk[20]=vec2[](
                 vec2(0.30,0.30),vec2(-0.30,0.30),vec2(-0.30,-0.30),vec2(0.30,-0.30),
@@ -104,7 +107,13 @@ void main() {
                 weight*=dofSampleWeight(centerQ,invDistance(other),signedC);
                 weight*=1.0-smoothstep(0.12,0.55,depthDifference(z,other));
                 if(weight>0.005) {
-                    sum+=textureLod(scene,p,0.0).rgb*weight;
+                    // Shade each accepted source sample before optical integration.
+                    float lighting=1.0;
+                    if((pc.effects&1u)!=0u&&pc.aoIntensity>0.0) {
+                        highp ivec2 tap=clamp(ivec2(floor(p*vec2(size))),ivec2(0),size-1);
+                        lighting=aoLighting(contactAO(tap,size,other));
+                    }
+                    sum+=textureLod(scene,p,0.0).rgb*(weight*lighting);
                     total+=weight;
                 }
             }

@@ -51,8 +51,9 @@ vec4 reconstruct(highp float z, vec3 original, float centerCoC, bool ao, highp f
     // extra axial skirt made AO bleed around silhouettes and added four
     // full-resolution depth reads per pixel. With no matching sample, use
     // the original color and full visibility.
-    return vec4(mix(original,blurSum/max(blurWeight,0.0001),smoothstep(0.02,0.25,blurWeight)),
-        mix(1.0,aoSum/max(aoWeight,0.0001),smoothstep(0.02,0.25,aoWeight)));
+    float visibility=mix(1.0,aoSum/max(aoWeight,0.0001),smoothstep(0.02,0.25,aoWeight));
+    float lighting=ao?1.0-clamp((1.0-clamp(visibility,0.68,1.0))*pc.aoIntensity,0.0,0.55):1.0;
+    return vec4(mix(original*lighting,blurSum/max(blurWeight,0.0001),smoothstep(0.02,0.25,blurWeight)),visibility);
 }
 void main() {
     highp vec2 uv=gl_FragCoord.xy*vec2(pc.invW,pc.invH);
@@ -66,10 +67,11 @@ void main() {
     if(!ao&&c<0.025) {outColor=raw;return;}
     vec4 data=reconstruct(z,raw.rgb,centerCoC,ao,proximity);
     vec3 color=raw.rgb;
-    if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.025,0.90,c));
     if(ao) {
         float visibility = (isnan(data.a) || isinf(data.a)) ? 1.0 : clamp(data.a,0.68,1.0);
         color*=1.0-clamp((1.0-visibility)*pc.aoIntensity,0.0,0.55);
     }
+    // Blend the shaded sharp scene with the already shaded optical gather.
+    if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.025,0.90,c));
     outColor=vec4(color,raw.a);
 }
