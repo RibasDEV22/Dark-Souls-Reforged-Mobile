@@ -102,6 +102,13 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 actual.id==retired.id&&actual.state>=3&&!actual.loop&&
                 heap.Read<int32_t>(record)==retired.requested&&
                 !heap.Read<uint8_t>(record+0xa1);
+            // A finished one-shot may have lost its journal claim already.
+            // Require explicit source repeat and a resolved finished native
+            // track before bypassing the ordinary stability wait.
+            const bool finishedForeign=repeatRequested&&actual.id>=0&&actual.id!=id&&
+                actual.state>=3&&!actual.loop&&!heap.Read<uint8_t>(record+0xa1)&&
+                (heap.Read<int32_t>(record)==actual.id||retiredFinished);
+            const bool recovery=retiredFinished||finishedForeign;
             const bool stable=n.layerCandidate[l].Observe(id);
             // For a confirmed full-body repeat, repair its partner only,
             // not the healthy lower layer. Never replace an active trigger.
@@ -184,7 +191,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     // Longer confirmed absence + rate limit. Never restart a
                     // one-shot or a still-pending request on every sample.
                     if(budget&&now>=n.tokenRetry[l]&&
-                       (retiredFinished||network_animation::RecoverPersistentLoop(false,pending||unresolvedTrack,missingMs))){
+                       (recovery||network_animation::RecoverPersistentLoop(false,pending||unresolvedTrack,missingMs))){
                         n.tokenRetry[l]=now+std::chrono::milliseconds(750);
                         --budget;
                         if(submitClip(id,slot,l,pair,true)){++netLoopRecoveries;n.layerMissing[l]={};}
@@ -194,11 +201,11 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             }
             // A confirmed retired one-shot must not require another locomotion change.
             // The action mask above still protects live actions and partners.
-            if(!stable&&n.layerId[l]>=0&&!retiredFinished)return;
+            if(!stable&&n.layerId[l]>=0&&!recovery)return;
             if(!budget||now<n.tokenRetry[l])return;
             // A matching cached ID alone is not evidence of playback.
             const bool adopt=live||pending;
-            if(!retiredFinished&&l==0&&slot==0&&nativeFirstEligible&&timed&&!ending&&!sourceTrigger&&
+            if(!recovery&&l==0&&slot==0&&nativeFirstEligible&&timed&&!ending&&!sourceTrigger&&
                id==raw&&id==v[iw]&&!triggerIds.Contains(id)&&!network_animation::OrdinaryAttack(id)&&
                !network_animation::LoopBlocked(actionMask,14)){
                 const auto stamp=TickStamp();
