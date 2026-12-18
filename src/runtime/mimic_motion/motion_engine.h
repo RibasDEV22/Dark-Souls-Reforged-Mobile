@@ -232,20 +232,39 @@ struct ActionMsg{uint32_t seq=0;int32_t token=-1,clip=-1;uint8_t layer=0;int64_t
 class ActionSender {
 public:
     uint32_t Push(int32_t token,int32_t clip,uint8_t layer,int64_t now){
-        const uint32_t s=++seq_;ring_[s%ring_.size()]={s,token,clip,layer,now};return s;
+        const uint32_t s=++seq_;const auto i=s%ring_.size();
+        ring_[i]={s,token,clip,layer,now};pending_[i]=true;return s;
     }
-    // Preenche até 3 mensagens pendentes, mais novas primeiro. Retorna quantas.
     size_t Fill(std::array<ActionMsg,3>& out,int64_t now,int64_t maxAgeMs=300)const{
         size_t n=0;
-        for(uint32_t s=seq_;s>acked_&&n<out.size()&&seq_-s<ring_.size();--s){
-            const auto& m=ring_[s%ring_.size()];
-            if(m.seq==s&&now>=m.at&&now-m.at<=maxAgeMs)out[n++]=m;
+        if(now<0||maxAgeMs<0)return 0;
+        for(size_t back=0;back<ring_.size()&&n<out.size();++back){
+            const uint32_t s=seq_-uint32_t(back);const auto i=s%ring_.size();
+            const auto& m=ring_[i];
+            if(pending_[i]&&m.seq==s&&m.at>=0&&now>=m.at&&now-m.at<=maxAgeMs)out[n++]=m;
         }
         return n;
     }
-    void Ack(uint32_t s){if(s>acked_&&s<=seq_)acked_=s;}
+    // Selective acknowledgement: only explicitly received sequences retire.
+    void AckSelective(uint32_t top,uint64_t bits){
+        if(!(bits&1)||uint32_t(seq_-top)>=0x80000000u)return;
+        for(size_t i=0;i<ring_.size();++i){
+            if(!pending_[i])continue;
+            const uint32_t back=top-ring_[i].seq;
+            if(back<64&&(bits&(uint64_t(1)<<back)))pending_[i]=false;
+        }
+    }
+    // Preserve the legacy cumulative API for existing callers.
+    void Ack(uint32_t s){
+        if(uint32_t(seq_-s)>=0x80000000u)return;
+        for(size_t i=0;i<ring_.size();++i)
+            if(pending_[i]&&uint32_t(s-ring_[i].seq)<0x80000000u)pending_[i]=false;
+    }
+    void Reset(){*this=ActionSender{};}
 private:
-    std::array<ActionMsg,16> ring_{};uint32_t seq_=0,acked_=0;
+    std::array<ActionMsg,16> ring_{};
+    std::array<bool,16> pending_{};
+    uint32_t seq_=0;
 };
 // Janela de recepção: duplicado, atrasado e fora de ordem rejeitados por bitmap de 64.
 class ReceiveWindow {
@@ -259,6 +278,10 @@ public:
         const uint64_t bit=uint64_t(1)<<back;
         if(bits_&bit)return Verdict::Duplicate;
         bits_|=bit;return Verdict::New;     // chegou fora de ordem, mas inédito: o ledger decide se é Stale
+    }
+    bool AckState(uint32_t& top,uint64_t& bits)const{
+        if(!init_)return false;
+        top=top_;bits=bits_;return true;
     }
     void Reset(){*this=ReceiveWindow{};}
 private:
