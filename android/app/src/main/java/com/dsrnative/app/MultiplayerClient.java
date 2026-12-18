@@ -663,6 +663,21 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private int statePerfTicks;
     private final long[] stateTickHistogram=new long[101];
     private long stateTickCount;
+    private final long[][] stageHistogram=new long[3][101];
+    private final long[] stageCount=new long[3];
+    private void recordStage(int stage,long ns){
+        if(ns<0)return;
+        if(stageCount[stage]>=10000){java.util.Arrays.fill(stageHistogram[stage],0);stageCount[stage]=0;}
+        stageHistogram[stage][(int)Math.min(100,(ns+999999)/1000000)]++;
+        stageCount[stage]++;
+    }
+    private int stagePercentile(int stage,int percentile){
+        if(stageCount[stage]==0)return -1;
+        long rank=(stageCount[stage]*percentile+99)/100,sum=0;
+        for(int i=0;i<101;i++){sum+=stageHistogram[stage][i];if(sum>=rank)return i;}
+        return 100;
+    }
+
     private int tickPercentile(int percentile){
         if(stateTickCount==0)return -1;
         long rank=(stateTickCount*percentile+99)/100, sum=0;
@@ -854,6 +869,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private void resetPlayerState(){
         java.util.Arrays.fill(stateTickHistogram,0);stateTickCount=0;
+        for(long[] h:stageHistogram)java.util.Arrays.fill(h,0);
+        java.util.Arrays.fill(stageCount,0);
         lastPriorityPoll=0;priorityTokens.clear();fastActionTokens.clear();lastFastActionSend=0;
         lastSnapshotSend=0;activeSnapshotUntil=0;previousSnapshotState=null;
         if(activity!=null)activity.clearAndroidMultiplayer();
@@ -1176,6 +1193,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(activity!=null)activity.reportAndroidMultiplayer(androidOnlineVerified&&bridgeSubmitted);
             final long totalNs=android.os.SystemClock.elapsedRealtimeNanos()-tickStartNs;
             if(bridgeSubmitted){
+                recordStage(0,bridgeNs);recordStage(1,prepareNs);
+                if(worldNs>0)recordStage(2,worldNs);
                 if(stateTickCount>=10000){java.util.Arrays.fill(stateTickHistogram,0);stateTickCount=0;}
                 stateTickHistogram[(int)Math.min(100,Math.max(0,(totalNs+999999)/1000000))]++;stateTickCount++;
             }
@@ -1256,6 +1275,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(stateTickCount>0)b.append("\nState tick (ms, 100=100+) · P50 ").append(tickPercentile(50))
             .append(" · P95 ").append(tickPercentile(95)).append(" · P99 ").append(tickPercentile(99))
             .append(" · amostras ").append(stateTickCount);
+        String[] stageNames={"Captura JNI","Preparação","World sync"};
+        for(int i=0;i<stageNames.length;i++)if(stageCount[i]>0)b.append("\n").append(stageNames[i])
+            .append(" (ms) · P50 ").append(stagePercentile(i,50)).append(" · P95 ").append(stagePercentile(i,95))
+            .append(" · P99 ").append(stagePercentile(i,99)).append(" · amostras ").append(stageCount[i]);
         b.append("\nSinalização: ").append(status).append(" · ").append(iceReport);
         b.append("\nNexus: ").append(nexusControl==null?"SDK indisponível":nexusControl.enrollmentStatus())
             .append(nexusExclusive()?" · exclusivo (sem fallback)":" · transporte legado permitido");
