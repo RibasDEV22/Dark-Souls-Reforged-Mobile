@@ -663,8 +663,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private int statePerfTicks;
     private final long[] stateTickHistogram=new long[101];
     private long stateTickCount;
-    private final long[][] stageHistogram=new long[3][101];
-    private final long[] stageCount=new long[3];
+    private final long[][] stageHistogram=new long[5][101];
+    private final long[] stageCount=new long[5];
     private void recordStage(int stage,long ns){
         if(ns<0)return;
         if(stageCount[stage]>=10000){java.util.Arrays.fill(stageHistogram[stage],0);stageCount[stage]=0;}
@@ -793,7 +793,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         java.util.LinkedHashMap<Integer,Long> pending=actionPending.get(sender.id);
         if(pending==null)return;
         Long sent=pending.remove(sequence);
-        if(sent!=null&&now>=sent&&now-sent<=300)actionPacketAcks++;
+        if(sent!=null&&now>=sent&&now-sent<=300){actionPacketAcks++;recordStage(3,(now-sent)*1000000L);}
     }
     private void replyActionPacket(Member sender,JSONObject packet){
         int sequence=packet.optInt("apseq",0);
@@ -1321,7 +1321,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             PlayerState old=playerStates.get(sender.id);
             if(seq<=0||v==null){stateInvalid++;return;}
             replyActionPacket(sender,o);
-            if(old==null||seq>old.seq){playerStates.put(sender.id,new PlayerState(seq,v,now-Math.max(0,Math.min(STATE_TTL,o.optLong("sampleAge",0)))));stateReceived++;prioritizeActionState(sender.id,v,now,o.optLong("sampleAge",0));}
+            if(old==null||seq>old.seq){recordStage(4,Math.max(0,Math.min(STATE_TTL,o.optLong("sampleAge",0)))*1000000L);playerStates.put(sender.id,new PlayerState(seq,v,now-Math.max(0,Math.min(STATE_TTL,o.optLong("sampleAge",0)))));stateReceived++;prioritizeActionState(sender.id,v,now,o.optLong("sampleAge",0));}
         }else if("host".equals(sender.role)){
             JSONArray rows=o.getJSONArray("states");if(rows.length()>6)return;
             boolean acceptedActionRow=false;
@@ -1332,7 +1332,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if(member==null||!member.online||seq<=0||age<0||age>STATE_TTL||v==null){stateInvalid++;continue;}
                 PlayerState old=playerStates.get(id);
                 acceptedActionRow=true;
-                if(old==null||seq>old.seq){playerStates.put(id,new PlayerState(seq,v,now-age));stateReceived++;prioritizeActionState(id,v,now,age);}
+                if(old==null||seq>old.seq){recordStage(4,age*1000000L);playerStates.put(id,new PlayerState(seq,v,now-age));stateReceived++;prioritizeActionState(id,v,now,age);}
             }
             if(acceptedActionRow)replyActionPacket(sender,o);
         }
@@ -1348,7 +1348,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(stateTickCount>0)b.append("\nState tick (ms, 100=100+) · P50 ").append(tickPercentile(50))
             .append(" · P95 ").append(tickPercentile(95)).append(" · P99 ").append(tickPercentile(99))
             .append(" · amostras ").append(stateTickCount);
-        String[] stageNames={"Captura JNI","Preparação","World sync"};
+        String[] stageNames={"Captura JNI","Preparação","World sync","ACK pacote prioritário (ida e volta)","Idade declarada do snapshot recebido"};
         for(int i=0;i<stageNames.length;i++)if(stageCount[i]>0)b.append("\n").append(stageNames[i])
             .append(" (ms) · P50 ").append(stagePercentile(i,50)).append(" · P95 ").append(stagePercentile(i,95))
             .append(" · P99 ").append(stagePercentile(i,99)).append(" · amostras ").append(stageCount[i]);
