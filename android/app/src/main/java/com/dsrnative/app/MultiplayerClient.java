@@ -734,9 +734,36 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
         return fresh;
     }
+    private int actionPacketSequence;
+    private final Map<String,java.util.LinkedHashMap<Integer,Long>> actionPending=new HashMap<>();
+    private long actionPacketAcks;
     private void sendFastActionSnapshot(Map<String,String> targets,JSONObject packet,long now){
         lastFastActionSend=now;
+        if(actionPacketSequence==Integer.MAX_VALUE){actionPacketSequence=0;actionPending.clear();}
+        int sequence=++actionPacketSequence;
+        try{packet.put("apseq",sequence);}catch(JSONException failure){return;}
+        actionPending.keySet().retainAll(targets.keySet());
+        for(String id:targets.keySet()){
+            java.util.LinkedHashMap<Integer,Long> pending=actionPending.get(id);
+            if(pending==null){pending=new java.util.LinkedHashMap<>();actionPending.put(id,pending);}
+            pending.entrySet().removeIf(e->now-e.getValue()>300);
+            while(pending.size()>=16)pending.remove(pending.keySet().iterator().next());
+            pending.put(sequence,now);
+        }
         peers.sendActionSnapshot(targets,packet);
+    }
+    private void acknowledgeActionPacket(Member sender,JSONObject packet,long now){
+        int sequence=packet.optInt("apack",0);
+        if(sequence<=0||!room.id.equals(packet.optString("room")))return;
+        java.util.LinkedHashMap<Integer,Long> pending=actionPending.get(sender.id);
+        if(pending==null)return;
+        Long sent=pending.remove(sequence);
+        if(sent!=null&&now>=sent&&now-sent<=300)actionPacketAcks++;
+    }
+    private void replyActionPacket(Member sender,JSONObject packet){
+        int sequence=packet.optInt("apseq",0);
+        if(sequence>0&&peers!=null)
+            peers.sendCombat(sender.id,sender.link,json("apack",sequence,"room",room.id).toString());
     }
     private static final class PlayerState {
         final int seq;final int[] data;final long at;
@@ -872,7 +899,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         for(long[] h:stageHistogram)java.util.Arrays.fill(h,0);
         java.util.Arrays.fill(stageCount,0);
         lastPriorityPoll=0;priorityTokens.clear();fastActionTokens.clear();lastFastActionSend=0;
-        lastSnapshotSend=0;activeSnapshotUntil=0;previousSnapshotState=null;
+        lastSnapshotSend=0;activeSnapshotUntil=0;previousSnapshotState=null;actionPending.clear();
         if(activity!=null)activity.clearAndroidMultiplayer();
         if(room==null)groundItems.leave();
         hostReadySince=-1;
@@ -1252,17 +1279,21 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             int seq=o.getInt("seq");int[] v=decodeState(o,false);
             PlayerState old=playerStates.get(sender.id);
             if(seq<=0||v==null){stateInvalid++;return;}
+            replyActionPacket(sender,o);
             if(old==null||seq>old.seq){playerStates.put(sender.id,new PlayerState(seq,v,now-Math.max(0,Math.min(STATE_TTL,o.optLong("sampleAge",0)))));stateReceived++;prioritizeActionState(sender.id,v,now,o.optLong("sampleAge",0));}
         }else if("host".equals(sender.role)){
             JSONArray rows=o.getJSONArray("states");if(rows.length()>6)return;
+            boolean acceptedActionRow=false;
             for(int i=0;i<rows.length();i++){
                 JSONObject row=rows.getJSONObject(i);String id=row.getString("id");Member member=member(id);
                 int seq=row.getInt("seq");long age=row.getLong("age");int[] v=decodeState(row,id.equals(sender.id));
                 if(id.equals(self))continue;
                 if(member==null||!member.online||seq<=0||age<0||age>STATE_TTL||v==null){stateInvalid++;continue;}
                 PlayerState old=playerStates.get(id);
+                acceptedActionRow=true;
                 if(old==null||seq>old.seq){playerStates.put(id,new PlayerState(seq,v,now-age));stateReceived++;prioritizeActionState(id,v,now,age);}
             }
+            if(acceptedActionRow)replyActionPacket(sender,o);
         }
     }
     String playerStateReport(){
@@ -1270,6 +1301,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         StringBuilder b=new StringBuilder("P2P transporte: ").append(stateActive()?"ativo":"inativo")
             .append(" · papel ").append(host()?"host":"cliente")
             .append(" · TX ").append(stateSent).append(" · RX ").append(stateReceived)
+            .append(" · action packet ACK ").append(actionPacketAcks)
             .append(" · inválidos ").append(stateInvalid).append(" · JNI ").append(bridgeFrames)
             .append(" · erro ").append(stateError);
         if(stateTickCount>0)b.append("\nState tick (ms, 100=100+) · P50 ").append(tickPercentile(50))
@@ -1375,6 +1407,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     }
                     return;
                 }
+                if(o.has("apack")){if(stateActive())acknowledgeActionPacket(sender,o,android.os.SystemClock.elapsedRealtime());return;}
                 if(o.optInt("psv")==3){receiveState(sender,o,android.os.SystemClock.elapsedRealtime());return;}
                 if(hostGameplaySuspended)return;
                 if(o.optInt("giv")==GroundItemSync.VERSION){
