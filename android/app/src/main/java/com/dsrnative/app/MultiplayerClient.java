@@ -734,6 +734,41 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
         return fresh;
     }
+    private static final class PeerClock {
+        long sent=-1,lastProbe=-1,rtt=-1,offset=0,bestRtt=Long.MAX_VALUE;
+    }
+    private final Map<String,PeerClock> peerClocks=new HashMap<>();
+    private void probePeerClocks(Map<String,String> targets,long now){
+        peerClocks.keySet().retainAll(targets.keySet());
+        for(Map.Entry<String,String> e:targets.entrySet()){
+            PeerClock clock=peerClocks.get(e.getKey());
+            if(clock==null){clock=new PeerClock();peerClocks.put(e.getKey(),clock);}
+            if(clock.lastProbe>=0&&now-clock.lastProbe<2000)continue;
+            clock.lastProbe=clock.sent=now;
+            peers.sendText(java.util.Collections.singletonMap(e.getKey(),e.getValue()),
+                json("clockv",1,"room",room.id,"t0",now).toString(),n->{});
+        }
+    }
+    private void receivePeerClock(Member sender,JSONObject o,long now){
+        if(!stateActive()||!room.id.equals(o.optString("room"))||peers==null)return;
+        long t0=o.optLong("t0",-1);
+        if(t0<0||t0>(1L<<55))return;
+        if(o.optInt("clockv")==1){
+            long t2=android.os.SystemClock.elapsedRealtime();
+            peers.sendText(java.util.Collections.singletonMap(sender.id,sender.link),
+                json("clockv",2,"room",room.id,"t0",t0,"t1",now,"t2",t2).toString(),n->{});
+        }else if(o.optInt("clockv")==2){
+            PeerClock clock=peerClocks.get(sender.id);
+            if(clock==null||clock.sent!=t0||now<t0||now-t0>2000)return;
+            long t1=o.optLong("t1",-1),t2=o.optLong("t2",-1);
+            if(t1<0||t2<t1||t2>(1L<<55)||t2-t1>now-t0)return;
+            clock.sent=-1;
+            long rtt=now-t0-(t2-t1),offset=((t1-t0)+(t2-now))/2;
+            clock.rtt=rtt;
+            if(rtt<=clock.bestRtt){clock.bestRtt=rtt;clock.offset=offset;}
+            else if(rtt<=clock.bestRtt+30)clock.offset+=Math.max(-2,Math.min(2,offset-clock.offset));
+        }
+    }
     private int actionPacketSequence;
     private final Map<String,java.util.LinkedHashMap<Integer,Long>> actionPending=new HashMap<>();
     private long actionPacketAcks;
@@ -899,7 +934,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         for(long[] h:stageHistogram)java.util.Arrays.fill(h,0);
         java.util.Arrays.fill(stageCount,0);
         lastPriorityPoll=0;priorityTokens.clear();fastActionTokens.clear();lastFastActionSend=0;
-        lastSnapshotSend=0;activeSnapshotUntil=0;previousSnapshotState=null;actionPending.clear();
+        lastSnapshotSend=0;activeSnapshotUntil=0;previousSnapshotState=null;actionPending.clear();peerClocks.clear();
         if(activity!=null)activity.clearAndroidMultiplayer();
         if(room==null)groundItems.leave();
         hostReadySince=-1;
@@ -1033,6 +1068,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 System.arraycopy(own,0,previousSnapshotState,0,STATE_WORDS_WITH_COMBAT);
             }else previousSnapshotState=null;
             if(changed)activeSnapshotUntil=now+350;
+            if(peers!=null)probePeerClocks(targets,now);
             final boolean snapshotDue=host()||now<activeSnapshotUntil||now-lastSnapshotSend>=125||lastSnapshotSend==0;
             if(peers!=null&&!targets.isEmpty()&&(host()||ownValid)){
                 final String stateRoomId=room.id;
@@ -1316,6 +1352,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         for(int i=0;i<stageNames.length;i++)if(stageCount[i]>0)b.append("\n").append(stageNames[i])
             .append(" (ms) · P50 ").append(stagePercentile(i,50)).append(" · P95 ").append(stagePercentile(i,95))
             .append(" · P99 ").append(stagePercentile(i,99)).append(" · amostras ").append(stageCount[i]);
+        for(Map.Entry<String,PeerClock> e:peerClocks.entrySet())if(e.getValue().rtt>=0)
+            b.append("\nClock ").append(e.getKey()).append(" · RTT ").append(e.getValue().rtt)
+                .append(" ms · offset remoto-local ").append(e.getValue().offset).append(" ms");
         b.append("\nSinalização: ").append(status).append(" · ").append(iceReport);
         b.append("\nNexus: ").append(nexusControl==null?"SDK indisponível":nexusControl.enrollmentStatus())
             .append(nexusExclusive()?" · exclusivo (sem fallback)":" · transporte legado permitido");
@@ -1412,6 +1451,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     }
                     return;
                 }
+                if(o.has("clockv")){receivePeerClock(sender,o,android.os.SystemClock.elapsedRealtime());return;}
                 if(o.has("apack")){if(stateActive())acknowledgeActionPacket(sender,o,android.os.SystemClock.elapsedRealtime());return;}
                 if(o.optInt("psv")==3){receiveState(sender,o,android.os.SystemClock.elapsedRealtime());return;}
                 if(hostGameplaySuspended)return;
