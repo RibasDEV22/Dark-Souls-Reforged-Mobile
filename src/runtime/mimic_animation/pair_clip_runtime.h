@@ -165,8 +165,13 @@ inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t
     // Revalidate the initiator's live entry immediately before dispatch.
     // A reciprocal node alone can survive the end of its animation.
     bool initiatorLive=false;
+    const auto initiatorSlots=Slots(heap,sc);
+    if(!initiatorSlots)return 0;
     for(int slot:{28,12}){
-        if(ExactTrack(heap,initiator,currentPlan.initiator,slot).id==currentPlan.initiator){
+        const auto rec=initiatorSlots+size_t(slot)*0xa8;
+        const auto t=ReadTimeline(heap,sc,slot);
+        if(t.token>=0&&PairCaptureCandidate(currentPlan,1,heap.Read<int32_t>(rec),
+            t.id,slot,t.loop,heap.Read<uint8_t>(rec+0xa1)!=0,t.state,t.time,t.duration)&&t.time<=.70f){
             initiatorLive=true;break;
         }
     }
@@ -212,6 +217,8 @@ inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t lo
             t.id,slot,t.loop,heap.Read<uint8_t>(ss+size_t(slot)*0xa8+0xa1)!=0,
             t.state,t.time,t.duration))continue;
         if(!repair.Ready(now,t.time,slots.pending,slots.occupied,slots.matching))continue;
+        const auto current=native_pair::Read(rt,heap,local,peer);
+        if(!current||current.param!=pair.param||current.localState!=2||current.remoteState!=1)return;
         repair.attempted=true;++localPairMissing;localPairLastClip=plan.recipient;
         repair.submitted=RestoreReplicaEntry(rt,heap,local,peer,int32_t(pair.param),
             plan.recipient,dc,ds,true)>0;
