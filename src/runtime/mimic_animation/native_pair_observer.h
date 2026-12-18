@@ -45,6 +45,14 @@ inline Observation Read(const Runtime& rt,const Heap& heap,uintptr_t local,uintp
        heap.Read<uint8_t>(b.address+0x20)!=b.state||
        heap.Read<uint32_t>(a.address+0x24)!=a.partner||
        heap.Read<uint32_t>(b.address+0x24)!=b.partner||
+       heap.Read<uintptr_t>(a.address+8)!=local||
+       heap.Read<uintptr_t>(b.address+8)!=remote||
+       heap.Read<uintptr_t>(a.address+0x10)!=a.parameter||
+       heap.Read<uintptr_t>(b.address+0x10)!=b.parameter||
+       heap.Read<uint32_t>(a.address+0x18)!=a.param||
+       heap.Read<uint32_t>(b.address+0x18)!=b.param||
+       heap.Read<uint32_t>(local+8)!=a.actorHandle||
+       heap.Read<uint32_t>(remote+8)!=b.actorHandle||
        heap.Read<uintptr_t>(local+0x3e8)!=a.address||
        heap.Read<uintptr_t>(remote+0x3e8)!=b.address)return {};
     return {a.param,a.state,b.state};
