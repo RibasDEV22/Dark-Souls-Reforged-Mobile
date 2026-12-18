@@ -450,7 +450,11 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             if(!SameAction(e,l,snapshot[b+4],snapshot[iw],snapshot[iw+1],snapshot[8+e[Slot]],snapshot[57]))continue;
             if((snapshot[b+3]&1)||snapshot[b+3]/2>=3)continue;
         }else if((snapshot[iw]>=0&&(snapshot[iw]!=e[Clip]||snapshot[iw+1]!=e[Slot]))||n.triggers[l].Seen(e[Token]))continue;
-        if(!ValidAction(evidence[l])||e[Age]<evidence[l][Age]||(e[Age]==evidence[l][Age]&&e[Token]>evidence[l][Token]))evidence[l]=e;
+        // Prefer the newest action instance across token wrap; age breaks ties only.
+        const auto& old=evidence[l];
+        const bool newer=ValidAction(old)&&e[Token]!=old[Token]&&
+            (e[Token]>old[Token]?e[Token]-old[Token]<=0x3fffffff:old[Token]-e[Token]>0x3fffffff);
+        if(!ValidAction(old)||newer||(e[Token]==old[Token]&&e[Age]<old[Age]))evidence[l]=e;
     }
     for(int l=0;l<2;++l){
         const auto& e=evidence[l];const int iw=l==0?108:111,b=l==0?113:118;
