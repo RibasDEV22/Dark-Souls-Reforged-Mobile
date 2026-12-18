@@ -3407,12 +3407,14 @@ void TickNetwork(const Runtime& rt){
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
         const NetInput* visualInput=&in;
         if(pair||criticalHold||independentHold){n.ResetMotion();n.rnmDiverged={};n.rnmMotionOwned=false;}
-        else if(RnmOwnsMotion(rt,heap,n,in,now)){
-            if(!n.rnmMotionOwned)n.ResetMotion();
-            n.rnmMotionOwned=true;
-        }
         else {
-        if(n.rnmMotionOwned){n.ResetMotion();n.rnmMotionOwned=false;}
+        const bool nativeOwns=RnmOwnsMotion(rt,heap,n,in,now);
+        if(nativeOwns!=n.rnmMotionOwned){
+            n.predictionReady=false;n.predictionOffset={};n.lastPose={};
+        }
+        n.rnmMotionOwned=nativeOwns;
+        // Keep validated input history warm under RNM ownership, but never
+        // run fallback pose writes or delayed visual selection while native owns.
         const auto millis=[](Clock::time_point at){return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();};
         const auto continuousMotion=[](const NetState& s){return s[113]>=0&&s[116]>=0&&(s[116]&1)&&s[116]/2<3&&
             (s[111]<0||(s[118]>=0&&s[121]>=0&&(s[121]&1)&&s[121]/2<3));};
@@ -3453,6 +3455,7 @@ void TickNetwork(const Runtime& rt){
             n.motionSequence=in.sequence;
             n.history.push_back(raw);
         }
+        if(!nativeOwns){
         const auto presented=n.presentation.Advance(millis(now),std::clamp<int64_t>(n.motionDelay.DelayMs()+55,75,150));
         auto when=Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds(presented)));
         while(n.history.size()>1&&n.history[1].time<=when)n.history.pop_front();
@@ -3520,6 +3523,7 @@ void TickNetwork(const Runtime& rt){
                 ++localIsolationBlocks;combat::Suspend(index);animation::SuspendRemote(index);continue;
             }
             Call(rt,kSetRotation,a.entity,rot.data());
+        }
         }
         }
         const bool sampleDue=now>=a.nextSample;
