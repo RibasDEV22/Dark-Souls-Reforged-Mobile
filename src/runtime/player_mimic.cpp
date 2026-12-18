@@ -165,6 +165,9 @@ struct NetActor {
     motion::AdaptiveDelay motionDelay;
     int32_t motionSequence=0;
     Clock::time_point motionReceipt{};
+    motion::Vec3 predictionOffset{};
+    bool predictionReady=false;
+    int32_t predictionSequence=0;
     bool appearance=false;
     std::array<int32_t,39> appearanceWords{};
     int32_t hair=-1;
@@ -187,7 +190,7 @@ struct NetActor {
     bool rnmRejected=false;
     void ResetMotion(){
         history.clear();visualHistory.clear();motionHistory.Clear();
-        presentation.Reset();motionDelay=motion::AdaptiveDelay{};lastPose={};motionSequence=0;motionReceipt={};
+        presentation.Reset();motionDelay=motion::AdaptiveDelay{};lastPose={};motionSequence=0;motionReceipt={};predictionOffset={};predictionReady=false;predictionSequence=0;
     }
 };
 std::array<NetActor,kNetPeers> remote;
@@ -3410,7 +3413,7 @@ void TickNetwork(const Runtime& rt){
             if(n.motionHistory.Size()&&(sample.t<n.motionHistory.Newest().t||
                motion::Len(sample.pos-n.motionHistory.Newest().pos)>2.5f)){
                 n.motionHistory.Clear();n.history.clear();n.visualHistory.clear();n.presentation.Reset();
-                n.motionDelay=motion::AdaptiveDelay{};n.motionReceipt={};n.motionSequence=0;sample.vel={};sample.moving=false;
+                n.motionDelay=motion::AdaptiveDelay{};n.motionReceipt={};n.motionSequence=0;n.predictionReady=false;n.predictionOffset={};sample.vel={};sample.moving=false;
             }
             // Use reconstructed sample age at JNI receipt, not a fixed
             // assumed packet cadence. Sequence gaps are a loss proxy only.
@@ -3446,15 +3449,30 @@ void TickNetwork(const Runtime& rt){
             for(int k=0;k<3;++k)target.position[k]+=(b.position[k]-target.position[k])*f;
             target.rotation[1]+=std::remainder(b.rotation[1]-target.rotation[1],6.28318530718f)*f;
         }
+        bool predicted=false;
         if(continuousMotion(v)&&n.motionHistory.Size()>=2&&n.motionHistory.Newest().seq==uint32_t(in.sequence)){
             const auto sample=motion::SampleAt(n.motionHistory,presented,motion::Tuning{});
-            if(sample.valid&&std::isfinite(sample.pose.pos.x)&&std::isfinite(sample.pose.pos.y)&&std::isfinite(sample.pose.pos.z)){target.position[0]=sample.pose.pos.x;target.position[1]=sample.pose.pos.y;target.position[2]=sample.pose.pos.z;}
+            if(sample.valid&&std::isfinite(sample.pose.pos.x)&&std::isfinite(sample.pose.pos.y)&&std::isfinite(sample.pose.pos.z)){target.position[0]=sample.pose.pos.x;target.position[1]=sample.pose.pos.y;target.position[2]=sample.pose.pos.z;predicted=true;}
         }
         Pose actual{};
         if(ReadPose(heap,a.entity,actual)){
             float dt=n.lastPose==Clock::time_point{}?1.f/60.f:std::clamp(std::chrono::duration<float>(now-n.lastPose).count(),0.f,.1f);
             n.lastPose=now;float alpha=std::clamp(dt*18.f,0.f,1.f);
-            for(int k=0;k<3;++k)target.position[k]=actual.position[k]+(target.position[k]-actual.position[k])*alpha;
+            if(predicted){
+                const motion::Vec3 desired{target.position[0],target.position[1],target.position[2]};
+                const motion::Vec3 current{actual.position[0],actual.position[1],actual.position[2]};
+                if(!n.predictionReady||n.predictionSequence!=in.sequence){
+                    const auto error=current-desired;
+                    n.predictionOffset=motion::Len(error)<=2.5f?error:motion::Vec3{};
+                }
+                n.predictionReady=true;n.predictionSequence=in.sequence;
+                n.predictionOffset=n.predictionOffset*std::exp(-dt/.09f);
+                const auto corrected=desired+n.predictionOffset;
+                target.position[0]=corrected.x;target.position[1]=corrected.y;target.position[2]=corrected.z;
+            }else{
+                n.predictionReady=false;n.predictionOffset={};
+                for(int k=0;k<3;++k)target.position[k]=actual.position[k]+(target.position[k]-actual.position[k])*alpha;
+            }
             target.rotation[1]=actual.rotation[1]+std::remainder(target.rotation[1]-actual.rotation[1],6.28318530718f)*alpha;
             alignas(16) auto pos=target.position;alignas(16) auto rot=target.rotation;
             if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
