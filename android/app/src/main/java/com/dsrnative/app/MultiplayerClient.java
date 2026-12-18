@@ -721,8 +721,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
     private void sendFastActionSnapshot(Map<String,String> targets,JSONObject packet,long now){
         lastFastActionSend=now;
-        String value=packet.toString();
-        for(Map.Entry<String,String> e:targets.entrySet())peers.sendCombat(e.getKey(),e.getValue(),value);
+        peers.sendActionSnapshot(targets,packet);
     }
     private static final class PlayerState {
         final int seq;final int[] data;final long at;
@@ -971,6 +970,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 Member m=member(e.getKey());
                 return m==null||!m.online;
             });
+            priorityTokens.keySet().retainAll(playerStates.keySet());
+            fastActionTokens.keySet().retainAll(playerStates.keySet());
             Map<String,String> targets=new HashMap<>();
             for(Member m:members)if(m.online&&!m.id.equals(self)&&linkState(m)==MultiplayerPeers.State.CONNECTED)targets.put(m.id,m.link);
             androidOnlineVerified=ownValid&&peers!=null&&!targets.isEmpty();
