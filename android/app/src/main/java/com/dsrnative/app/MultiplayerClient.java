@@ -1006,8 +1006,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 System.arraycopy(own,0,previousSnapshotState,0,STATE_WORDS_WITH_COMBAT);
             }else previousSnapshotState=null;
             if(changed)activeSnapshotUntil=now+350;
-            final boolean snapshotDue=host()||now<activeSnapshotUntil||now-lastSnapshotSend>=125;
-            if(peers!=null&&!targets.isEmpty()&&snapshotDue){
+            final boolean snapshotDue=host()||now<activeSnapshotUntil||now-lastSnapshotSend>=125||lastSnapshotSend==0;
+            if(peers!=null&&!targets.isEmpty()&&snapshotDue&&(host()||ownValid)){
                 lastSnapshotSend=now;
                 final String stateRoomId=room.id;
                 if(host()){
@@ -1261,7 +1261,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 if(id.equals(self))continue;
                 if(member==null||!member.online||seq<=0||age<0||age>STATE_TTL||v==null){stateInvalid++;continue;}
                 PlayerState old=playerStates.get(id);
-                if(old==null||seq>old.seq){playerStates.put(id,new PlayerState(seq,v,now-age));stateReceived++;}
+                if(old==null||seq>old.seq){playerStates.put(id,new PlayerState(seq,v,now-age));stateReceived++;prioritizeActionState(id,v,now,age);}
             }
         }
     }
