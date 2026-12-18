@@ -188,6 +188,7 @@ struct NetActor {
     int32_t rnmSequence=0;
     Clock::time_point rnmConsumed{},rnmDiverged{};
     bool rnmRejected=false;
+    bool rnmMotionOwned=false;
     void ResetMotion(){
         history.clear();visualHistory.clear();motionHistory.Clear();
         presentation.Reset();motionDelay=motion::AdaptiveDelay{};lastPose={};motionSequence=0;motionReceipt={};predictionOffset={};predictionReady=false;predictionSequence=0;
@@ -2988,8 +2989,8 @@ void InstallRnmSpatial(Runtime& rt) {
     LOGI("RNM","native spatial hook=%d %s",int(rnmSpatialHook.load()),why.c_str());
 }
 bool RnmOwnsMotion(const Runtime& rt,const Heap& heap,NetActor& n,const NetInput& in,Clock::time_point now){
-    if(n.rnmRejected||n.rnmConsumed==Clock::time_point{}||
-       now-n.rnmConsumed>std::chrono::milliseconds(300))return false;
+    if(n.rnmRejected||n.rnmConsumed==Clock::time_point{}||now<n.rnmConsumed||
+       now-n.rnmConsumed>std::chrono::milliseconds(300)){n.rnmDiverged={};return false;}
     Pose actual{};
     if(!ReadPose(heap,n.actor.entity,actual)){
         n.rnmDiverged={};
@@ -3268,7 +3269,7 @@ void TickNetwork(const Runtime& rt){
             ++netSpawnSuccess;
             animation::StartRemote(index,n.animation,n.generation!=in.generation);
             n.generation=in.generation;n.ResetMotion();n.appearance=false;n.criticalMotion={};
-            n.rnmSequence=0;n.rnmConsumed={};n.rnmDiverged={};n.rnmRejected=false;
+            n.rnmSequence=0;n.rnmConsumed={};n.rnmDiverged={};n.rnmRejected=false;n.rnmMotionOwned=false;
             n.watchLocalComponent=n.watchRemoteComponent=0;
             n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
             n.nativePairParam=0xffffffffu;n.publishedPair={};n.receivedPair={};n.receivedPairAt={};n.receivedPairMatched=false;
@@ -3385,9 +3386,13 @@ void TickNetwork(const Runtime& rt){
         const bool criticalHold=n.criticalMotion.Update(criticalTrack,
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
         const NetInput* visualInput=&in;
-        if(pair||criticalHold||independentHold){n.ResetMotion();n.rnmDiverged={};}
-        else if(RnmOwnsMotion(rt,heap,n,in,now)){n.ResetMotion();}
+        if(pair||criticalHold||independentHold){n.ResetMotion();n.rnmDiverged={};n.rnmMotionOwned=false;}
+        else if(RnmOwnsMotion(rt,heap,n,in,now)){
+            if(!n.rnmMotionOwned)n.ResetMotion();
+            n.rnmMotionOwned=true;
+        }
         else {
+        if(n.rnmMotionOwned){n.ResetMotion();n.rnmMotionOwned=false;}
         const auto millis=[](Clock::time_point at){return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();};
         const auto continuousMotion=[](const NetState& s){return s[113]>=0&&s[116]>=0&&(s[116]&1)&&s[116]/2<3&&
             (s[111]<0||(s[118]>=0&&s[121]>=0&&(s[121]&1)&&s[121]/2<3));};
