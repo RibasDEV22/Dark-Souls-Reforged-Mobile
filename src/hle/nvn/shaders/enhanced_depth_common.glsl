@@ -21,27 +21,35 @@ bool dofNative() {
     return (pc.nativeValid&2u)!=0u && pc.clipNear>0.0 && pc.clipFar>pc.clipNear;
 }
 highp float dofProximity() {
-    // Cover the edges as well as the center. Raw reciprocal depth provides
-    // a conservative near-plane fallback when native projection is absent.
-    highp float sum=0.0;
-    for(int i=0;i<16;i++) {
-        highp vec2 p=vec2(0.065)+vec2(float(i%4),float(i/4))*0.29;
-        highp float z=depthAt(p);
-        if(sky(z)) continue;
-        highp float q=invDistance(z);
-        highp float rawNear=smoothstep(0.075,0.23,q);
-        highp float calibrated=dofNative()?1.0-smoothstep(0.55,1.8,dofDistance(z)):0.0;
-        sum+=max(rawNear,calibrated);
+    // Require substantial contiguous near-plane coverage, not a lone probe.
+    highp float coverage=0.0;
+    highp float adjacent=0.0;
+    highp float previousRow[4];
+    for(int i=0;i<4;i++) previousRow[i]=0.0;
+    for(int y=0;y<4;y++) {
+        highp float left=0.0;
+        for(int x=0;x<4;x++) {
+            highp vec2 p=vec2(0.125)+vec2(float(x),float(y))*0.25;
+            highp float z=depthAt(p);
+            highp float q=invDistance(z);
+            highp float nearAmount=sky(z)?0.0:smoothstep(0.16,0.38,q);
+            if(dofNative()&&!sky(z))
+                nearAmount=max(nearAmount,1.0-smoothstep(0.25,0.75,dofDistance(z)));
+            coverage+=nearAmount;
+            adjacent+=min(left,nearAmount)+min(previousRow[x],nearAmount);
+            previousRow[x]=nearAmount;
+            left=nearAmount;
+        }
     }
-    return smoothstep(0.45,3.5,sum);
+    return smoothstep(3.5,7.0,coverage)*smoothstep(2.0,7.0,adjacent);
 }
 float signedCircleOfConfusion(highp float z, highp float proximity) {
     highp float q=invDistance(z);
     highp float ratio=q/max(pc.focusQ,0.000001);
     highp float farMask=(1.0-smoothstep(0.35,1.25,ratio))*
                         (1.0-smoothstep(0.025,0.075,q));
-    highp float base=0.22*farMask;
-    highp float boosted=0.92*farMask;
+    highp float base=0.12*farMask;
+    highp float boosted=0.85*farMask;
     if(dofNative()) {
         highp float distance=dofDistance(z);
         highp float nativeFar=smoothstep(pc.farBegin,max(pc.farEnd,pc.farBegin+0.001),distance);

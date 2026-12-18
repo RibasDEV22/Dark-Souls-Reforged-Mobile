@@ -81,31 +81,27 @@ void main() {
         blur=centerColor;
         if(c>0.025) {
             // Weighted disk: inner samples fill the gaps between outer taps.
-            highp vec2 r=t*(1.0+mix(8.0,17.0,proximity)*c);
+            highp vec2 r=t*(1.0+mix(7.0,13.0,proximity)*c);
             vec3 sum=centerColor*0.65;
             float total=0.65;
-            const vec2 disk[20]=vec2[](
-                vec2(0.30,0.30),vec2(-0.30,0.30),vec2(-0.30,-0.30),vec2(0.30,-0.30),
-                vec2(0.83,0.0),vec2(0.0,0.83),vec2(-0.83,0.0),vec2(0.0,-0.83),
-                vec2(0.59,0.59),vec2(-0.59,0.59),vec2(-0.59,-0.59),vec2(0.59,-0.59),
-                vec2(0.50,0.0),vec2(-0.50,0.0),vec2(0.0,0.50),vec2(0.0,-0.50),
-                vec2(0.92,0.38),vec2(-0.92,-0.38),vec2(-0.38,0.92),vec2(0.38,-0.92));
-            int count=20;
+            // Fixed golden-angle disk: no sparse rings or directional spokes.
+            const int count=24;
             highp float centerQ=invDistance(z);
             float centerSign=sign(signedC);
             for(int i=0;i<count;i++) {
-                highp vec2 p=uv+disk[i]*r;
+                highp float radius=sqrt((float(i)+0.5)/float(count));
+                highp float angle=float(i)*2.39996323;
+                highp vec2 p=uv+vec2(cos(angle),sin(angle))*radius*r;
                 if(any(lessThan(p,0.5*t))||any(greaterThan(p,vec2(1.0)-0.5*t))) continue;
                 highp float other=depthAt(p);
                 float neighborSigned=signedCircleOfConfusion(other,proximity);
                 float neighborC=abs(neighborSigned);
-                float ringWeight=i<4?1.0:(i<12?0.58:0.55);
-                if(i>=4) ringWeight*=smoothstep(0.10,0.35,c);
+                float ringWeight=exp(-2.0*radius*radius);
                 float weight=ringWeight*
                     (1.0-smoothstep(0.035,0.23,max(c-neighborC,0.0)));
                 weight*=1.0-smoothstep(0.025,0.22,max(-centerSign*neighborSigned,0.0));
                 weight*=dofSampleWeight(centerQ,invDistance(other),signedC);
-                weight*=1.0-smoothstep(0.12,0.55,depthDifference(z,other));
+                weight*=1.0-smoothstep(0.25,0.80,depthDifference(z,other));
                 if(weight>0.005) {
                     // Shade each accepted source sample before optical integration.
                     float lighting=1.0;
