@@ -29,7 +29,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                network_animation::ExplicitSlotRepeat(hints[0],0)&&(!ending||v[8]!=id)){
                 id=v[8];slot=0;timed=false;ending=false;sourceTrigger=false;fallback=true;loop=true;
             }
-            const int sourceSlot=slot>=0?slot:(l==0?0:-1);
+            const int sourceSlot=slot>=0&&slot<=28?slot:(l==0?0:-1);
             const int raw=sourceSlot>=0?v[8+sourceSlot]:-1;
             const bool repeatRequested=sourceSlot>=0&&raw>=0&&hints[0]>=0&&
                 (uint32_t(hints[0])&(1u<<sourceSlot));
@@ -41,7 +41,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 (keepGripClip||(n.layerLoop[l]&&n.layerSlot[l]==sourceSlot&&n.layerId[l]==raw)||
                  raw==id||(l==0&&raw==v[68]));
             if(keepPersistentRequest){id=keepGripClip?n.layerId[l]:raw;slot=sourceSlot;}
-            const bool resolvedOneShot=!timed&&slot>=0&&id>=0&&v[8+slot]==id&&!requestLoops(id,slot);
+            const bool resolvedOneShot=!timed&&slot>=0&&slot<=28&&id>=0&&v[8+slot]==id&&!requestLoops(id,slot);
             if(l==0&&(!timed||ending)&&!resolvedOneShot&&!keepPersistentRequest){
                 if(v[68]>=0&&(!timed||v[68]!=id)&&(!triggerIds.Contains(v[68])||requestLoops(v[68],0))&&Call<int>(rt,kAnimationKeyValid,dp,v[68])){id=v[68];slot=0;fallback=true;}
                 else if(ending)return;
@@ -96,6 +96,11 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             const bool live=loop?network_animation::ConfirmedRepeatTrack(id,v[iw],actual.id,
                 ownedRepeat,actual.loop,actual.state>=0&&actual.state<3):
                 actual.id==id&&actual.state>=0&&actual.state<3&&!actual.loop;
+            const auto retired=n.playingTriggers[slot];
+            const bool retiredFinished=retired.id>=0&&retired.id!=id&&
+                actual.id==retired.id&&actual.state>=3&&!actual.loop&&
+                heap.Read<int32_t>(record)==retired.requested&&
+                !heap.Read<uint8_t>(record+0xa1);
             const bool stable=n.layerCandidate[l].Observe(id);
             // For a confirmed full-body repeat, repair its partner only,
             // not the healthy lower layer. Never replace an active trigger.
@@ -170,7 +175,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     // Do not recover a bool while any one-shot still owns the
                     // layer or the same slot (actionMask was already checked
                     // by the caller, but re-check the playingTriggers edge).
-                    if(n.playingTriggers[slot].id>=0&&now<n.playingTriggers[slot].deadline){
+                    if(n.playingTriggers[slot].id>=0&&now<n.playingTriggers[slot].deadline&&!retiredFinished){
                         ++netAnimSuppressed;return;
                     }
                     if(n.layerMissing[l]==Clock::time_point{})n.layerMissing[l]=now;
@@ -178,7 +183,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     // Longer confirmed absence + rate limit. Never restart a
                     // one-shot or a still-pending request on every sample.
                     if(budget&&now>=n.tokenRetry[l]&&
-                       network_animation::RecoverPersistentLoop(false,pending||unresolvedTrack,missingMs)){
+                       (retiredFinished||network_animation::RecoverPersistentLoop(false,pending||unresolvedTrack,missingMs))){
                         n.tokenRetry[l]=now+std::chrono::milliseconds(750);
                         --budget;
                         if(submitClip(id,slot,l,pair,true)){++netLoopRecoveries;n.layerMissing[l]={};}
@@ -186,11 +191,13 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 }else if(pending||unresolvedTrack){++netAnimSuppressed;}
                 return;
             }
-            if(!stable&&n.layerId[l]>=0)return;
+            // A confirmed retired one-shot must not require another locomotion change.
+            // The action mask above still protects live actions and partners.
+            if(!stable&&n.layerId[l]>=0&&!retiredFinished)return;
             if(!budget||now<n.tokenRetry[l])return;
             // A matching cached ID alone is not evidence of playback.
             const bool adopt=live||pending;
-            if(l==0&&slot==0&&nativeFirstEligible&&timed&&!ending&&!sourceTrigger&&
+            if(!retiredFinished&&l==0&&slot==0&&nativeFirstEligible&&timed&&!ending&&!sourceTrigger&&
                id==raw&&id==v[iw]&&!triggerIds.Contains(id)&&!network_animation::OrdinaryAttack(id)&&
                !network_animation::LoopBlocked(actionMask,14)){
                 const auto stamp=TickStamp();
