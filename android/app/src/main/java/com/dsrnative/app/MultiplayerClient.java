@@ -660,6 +660,21 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private int statePerfTicks;
     private int stateFraction;
     private final Runnable statePoll=this::pollPlayerState;
+    private long lastPriorityPoll;
+    private void prioritizeActionState(int[] data,long now){
+        if(data.length!=STATE_EXTENDED||now-lastPriorityPoll<25||!gameplayForeground||closed)return;
+        boolean fresh=false;
+        for(int i=0;i<3;i++){
+            int base=ACTION_OFFSET+i*12;
+            if(data[base+1]>0&&data[base+7]>=0&&data[base+7]<=100){fresh=true;break;}
+        }
+        if(!fresh)return;
+        lastPriorityPoll=now;
+        main.removeCallbacks(statePoll);
+        nextStateAt=now;
+        stateFraction=0;
+        main.post(statePoll);
+    }
     private static final class PlayerState {
         final int seq;final int[] data;final long at;
         // The validated snapshot is never mutated; forwarding it can reuse
@@ -790,6 +805,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(visible){nextStateAt=0;stateFraction=0;main.post(statePoll);}else resetPlayerState();
     }
     private void resetPlayerState(){
+        lastPriorityPoll=0;
         if(activity!=null)activity.clearAndroidMultiplayer();
         if(room==null)groundItems.leave();
         hostReadySince=-1;
@@ -1138,7 +1154,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             int seq=o.getInt("seq");int[] v=decodeState(o,false);
             PlayerState old=playerStates.get(sender.id);
             if(seq<=0||v==null){stateInvalid++;return;}
-            if(old==null||seq>old.seq){playerStates.put(sender.id,new PlayerState(seq,v,now-Math.max(0,Math.min(STATE_TTL,o.optLong("sampleAge",0)))));stateReceived++;}
+            if(old==null||seq>old.seq){playerStates.put(sender.id,new PlayerState(seq,v,now-Math.max(0,Math.min(STATE_TTL,o.optLong("sampleAge",0)))));stateReceived++;prioritizeActionState(v,now);}
         }else if("host".equals(sender.role)){
             JSONArray rows=o.getJSONArray("states");if(rows.length()>6)return;
             for(int i=0;i<rows.length();i++){
