@@ -91,6 +91,7 @@ constexpr bool GuardReplayAndRecovery(){
     if(w.Check(Track(8,20),1010)!=mcg::Verdict::Replay)return false;
     w.ObserveSource(Swing(2),1100,1100);
     if(w.Check(Track(7,350),1100)!=mcg::Verdict::Replay)return false;
+    if(w.Check(Track(8,50),1101)!=mcg::Verdict::Replay)return false;
     if(w.Check(Track(9,20),1110)!=mcg::Verdict::Allow)return false;
     w.ObserveSource(Swing(1,300),1120,1120); // out of order
     return w.source.token==2&&w.Check(Track(9,30),1120)==mcg::Verdict::Allow;
@@ -118,6 +119,15 @@ constexpr bool GuardLoopAndMissing(){
     w.ObserveSource({},1200,1200);
     return w.Check(Track(2,200),1200)!=mcg::Verdict::Allow;
 }
+constexpr bool GuardCannotRearmAfterSilence(){
+    mcg::Window w{};w.ObserveSource(Swing(1),1000,1000);
+    w.Check(Track(1),1000);
+    w.ObserveSource(Swing(1,500),1900,1900);
+    if(w.Check(Track(1,500),1900)!=mcg::Verdict::NetworkExpired)return false;
+    w.ObserveSource(Swing(2,100),1910,1910);
+    return w.Check(Track(2,100),1910)==mcg::Verdict::Allow;
+}
+static_assert(GuardCannotRearmAfterSilence());
 static_assert(GuardNormalAndMultihit());
 static_assert(GuardSourceStall());
 static_assert(GuardNativeStall());
