@@ -359,7 +359,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     PairAnimationScope animationScope(canAdmit?accepted.actor:0);
     PairDamageScope damage(outgoingPvp&&canAdmit?victim:0,outgoingPvp&&canAdmit?attacker:0);
     if(admitPair)++pairAdmissions;
-    original(incomingPvp?mode:NativeHitMode(mode,authority));
+    original(NativeHitMode(mode,authority));
     // Capture real reciprocal entry immediately; the frame sampler can
     // miss state 1/2 if the native controller advances in this same frame.
     if(outgoingPvp&&canAdmit){
@@ -434,9 +434,9 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     // plays. Logical damage and outgoing PvP receipts still report zero.
     hit.scope.deferReplica=pvp&&!incoming&&accepted.actor==victim;
     if(hit.scope.deferReplica)hit.scope.replica=accepted;
-    // Authorized incoming PvP uses the original native flags, including
-    // native protection decisions. Expired bindings remain visual-only.
-    original(incoming&&authority!=HitAuthority::Offline?mode:NativeHitMode(mode,authority));
+    // Authorized incoming PvP uses the same native hit mode as PvE.
+    // Expired bindings remain visual-only.
+    original(NativeHitMode(mode,authority));
     // A disappearing/recycled target must never be interpreted as zero HP.
     if(!heap.Contains(victim,0x4b8)||heap.Read<uintptr_t>(victim)!=targetTable)return;
     int32_t after=hit.scope.logicalZero?0:heap.Read<int32_t>(victim+0x388);
