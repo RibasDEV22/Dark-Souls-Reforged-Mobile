@@ -3237,11 +3237,10 @@ void TickNetwork(const Runtime& rt){
                 combat::RecordDetachedReaction(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,hit.evidenceAt,receiptNow);
                 continue;
             }
-            Call(rt,kSetHp,w.local,std::max(0,hp[0]-hit.damage));
-            if(heap.Read<int32_t>(w.local+0x388)<hp[0]){
-                ++combat::pvpApplied;
-                combat::RecordAppliedPairDamage(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,hit.evidenceAt);
-            }else ++combat::pvpDiscarded;
+            // Online PvP receipts are observational only. Local health is
+            // owned by the victim's native combat pipeline, never by a
+            // remote damage amount. Keep reaction evidence independent.
+            combat::RecordDetachedReaction(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,hit.evidenceAt,receiptNow);
         }
     }
     // Local sampling runs before optional world synchronization.
