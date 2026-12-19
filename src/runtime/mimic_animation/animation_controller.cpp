@@ -35,6 +35,9 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
     // Capture even if the destination resource table is not yet ready.
     if(animationSource.exchange(src)!=src){std::lock_guard lock(animationMutex);animationQueue.clear();}
     if(!sp||!dp)return;
+    const auto ownsDestination=[&](){return IsolatedAnimation(rt,heap,local,entity)&&
+        Component(heap,local)==sc&&Component(heap,entity)==dc&&
+        Slots(heap,sc)==src&&Slots(heap,dc)==dst&&SlotPool(heap,dst)==dp;};
     // Capture resolved attack tracks as well as intercepted requests. The
     // source controller can choose a different request key or bypass a
     // captured call site. A new resolved one-shot is replayed once, never
@@ -55,6 +58,7 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
            pair_clip::KeepLiveOneShot(heap.Read<uint8_t>(record+0xa1)!=0,current.id>=0,current.state,current.loop)){
             active.attackTrackToken[layer]=t.token;active.attackTrackId[layer]=t.id;continue;
         }
+        if(!ownsDestination())return;
         const auto handle=Call<uint64_t>(rt,kComponentPlay,dc,request,slot,0,0,.1f);
         active.attackTrackToken[layer]=t.token;active.attackTrackId[layer]=t.id;
         if(uint32_t(handle>>32)>28){++animationSkipped;continue;}
@@ -105,6 +109,7 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
         }
         if(cmd.key<0&&active.lastEvents[slot]==Clock::time_point{})continue; // only clear slots we mirrored
         uint64_t handle=0;
+        if(!ownsDestination())return;
         switch(cmd.kind){
         case AnimationCommand::Kind::Simple: handle=Call<uint64_t>(rt,kNativePlaySimple,dst,cmd.key,slot,cmd.flag);break;
         case AnimationCommand::Kind::Overlay: handle=Call<uint64_t>(rt,kNativePlayOverlay,dst,cmd.key,slot,cmd.flag,cmd.variant,cmd.overlayIndex,cmd.rate);break;
@@ -122,6 +127,9 @@ void MirrorClips(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t en
     const auto sc=Component(heap,local),dc=Component(heap,entity);
     const auto src=Slots(heap,sc),dst=Slots(heap,dc),dp=SlotPool(heap,dst);
     if(!sc||!dc||!src||!dst||src==dst||!dp)return;
+    const auto ownsDestination=[&](){return IsolatedAnimation(rt,heap,local,entity)&&
+        Component(heap,local)==sc&&Component(heap,entity)==dc&&
+        Slots(heap,sc)==src&&Slots(heap,dc)==dst&&SlotPool(heap,dst)==dp;};
     auto read=[&](uint64_t p,void* out,size_t n){
         if(!heap.Contains(p,n,1))return false;
         memcpy(out,reinterpret_cast<const void*>(p),n);return true;
@@ -193,9 +201,12 @@ void MirrorClips(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t en
             return play==rt.main.Addr(kComponentPlay)?Call<uint64_t>(rt,kComponentPlay,dc,id,s,loop,0,0.1f):
                 Call<uint64_t>(rt,kNativePlay,dst,id,s,loop,0,0.1f,0.f);
         };
+        if(!ownsDestination())return;
         const auto handle=apply(slot);
         if(uint32_t(handle>>32)>28){++animationSkipped;continue;}
+        if(!ownsDestination())return;
         if(i==1&&slot==0)apply(14);
+        if(!ownsDestination())return;
         const auto targetController=Controller(heap,entity);
         // Record only the handle returned by the target's native play routine.
         if(targetController&&heap.Read<uintptr_t>(targetController+8)==dc)
