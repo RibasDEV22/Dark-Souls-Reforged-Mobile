@@ -79,19 +79,40 @@ inline std::array<IncomingContact,5> incomingContacts{};
 // actually reduced local HP. It is not another damage operation.
 struct AppliedPairDamage {
     uintptr_t victim=0,attacker=0,profile=0,manager=0;
-    int32_t generation=0,map=0,key=0,sequence=0,reaction=-1;
+    int32_t generation=0,map=0,key=0,sequence=0,reaction=-1,reactionSlot=-1;
     uint64_t epoch=0;
     Clock::time_point captured{};
 };
 inline std::array<AppliedPairDamage,5> appliedPairDamage{};
 inline std::atomic<unsigned> pairProofNative{0},pairProofDamage{0};
-inline void RecordAppliedPairDamage(const Binding& b,uintptr_t victim,int seq,int reaction,Clock::time_point captured){
+inline void RecordAppliedPairDamage(const Binding& b,uintptr_t victim,int seq,int reaction,int reactionSlot,Clock::time_point captured){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5||seq<=0)return;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return;
     auto& d=appliedPairDamage[size_t(b.logicalSlot)];
     if(d.epoch==b.receiptEpoch&&d.generation==b.generation&&d.attacker==b.actor&&d.sequence>=seq)return;
-    d={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,seq,reaction,b.receiptEpoch,captured};
+    d={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,seq,reaction,reactionSlot,b.receiptEpoch,captured};
+}
+inline bool ExactAppliedWitness(const AppliedPairDamage& d,const Binding& b,uintptr_t victim,Clock::time_point now){
+    return netEnabled.load()&&d.epoch==receiptEpoch.load()&&d.epoch==b.receiptEpoch&&d.victim==victim&&
+        d.attacker==b.actor&&d.profile==b.profile&&d.manager==b.manager&&d.generation==b.generation&&
+        d.map==b.map&&d.key==b.key&&d.sequence>0&&d.captured!=Clock::time_point{}&&
+        now>=d.captured&&now-d.captured<=std::chrono::milliseconds(900)&&
+        animation::pair_clip::SpecialSlot(d.reactionSlot)&&hybrid_animation::CriticalClip(d.reaction);
+}
+inline AppliedPairDamage PeekAppliedReaction(const Binding& b,uintptr_t victim,Clock::time_point now){
+    if(!b.actor||!victim||b.logicalSlot<0||b.logicalSlot>=5)return {};
+    std::lock_guard lock(pvpMutex);
+    const auto& d=appliedPairDamage[size_t(b.logicalSlot)];
+    return ExactAppliedWitness(d,b,victim,now)?d:AppliedPairDamage{};
+}
+inline bool ConsumeAppliedReaction(const Binding& b,uintptr_t victim,Clock::time_point now,int seq,int reaction){
+    if(!b.actor||!victim||b.logicalSlot<0||b.logicalSlot>=5)return false;
+    std::lock_guard lock(pvpMutex);
+    auto& d=appliedPairDamage[size_t(b.logicalSlot)];
+    if(!ExactAppliedWitness(d,b,victim,now)||d.sequence!=seq||d.reaction!=reaction)return false;
+    // This is a visual authorization only. The HP reduction has already occurred.
+    d={};++pairProofDamage;return true;
 }
 inline void RecordIncomingContact(const Binding& b,uintptr_t victim){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return;

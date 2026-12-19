@@ -195,6 +195,13 @@ struct NetActor {
     uint64_t pairReceiptEpoch=0;
     Clock::time_point nextPairProbe{};
     int32_t pairFallbackToken=-1,pairFallbackParam=-1,pairFallbackInstance=0;
+    int32_t pairFallbackSourceId=-1,pairFallbackReplicaToken=-1;
+    int64_t lastNativePairAt=-1;
+    struct ReactionLookup {
+        int32_t sequence=0,attempts=0;
+        Clock::time_point next{};
+        animation::pair_clip::ReactionVisual visual{};
+    } reactionLookup{};
     animation::pair_clip::PlaybackWatch pairWatch{};
     int watchLocalId=-1,watchRemoteId=-1,watchRemoteSlot=-1,watchLocalSlot=-1;
     uintptr_t watchLocalComponent=0,watchRemoteComponent=0;
@@ -213,6 +220,7 @@ std::atomic<unsigned> pairClipCandidates{0},pairClipSubmitted{0},pairClipPartial
 std::atomic<int> pairClipLastId{-1};
 std::atomic<unsigned> pairClipStarted{0},pairClipFinished{0},pairClipUnconfirmed{0};
 std::atomic<int> pairClipPhaseDifferenceMs{-1};
+std::atomic<unsigned> reactionOnlyLookups{0},reactionOnlyMatches{0},reactionOnlySubmissions{0};
 enum class PairProbeReject : unsigned { Busy, Age, Role, Plan, Source, Track, Phase, Repeat, Evidence, Pose, Distance, Graph, Binding, Contact, Preflight, Count };
 std::array<std::atomic<unsigned>,static_cast<unsigned>(PairProbeReject::Count)> pairProbeRejects{};
 void RejectPairProbe(PairProbeReject reason){
@@ -3172,7 +3180,7 @@ void TickNetwork(const Runtime& rt){
                 if(peer.generation!=hit.generation||peer.actor.entity!=b.actor){++combat::pvpDiscarded;continue;}
                 ++combat::pairEvidenceReceived;combat::pairEvidenceLast=hit.pair.param;
                 auto& inbox=peer.pairInbox;
-                if(peer.pairReceiptEpoch!=hit.epoch){ReleasePairWatch(size_t(hit.slot),peer,true);inbox={};peer.pairReceiptEpoch=hit.epoch;}
+                if(peer.pairReceiptEpoch!=hit.epoch){ReleasePairWatch(size_t(hit.slot),peer,true);inbox={};peer.reactionLookup={};peer.pairReceiptEpoch=hit.epoch;}
                 const auto captured=std::chrono::duration_cast<std::chrono::milliseconds>(hit.evidenceAt.time_since_epoch()).count();
                 const int previousReactionSequence=inbox.reactionSequence;
                 const int previousInstance=inbox.instance;
@@ -3199,7 +3207,7 @@ void TickNetwork(const Runtime& rt){
             Call(rt,kSetHp,w.local,std::max(0,hp[0]-hit.damage));
             if(heap.Read<int32_t>(w.local+0x388)<hp[0]){
                 ++combat::pvpApplied;
-                combat::RecordAppliedPairDamage(b,w.local,hit.sequence,hit.reaction,hit.evidenceAt);
+                combat::RecordAppliedPairDamage(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,hit.evidenceAt);
             }else ++combat::pvpDiscarded;
         }
     }
@@ -3315,7 +3323,8 @@ void TickNetwork(const Runtime& rt){
             n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
             n.nativePairParam=0xffffffffu;
             n.pairInbox={};n.pairReceiptEpoch=0;n.nextPairProbe={};
-            n.pairFallbackToken=n.pairFallbackParam=-1;n.pairFallbackInstance=0;n.pairWatch={};
+            n.pairFallbackToken=n.pairFallbackParam=n.pairFallbackSourceId=n.pairFallbackReplicaToken=-1;
+            n.pairFallbackInstance=0;n.lastNativePairAt=-1;n.reactionLookup={};n.pairWatch={};
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
         ++count;
@@ -3365,60 +3374,91 @@ void TickNetwork(const Runtime& rt){
         // Reset per-binding evidence even if the native actor survived a
         // transient world/session reset. Never reopen an expired occurrence.
         const auto receiptEpoch=combat::receiptEpoch.load();
-        if(n.pairReceiptEpoch!=receiptEpoch){ReleasePairWatch(index,n,true);n.pairInbox={};n.pairReceiptEpoch=receiptEpoch;}
+        if(n.pairReceiptEpoch!=receiptEpoch){ReleasePairWatch(index,n,true);n.pairInbox={};n.reactionLookup={};n.pairReceiptEpoch=receiptEpoch;}
         auto& inbox=n.pairInbox;
         inbox.Expire(pairNow);
         if(inbox.Match(pairEvidence))++combat::pairEvidenceMatched;
         else if(pairEvidence.Valid()&&inbox.entry.Valid()&&pairEvidence.param==inbox.entry.param)inbox.Close();
-        // Probe only live entry evidence. Report each failed gate without
-        // weakening identity, authority, native ownership or geometric checks.
-        if(inbox.entry.Valid()&&!inbox.closed&&!inbox.matched&&now>=n.nextPairProbe){
+        if(pair)n.lastNativePairAt=pairNow;
+        // Prefer explicit native pair evidence. If it is absent, an
+        // independently applied, exact paired reaction may be recovered
+        // by a bounded local ThrowParam lookup instead.
+        const bool explicitPair=inbox.entry.Valid()&&!inbox.closed&&!inbox.matched;
+        const bool possibleReaction=!pair&&!explicitPair&&animation::pair_clip::HasSpecialSource(v);
+        if((explicitPair||possibleReaction)&&now>=n.nextPairProbe){
             n.nextPairProbe=now+std::chrono::milliseconds(50);
             const auto tryPair=[&](){
                 using namespace animation::pair_clip;
                 if(pair||resetting||std::any_of(remote.begin(),remote.end(),[&](const NetActor& peer){return peer.pairWatch.Busy(pairNow);}))
                     return RejectPairProbe(PairProbeReject::Busy);
                 const auto sampleAge=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-in.at).count();
-                if(!Fresh(pairNow-inbox.entryAt,1200)||!Fresh(sampleAge,300))return RejectPairProbe(PairProbeReject::Age);
+                if(!Fresh(sampleAge,300))return RejectPairProbe(PairProbeReject::Age);
                 if(invasion::DecideHit(a.role,netLocalRole.load(),invasion::Target::Player,true,false)!=invasion::HitDecision::Authorize)
                     return RejectPairProbe(PairProbeReject::Role);
-                if(n.pairFallbackInstance==inbox.instance)return RejectPairProbe(PairProbeReject::Repeat);
-                const auto base=ReadPlan(rt,heap,inbox.entry.param);
-                if(!base.Valid())return RejectPairProbe(PairProbeReject::Plan);
-                // A verified continuation uses a different native pair of
-                // clips. Select it from the actual source timeline; never
-                // replay the entry just because that was the first receipt.
-                const auto continuation=PhasePlan(base,1);
-                auto plan=base;
-                auto source=Source(v,base);
-                int selectedPhase=0;
-                if(inbox.continuationAt>=0&&Fresh(pairNow-inbox.continuationAt,1200)&&continuation.Valid()){
-                    const auto continued=Source(v,continuation);
-                    if(continued.token>=0){source=continued;plan=continuation;selectedPhase=1;}
-                }
-                if(source.token<0)return RejectPairProbe(PairProbeReject::Source);
-                auto remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot);
-                if(remoteTrack.token<0)remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot==28?12:28);
-                if(remoteTrack.token<0)return RejectPairProbe(PairProbeReject::Track);
-                if(!PhaseCompatible(remoteTrack.time,source.elapsed,sampleAge))return RejectPairProbe(PairProbeReject::Phase);
-                if(source.token==n.pairFallbackToken&&inbox.entry.param==n.pairFallbackParam)
-                    return RejectPairProbe(PairProbeReject::Repeat);
-                if(!EntryEvidence(base,inbox.entry,inbox.reaction,inbox.reactionSlot,
-                   inbox.reactionAt>=0&&Fresh(pairNow-inbox.reactionAt,1200)))return RejectPairProbe(PairProbeReject::Evidence);
+                combat::Binding bound{};
+                {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
+                if(bound.actor!=a.entity||bound.generation!=in.generation||bound.map!=int32_t(*map)||
+                   bound.receiptEpoch!=n.pairReceiptEpoch||!combat::authority::FreshBinding(bound))
+                    return RejectPairProbe(PairProbeReject::Binding);
                 Pose localPose{},remotePose{};
                 if(!ReadPose(heap,w.local,localPose)||!ReadPose(heap,a.entity,remotePose))
                     return RejectPairProbe(PairProbeReject::Pose);
                 float distance2=0.f;
                 for(size_t k=0;k<3;++k){const float d=localPose.position[k]-remotePose.position[k];distance2+=d*d;}
-                if(!std::isfinite(distance2)||distance2>16.f)return RejectPairProbe(PairProbeReject::Distance);
+                if(!std::isfinite(distance2)||distance2>(explicitPair?16.f:6.25f))return RejectPairProbe(PairProbeReject::Distance);
+                ClipPlan base{},plan{};
+                SourceClip source{};
+                int selectedPhase=0,pairParam=-1,occurrence=0;
+                int64_t evidenceAt=-1;
+                combat::AppliedPairDamage witness{};
+                if(explicitPair){
+                    if(!Fresh(pairNow-inbox.entryAt,1200))return RejectPairProbe(PairProbeReject::Age);
+                    if(n.pairFallbackInstance==inbox.instance)return RejectPairProbe(PairProbeReject::Repeat);
+                    pairParam=inbox.entry.param;occurrence=inbox.instance;evidenceAt=inbox.entryAt;
+                    base=ReadPlan(rt,heap,pairParam);
+                    if(!base.Valid())return RejectPairProbe(PairProbeReject::Plan);
+                    plan=base;source=Source(v,base);
+                    const auto continuation=PhasePlan(base,1);
+                    if(inbox.continuationAt>=0&&Fresh(pairNow-inbox.continuationAt,1200)&&continuation.Valid()){
+                        const auto continued=Source(v,continuation);
+                        if(continued.token>=0){source=continued;plan=continuation;selectedPhase=1;}
+                    }
+                    if(!EntryEvidence(base,inbox.entry,inbox.reaction,inbox.reactionSlot,
+                       inbox.reactionAt>=0&&Fresh(pairNow-inbox.reactionAt,1200)))return RejectPairProbe(PairProbeReject::Evidence);
+                }else{
+                    witness=combat::PeekAppliedReaction(bound,w.local,Clock::now());
+                    if(witness.sequence<=0)return; // ordinary special-slot playback has no qualified hit
+                    evidenceAt=std::chrono::duration_cast<std::chrono::milliseconds>(witness.captured.time_since_epoch()).count();
+                    if(!ReactionOnlyWindow(pairNow,evidenceAt,inbox.lastEvidenceAt,n.lastNativePairAt))return;
+                    if(n.pairFallbackInstance==witness.sequence)return RejectPairProbe(PairProbeReject::Repeat);
+                    auto& lookup=n.reactionLookup;
+                    if(lookup.sequence!=witness.sequence){lookup={};lookup.sequence=witness.sequence;}
+                    auto current=Source(v,lookup.visual.plan);
+                    if(lookup.visual.param<0||current.id!=lookup.visual.source.id||current.token!=lookup.visual.source.token){
+                        lookup.visual={};
+                        if(lookup.attempts>=2||now<lookup.next)return;
+                        lookup.next=now+std::chrono::milliseconds(150);++lookup.attempts;++reactionOnlyLookups;
+                        lookup.visual=FindReactionVisual(rt,heap,v,witness.reaction,witness.reactionSlot);
+                        if(lookup.visual.param<0)return RejectPairProbe(PairProbeReject::Plan);
+                        ++reactionOnlyMatches;current=Source(v,lookup.visual.plan);
+                    }
+                    if(current.token<0)return RejectPairProbe(PairProbeReject::Source);
+                    base=lookup.visual.base;plan=lookup.visual.plan;source=current;
+                    selectedPhase=lookup.visual.phase;pairParam=lookup.visual.param;occurrence=witness.sequence;
+                }
+                if(source.token<0)return RejectPairProbe(PairProbeReject::Source);
+                const auto sampledAt=std::chrono::duration_cast<std::chrono::milliseconds>(in.at.time_since_epoch()).count();
+                if(!explicitPair&&!ReactionFitsSource(evidenceAt,sampledAt,source.elapsed))return RejectPairProbe(PairProbeReject::Phase);
+                auto remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot);
+                if(remoteTrack.token<0)remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot==28?12:28);
+                if(remoteTrack.token<0)return RejectPairProbe(PairProbeReject::Track);
+                if(!PhaseCompatible(remoteTrack.time,source.elapsed,sampleAge))return RejectPairProbe(PairProbeReject::Phase);
+                if(SameVisualSource(source.id,source.token,remoteTrack.token,n.pairFallbackSourceId,
+                   n.pairFallbackToken,n.pairFallbackReplicaToken))return RejectPairProbe(PairProbeReject::Repeat);
                 const auto graph=ReadyGraph(rt,heap,w.local,a.entity,plan.recipient);
                 if(!graph.component)return RejectPairProbe(PairProbeReject::Graph);
-                combat::Binding bound{};
-                {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
                 if(Component(heap,w.local)!=graph.component||Component(heap,a.entity)==graph.component||
-                   bound.actor!=a.entity||bound.generation!=in.generation||bound.map!=int32_t(*map)||
-                   bound.receiptEpoch!=n.pairReceiptEpoch||!combat::authority::FreshBinding(bound))
-                    return RejectPairProbe(PairProbeReject::Binding);
+                   !combat::authority::FreshBinding(bound))return RejectPairProbe(PairProbeReject::Binding);
                 // Consume the contact at the last preflight boundary, after
                 // rechecking the graph. A rejected native dispatch itself
                 // may have side effects and is never retried.
@@ -3428,19 +3468,24 @@ void TickNetwork(const Runtime& rt){
                     const auto dispatchStamp=std::chrono::duration_cast<std::chrono::milliseconds>(dispatchNow.time_since_epoch()).count();
                     const auto dispatchAge=std::chrono::duration_cast<std::chrono::milliseconds>(dispatchNow-in.at).count();
                     const auto currentTrack=ExactTrack(heap,a.entity,source.id,remoteTrack.slot);
-                    if(!Fresh(dispatchStamp-inbox.entryAt,1200)||!combat::authority::FreshBinding(bound)||
+                    if(!Fresh(dispatchStamp-evidenceAt,explicitPair?1200:900)||!combat::authority::FreshBinding(bound)||
                        currentTrack.token!=remoteTrack.token||!PhaseCompatible(currentTrack.time,source.elapsed,dispatchAge))return false;
-                    if(!combat::ConsumeIncomingPairProof(bound,w.local,dispatchNow,inbox.instance,inbox.entryAt,plan.recipient,
-                       selectedPhase==1?base.recipient:-1)){
-                        RejectPairProbe(PairProbeReject::Contact);return false;
-                    }
-                    attempted=true;n.pairFallbackInstance=inbox.instance;
-                    n.pairFallbackToken=source.token;n.pairFallbackParam=inbox.entry.param;
+                    const auto checked=ReadPlan(rt,heap,pairParam);
+                    if(checked.initiator!=base.initiator||checked.recipient!=base.recipient)return false;
+                    const bool proof=explicitPair?
+                        combat::ConsumeIncomingPairProof(bound,w.local,dispatchNow,occurrence,evidenceAt,plan.recipient,
+                            selectedPhase==1?base.recipient:-1):
+                        combat::ConsumeAppliedReaction(bound,w.local,dispatchNow,witness.sequence,plan.recipient);
+                    if(!proof){RejectPairProbe(PairProbeReject::Contact);return false;}
+                    attempted=true;n.pairFallbackInstance=occurrence;
+                    n.pairFallbackToken=source.token;n.pairFallbackParam=pairParam;
+                    n.pairFallbackSourceId=source.id;n.pairFallbackReplicaToken=remoteTrack.token;
                     ++pairClipCandidates;pairClipLastId=plan.recipient;
                     return true;
                 });
                 if(!attempted){RejectPairProbe(PairProbeReject::Preflight);return;}
                 if(result==PlayResult::Submitted||result==PlayResult::Partial){
+                    if(!explicitPair)++reactionOnlySubmissions;
                     if(result==PlayResult::Submitted){
                         ++pairClipSubmitted;
                         ArmRecipientStartup(rt,heap,w.local,a.entity,graph,plan.recipient,remoteTrack);
@@ -5169,6 +5214,9 @@ std::string NetworkStatus(){
         " · unconfirmed/interrupted "+std::to_string(pairClipUnconfirmed.load())+
         " · native contact proof "+std::to_string(combat::pairProofNative.load())+
         " · applied damage proof "+std::to_string(combat::pairProofDamage.load())+
+        " · reaction-only lookups "+std::to_string(reactionOnlyLookups.load())+
+        " · matched "+std::to_string(reactionOnlyMatches.load())+
+        " · submitted "+std::to_string(reactionOnlySubmissions.load())+
         " · hook evidence "+std::to_string(combat::pairHookEvidence.load())+
         " · frame evidence "+std::to_string(combat::pairFrameEvidence.load())+
         " · reaction evidence "+std::to_string(combat::pairReactionEvidence.load())+

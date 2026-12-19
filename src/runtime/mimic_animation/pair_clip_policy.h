@@ -65,6 +65,24 @@ constexpr bool EntryEvidence(ClipPlan plan,PairEvidence pair,int reaction,int sl
         (reaction<0||(freshReaction&&Corroborates(plan,pair,reaction,slot)));
 }
 constexpr bool Fresh(int64_t age,int64_t limit){return age>=0&&age<=limit;}
+// The fallback must be a newly applied hit carrying an exact special-slot
+// reaction, not a recent native pair that already played or escaped.
+constexpr bool ReactionOnlyWindow(int64_t now,int64_t captured,int64_t lastEvidence,int64_t lastNative){
+    return captured>=0&&Fresh(now-captured,900)&&
+        (lastEvidence<0||(now-lastEvidence>1500&&captured-lastEvidence>1000))&&
+        (lastNative<0||(now-lastNative>1500&&captured-lastNative>1000));
+}
+// Both the receipt and source clock are mapped into the receiving
+// device's monotonic time. Bound their relative event age without assuming
+// synchronized clocks or exact arrival order.
+constexpr bool ReactionFitsSource(int64_t captured,int64_t sampled,int elapsed){
+    if(captured<0||sampled<0||elapsed<0||elapsed>900)return false;
+    const auto relative=captured-sampled+elapsed;
+    return relative>=-250&&relative<=1000;
+}
+constexpr bool SameVisualSource(int id,int token,int replicaToken,int oldId,int oldToken,int oldReplicaToken){
+    return id>=0&&id==oldId&&((token>=0&&token==oldToken)||(replicaToken>=0&&replicaToken==oldReplicaToken));
+}
 // Damage receipts and pair observations are separate streams of events in
 // the same per-sender sequence; only consume a fresh, actually applied
 // damage witness close to this occurrence. An explicit mismatching
@@ -85,7 +103,7 @@ constexpr bool PairDamageCorroborates(int occurrence,int sequence,int64_t entryA
 // the current peer generation; no damage is carried by these observations.
 struct PairInbox {
     int32_t instance=0, reaction=-1, reactionSlot=-1, reactionSequence=0;
-    int64_t entryAt=-1,reactionAt=-1,continuationAt=-1;
+    int64_t entryAt=-1,reactionAt=-1,continuationAt=-1,lastEvidenceAt=-1;
     PairEvidence entry{};
     bool closed=false,matched=false;
     constexpr bool Accept(int32_t occurrence,int32_t sequence,PairEvidence evidence,
@@ -96,6 +114,7 @@ struct PairInbox {
         if(occurrence>instance){*this={};instance=occurrence;}
         if(closed)return false;
         if(entry.Valid()&&entry.param!=evidence.param)return false;
+        if(captured>lastEvidenceAt)lastEvidenceAt=captured;
         if(!ActiveFromInitiator(evidence)){
             Close();return true;
         }

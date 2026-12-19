@@ -8,8 +8,9 @@ using namespace runtime_access;
 // Independent read-only ThrowParam lookup. Match both the sorted index and
 // the row ID. All bytes must be inside the currently loaded guest heap.
 // Do not call the native lookup's default-row fallback or pair initializer.
-inline ClipPlan ReadPlan(const Runtime& rt,const Heap& heap,int32_t param){
-    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId||param<0)return {};
+struct ThrowTableView {uintptr_t root=0,container=0,table=0,sorted=0;uint16_t count=0;int32_t raw=0;};
+inline ThrowTableView ReadThrowTable(const Runtime& rt,const Heap& heap){
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return {};
     const auto addr=rt.main.Addr(0x2314c08);
     if(!InRange(rt.main.base(),rt.main.size(),addr,sizeof(uintptr_t)))return {};
     uintptr_t root=0;std::memcpy(&root,reinterpret_cast<const void*>(addr),sizeof(root));
@@ -24,6 +25,21 @@ inline ClipPlan ReadPlan(const Runtime& rt,const Heap& heap,int32_t param){
     const auto sorted=table+((uint32_t(raw)+15u)&~15u);
     if(!heap.Contains(sorted,size_t(count)*8,4)||
        !heap.Contains(table+0x30,size_t(count)*12,4))return {};
+    return {root,container,table,sorted,count,raw};
+}
+inline bool SameThrowTable(const Runtime& rt,const Heap& heap,const ThrowTableView& v){
+    const auto addr=rt.main.Addr(0x2314c08);
+    if(!v.table||!InRange(rt.main.base(),rt.main.size(),addr,sizeof(uintptr_t)))return false;
+    uintptr_t root=0;std::memcpy(&root,reinterpret_cast<const void*>(addr),sizeof(root));
+    return root==v.root&&heap.Read<uintptr_t>(v.root+8)==v.container&&heap.Read<uintptr_t>(v.container+0x38)==v.table&&
+           heap.Read<uint16_t>(v.table+0xa)==v.count&&heap.Read<int32_t>(v.table-0x10)==v.raw;
+}
+inline ClipPlan ReadPlan(const Runtime& rt,const Heap& heap,int32_t param){
+    if(param<0)return {};
+    const auto view=ReadThrowTable(rt,heap);
+    if(!view.table)return {};
+    const auto table=view.table,sorted=view.sorted;
+    const auto count=view.count;
     unsigned lo=0,hi=count;
     while(lo<hi){
         const unsigned mid=lo+(hi-lo)/2;
@@ -39,8 +55,7 @@ inline ClipPlan ReadPlan(const Runtime& rt,const Heap& heap,int32_t param){
         if(offset>0x4000000||offset<0x30||!heap.Contains(table+offset,0x3c,4))return {};
         const auto row=table+offset;
         ClipPlan plan{heap.Read<int32_t>(row+0x24),heap.Read<int32_t>(row+0x28)};
-        if(heap.Read<uintptr_t>(root+8)!=container||heap.Read<uintptr_t>(container+0x38)!=table||
-           heap.Read<uint16_t>(table+0xa)!=count||heap.Read<int32_t>(table-0x10)!=raw||
+        if(!SameThrowTable(rt,heap,view)||
            heap.Read<uint32_t>(entry)!=uint32_t(param)||heap.Read<int32_t>(entry+4)!=idx||
            heap.Read<uint32_t>(record)!=uint32_t(param)||heap.Read<uint32_t>(record+4)!=offset)return {};
         return plan.Valid()?plan:ClipPlan{};
@@ -57,6 +72,47 @@ inline SourceClip Source(const NetState& state,ClipPlan plan){
     return {};
 }
 inline int SourceToken(const NetState& state,ClipPlan plan){return Source(state,plan).token;}
+inline bool HasSpecialSource(const NetState& state){
+    for(int l=0;l<2;++l){
+        const int iw=l?111:108,base=l?118:113,id=state[iw];
+        if(SourceFrame({id,id},id,state[iw+1],state[base],state[base+1],state[base+3],state[base+4]))return true;
+    }
+    return false;
+}
+// Value-only result, never retained pointers into the ThrowParam table.
+// A damage receipt cannot invent a pair type: the local table and source
+// timeline must agree on a single visual reaction/phase. Equivalent rows
+// are allowed because the exact requested output clip is unchanged.
+struct ReactionVisual {int param=-1,phase=-1;ClipPlan base{},plan{};SourceClip source{};};
+inline ReactionVisual FindReactionVisual(const Runtime& rt,const Heap& heap,const NetState& state,int reaction,int slot){
+    if(!SpecialSlot(slot)||!hybrid_animation::CriticalClip(reaction)||!HasSpecialSource(state))return {};
+    const auto view=ReadThrowTable(rt,heap);
+    if(!view.table||view.count>4096)return {}; // bounded per damage receipt, never per idle frame
+    ReactionVisual result{};
+    for(unsigned idx=0;idx<view.count;++idx){
+        const auto record=view.table+0x30+size_t(idx)*12;
+        const auto id=heap.Read<uint32_t>(record),offset=heap.Read<uint32_t>(record+4);
+        if(id>0x7fffffffu||offset<0x30||offset>0x4000000||!heap.Contains(view.table+offset,0x3c,4))continue;
+        const auto row=view.table+offset;
+        const int recipient=heap.Read<int32_t>(row+0x28);
+        if(recipient!=reaction&&(recipient<0||recipient>0xffffff-3||recipient+3!=reaction))continue;
+        const auto base=ReadPlan(rt,heap,int32_t(id)); // verify sorted ID and row
+        if(!base.Valid()||base.recipient!=recipient)continue;
+        for(int phase=0;phase<2;++phase){
+            const auto plan=PhasePlan(base,phase);
+            if(!plan.Valid()||plan.recipient!=reaction)continue;
+            const auto source=Source(state,plan);
+            if(source.token<0)continue;
+            if(result.param>=0&&(result.source.id!=source.id||result.source.token!=source.token||
+               result.source.slot!=source.slot||result.phase!=phase))return {}; // ambiguous, fail closed
+            if(result.param<0)result={int32_t(id),phase,base,plan,source};
+        }
+    }
+    if(result.param<0||!SameThrowTable(rt,heap,view))return {};
+    const auto checked=ReadPlan(rt,heap,result.param);
+    if(checked.initiator!=result.base.initiator||checked.recipient!=result.base.recipient)return {};
+    return result;
+}
 inline Timeline ExactTrack(const Heap& heap,uintptr_t actor,int id,int slot){
     if(id<0||!SpecialSlot(slot))return {};
     const auto component=Component(heap,actor),slots=Slots(heap,component);

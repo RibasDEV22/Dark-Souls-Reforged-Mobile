@@ -37,7 +37,7 @@ constexpr bool CoalescedPairTests(){
     pc::PairInbox inbox;
     return inbox.Accept(1,1,{42,0x0201},-1,-1,100)&&
            inbox.Accept(1,2,{42,0x0403},-1,-1,200)&&
-           !inbox.closed&&inbox.entryAt==100&&inbox.continuationAt==200&&
+           !inbox.closed&&inbox.entryAt==100&&inbox.continuationAt==200&&inbox.lastEvidenceAt==200&&
            pc::EntryEvidence({3201,9000},inbox.entry,-1,-1,false)&&
            !inbox.Accept(1,3,{43,0x0403},-1,-1,250)&&
            inbox.Match({42,0x0304});
@@ -125,6 +125,21 @@ constexpr bool VisualPhaseRepairTests(){
     return !r.ObservePhase(10,0,1250)&&!r.Ready(1250,.3f,false,false,false);
 }
 static_assert(VisualPhaseRepairTests());
+static_assert(pc::ReactionOnlyWindow(1000,900,-1,-1));
+static_assert(pc::ReactionOnlyWindow(3000,2900,1000,1000));
+static_assert(!pc::ReactionOnlyWindow(1000,99,-1,-1));
+static_assert(!pc::ReactionOnlyWindow(1000,1100,-1,-1));
+static_assert(!pc::ReactionOnlyWindow(3000,2900,1600,-1));
+static_assert(!pc::ReactionOnlyWindow(3000,2900,-1,1600));
+static_assert(!pc::ReactionOnlyWindow(3000,2000,-1,-1));
+static_assert(pc::ReactionFitsSource(1000,1100,200));
+static_assert(pc::ReactionFitsSource(1300,1100,200));
+static_assert(!pc::ReactionFitsSource(500,1100,200));
+static_assert(!pc::ReactionFitsSource(2050,1100,200));
+static_assert(pc::SameVisualSource(3201,10,15,3201,10,20));
+static_assert(pc::SameVisualSource(3201,11,15,3201,10,15));
+static_assert(!pc::SameVisualSource(3201,11,16,3201,10,15));
+static_assert(!pc::SameVisualSource(3201,10,15,3203,10,15));
 static_assert(pc::RecipientStartupGrace(0,true,true,true,false,false));
 static_assert(pc::RecipientStartupGrace(180,true,true,true,false,false));
 static_assert(!pc::RecipientStartupGrace(181,true,true,true,false,false));
