@@ -23,6 +23,7 @@ final class SessionDashboard {
     private final Activity activity;
     private final Runnable onDismiss;
     private Dialog dialog;
+    private boolean openSettingsOnDismiss;
     private TextView character, level, souls, humanity;
 
     SessionDashboard(Activity activity, Runnable onDismiss) {
@@ -241,15 +242,19 @@ final class SessionDashboard {
         resumeParams.rightMargin = dp(8);
         actions.addView(resume, resumeParams);
         TextView settings = button(Strings.t("session_settings"), "settings", false, () -> {
+            openSettingsOnDismiss = true;
             dialog.dismiss();
-            SettingsMenu.showSettings(activity);
         });
         actions.addView(settings, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(actions);
 
         dialog.setContentView(root);
         dialog.setCanceledOnTouchOutside(false);
-        dialog.setOnDismissListener(d -> onDismiss.run());
+        dialog.setOnDismissListener(d -> {
+            onDismiss.run();
+            if (openSettingsOnDismiss && !activity.isFinishing() && !activity.isDestroyed())
+                SettingsMenu.showSettings(activity);
+        });
         Window w = dialog.getWindow();
         if (w != null) {
             w.setBackgroundDrawableResource(android.R.color.transparent);

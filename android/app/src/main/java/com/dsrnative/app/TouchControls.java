@@ -378,11 +378,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private boolean mShown = true;
     private int mSessionMenuPointer = -1;
+    private static final float SESSION_MENU_INSET_DP = 12f;
 
     private boolean onSessionMenu(float x, float y) {
         float size = 48f * mDensity;
-        return x >= 8f * mDensity && x <= 8f * mDensity + size
-                && y >= 8f * mDensity && y <= 8f * mDensity + size;
+        float inset = SESSION_MENU_INSET_DP * mDensity;
+        return x >= inset && x <= inset + size && y >= inset && y <= inset + size;
     }
 
     private static final int K_BUTTON = 0, K_STICK = 1, K_RSTICK = 2, K_NONE = 3, K_ACTION = 4;
@@ -1887,7 +1888,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         if (mEditing) c.drawColor(0x50000000);
         final Map<String, Bitmap> skin = sSkin;
         if (!mEditing) {
-            float left = 8f * mDensity, top = 8f * mDensity, size = 48f * mDensity;
+            float left = SESSION_MENU_INSET_DP * mDensity, top = SESSION_MENU_INSET_DP * mDensity, size = 48f * mDensity;
             Bitmap menuIcon = sSessionMenuIcon;
             if (menuIcon != null) {
                 mFill.setColor(Color.WHITE);
