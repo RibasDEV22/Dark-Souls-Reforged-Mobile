@@ -240,22 +240,36 @@ inline bool IdlePairNode(const Heap& heap,uintptr_t actor){
     return heap.Contains(node,0xb0)&&heap.Read<uintptr_t>(node+8)==actor&&
         heap.Read<uint8_t>(node+0x20)==0;
 }
+// Bounded diagnostics: report only the first occurrence and powers of two.
+enum class PairReject : unsigned { Hooks, Binding, Payload, Identity, Manager, Isolation, Health, LocalNode, RemoteNode, Count };
+inline std::array<std::atomic<unsigned>,static_cast<unsigned>(PairReject::Count)> pairRejects{};
+inline bool RejectPair(PairReject reason){
+    const auto index=static_cast<unsigned>(reason);
+    const unsigned count=pairRejects[index].fetch_add(1,std::memory_order_relaxed)+1;
+    if(count && !(count&(count-1)))
+        LOGI("MimicCombat","pair admission rejected reason=%u count=%u",index,count);
+    return false;
+}
 inline bool CanAdmitIncomingPair(const Runtime& rt,const Heap& heap,const Binding& b,
                                  uintptr_t victim,uintptr_t attacker,const void* payload,uintptr_t arg5){
-    if(!payload||!netEnabled.load()||!pairProcessApplyHook.load()||hpHooks.load()!=2||
-       b.receiptEpoch!=receiptEpoch.load()||!FreshBinding(b))return false;
-    // Ghidra 02d6b88: payload+0xb5==1, +0x114==0 and arg5 bit 0 clear
-    // select the original throw admission branch. Payload is already a
-    // live native Process argument (often stack-backed, not heap-backed).
+    if(!payload||!netEnabled.load()||!pairProcessApplyHook.load()||hpHooks.load()!=2)
+        return RejectPair(PairReject::Hooks);
+    if(b.receiptEpoch!=receiptEpoch.load()||!FreshBinding(b))return RejectPair(PairReject::Binding);
     const auto bytes=static_cast<const uint8_t*>(payload);
+    // Ordinary contacts are not pair attempts; avoid noisy logging.
     if(!IncomingPairCandidate(true,true,bytes[0xb5],bytes[0x114],arg5))return false;
     const auto live=ReadLivePlayerTable(rt,heap);
-    return live&&live.local==victim&&b.actor==attacker&&b.manager==live.manager&&
-        heap.Contains(live.manager,0x548)&&heap.Read<int32_t>(live.manager+0x544)==0&&
-        RegisteredMimic(rt,heap,live,attacker,b.profile,b.key)&&
-        IsolatedAnimation(rt,heap,victim,attacker)&&
-        heap.Read<int32_t>(victim+0x388)>0&&heap.Read<int32_t>(attacker+0x388)>0&&
-        IdlePairNode(heap,victim)&&IdlePairNode(heap,attacker);
+    if(!live||live.local!=victim||b.actor!=attacker||b.manager!=live.manager)
+        return RejectPair(PairReject::Identity);
+    if(!heap.Contains(live.manager,0x548)||heap.Read<int32_t>(live.manager+0x544)!=0)
+        return RejectPair(PairReject::Manager);
+    if(!RegisteredMimic(rt,heap,live,attacker,b.profile,b.key))return RejectPair(PairReject::Identity);
+    if(!IsolatedAnimation(rt,heap,victim,attacker))return RejectPair(PairReject::Isolation);
+    if(heap.Read<int32_t>(victim+0x388)<=0||heap.Read<int32_t>(attacker+0x388)<=0)
+        return RejectPair(PairReject::Health);
+    if(!IdlePairNode(heap,victim))return RejectPair(PairReject::LocalNode);
+    if(!IdlePairNode(heap,attacker))return RejectPair(PairReject::RemoteNode);
+    return true;
 }
 inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t mode,
                     uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
