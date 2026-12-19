@@ -46,7 +46,7 @@ struct Native {
 // No contact count or synthetic hit cooldown: the engine still owns multihit.
 struct Window {
     Source source{};
-    Native native{},previousNative{};
+    Native native{},previousNative{},rejectedNative{};
     int64_t sampleAt=-1,sourceProgress=-1,nativeProgress=-1,expires=-1;
     bool present=false,closed=false;
     Verdict stopReason=Verdict::NoAction;
@@ -58,14 +58,16 @@ struct Window {
         if(s.token!=source.token){
             if(!NewerToken(s.token,source.token))return;
             const auto old=native.clock?native:previousNative;
+            const auto rejected=rejectedNative;
             *this={};
-            previousNative=old;
+            previousNative=old;rejectedNative=rejected;
             source=s;sampleAt=sourceProgress=sampled;
             present=s.Active();closed=!present;
             expires=present?sampled+int64_t(s.duration)-s.elapsed+kTailGraceMs:sampled;
             return;
         }
         if(sampled==sampleAt)return; // repeated frame, not new evidence
+        if(sampled-sampleAt>kSampleMaxAge){sampleAt=sampled;Stop(Verdict::NetworkExpired);return;}
         sampleAt=sampled;
         if(!s.Active()||s.clip!=source.clip||s.elapsed+100<source.elapsed){
             present=false;Stop(Verdict::NoAction);return;
@@ -98,12 +100,16 @@ struct Window {
         if(!native.clock){
             // A new source token must not adopt the preceding native attack
             // if the same allocation continues without a real restart.
-            if(observed.SameInstance(previousNative)&&
-               !(observed.elapsed<=200&&previousNative.elapsed-observed.elapsed>=120))
+            const auto continued=[&](const Native& old){
+                return observed.SameInstance(old)&&
+                    !(observed.elapsed<=200&&old.elapsed-observed.elapsed>=120);
+            };
+            if(continued(previousNative)||continued(rejectedNative))
                 return Verdict::Replay;
             native=observed;nativeProgress=now;return Verdict::Allow;
         }
         if(!observed.SameInstance(native)||observed.elapsed+100<native.elapsed){
+            rejectedNative=observed;
             return Stop(Verdict::Replay);
         }
         if(observed.elapsed>=native.elapsed+5){
