@@ -103,7 +103,7 @@ inline void RecordIncomingContact(const Binding& b,uintptr_t victim){
 // accepted outgoing receipt is then the independent contact witness.
 // Both routes are one-shot and preserve the same registered binding.
 inline bool ConsumeIncomingPairProof(const Binding& b,uintptr_t victim,Clock::time_point now,
-                                    int occurrence,int64_t entryAt,int recipient){
+                                    int occurrence,int64_t entryAt,int recipient,int alternate=-1){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return false;
     std::lock_guard lock(pvpMutex);
     const auto epoch=receiptEpoch.load();
@@ -116,7 +116,7 @@ inline bool ConsumeIncomingPairProof(const Binding& b,uintptr_t victim,Clock::ti
     const auto stamp=[](Clock::time_point at){return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();};
     const bool confirmed=d.epoch==epoch&&d.victim==victim&&d.attacker==b.actor&&d.profile==b.profile&&
         d.manager==b.manager&&d.generation==b.generation&&d.map==b.map&&d.key==b.key&&d.captured!=Clock::time_point{}&&
-        animation::pair_clip::PairDamageCorroborates(occurrence,d.sequence,entryAt,stamp(d.captured),stamp(now),d.reaction,recipient);
+        animation::pair_clip::PairDamageCorroborates(occurrence,d.sequence,entryAt,stamp(d.captured),stamp(now),d.reaction,recipient,alternate);
     if(!native&&!confirmed)return false;
     if(native){++pairProofNative;c={};}
     else ++pairProofDamage;

@@ -417,9 +417,12 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,stamp,n.lastUnpairedToken);
     if(!pair||!pair_clip::ActiveFromInitiator(pair.Evidence())||pair.param>0x7fffffffu){n.nativeVisual={};return;}
     auto& repair=n.nativeVisual;
-    const auto plan=pair_clip::ReadPlan(rt,heap,int32_t(pair.param));
-    if(!plan.Valid())return;
-    repair.Observe(int32_t(pair.param),stamp);
+    const auto base=pair_clip::ReadPlan(rt,heap,int32_t(pair.param));
+    if(!base.Valid())return;
+    const auto observed=pair_clip::CapturePairedTrack(heap,local,base,pair.localState,28);
+    if(observed.phase<0||observed.track.token<0)return;
+    const auto plan=pair_clip::PhasePlan(base,observed.phase);
+    if(!plan.Valid()||!repair.ObservePhase(int32_t(pair.param),observed.phase,stamp))return;
     const auto slots=pair_clip::InspectEntrySlots(heap,graph.dc,plan.recipient);
     if(slots.active){
         if(repair.MarkObserved()&&repair.submitted)++nativeVisualRecovered;
@@ -428,9 +431,8 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     // Missing playback can be a pending native request, not a missing
     // animation. Give the original consumer priority and never restart
     // an observed or completed matching instance.
-    const auto source=pair_clip::CaptureEntry(rt,heap,local,28);
-    if(source.id<0||source.token<0||!pair_clip::InitiatorVariant(source.id,plan.initiator)||
-       !repair.Ready(stamp,source.time,slots.pending,slots.occupied,slots.matching))return;
+    const auto& source=observed.track;
+    if(!repair.Ready(stamp,source.time,slots.pending,slots.occupied,slots.matching))return;
     repair.attempted=true;++nativeVisualMissing;
     const auto accepted=pair_clip::RestoreReplicaEntry(rt,heap,local,entity,int32_t(pair.param),plan.recipient,graph.dc,graph.ds);
     repair.submitted=accepted>0;

@@ -37,7 +37,7 @@ constexpr bool CoalescedPairTests(){
     pc::PairInbox inbox;
     return inbox.Accept(1,1,{42,0x0201},-1,-1,100)&&
            inbox.Accept(1,2,{42,0x0403},-1,-1,200)&&
-           !inbox.closed&&inbox.entryAt==100&&
+           !inbox.closed&&inbox.entryAt==100&&inbox.continuationAt==200&&
            pc::EntryEvidence({3201,9000},inbox.entry,-1,-1,false)&&
            !inbox.Accept(1,3,{43,0x0403},-1,-1,250)&&
            inbox.Match({42,0x0304});
@@ -54,7 +54,26 @@ static_assert(!pc::PairDamageCorroborates(20,10,1000,1200,1300,-1,9000));
 static_assert(!pc::PairDamageCorroborates(20,21,1000,700,1300,-1,9000));
 static_assert(!pc::PairDamageCorroborates(20,21,1000,1200,2300,-1,9000));
 static_assert(!pc::PairDamageCorroborates(20,21,1000,2000,2100,-1,9000));
+static_assert(pc::PhasePlan({3201,9000},1).initiator==3203);
+static_assert(pc::PhasePlan({3201,9000},1).recipient==9003);
+static_assert(!pc::PhasePlan({0xffffff,9000},1).Valid());
+static_assert(!pc::PhasePlan({3201,0xffffff},1).Valid());
+static_assert(!pc::PhasePlan({3201,9000},2).Valid());
+static_assert(pc::ActualPhase({3201,9000},3,233203)==1);
+static_assert(pc::ActualPhase({3201,9000},3,234203)==1);
+static_assert(pc::ActualPhase({3201,9000},4,9003)==1);
+static_assert(pc::ActualPhase({3201,9000},3,233201)==0);
+static_assert(pc::ActualPhase({3201,9000},1,233203)==-1);
+static_assert(pc::ActualPhase({3201,9000},2,9003)==-1);
+static_assert(pc::ActualPhase({3201,9000},6,9003)==-1);
+static_assert(pc::PairCaptureCandidate({3201,9000},3,233203,233203,28,false,false,1,.1f,1.f));
+static_assert(pc::PairCaptureCandidate({3201,9000},4,9003,9003,12,false,false,2,.1f,1.f));
+static_assert(!pc::PairCaptureCandidate({3201,9000},3,233201,233203,28,false,false,1,.1f,1.f));
+static_assert(!pc::PairCaptureCandidate({3201,9000},4,9000,9003,12,false,false,2,.1f,1.f));
 static_assert(pc::PairCaptureCandidate({3201,9000},3,233201,233201,28,false,false,1,.1f,1.f));
+static_assert(pc::SourceFrame(pc::PhasePlan({3201,9000},1),234203,28,100,1000,4,1));
+static_assert(pc::PairDamageCorroborates(20,21,1000,1200,1300,9000,9003,9000));
+static_assert(!pc::PairDamageCorroborates(20,21,1000,1200,1300,9001,9003,9000));
 static_assert(pc::PairCaptureCandidate({3201,9000},4,9000,9000,12,false,false,2,.1f,1.f));
 static_assert(!pc::PairCaptureCandidate({3201,9000},5,233201,233201,28,false,false,1,.1f,1.f));
 static_assert(pc::PhaseCompatible(.62f,150,250));
@@ -96,6 +115,16 @@ constexpr bool VisualRepairTests(){
     return !r.Ready(1900,.10f,false,false,false);
 }
 static_assert(VisualRepairTests());
+constexpr bool VisualPhaseRepairTests(){
+    pc::VisualRepair r;
+    if(!r.ObservePhase(10,0,1000)||!r.MarkObserved()||r.Ready(1100,.2f,false,false,false))return false;
+    if(!r.ObservePhase(10,1,1100)||r.observed||r.Ready(1150,.1f,false,false,false))return false;
+    if(r.ObservePhase(10,0,1150)||r.phase!=1)return false;
+    if(!r.ObservePhase(10,1,1200)||!r.Ready(1200,.2f,false,false,false))return false;
+    r.attempted=true;
+    return !r.ObservePhase(10,0,1250)&&!r.Ready(1250,.3f,false,false,false);
+}
+static_assert(VisualPhaseRepairTests());
 static_assert(pc::KeepLiveOneShot(true,false,-1,false));
 static_assert(pc::KeepLiveOneShot(false,true,2,false));
 static_assert(!pc::KeepLiveOneShot(false,true,3,false));

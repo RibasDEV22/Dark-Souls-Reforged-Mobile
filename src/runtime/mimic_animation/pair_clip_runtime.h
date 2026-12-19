@@ -65,6 +65,23 @@ inline Timeline ExactTrack(const Heap& heap,uintptr_t actor,int id,int slot){
        !(t.time>=0.f&&t.time<t.duration-.035f))return {};
     return t;
 }
+struct PhaseTrack {Timeline track{};int phase=-1;};
+inline PhaseTrack CapturePairedTrack(const Heap& heap,uintptr_t actor,ClipPlan base,unsigned state,int preferred){
+    const auto component=Component(heap,actor),slots=Slots(heap,component);
+    if(!slots||!base.Valid())return {};
+    PhaseTrack selected{};
+    for(int slot:{preferred,28,12}){
+        if(!SpecialSlot(slot))continue;
+        const auto record=slots+size_t(slot)*0xa8;
+        const auto t=ReadTimeline(heap,component,slot);
+        if(t.token<0||!PairCaptureCandidate(base,state,heap.Read<int32_t>(record),t.id,slot,t.loop,
+            heap.Read<uint8_t>(record+0xa1)!=0,t.state,t.time,t.duration))continue;
+        const int phase=ActualPhase(base,state,t.id);
+        if(phase>selected.phase)selected={t,phase};
+        if(phase==1)break; // continuation cannot be replaced by stale entry
+    }
+    return selected;
+}
 inline Timeline CaptureEntry(const Runtime& rt,const Heap& heap,uintptr_t local,int preferred){
     if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return {};
     const auto node=native_pair::ReadNode(heap,local);
@@ -79,19 +96,11 @@ inline Timeline CaptureEntry(const Runtime& rt,const Heap& heap,uintptr_t local,
     if(!paired)return {};
     const auto plan=ReadPlan(rt,heap,int32_t(node.param));
     if(!plan.Valid())return {};
-    const auto component=Component(heap,local),slots=Slots(heap,component);
-    if(!slots)return {};
-    for(int slot:{preferred,28,12}){
-        if(!SpecialSlot(slot))continue;
-        const auto record=slots+size_t(slot)*0xa8;
-        const auto t=ReadTimeline(heap,component,slot);
-        if(PairCaptureCandidate(plan,node.state,heap.Read<int32_t>(record),t.id,slot,t.loop,
-                                heap.Read<uint8_t>(record+0xa1)!=0,t.state,t.time,t.duration)&&t.token>=0)return t;
-    }
-    return {};
+    return CapturePairedTrack(heap,local,plan,node.state,preferred).track;
 }
-// The known native entry plays two recipient slots. Do not replace
-// existing or pending one-shots, including a completed matching track.
+// Both native phases play two recipient slots. Do not replace existing
+// or pending one-shots. Completed slots can retain the same ID from an
+// earlier occurrence; the per-interaction repair ledger prevents replay.
 struct EntrySlots {bool pending=false,occupied=false,matching=false,active=false;};
 inline EntrySlots InspectEntrySlots(const Heap& heap,uintptr_t component,int id){
     EntrySlots out;
@@ -99,11 +108,15 @@ inline EntrySlots InspectEntrySlots(const Heap& heap,uintptr_t component,int id)
     if(!slots){out.occupied=true;return out;}
     for(int slot:{28,12}){
         const auto record=slots+size_t(slot)*0xa8;
-        out.pending|=heap.Read<uint8_t>(record+0xa1)!=0;
+        const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
+        out.pending|=pending;
         const auto t=ReadTimeline(heap,component,slot);
-        out.matching|=t.id==id;
-        out.active|=t.id==id&&t.token>=0&&!t.loop&&t.state>=1&&t.state<3&&t.time<t.duration-.035f;
-        out.occupied|=t.id>=0&&!t.loop&&t.state>=1&&t.state<3;
+        const bool activeState=t.id>=0&&!t.loop&&t.state>=1&&t.state<3;
+        const bool clockValid=std::isfinite(t.time)&&std::isfinite(t.duration)&&t.time>=0.f&&t.duration>0.f;
+        const bool playing=activeState&&clockValid&&t.time<t.duration-.035f;
+        out.matching|=(pending&&heap.Read<int32_t>(record)==id)||(playing&&t.id==id);
+        out.active|=playing&&t.id==id&&t.token>=0;
+        out.occupied|=activeState&&(!clockValid||playing);
     }
     return out;
 }
@@ -145,16 +158,20 @@ inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t
                                     int param,int id,uintptr_t dc,uintptr_t ds,bool localRecipient=false){
     const auto recipient=localRecipient?local:remote;
     const auto initiator=localRecipient?remote:local;
+    const auto base=ReadPlan(rt,heap,param);
+    const auto continuation=PhasePlan(base,1);
+    const int phase=base.Valid()&&base.recipient==id?0:continuation.Valid()&&continuation.recipient==id?1:-1;
+    if(phase<0)return 0;
+    const auto plan=PhasePlan(base,phase);
     const auto verified=[&](){
         const auto pair=native_pair::Read(rt,heap,local,remote);
         return pair&&pair.param==uint32_t(param)&&
             (localRecipient?ActiveFromRecipient(pair.Evidence()):ActiveFromInitiator(pair.Evidence()))&&
+            PhaseAllowed(localRecipient?pair.localState:pair.remoteState,phase)&&
             IsolatedAnimation(rt,heap,local,remote)&&Component(heap,recipient)==dc&&Slots(heap,dc)==ds&&
             heap.Read<int32_t>(remote+0x388)>0&&heap.Read<int32_t>(local+0x388)>0;
     };
     if(!verified())return 0;
-    const auto plan=ReadPlan(rt,heap,param);
-    if(!plan.Valid()||plan.recipient!=id)return 0;
     const auto sc=Component(heap,initiator),pool=heap.Read<uintptr_t>(dc+0x10);
     if(!heap.Contains(pool,0x74)||pool==heap.Read<uintptr_t>(sc+0x10)||
        !heap.Contains(heap.Read<uintptr_t>(pool+0x10),0x10)||
@@ -165,22 +182,15 @@ inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t
     if(wrapper!=rt.main.Addr(kComponentPlay)||!(Call<int>(rt,kAnimationKeyValid,pool,id)&1))return 0;
     const auto slots=InspectEntrySlots(heap,dc,id);
     if(slots.pending||slots.occupied||slots.matching||!verified())return 0;
-    const auto currentPlan=ReadPlan(rt,heap,param);
+    const auto currentBase=ReadPlan(rt,heap,param),currentPlan=PhasePlan(currentBase,phase);
     if(!currentPlan.Valid()||currentPlan.recipient!=id||currentPlan.initiator!=plan.initiator)return 0;
-    // Revalidate the initiator's live entry immediately before dispatch.
-    // A reciprocal node alone can survive the end of its animation.
-    bool initiatorLive=false;
-    const auto initiatorSlots=Slots(heap,sc);
-    if(!initiatorSlots)return 0;
-    for(int slot:{28,12}){
-        const auto rec=initiatorSlots+size_t(slot)*0xa8;
-        const auto t=ReadTimeline(heap,sc,slot);
-        if(t.token>=0&&PairCaptureCandidate(currentPlan,1,heap.Read<int32_t>(rec),
-            t.id,slot,t.loop,heap.Read<uint8_t>(rec+0xa1)!=0,t.state,t.time,t.duration)&&t.time<=.70f){
-            initiatorLive=true;break;
-        }
-    }
-    if(!initiatorLive||!verified())return 0;
+    // Select the real active initiator phase, not only the node state:
+    // the entry clip may be retiring while continuation is queued.
+    const auto currentPair=native_pair::Read(rt,heap,local,remote);
+    if(!currentPair||currentPair.param!=uint32_t(param))return 0;
+    const auto live=CapturePairedTrack(heap,initiator,currentBase,
+        localRecipient?currentPair.remoteState:currentPair.localState,28);
+    if(live.phase!=phase||live.track.token<0||live.track.time>.70f||!verified())return 0;
     const auto finalSlots=InspectEntrySlots(heap,dc,id);
     if(finalSlots.pending||finalSlots.occupied||finalSlots.matching)return 0;
     const auto result=DispatchRecipient(rt,heap,recipient,id,dc);
@@ -207,31 +217,27 @@ inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t lo
         return;
     }
     ++localPairFrames;lastUnpairedToken=-1;
-    const auto plan=ReadPlan(rt,heap,int32_t(pair.param));
-    if(!plan.Valid())return;
+    const auto base=ReadPlan(rt,heap,int32_t(pair.param));
+    if(!base.Valid())return;
     const auto dc=Component(heap,local),ds=Slots(heap,dc);
     if(!ds)return;
-    repair.Observe(int32_t(pair.param),now);
+    const auto source=CapturePairedTrack(heap,peer,base,pair.remoteState,28);
+    if(source.phase<0||source.track.token<0)return;
+    const auto plan=PhasePlan(base,source.phase);
+    if(!plan.Valid()||!repair.ObservePhase(int32_t(pair.param),source.phase,now))return;
     const auto slots=InspectEntrySlots(heap,dc,plan.recipient);
     if(slots.active){if(repair.MarkObserved())++localPairObserved;return;}
-    const auto sc=Component(heap,peer),ss=Slots(heap,sc);
-    if(!ss)return;
-    for(int slot:{28,12}){
-        const auto t=ReadTimeline(heap,sc,slot);
-        if(t.token<0||!PairCaptureCandidate(plan,1,heap.Read<int32_t>(ss+size_t(slot)*0xa8),
-            t.id,slot,t.loop,heap.Read<uint8_t>(ss+size_t(slot)*0xa8+0xa1)!=0,
-            t.state,t.time,t.duration))continue;
-        if(!repair.Ready(now,t.time,slots.pending,slots.occupied,slots.matching))continue;
-        const auto current=native_pair::Read(rt,heap,local,peer);
-        if(!current||current.param!=pair.param||!ActiveFromRecipient(current.Evidence()))return;
-        repair.attempted=true;++localPairMissing;localPairLastClip=plan.recipient;
-        repair.submitted=RestoreReplicaEntry(rt,heap,local,peer,int32_t(pair.param),
-            plan.recipient,dc,ds,true)>0;
-        if(repair.submitted)++localPairSubmitted;
-        LOGI("NativePair","local recipient repair param=%u id=%d accepted=%d",
-             pair.param,plan.recipient,int(repair.submitted));
-        return;
-    }
+    if(!repair.Ready(now,source.track.time,slots.pending,slots.occupied,slots.matching))return;
+    const auto current=native_pair::Read(rt,heap,local,peer);
+    if(!current||current.param!=pair.param||!ActiveFromRecipient(current.Evidence())||
+       !PhaseAllowed(current.localState,source.phase))return;
+    repair.attempted=true;++localPairMissing;localPairLastClip=plan.recipient;
+    repair.submitted=RestoreReplicaEntry(rt,heap,local,peer,int32_t(pair.param),
+        plan.recipient,dc,ds,true)>0;
+    if(repair.submitted)++localPairSubmitted;
+    LOGI("NativePair","local recipient repair param=%u phase=%d id=%d accepted=%d",
+         pair.param,source.phase,plan.recipient,int(repair.submitted));
+
 }
 inline bool LocalNodeIdle(const Heap& heap,uintptr_t actor){
     if(!heap.Contains(actor,0x3f0))return false;

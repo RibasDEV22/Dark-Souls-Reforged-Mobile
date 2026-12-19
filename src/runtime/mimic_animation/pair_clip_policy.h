@@ -7,6 +7,15 @@ struct ClipPlan {
         return initiator>=0&&initiator<=0xffffff&&recipient>=0&&recipient<=0xffffff;
     }
 };
+// 318a28: state 3 uses the resolved initiator base + 2, state 4
+// uses ThrowParam recipient base + 3. Escape has a different resolver;
+// it is not a missing-entry playback candidate.
+constexpr ClipPlan PhasePlan(ClipPlan base,int phase){
+    if(!base.Valid()||phase<0||phase>1)return {};
+    if(phase==0)return base;
+    if(base.initiator>0xffffff-2||base.recipient>0xffffff-3)return {};
+    return {base.initiator+2,base.recipient+3};
+}
 constexpr bool SpecialSlot(int slot){return slot==12||slot==28;}
 constexpr bool EntryFromInitiator(PairEvidence pair){
     return pair.Valid()&&pair.Local()==1&&pair.Remote()==2;
@@ -25,6 +34,19 @@ constexpr bool InitiatorVariant(int source,int base){
     if(source<0||source>0xffffff||base<0||base>0xffffff)return false;
     return source%10000==base%10000||
            source%10000==(base+1000)%10000;
+}
+// A state transition can be observed before the new timeline resolves.
+// Prefer the continuation only when its actual clip is present.
+constexpr bool PhaseAllowed(unsigned state,int phase){
+    return state>=1&&state<=4&&(phase==0||(phase==1&&state>=3));
+}
+constexpr bool PhaseMatches(ClipPlan base,unsigned state,int phase,int id){
+    const auto p=PhasePlan(base,phase);
+    if(!p.Valid()||!PhaseAllowed(state,phase))return false;
+    return (state&1u)?InitiatorVariant(id,p.initiator):id==p.recipient;
+}
+constexpr int ActualPhase(ClipPlan base,unsigned state,int id){
+    return PhaseMatches(base,state,1,id)?1:PhaseMatches(base,state,0,id)?0:-1;
 }
 constexpr bool SourceFrame(ClipPlan plan,int id,int slot,int elapsed,int duration,int state,int token){
     return plan.Valid()&&SpecialSlot(slot)&&InitiatorVariant(id,plan.initiator)&&
@@ -48,13 +70,13 @@ constexpr bool Fresh(int64_t age,int64_t limit){return age>=0&&age<=limit;}
 // damage witness close to this occurrence. An explicit mismatching
 // reaction cannot authorize the planned recipient clip.
 constexpr bool PairDamageCorroborates(int occurrence,int sequence,int64_t entryAt,int64_t damageAt,
-                                     int64_t now,int reaction,int recipient){
+                                     int64_t now,int reaction,int recipient,int alternate=-1){
     if(occurrence<=0||sequence<=0||entryAt<0||damageAt<0||recipient<0||
        !Fresh(now-entryAt,1200)||!Fresh(now-damageAt,1200))return false;
     const auto relative=damageAt-entryAt;
     const auto order=int64_t(sequence)-occurrence;
     return relative>=-250&&relative<=950&&order>=-8&&order<=8&&
-           (reaction==-1||reaction==recipient);
+           (reaction==-1||reaction==recipient||(alternate>=0&&reaction==alternate));
 }
 // Correlate a single sender-side native interaction. A late entry or
 // reaction must never reopen an occurrence after escape, expiration or
@@ -63,7 +85,7 @@ constexpr bool PairDamageCorroborates(int occurrence,int sequence,int64_t entryA
 // the current peer generation; no damage is carried by these observations.
 struct PairInbox {
     int32_t instance=0, reaction=-1, reactionSlot=-1, reactionSequence=0;
-    int64_t entryAt=-1,reactionAt=-1;
+    int64_t entryAt=-1,reactionAt=-1,continuationAt=-1;
     PairEvidence entry{};
     bool closed=false,matched=false;
     constexpr bool Accept(int32_t occurrence,int32_t sequence,PairEvidence evidence,
@@ -80,6 +102,7 @@ struct PairInbox {
         // The entry and continuation can arrive in one JNI batch or out
         // of order. Keep the actual entry when it exists; never renew age.
         if(!entry.Valid()||EntryFromInitiator(evidence))entry=evidence;
+        if(!EntryFromInitiator(evidence)&&(continuationAt<0||captured<continuationAt))continuationAt=captured;
         if(entryAt<0||captured<entryAt)entryAt=captured;
         if(id>=0&&sequence>reactionSequence){
             reaction=id;reactionSlot=slot;reactionSequence=sequence;reactionAt=captured;
@@ -115,11 +138,20 @@ struct VisualRepair {
     int param=-1;
     int64_t since=-1,last=-1;
     bool attempted=false,submitted=false,observed=false;
-    constexpr void Observe(int id,int64_t now){
+    int phase=0;
+    constexpr bool ObservePhase(int id,int selected,int64_t now){
+        if(selected<0||selected>1)return false;
         if(param!=id||last<0||now<last||now-last>500){
-            *this={id,now,now,false,false,false};
+            *this={id,now,now,false,false,false,selected};
+        }else if(selected<phase){
+            // A stale entry may remain in the other slot for one frame.
+            last=now;return false;
+        }else if(selected>phase){
+            *this={id,now,now,false,false,false,selected};
         }else last=now;
+        return true;
     }
+    constexpr void Observe(int id,int64_t now){ObservePhase(id,0,now);}
     constexpr bool Ready(int64_t now,float sourceTime,bool pending,bool occupied,bool matching)const{
         return param>=0&&!attempted&&!observed&&Fresh(now-last,120)&&
                now-since>=100&&now-since<=700&&sourceTime>=0.f&&sourceTime<=.70f&&
@@ -155,8 +187,7 @@ constexpr bool PairCaptureCandidate(ClipPlan plan,unsigned state,int request,int
                                     int slot,bool loop,bool pending,int trackState,float time,float duration){
     if(!plan.Valid()||!SpecialSlot(slot)||loop||pending||trackState<1||trackState>=3||
        !(duration>0.f&&duration<=120.f&&time>=0.f&&time<duration-.035f))return false;
-    if(state==1||state==3)return InitiatorVariant(request,plan.initiator)&&InitiatorVariant(resolved,plan.initiator);
-    if(state==2||state==4)return request==plan.recipient&&resolved==plan.recipient;
-    return false;
+    const auto phase=ActualPhase(plan,state,resolved);
+    return phase>=0&&PhaseMatches(plan,state,phase,request);
 }
 }

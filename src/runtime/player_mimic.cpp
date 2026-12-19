@@ -3382,9 +3382,19 @@ void TickNetwork(const Runtime& rt){
                 if(invasion::DecideHit(a.role,netLocalRole.load(),invasion::Target::Player,true,false)!=invasion::HitDecision::Authorize)
                     return RejectPairProbe(PairProbeReject::Role);
                 if(n.pairFallbackInstance==inbox.instance)return RejectPairProbe(PairProbeReject::Repeat);
-                const auto plan=ReadPlan(rt,heap,inbox.entry.param);
-                if(!plan.Valid())return RejectPairProbe(PairProbeReject::Plan);
-                const auto source=Source(v,plan);
+                const auto base=ReadPlan(rt,heap,inbox.entry.param);
+                if(!base.Valid())return RejectPairProbe(PairProbeReject::Plan);
+                // A verified continuation uses a different native pair of
+                // clips. Select it from the actual source timeline; never
+                // replay the entry just because that was the first receipt.
+                const auto continuation=PhasePlan(base,1);
+                auto plan=base;
+                auto source=Source(v,base);
+                int selectedPhase=0;
+                if(inbox.continuationAt>=0&&Fresh(pairNow-inbox.continuationAt,1200)&&continuation.Valid()){
+                    const auto continued=Source(v,continuation);
+                    if(continued.token>=0){source=continued;plan=continuation;selectedPhase=1;}
+                }
                 if(source.token<0)return RejectPairProbe(PairProbeReject::Source);
                 auto remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot);
                 if(remoteTrack.token<0)remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot==28?12:28);
@@ -3392,7 +3402,7 @@ void TickNetwork(const Runtime& rt){
                 if(!PhaseCompatible(remoteTrack.time,source.elapsed,sampleAge))return RejectPairProbe(PairProbeReject::Phase);
                 if(source.token==n.pairFallbackToken&&inbox.entry.param==n.pairFallbackParam)
                     return RejectPairProbe(PairProbeReject::Repeat);
-                if(!EntryEvidence(plan,inbox.entry,inbox.reaction,inbox.reactionSlot,
+                if(!EntryEvidence(base,inbox.entry,inbox.reaction,inbox.reactionSlot,
                    inbox.reactionAt>=0&&Fresh(pairNow-inbox.reactionAt,1200)))return RejectPairProbe(PairProbeReject::Evidence);
                 Pose localPose{},remotePose{};
                 if(!ReadPose(heap,w.local,localPose)||!ReadPose(heap,a.entity,remotePose))
@@ -3419,7 +3429,8 @@ void TickNetwork(const Runtime& rt){
                     const auto currentTrack=ExactTrack(heap,a.entity,source.id,remoteTrack.slot);
                     if(!Fresh(dispatchStamp-inbox.entryAt,1200)||!combat::authority::FreshBinding(bound)||
                        currentTrack.token!=remoteTrack.token||!PhaseCompatible(currentTrack.time,source.elapsed,dispatchAge))return false;
-                    if(!combat::ConsumeIncomingPairProof(bound,w.local,dispatchNow,inbox.instance,inbox.entryAt,plan.recipient)){
+                    if(!combat::ConsumeIncomingPairProof(bound,w.local,dispatchNow,inbox.instance,inbox.entryAt,plan.recipient,
+                       selectedPhase==1?base.recipient:-1)){
                         RejectPairProbe(PairProbeReject::Contact);return false;
                     }
                     attempted=true;n.pairFallbackInstance=inbox.instance;
