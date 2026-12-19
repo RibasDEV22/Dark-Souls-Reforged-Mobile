@@ -133,18 +133,27 @@ inline AppliedPairDamage PeekAppliedReaction(const Binding& b,uintptr_t victim,C
     if(!b.actor||!victim||b.logicalSlot<0||b.logicalSlot>=5)return {};
     std::lock_guard lock(pvpMutex);
     const auto index=size_t(b.logicalSlot);
-    return CorrelatedReaction(appliedPairDamage[index],detachedReactions[index],b,victim,now);
+    const auto& contact=incomingContacts[index];
+    if(contact.epoch!=b.receiptEpoch||contact.victim!=victim||contact.attacker!=b.actor||
+       contact.profile!=b.profile||contact.generation!=b.generation||contact.map!=b.map||
+       contact.at==Clock::time_point{}||now<contact.at||now-contact.at>std::chrono::milliseconds(900))return {};
+    const auto& reaction=detachedReactions[index];
+    return ExactAppliedWitness(reaction,b,victim,now)?reaction:AppliedPairDamage{};
 }
 inline bool ConsumeAppliedReaction(const Binding& b,uintptr_t victim,Clock::time_point now,int seq,int reaction){
     if(!b.actor||!victim||b.logicalSlot<0||b.logicalSlot>=5)return false;
     std::lock_guard lock(pvpMutex);
     const auto index=size_t(b.logicalSlot);
     auto& d=appliedPairDamage[index];auto& r=detachedReactions[index];
-    const auto joined=CorrelatedReaction(d,r,b,victim,now);
+    auto& contact=incomingContacts[index];
+    if(contact.epoch!=b.receiptEpoch||contact.victim!=victim||contact.attacker!=b.actor||
+       contact.profile!=b.profile||contact.generation!=b.generation||contact.map!=b.map||
+       contact.at==Clock::time_point{}||now<contact.at||now-contact.at>std::chrono::milliseconds(900))return false;
+    const auto joined=ExactAppliedWitness(r,b,victim,now)?r:AppliedPairDamage{};
     if(joined.sequence!=seq||joined.reaction!=reaction)return false;
-    // This is a visual authorization only. The HP reduction has already occurred.
+    // Visual authorization only, backed by a fresh local native contact.
     if(d.reaction<0)++detachedReactionUsed;
-    d={};r={};++pairProofDamage;return true;
+    d={};r={};contact={};++pairProofNative;return true;
 }
 inline void RecordIncomingContact(const Binding& b,uintptr_t victim){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return;
