@@ -105,7 +105,7 @@ final class SessionDashboard {
         brand.addView(mark);
         brand.addView(text("REFORGED MOBILE", 9, GOLD, true));
         header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView title = text("MENU DE SESSÃO", 21, INK, true);
+        TextView title = text(Strings.t("session_title"), 21, INK, true);
         title.setTypeface(Typeface.SERIF, Typeface.BOLD);
         title.setGravity(Gravity.CENTER);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 2));
@@ -113,7 +113,7 @@ final class SessionDashboard {
         header.addView(close);
         root.addView(header);
 
-        TextView subtitle = text("LORDRAN  /  VISÃO GERAL", 10, MUTED, true);
+        TextView subtitle = text(Strings.t("session_overview"), 10, MUTED, true);
         subtitle.setLetterSpacing(.12f);
         subtitle.setPadding(0, dp(8), 0, dp(10));
         root.addView(subtitle);
@@ -128,42 +128,43 @@ final class SessionDashboard {
                 ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         scroll.addView(body);
 
-        LinearLayout area = card("MUNDO", "Região atual");
+        LinearLayout area = card(Strings.t("session_world"), Strings.t("session_region"));
         int map = 0;
         try {
             int[] state = SettingsMenu.nativeNetworkLocal();
             if (state != null && state.length > 0) map = state[0];
         } catch (RuntimeException | UnsatisfiedLinkError ignored) { }
-        addLine(area, text(map > 0 ? "Mapa " + map : "Localização indisponível", 15, INK, true));
-        addLine(area, text("Identificação obtida durante a partida.", 11, MUTED, false));
+        TextView mapLabel = text(map > 0 ? Strings.t("session_map", map) : Strings.t("session_map_missing"), 15, INK, true);
+        addLine(area, mapLabel);
+        addLine(area, text(Strings.t("session_map_note"), 11, MUTED, false));
         addColumn(body, area);
 
-        LinearLayout online = card("CONEXÃO", "Multiplayer e rede");
+        LinearLayout online = card(Strings.t("session_connection"), Strings.t("session_network"));
         MultiplayerClient client = activity instanceof GameActivity ? ((GameActivity) activity).multiplayer() : null;
         boolean inRoom = client != null && client.room != null;
-        String connection = client == null ? "Indisponível" : client.ready() ? "Conectado" : "Desconectado";
+        String connection = client == null ? Strings.t("session_unavailable") : client.ready() ? Strings.t("session_connected") : Strings.t("session_disconnected");
         addLine(online, text(connection.toUpperCase(java.util.Locale.ROOT), 15,
                 client != null && client.ready() ? 0xff92d59d : MUTED, true));
-        addLine(online, text(inRoom ? "Sessão  ·  " + client.room.name : "Sem sessão ativa", 13, INK, false));
-        addLine(online, text(inRoom ? "O mundo continua ativo durante a sessão." : "A pausa usa o comportamento atual do DSRM.", 11, MUTED, false));
+        addLine(online, text(inRoom ? Strings.t("session_room", client.room.name) : Strings.t("session_no_room"), 13, INK, false));
+        addLine(online, text(inRoom ? Strings.t("session_online_note") : Strings.t("session_offline_note"), 11, MUTED, false));
         addColumn(body, online);
 
-        LinearLayout player = card("PERSONAGEM", "Estado do jogador");
-        character = text("Carregando personagem…", 15, INK, true);
-        level = text("Nível  —", 13, INK, false);
-        souls = text("Almas  —", 13, INK, false);
-        humanity = text("Humanidade  —", 13, INK, false);
+        LinearLayout player = card(Strings.t("session_character"), Strings.t("session_player"));
+        character = text(Strings.t("session_loading"), 15, INK, true);
+        level = text(Strings.t("session_level", "—"), 13, INK, false);
+        souls = text(Strings.t("session_souls", "—"), 13, INK, false);
+        humanity = text(Strings.t("session_humanity", "—"), 13, INK, false);
         addLine(player, character);
         addLine(player, level);
         addLine(player, souls);
         addLine(player, humanity);
-        addLine(player, text("Dados do último save disponível.", 10, MUTED, false));
+        addLine(player, text(Strings.t("session_save_note"), 10, MUTED, false));
         addColumn(body, player);
 
         LinearLayout actions = new LinearLayout(activity);
         actions.setPadding(0, dp(10), 0, 0);
-        addAction(actions, button("RETOMAR", () -> dialog.dismiss()));
-        addAction(actions, button("CONFIGURAÇÕES", () -> {
+        addAction(actions, button(Strings.t("session_resume"), () -> dialog.dismiss()));
+        addAction(actions, button(Strings.t("session_settings"), () -> {
             dialog.dismiss();
             SettingsMenu.showSettings(activity);
         }));
@@ -191,17 +192,32 @@ final class SessionDashboard {
         root.setAlpha(0f);
         root.setTranslationY(dp(8));
         root.animate().alpha(1f).translationY(0f).setDuration(200).start();
+        new Thread(() -> {
+            String result = "";
+            try {
+                byte[] bytes = SettingsMenu.nativeSessionMap();
+                if (bytes != null) result = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+            } catch (RuntimeException | UnsatisfiedLinkError ignored) { }
+            if (!"pt".equals(Strings.itemLanguage())) {
+                int separator = result.lastIndexOf(" · ");
+                if (separator >= 0) result = result.substring(separator + 3);
+            }
+            final String label = result;
+            activity.runOnUiThread(() -> {
+                if (dialog.isShowing() && !label.isEmpty()) mapLabel.setText(label);
+            });
+        }, "DSR-session-map").start();
         SettingsMenu.readActiveMultiplayerProfile(profile -> {
             if (!dialog.isShowing()) return;
             if (profile == null) {
-                character.setText("Personagem indisponível");
+                character.setText(Strings.t("session_player_missing"));
                 return;
             }
             NumberFormat numbers = NumberFormat.getIntegerInstance();
             character.setText(profile.characterName);
-            level.setText("Nível  " + numbers.format(profile.level));
-            souls.setText("Almas  " + numbers.format(profile.souls));
-            humanity.setText("Humanidade  " + (profile.humanity < 0 ? "—" : numbers.format(profile.humanity)));
+            level.setText(Strings.t("session_level", numbers.format(profile.level)));
+            souls.setText(Strings.t("session_souls", numbers.format(profile.souls)));
+            humanity.setText(Strings.t("session_humanity", profile.humanity < 0 ? "—" : numbers.format(profile.humanity)));
         });
     }
 

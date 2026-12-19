@@ -62,6 +62,32 @@ final class Strings {
     private static void put(String key, String... text) { TABLE.put(key, text); }
 
     static {
+        put("session_title", "SESSION MENU", null, null, null, null, "MENU DE SESSÃO");
+        put("session_overview", "LORDRAN  /  OVERVIEW", null, null, null, null, "LORDRAN  /  VISÃO GERAL");
+        put("session_world", "WORLD", null, null, null, null, "MUNDO");
+        put("session_region", "Current region", null, null, null, null, "Região atual");
+        put("session_map", "Map %s", null, null, null, null, "Mapa %s");
+        put("session_map_missing", "Location unavailable", null, null, null, null, "Localização indisponível");
+        put("session_map_note", "World block identified during gameplay.", null, null, null, null, "Bloco do mundo identificado durante a partida.");
+        put("session_connection", "CONNECTION", null, null, null, null, "CONEXÃO");
+        put("session_network", "Multiplayer and network", null, null, null, null, "Multiplayer e rede");
+        put("session_unavailable", "Unavailable", null, null, null, null, "Indisponível");
+        put("session_connected", "Connected", null, null, null, null, "Conectado");
+        put("session_disconnected", "Disconnected", null, null, null, null, "Desconectado");
+        put("session_room", "Session  ·  %s", null, null, null, null, "Sessão  ·  %s");
+        put("session_no_room", "No active session", null, null, null, null, "Sem sessão ativa");
+        put("session_online_note", "The world keeps running during a session.", null, null, null, null, "O mundo continua ativo durante a sessão.");
+        put("session_offline_note", "Pause uses the current DSRM behavior.", null, null, null, null, "A pausa usa o comportamento atual do DSRM.");
+        put("session_character", "CHARACTER", null, null, null, null, "PERSONAGEM");
+        put("session_player", "Player status", null, null, null, null, "Estado do jogador");
+        put("session_loading", "Loading character…", null, null, null, null, "Carregando personagem…");
+        put("session_player_missing", "Character unavailable", null, null, null, null, "Personagem indisponível");
+        put("session_level", "Level  %s", null, null, null, null, "Nível  %s");
+        put("session_souls", "Souls  %s", null, null, null, null, "Almas  %s");
+        put("session_humanity", "Humanity  %s", null, null, null, null, "Humanidade  %s");
+        put("session_save_note", "Data from the latest available save.", null, null, null, null, "Dados do último save disponível.");
+        put("session_resume", "RESUME", null, null, null, null, "RETOMAR");
+        put("session_settings", "SETTINGS", null, null, null, null, "CONFIGURAÇÕES");
         put("dev_title", "Developer Mode", null, null, null, null, "Modo desenvolvedor");
         put("graphics_live_note", "Applies when gameplay resumes.", null, null, null, null, "Aplicado ao retornar ao jogo.");
         put("graphics_mixed_note", "Live settings apply on resume; resource/layout changes still need a restart.", null, null, null, null, "Ajustes em tempo real ao voltar; alterações de recursos e resolução interna ainda exigem reinício.");
@@ -1863,3 +1889,4 @@ final class Strings {
                 "在手柄或触控操作上同时按住 − 和 + 一秒，即可打开设置菜单。", "在手把或觸控操作上同時按住 − 和 + 一秒，即可開啟設定選單。");
     }
 }
+

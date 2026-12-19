@@ -137,6 +137,7 @@ public final class SettingsMenu {
     static native void nativeInvasionRoster(boolean blocked);
     static native byte[] nativeNetworkReport();
     static native int[] nativeNetworkLocal();
+    static native byte[] nativeSessionMap();
     static native int[] nativeCombatReceipts();
     static native int[] nativeEnemyHealthSample();
     static native boolean nativeEnemyHealthSubmit(int[] values);

@@ -1467,6 +1467,12 @@ jbyteArray JNICALL MenuPlayerSnapshot(JNIEnv* env, jclass, jboolean includeMimic
         (includeMimicDraft == JNI_TRUE ? "\n"+dsr::player_mimic::AnimationStatus() : std::string()));
 }
 
+jbyteArray JNICALL MenuSessionMap(JNIEnv* env, jclass) {
+    const auto snapshot = dsr::player_reader::Sample(false);
+    const auto& map = snapshot.player[static_cast<size_t>(dsr::player_reader::Field::Map)];
+    return Bytes(env, map.status == dsr::player_reader::FieldStatus::Available ? map.value : std::string());
+}
+
 jint JNICALL MenuWalkingEstus(JNIEnv*,jclass,jint action){
     if(!g_diagnostic_access.load()){dsr::player_mimic::SetWalkingEstus(false);return 0;}
     return action<0?dsr::player_mimic::WalkingEstusStatus():dsr::player_mimic::SetWalkingEstus(action!=0);
@@ -1806,6 +1812,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeWorldDiagnostics"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuWorldDiagnostics)},
         {const_cast<char*>("nativeHacTrial"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuHacTrial)},
         {const_cast<char*>("nativePlayerSnapshot"), const_cast<char*>("(Z)[B"), reinterpret_cast<void*>(&MenuPlayerSnapshot)},
+        {const_cast<char*>("nativeSessionMap"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuSessionMap)},
         {const_cast<char*>("nativePlayerMimic"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimic)},
         {const_cast<char*>("nativePlayerMimicInvader"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimicInvader)},
         {const_cast<char*>("nativePlayerMimicMode"), const_cast<char*>("(ZI)Z"), reinterpret_cast<void*>(&MenuPlayerMimicMode)},
@@ -2530,3 +2537,4 @@ extern "C" JNIEXPORT void JNICALL Java_com_dsrnative_app_TextInput_onResult(JNIE
     LOGI("swkbd", "text input %s (%zu characters)", ok ? "confirmed" : "cancelled", s.size());
     dsr::platform::DeliverText(ok, s);
 }
+
