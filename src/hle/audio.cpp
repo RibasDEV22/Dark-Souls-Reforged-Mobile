@@ -315,9 +315,36 @@ private:
                 st.low += 0.18f * (x - st.low);
                 st.upper += 0.52f * (x - st.upper);
                 const float band = st.upper - st.low;
-                const float shaped = band * std::abs(band);
+                // Streaming spectral proxy: compare mid/upper-band energy to
+                // existing treble. Avoid exciting material already rich in highs.
+                const float high = x - st.upper;
+                st.mid_energy += 0.002f * (band * band - st.mid_energy);
+                st.high_energy += 0.002f * (high * high - st.high_energy);
+                const float missing = std::clamp(1.0f - 2.0f * st.high_energy /
+                    (st.mid_energy + 0.000001f), 0.0f, 1.0f);
+                const float gate = st.mid_energy / (st.mid_energy + 0.00002f);
+                st.amount += 0.001f * (missing * gate - st.amount);
+
+                // Bounded odd harmonic synthesis, followed by a band-limited
+                // residual. No attempt to claim exact lost spectral information.
+                const float drive = std::clamp(band * 3.0f, -1.0f, 1.0f);
+                const float shaped = drive - drive * drive * drive * 0.333333f;
                 st.dc += 0.55f * (shaped - st.dc);
-                out[ch] = x + 0.10f * band + 0.18f * (shaped - st.dc);
+                st.harmonic_lp += 0.65f * ((shaped - st.dc) - st.harmonic_lp);
+
+                // Envelope contrast gives attacks a small boost; sustained
+                // ringing/noise is not boosted by the transient stage.
+                const float level = std::abs(band);
+                st.fast += (level > st.fast ? 0.12f : 0.015f) * (level - st.fast);
+                st.slow += 0.0015f * (level - st.slow);
+                const float attack = std::clamp((st.fast - st.slow) /
+                    (st.fast + 0.002f), 0.0f, 1.0f);
+                const float harsh = std::clamp(st.high_energy /
+                    (st.mid_energy + 0.000001f) - 0.8f, 0.0f, 1.0f);
+                out[ch] = x + gate * (0.035f + 0.10f * st.amount) * band
+                    + 0.075f * st.amount * st.harmonic_lp
+                    + 0.065f * gate * attack * band
+                    - 0.045f * harsh * (1.0f - attack) * high;
             }
             const float peak = std::max(std::abs(out[0]), std::abs(out[1]));
             const float target = peak > 0.98f ? 0.98f / peak : 1.0f;
@@ -435,7 +462,11 @@ private:
     void* event_;
     int channels_;
     std::vector<int16_t> stereo_, ducked_;
-    struct RestorationState { float low = 0, upper = 0, dc = 0; };
+    struct RestorationState {
+        float low = 0, upper = 0, dc = 0, harmonic_lp = 0;
+        float mid_energy = 0, high_energy = 0, amount = 0;
+        float fast = 0, slow = 0;
+    };
     std::array<RestorationState, kChannels> restoration_{};
     std::vector<int16_t> restored_;
     float restoration_gain_ = 1.0f;
