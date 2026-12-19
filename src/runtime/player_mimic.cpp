@@ -539,7 +539,8 @@ bool IsolatedMotion(const Runtime& rt,const Heap& heap,uintptr_t actor,uintptr_t
     const auto lc=Component(heap,live.local),rc=Component(heap,actor);
     if(!lc||!rc||lc==rc)return false;
     const auto lt=heap.Read<uintptr_t>(lc+0x20),rtf=heap.Read<uintptr_t>(rc+0x20);
-    return heap.Contains(lt,0x1f0)&&heap.Contains(rtf,0x1f0)&&lt!=rtf&&
+    return heap.Contains(lt,0x1f0)&&heap.Contains(rtf,0x1f0)&&
+        (lt<rtf?rtf-lt:lt-rtf)>=0x1f0&&
         Component(heap,live.local)==lc&&Component(heap,actor)==rc&&
         heap.Read<uintptr_t>(lc+0x20)==lt&&heap.Read<uintptr_t>(rc+0x20)==rtf;
 }
@@ -2984,6 +2985,18 @@ uint32_t RnmSpatialReceive(uintptr_t spatial) {
             if(!lock||!netEnabled.load()||netInputs[i].generation!=f.generation||
                netInputs[i].sequence<f.sequence||netInputs[i].role!=n.actor.role||
                netInputs[i].state[1]<=0||uint32_t(netInputs[i].state[0])!=n.actor.map)return 0;
+            if(!IsolatedMotion(rt,heap,f.actor,f.profile,f.key)||
+               heap.Read<uintptr_t>(f.actor+0x50)!=f.controller||
+               heap.Read<uintptr_t>(f.controller+0x258)!=spatial||
+               heap.Read<uintptr_t>(live.local+0x50)!=localController||
+               !heap.Contains(heap.Read<uintptr_t>(localController+0x258),0x68)||
+               heap.Read<uintptr_t>(localController+0x258)==spatial){
+                ++localIsolationBlocks;return 0;
+            }
+            const auto localSpatialNow=heap.Read<uintptr_t>(localController+0x258);
+            if((localSpatialNow<spatial?spatial-localSpatialNow:localSpatialNow-spatial)<0x68){
+                ++localIsolationBlocks;return 0;
+            }
             std::memcpy(reinterpret_cast<void*>(spatial),f.packet.data(),f.packet.size());
             Write(spatial+0x28,uint8_t(0));
             n.rnmSequence=f.sequence;n.rnmConsumed=Clock::now();++rnmReceived;
