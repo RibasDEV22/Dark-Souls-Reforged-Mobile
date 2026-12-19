@@ -2163,6 +2163,7 @@ private:
         kill_image(post_bloom_eighth_);
         kill_image(post_depth_half_);
         kill_image(post_depth_full_);
+        kill_image(post_depth_ao_);
         for(auto& level:occ_hiz_levels_) kill_image(level);
         occ_hiz_trace_token_=0;
         esr_capture_.Reset();esr_resolve_history_.Reset();esr_output_pending_=false;esr_recorded_=esr_ambiguous_=false;
@@ -11129,7 +11130,7 @@ private:
     Image post_fsr_tmp_;   // EASU's output (RCAS reads it)
     Image post_enhanced_tmp_;
     Image post_bloom_quarter_, post_bloom_eighth_, post_exposure_[2];
-    Image post_depth_half_, post_depth_full_;
+    Image post_depth_half_, post_depth_full_, post_depth_ao_;
     std::array<Image,12> occ_hiz_levels_{};
     uint64_t occ_hiz_trace_token_=0;
     Image frame_history_, frame_flow_, frame_midpoint_, frame_clean_, frame_hud_composite_;
@@ -12369,9 +12370,26 @@ private:
         uint32_t full_push[19];memcpy(full_push,half_push,sizeof(full_push));
         full_push[1]=FloatBits(1.0f/src.width);full_push[2]=FloatBits(1.0f/src.height);
         full_push[3]=FloatBits(1.0f/w);full_push[4]=FloatBits(1.0f/h);
-        if (!PostPass(kPostDepthPrepare, src, post_depth_half_, half_push, 19, &depth) ||
-            !PostPass(kPostDepthComposite, src, post_depth_full_, full_push, 19, &post_depth_half_, &depth))
+        // When both effects are active, finish AO at full resolution first.
+        // DOF then gathers from that shaded image, so each blur tap carries its
+        // own occlusion instead of borrowing the center pixel's visibility.
+        constexpr uint32_t ao_bit = uint32_t(dsr::enhanced_rendering::AmbientOcclusion);
+        constexpr uint32_t dof_bit = uint32_t(dsr::enhanced_rendering::DepthOfField);
+        if ((active & (ao_bit | dof_bit)) == (ao_bit | dof_bit)) {
+            if (!PostEnsureImage(post_depth_ao_, src, src.width, src.height))
+                return skip("ao_allocation");
+            half_push[0] = full_push[0] = ao_bit;
+            if (!PostPass(kPostDepthPrepare, src, post_depth_half_, half_push, 19, &depth) ||
+                !PostPass(kPostDepthComposite, src, post_depth_ao_, full_push, 19, &post_depth_half_, &depth))
+                return skip("ao_post_pass");
+            half_push[0] = full_push[0] = dof_bit;
+            if (!PostPass(kPostDepthPrepare, post_depth_ao_, post_depth_half_, half_push, 19, &depth) ||
+                !PostPass(kPostDepthComposite, post_depth_ao_, post_depth_full_, full_push, 19, &post_depth_half_, &depth))
+                return skip("dof_post_pass");
+        } else if (!PostPass(kPostDepthPrepare, src, post_depth_half_, half_push, 19, &depth) ||
+                   !PostPass(kPostDepthComposite, src, post_depth_full_, full_push, 19, &post_depth_half_, &depth)) {
             return skip("post_pass");
+        }
         enhanced_depth_applied_ = active;
         enhanced_depth_ready_ = requested;
         ++enhanced_queued_;
