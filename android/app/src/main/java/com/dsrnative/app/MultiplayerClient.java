@@ -1654,7 +1654,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         main.removeCallbacks(reconnect);main.removeCallbacks(handshakeTimeout);main.removeCallbacks(requestTimeout);main.removeCallbacks(heartbeat);main.removeCallbacks(networkTick);
         WebSocket old=socket;socket=null;if(old!=null)old.cancel();
         nexusGameEnabled=false;
-        resume=null;self=null;lastDirectory="";failures=0;clearPresence();developer.lockRemote();
+        // Keep the global resume token across LAN switches. Reclaiming a still-live
+        // global connection prevents its world offer from appearing as another player.
+        self=null;lastDirectory="";failures=0;clearPresence();developer.lockRemote();
         communication.resetRoom();clearLinks();rooms=Collections.emptyList();error=null;
         relayDirectory.reset(null);
         lanMode=enabled;
