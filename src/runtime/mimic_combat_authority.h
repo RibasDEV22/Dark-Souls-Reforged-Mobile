@@ -443,9 +443,9 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     if(pvp&&incoming&&authority!=HitAuthority::Offline&&after>0)
         RecordIncomingContact(accepted,victim);
     if(pvp){
-        // Only offline and outgoing replica contacts may recover a skipped
-        // HP application. Incoming online damage is native-only.
-        const bool owner=authority==HitAuthority::Offline||!incoming;
+        // Only offline diagnostic contacts may recover a skipped HP application.
+        // All online PvP contacts must respect the native result.
+        const bool owner=authority==HitAuthority::Offline;
         int32_t damage=0;std::memcpy(&damage,static_cast<const std::byte*>(payload)+0x18c,4);
         uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
         uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
