@@ -4,6 +4,8 @@
 // Backends: AAudio on Android (blocking writes), or a real-time "null" sink elsewhere.
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <array>
 #include <cstdlib>
 #include <condition_variable>
 #include <vector>
@@ -167,6 +169,7 @@ private:
             }
             const size_t frames = b->data_size / (sizeof(int16_t) * size_t(channels_));
             const int16_t* pcm = ToStereo(static_cast<const int16_t*>(b->data), frames);
+            pcm = RestoreAudio(pcm, frames);
             pcm = ApplyVoiceGain(pcm, frames);
             Report(pcm, frames);
             Play(pcm, frames);
@@ -300,6 +303,32 @@ private:
         return stereo_.data();
     }
 
+    // Vesper: causal enhancement of mixed PCM, without modifying guest buffers.
+    const int16_t* RestoreAudio(const int16_t* in, size_t frames) {
+        if (!in || !frames) return in;
+        restored_.resize(frames * kChannels);
+        for (size_t i = 0; i < frames; ++i) {
+            float out[kChannels];
+            for (int ch = 0; ch < kChannels; ++ch) {
+                auto& st = restoration_[ch];
+                const float x = in[i * kChannels + ch] / 32768.0f;
+                st.low += 0.18f * (x - st.low);
+                st.upper += 0.52f * (x - st.upper);
+                const float band = st.upper - st.low;
+                const float shaped = band * std::abs(band);
+                st.dc += 0.55f * (shaped - st.dc);
+                out[ch] = x + 0.10f * band + 0.18f * (shaped - st.dc);
+            }
+            const float peak = std::max(std::abs(out[0]), std::abs(out[1]));
+            const float target = peak > 0.98f ? 0.98f / peak : 1.0f;
+            restoration_gain_ = std::min(target, restoration_gain_ + 0.0002f);
+            for (int ch = 0; ch < kChannels; ++ch)
+                restored_[i * kChannels + ch] = static_cast<int16_t>(
+                    std::clamp(out[ch] * restoration_gain_ * 32768.0f, -32768.0f, 32767.0f));
+        }
+        return restored_.data();
+    }
+
     const int16_t* ApplyVoiceGain(const int16_t* in, size_t frames) {
         const float target = g_voice_game_gain.load(std::memory_order_relaxed) * 0.01f;
         if (target == 1.0f && voice_gain_ == 1.0f) return in;
@@ -406,6 +435,10 @@ private:
     void* event_;
     int channels_;
     std::vector<int16_t> stereo_, ducked_;
+    struct RestorationState { float low = 0, upper = 0, dc = 0; };
+    std::array<RestorationState, kChannels> restoration_{};
+    std::vector<int16_t> restored_;
+    float restoration_gain_ = 1.0f;
     float voice_gain_ = 1.0f;
     uint64_t frames_played_ = 0, buffers_played_ = 0, next_report_ = 0;
     int peak_ = 0;
