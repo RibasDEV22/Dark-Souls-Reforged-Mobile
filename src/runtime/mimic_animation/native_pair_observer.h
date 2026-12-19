@@ -118,6 +118,11 @@ inline EntityClaim ReadEntityClaim(const Runtime& rt,const Heap& heap,uintptr_t 
     const auto current=ReadNode(heap,player);
     if(current.address!=node.address||current.parameter!=node.parameter||current.param!=node.param||
        current.state!=node.state||current.partner!=node.partner||current.actorHandle!=node.actorHandle)return {};
+    const auto currentLive=ReadLivePlayerTable(rt,heap);
+    if(!currentLive||currentLive.manager!=live.manager||currentLive.entries!=live.entries||
+       currentLive.local!=live.local||currentLive.profile!=live.profile||
+       (player!=currentLive.local&&!RegisteredMimic(rt,heap,currentLive,player))||
+       ResolveEntityHandle(rt,heap,currentLive,node.partner)!=actor)return {};
     return {actor,node};
 }
 inline EntityPair ReadEntity(const Runtime& rt,const Heap& heap,uintptr_t player){

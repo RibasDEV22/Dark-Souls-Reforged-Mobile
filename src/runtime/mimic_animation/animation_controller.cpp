@@ -358,7 +358,7 @@ RemoteGraph BindRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,u
         n.clockToken.fill(-1);n.tokenRetry={};n.phase={};
         n.failedTrigger.fill(-1);n.triggerRetry={};n.playingTriggers={};n.suspendedLoops={};n.pairRepair={};
         n.stableSlots={};n.layerCandidate={};n.lastAnimSample={};n.nextAnim={};n.lastManualSourceTick=0;
-        n.nativeVisual={};n.localPairVisual={};n.lastUnpairedToken=-1;n.passiveOwnership=false;
+        n.nativeVisual={};n.passiveOwnership=false;
     }
     return {sc,dc,ss,ds,dp};
 }
@@ -395,12 +395,7 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     // mirrors remote locomotion, changes the local actor or moves the replica.
     SuspendRemote(index);
     const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
-    if(!graph){
-        // Local recipient repair doesn't need the replica's writer binding.
-        // Its own native-pair and isolated-component preflights still apply.
-        pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,TickStamp(),n.lastUnpairedToken);
-        return;
-    }
+    if(!graph)return; // local recipient recovery is owned exclusively by TickNetwork
     if(!n.passiveOwnership){
         // Native paired playback may replace a request with the same ID.
         // Discard stale writer ownership, but never reset source token ledgers.
@@ -414,10 +409,11 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     if(AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now))++passiveGraphTicks;
     const auto pair=native_pair::Read(rt,heap,local,entity);
     const auto stamp=TickStamp();
-    pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,stamp,n.lastUnpairedToken);
     if(!pair||!pair_clip::ActiveFromInitiator(pair.Evidence())||pair.param>0x7fffffffu){n.nativeVisual={};return;}
     auto& repair=n.nativeVisual;
-    const auto base=pair_clip::ReadPlan(rt,heap,int32_t(pair.param));
+    const auto sourceNode=native_pair::ReadNode(heap,local);
+    if(!sourceNode.address||sourceNode.param!=pair.param)return;
+    const auto base=pair_clip::ReadPlan(rt,heap,int32_t(pair.param),sourceNode.parameter);
     if(!base.Valid())return;
     const auto observed=pair_clip::CapturePairedTrack(heap,local,base,pair.localState,28);
     if(observed.phase<0||observed.track.token<0)return;
@@ -448,6 +444,11 @@ std::string PassiveGraphStatus(){
         "\nMimic actions · parâmetros "+std::to_string(richPlayed.load())+" · relógios recuperados "+std::to_string(richRecovered.load())+" · pares reparados "+std::to_string(bodyPairRepairs.load())+" · pares recusados "+std::to_string(bodyPairRepairFailed.load());
 }
 void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& rawSnapshot,const NetHints& hints,const network_animation::ActionBatch& actions,Clock::time_point sampled,Clock::time_point now){
+    // A native interaction can begin after the frame-level ownership check.
+    // Recheck before granting the ordinary network writer a new lease.
+    if(native_pair::Read(rt,heap,local,entity)||pair_clip::EntityPresentationOwned(rt,heap,entity)){
+        TickPassiveRemote(rt,heap,local,entity,spawned,index,n,now);return;
+    }
     const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
     if(!graph)return;
     n.passiveOwnership=false;n.nativeVisual={};
@@ -486,7 +487,6 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         n.nativeLoop.Cancel();remoteNativeLoopGrant[index]=0;
         AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now);return;
     }
-    pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,TickStamp(),n.lastUnpairedToken);
     const auto sc=graph.sc,dc=graph.dc,ss=graph.ss,ds=graph.ds,dp=graph.dp;
     // Only the frame thread writes to the independently owned native slots.
     const auto submitClip=[&](int id,int slot,int layer,bool pair,bool loop,Clock::time_point deadline=Clock::time_point{}){

@@ -212,11 +212,14 @@ std::optional<uint64_t> SuppressRemotePlay(uintptr_t slots,int32_t id,int32_t sl
         if(!ownedActor||remoteSlots[i].load()!=slots||remoteComponents[i].load()!=component||remoteLease[i].load()<=stamp)return {};
         // The native paired controller, not a stale network lease, owns
         // animation selection while the engine confirms both participants.
-        if(native_pair::Read(rt,heap,live.local,ownedActor))return {};
+        if(native_pair::Read(rt,heap,live.local,ownedActor)||
+           native_pair::ReadEntity(rt,heap,ownedActor))return {};
         // The engine may submit its entry clip before both reciprocal nodes
         // are observable. Only the verified synchronous admission may bypass
         // the network lease, on this exact replica's special slots.
-        if(nativePairAdmissionReplica==ownedActor&&(slot==12||slot==28))return {};
+        if((slot==12||slot==28)&&(nativePairAdmissionReplica==ownedActor||
+           pair_clip::DetachedEntitySource(rt,heap,ownedActor,
+               native_pair::ReadEntityClaim(rt,heap,ownedActor)).track.token>=0))return {};
         // Full network authority for this slots table. The remote owns the
         // request state; native controllers are execution-only.
         const uint32_t actionMask=remoteActionMask[i].load();

@@ -75,9 +75,8 @@ struct RemoteState {
     struct PairRepair {int id=-1,token=-1;Clock::time_point until{},retry{};};
     PairRepair pairRepair{};
     hybrid_animation::NativeLoopWindow nativeLoop{};
-    pair_clip::VisualRepair nativeVisual{},localPairVisual{};
+    pair_clip::VisualRepair nativeVisual{};
     bool passiveOwnership=false;
-    int lastUnpairedToken=-1;
     struct PhaseObservation {
         int sourceToken=-1, trackToken=-1;
         float time=-1.f;

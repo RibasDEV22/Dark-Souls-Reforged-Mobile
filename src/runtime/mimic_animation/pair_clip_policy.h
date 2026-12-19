@@ -158,8 +158,8 @@ constexpr bool PhaseCompatible(float remoteTime,int elapsed,int64_t sampleAge){
     return remoteTime>=base-.40f&&remoteTime<=end+.40f;
 }
 // At the verified actor-level paired cleanup call, allow the native
-// consumer only a short startup grace. Once either expected track is
-// playing, or the request changes, normal native cleanup wins again.
+// consumer only a short startup grace. Once playback is observed, the
+// existing PlaybackWatch owns precisely that track until release.
 inline constexpr int64_t kRecipientStartupMs=180;
 constexpr bool RecipientStartupGrace(int64_t age,bool identity,bool sameHandles,bool pending,bool playing,bool conflicting){
     return identity&&sameHandles&&pending&&!playing&&!conflicting&&Fresh(age,kRecipientStartupMs);

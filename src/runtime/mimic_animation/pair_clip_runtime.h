@@ -97,7 +97,7 @@ inline ReactionVisual FindReactionVisual(const Runtime& rt,const Heap& heap,cons
         const auto row=view.table+offset;
         const int recipient=heap.Read<int32_t>(row+0x28);
         if(recipient!=reaction&&(recipient<0||recipient>0xffffff-3||recipient+3!=reaction))continue;
-        const auto base=ReadPlan(rt,heap,int32_t(id)); // verify sorted ID and row
+        const auto base=ReadPlan(rt,heap,int32_t(id),row); // verify sorted ID and exact row
         if(!base.Valid()||base.recipient!=recipient)continue;
         for(int phase=0;phase<2;++phase){
             const auto plan=PhasePlan(base,phase);
@@ -120,15 +120,26 @@ inline Timeline ExactTrack(const Heap& heap,uintptr_t actor,int id,int slot){
     if(!slots||heap.Read<uint8_t>(slots+size_t(slot)*0xa8+0xa1))return {};
     const auto t=ReadTimeline(heap,component,slot);
     if(t.id!=id||t.token<0||t.loop||t.state<1||t.state>=3||
-       !(t.time>=0.f&&t.time<t.duration-.035f))return {};
+       !(std::isfinite(t.time)&&std::isfinite(t.duration)&&t.duration>0.f&&t.duration<=120.f&&
+         t.time>=0.f&&t.time<t.duration-.035f))return {};
     return t;
+}
+// Track identity, not the original slot number, defines a live occurrence.
+inline Timeline ExactTrackForToken(const Heap& heap,uintptr_t actor,int id,int& slot,int token){
+    if(!SpecialSlot(slot))return {};
+    const auto preferred=ExactTrack(heap,actor,id,slot);
+    if(preferred.token>=0&&(token<0||preferred.token==token))return preferred;
+    const int alternate=slot==28?12:28;
+    const auto other=ExactTrack(heap,actor,id,alternate);
+    if(other.token>=0&&(token<0||other.token==token)){slot=alternate;return other;}
+    return {};
 }
 struct PhaseTrack {Timeline track{};int phase=-1;};
 inline PhaseTrack CapturePairedTrack(const Heap& heap,uintptr_t actor,ClipPlan base,unsigned state,int preferred){
     const auto component=Component(heap,actor),slots=Slots(heap,component);
     if(!slots||!base.Valid())return {};
     PhaseTrack selected{};
-    for(int slot:{preferred,28,12}){
+    for(int slot:{SpecialSlot(preferred)?preferred:28,preferred==12?28:12}){
         if(!SpecialSlot(slot))continue;
         const auto record=slots+size_t(slot)*0xa8;
         const auto t=ReadTimeline(heap,component,slot);
@@ -152,7 +163,7 @@ inline Timeline CaptureEntry(const Runtime& rt,const Heap& heap,uintptr_t local,
         if(native_pair::Read(rt,heap,local,actor)){paired=true;break;}
     }
     if(!paired&&!native_pair::ReadEntity(rt,heap,local))return {};
-    const auto plan=ReadPlan(rt,heap,int32_t(node.param));
+    const auto plan=ReadPlan(rt,heap,int32_t(node.param),node.parameter);
     if(!plan.Valid())return {};
     return CapturePairedTrack(heap,local,plan,node.state,preferred).track;
 }
@@ -188,13 +199,20 @@ inline PlayResult DispatchRecipient(const Runtime& rt,const Heap& heap,uintptr_t
        !heap.Contains(actor,0x3f0)||!heap.Contains(component,0x48)||Component(heap,actor)!=component)return PlayResult::PreflightRejected;
     const auto action=heap.Read<uintptr_t>(actor+0x20);
     const auto context=heap.Read<uintptr_t>(component+0x40);
+    const auto node=heap.Read<uintptr_t>(actor+0x3e8);
     const auto managerAddress=rt.main.Addr(0x22cf200);
     if(!InRange(rt.main.base(),rt.main.size(),managerAddress,8)||
        !TextTarget(rt,rt.main.Addr(0x2de528))||!heap.Contains(actor,0x3f0)||
-       !heap.Contains(action,4,4)||!heap.Contains(heap.Read<uintptr_t>(actor+0x3e8),0xb0)||
+       !heap.Contains(action,4,4)||!heap.Contains(node,0xb0)||heap.Read<uintptr_t>(node+8)!=actor||
        (context&&!heap.Contains(context,0x80)))return PlayResult::PreflightRejected;
     uintptr_t manager=0;std::memcpy(&manager,reinterpret_cast<const void*>(managerAddress),8);
     if(!heap.Contains(manager,0x98)||!permit())return PlayResult::PreflightRejected;
+    uintptr_t currentManager=0;
+    std::memcpy(&currentManager,reinterpret_cast<const void*>(managerAddress),8);
+    if(currentManager!=manager||Component(heap,actor)!=component||
+       heap.Read<uintptr_t>(actor+0x20)!=action||heap.Read<uintptr_t>(actor+0x3e8)!=node||
+       heap.Read<uintptr_t>(node+8)!=actor||heap.Read<uintptr_t>(component+0x40)!=context)
+        return PlayResult::PreflightRejected;
     // An independent presentation may be overridden by the native state
     // machine; the watcher must still observe both real tracks.
     const auto result=Call<uint64_t>(rt,0x2de528,actor,id);
@@ -218,14 +236,23 @@ inline unsigned RestorePairedEntry(const Runtime& rt,const Heap& heap,uintptr_t 
                                     ReadPair readPair,Isolated isolated){
     const auto recipient=localRecipient?local:remote;
     const auto initiator=localRecipient?remote:local;
-    const auto base=ReadPlan(rt,heap,param);
+    const auto originalSource=native_pair::ReadNode(heap,initiator);
+    const auto originalRecipient=native_pair::ReadNode(heap,recipient);
+    if(!originalSource.address||!originalRecipient.address||originalSource.param!=uint32_t(param)||
+       originalSource.parameter!=originalRecipient.parameter)return 0;
+    const auto base=ReadPlan(rt,heap,param,originalSource.parameter);
     const auto continuation=PhasePlan(base,1);
     const int phase=base.Valid()&&base.recipient==id?0:continuation.Valid()&&continuation.recipient==id?1:-1;
     if(phase<0)return 0;
     const auto plan=PhasePlan(base,phase);
     const auto verified=[&](){
         const auto pair=readPair();
+        const auto sourceNode=native_pair::ReadNode(heap,initiator),recipientNode=native_pair::ReadNode(heap,recipient);
         return pair&&pair.param==uint32_t(param)&&
+            sourceNode.address==originalSource.address&&sourceNode.parameter==originalSource.parameter&&
+            sourceNode.actorHandle==originalSource.actorHandle&&sourceNode.partner==originalSource.partner&&
+            recipientNode.address==originalRecipient.address&&recipientNode.parameter==originalRecipient.parameter&&
+            recipientNode.actorHandle==originalRecipient.actorHandle&&recipientNode.partner==originalRecipient.partner&&
             (localRecipient?ActiveFromRecipient(pair.Evidence()):ActiveFromInitiator(pair.Evidence()))&&
             PhaseAllowed(localRecipient?pair.localState:pair.remoteState,phase)&&
             isolated()&&Component(heap,recipient)==dc&&Slots(heap,dc)==ds&&
@@ -242,7 +269,7 @@ inline unsigned RestorePairedEntry(const Runtime& rt,const Heap& heap,uintptr_t 
     if(wrapper!=rt.main.Addr(kComponentPlay)||!(Call<int>(rt,kAnimationKeyValid,pool,id)&1))return 0;
     const auto slots=InspectEntrySlots(heap,dc,id);
     if(slots.pending||slots.occupied||slots.matching||!verified())return 0;
-    const auto currentBase=ReadPlan(rt,heap,param),currentPlan=PhasePlan(currentBase,phase);
+    const auto currentBase=ReadPlan(rt,heap,param,originalSource.parameter),currentPlan=PhasePlan(currentBase,phase);
     if(!currentPlan.Valid()||currentPlan.recipient!=id||currentPlan.initiator!=plan.initiator)return 0;
     // Select the real active initiator phase, not only the node state:
     // the entry clip may be retiring while continuation is queued.
@@ -253,7 +280,19 @@ inline unsigned RestorePairedEntry(const Runtime& rt,const Heap& heap,uintptr_t 
     if(live.phase!=phase||live.track.token<0||live.track.time>.70f||!verified())return 0;
     const auto finalSlots=InspectEntrySlots(heap,dc,id);
     if(finalSlots.pending||finalSlots.occupied||finalSlots.matching)return 0;
-    const auto result=DispatchRecipient(rt,heap,recipient,id,dc,verified);
+    const auto result=DispatchRecipient(rt,heap,recipient,id,dc,[&]{
+        if(!verified()||heap.Read<uintptr_t>(dc+0x10)!=pool||Component(heap,initiator)!=sc)return false;
+        const auto pair=readPair();
+        const auto currentBase=ReadPlan(rt,heap,param,originalSource.parameter);
+        const auto currentPlan=PhasePlan(currentBase,phase);
+        auto sourceSlot=live.track.slot;
+        const auto track=ExactTrackForToken(heap,initiator,live.track.id,sourceSlot,live.track.token);
+        const auto entry=InspectEntrySlots(heap,dc,id);
+        return pair&&pair.param==uint32_t(param)&&currentPlan.Valid()&&currentPlan.initiator==plan.initiator&&
+            currentPlan.recipient==id&&track.token==live.track.token&&track.time<=.70f&&
+            ActualPhase(currentBase,localRecipient?pair.remoteState:pair.localState,track.id)==phase&&
+            !entry.pending&&!entry.occupied&&!entry.matching;
+    });
     return result==PlayResult::Submitted?2u:result==PlayResult::Partial?1u:0u;
 }
 inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t remote,
@@ -285,7 +324,9 @@ inline void RepairRecipient(const Runtime& rt,const Heap& heap,uintptr_t local,
         return;
     }
     ++localPairFrames;lastUnpairedToken=-1;
-    const auto base=ReadPlan(rt,heap,int32_t(pair.param));
+    const auto sourceNode=native_pair::ReadNode(heap,peer);
+    if(!sourceNode.address||sourceNode.param!=pair.param)return;
+    const auto base=ReadPlan(rt,heap,int32_t(pair.param),sourceNode.parameter);
     if(!base.Valid())return;
     const auto dc=Component(heap,local),ds=Slots(heap,dc);
     if(!ds)return;
@@ -371,7 +412,7 @@ inline LocalGraph ReadyGraph(const Runtime& rt,const Heap& heap,uintptr_t local,
 }
 // The native actor update (2d152c) can call 2de650 before the
 // asynchronous animation consumer resolves either returned handle.
-// Protect only a successfully submitted independent local reaction. Reuse
+// Protect only successfully submitted independent reactions. Reuse
 // PlaybackWatch for the bounded pending and confirmed-track ownership.
 // No native animation is synthesized;
 // no locomotion, HP, node state or transform is written by this guard.
@@ -573,12 +614,7 @@ inline bool ObservePlaybackLocked(const Runtime& rt,const Heap& heap,PlaybackSlo
         clear();++recipientStartupInvalid;return false;
     }
     const auto action=heap.Read<uintptr_t>(actor+0x20);
-    auto source=ExactTrack(heap,lease.peer,lease.sourceId,lease.sourceSlot);
-    if(source.token!=lease.sourceToken){
-        const int alternate=lease.sourceSlot==28?12:28;
-        const auto candidate=ExactTrack(heap,lease.peer,lease.sourceId,alternate);
-        if(candidate.token==lease.sourceToken){source=candidate;lease.sourceSlot=alternate;}
-    }
+    const auto source=ExactTrackForToken(heap,lease.peer,lease.sourceId,lease.sourceSlot,lease.sourceToken);
     if(!heap.Contains(action,4,4)||heap.Read<int32_t>(action)!=lease.id||source.token!=lease.sourceToken){
         clear();++recipientStartupInvalid;return false;
     }

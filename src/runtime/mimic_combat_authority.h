@@ -315,7 +315,8 @@ inline bool RejectPair(PairReject reason){
     return false;
 }
 inline bool CanAdmitPair(const Runtime& rt,const Heap& heap,const Binding& b,
-                                 uintptr_t victim,uintptr_t attacker,const void* payload,uintptr_t arg5,bool incoming){
+                                 uintptr_t victim,uintptr_t attacker,const void* payload,uintptr_t arg5,bool incoming,
+                                 bool entityTarget=false){
     if(!payload||!netEnabled.load())return RejectPair(PairReject::Hooks);
     const auto bytes=static_cast<const uint8_t*>(payload);
     // Distinguish ordinary contacts from marked candidates and exclusions.
@@ -325,16 +326,24 @@ inline bool CanAdmitPair(const Runtime& rt,const Heap& heap,const Binding& b,
     if(b.receiptEpoch!=receiptEpoch.load()||!FreshBinding(b))return RejectPair(PairReject::Binding);
     if(!IncomingPairCandidate(true,true,bytes[0xb5],bytes[0x114],arg5))return RejectPair(PairReject::Payload);
     const auto live=ReadLivePlayerTable(rt,heap);
-    const auto local=incoming?victim:attacker,replica=incoming?attacker:victim;
-    if(!live||live.local!=local||b.actor!=replica||b.manager!=live.manager)
+    const auto local=incoming?victim:attacker,replica=entityTarget?attacker:(incoming?attacker:victim);
+    if(!live||(!entityTarget&&live.local!=local)||b.actor!=replica||b.manager!=live.manager)
         return RejectPair(PairReject::Identity);
     if(!heap.Contains(live.manager,0x548)||heap.Read<int32_t>(live.manager+0x544)!=0)
         return RejectPair(PairReject::Manager);
     if(!RegisteredMimic(rt,heap,live,replica,b.profile,b.key))return RejectPair(PairReject::Identity);
-    if(!IsolatedAnimation(rt,heap,local,replica))return RejectPair(PairReject::Isolation);
+    if(entityTarget){
+        // Reuse the same validated handle resolver used by PAS. This scope
+        // permits native animation selection only; it never authorizes HP.
+        if(incoming||b.role==invasion::Role::Invader||
+           !heap.Contains(victim,0x510)||
+           animation::native_pair::ResolveEntityHandle(rt,heap,live,heap.Read<uint32_t>(victim+8))!=victim)
+            return RejectPair(PairReject::Identity);
+        if(!IsolatedAnimationGraphs(heap,victim,attacker))return RejectPair(PairReject::Isolation);
+    }else if(!IsolatedAnimation(rt,heap,local,replica))return RejectPair(PairReject::Isolation);
     if(heap.Read<int32_t>(victim+0x388)<=0||heap.Read<int32_t>(attacker+0x388)<=0)
         return RejectPair(PairReject::Health);
-    if(!IdlePairNode(heap,local))return RejectPair(PairReject::LocalNode);
+    if(!IdlePairNode(heap,entityTarget?victim:local))return RejectPair(PairReject::LocalNode);
     if(!IdlePairNode(heap,replica))return RejectPair(PairReject::RemoteNode);
     return true;
 }
@@ -382,8 +391,11 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     const auto before=outgoingPvp?heap.Read<int32_t>(victim+0x388):0;
     const bool canAdmit=(incomingPvp||outgoingPvp)&&CanAdmitPair(rt,heap,accepted,victim,attacker,payload,arg5,incomingPvp);
     const bool admitPair=incomingPvp&&canAdmit;
+    const bool entityContact=authority!=HitAuthority::Offline&&accepted.actor==attacker&&
+        heap.Read<uintptr_t>(victim)==rt.main.Addr(kNpcVtable);
+    const bool admitEntityVisual=entityContact&&CanAdmitPair(rt,heap,accepted,victim,attacker,payload,arg5,false,true);
     IncomingPairScope scope(victim,attacker,admitPair);
-    PairAnimationScope animationScope(canAdmit?accepted.actor:0);
+    PairAnimationScope animationScope((canAdmit||admitEntityVisual)?accepted.actor:0);
     PairDamageScope damage(outgoingPvp&&canAdmit?victim:0,outgoingPvp&&canAdmit?attacker:0);
     if(admitPair)++pairAdmissions;
     original(NativeHitMode(mode,authority));

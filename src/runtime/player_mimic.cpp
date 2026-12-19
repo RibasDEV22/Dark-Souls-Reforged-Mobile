@@ -3410,20 +3410,9 @@ void TickNetwork(const Runtime& rt){
                n.watchRemoteComponent!=Component(heap,a.entity)){
                 ReleasePairWatch(index,n,true);++pairClipUnconfirmed;
             }else{
-                auto localTrack=animation::pair_clip::ExactTrack(heap,w.local,n.watchLocalId,n.watchLocalSlot);
-                if(localTrack.id<0){
-                    const int alternate=n.watchLocalSlot==28?12:28;
-                    const auto other=animation::pair_clip::ExactTrack(heap,w.local,n.watchLocalId,alternate);
-                    if(other.token>=0&&(!n.pairWatch.confirmed||other.token==n.pairWatch.localToken)){
-                        localTrack=other;n.watchLocalSlot=alternate;
-                    }
-                }
-                auto remoteTrack=animation::pair_clip::ExactTrack(heap,a.entity,n.watchRemoteId,n.watchRemoteSlot);
-                if(remoteTrack.token<0){
-                    const int alternate=n.watchRemoteSlot==28?12:28;
-                    const auto other=animation::pair_clip::ExactTrack(heap,a.entity,n.watchRemoteId,alternate);
-                    if(other.token>=0&&other.token==n.pairWatch.remoteToken){remoteTrack=other;n.watchRemoteSlot=alternate;}
-                }
+                const auto localTrack=animation::pair_clip::ExactTrackForToken(heap,w.local,n.watchLocalId,n.watchLocalSlot,
+                    n.pairWatch.confirmed?n.pairWatch.localToken:-1);
+                const auto remoteTrack=animation::pair_clip::ExactTrackForToken(heap,a.entity,n.watchRemoteId,n.watchRemoteSlot,n.pairWatch.remoteToken);
                 const auto result=n.pairWatch.Update(localTrack.token,remoteTrack.token,pairNow);
                 using Watch=animation::pair_clip::WatchResult;
                 if(result==Watch::Started){++pairClipStarted;n.pairFallbackConfirmed=true;}
