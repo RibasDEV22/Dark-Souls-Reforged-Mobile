@@ -3,6 +3,7 @@ package com.dsrnative.app;
 import android.app.Dialog;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.widget.ImageView;
 import android.graphics.drawable.ColorDrawable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -30,7 +31,7 @@ final class CommunicationOverlay {
     private final GameActivity activity;
     private final MultiplayerCommunication chat;
     private LinearLayout dock;
-    private TextView chatButton, voiceButton;
+    private ImageView launcher;
     private final WindowManager.LayoutParams position = new WindowManager.LayoutParams(
             -2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
@@ -69,8 +70,9 @@ final class CommunicationOverlay {
             hidePreview();
         if (dock == null && !dockBlocked) showDock();
         if (dock == null) return;
-        chatButton.setText(Strings.t("comm_chat"));
-        renderVoice(voiceButton, true);
+        dock.setBackground(EnhancedDialog.shape(activity,
+                chat.voiceOn() ? 0xDD263322 : 0xC9181716, 14, chat.voiceOn() ? 0xFF92B66F : 0xFF816039));
+        launcher.setAlpha(chat.ready() ? 1f : .7f);
     }
 
     private void showDock() {
@@ -82,15 +84,20 @@ final class CommunicationOverlay {
         position.x = dp(12) + (cutout == null ? 0 : cutout.getSafeInsetLeft());
         position.y = dp(10) + (cutout == null ? 0 : cutout.getSafeInsetTop());
         dock = new LinearLayout(activity);
-        chatButton = dockButton("comm_chat", this::openChat);
-        voiceButton = dockButton("comm_voice", activity::toggleRoomVoice);
-        voiceButton.setText(Strings.t("comm_voice_active"));
-        voiceButton.setMinWidth(dp(70));
+        dock.setPadding(dp(3), dp(3), dp(3), dp(3));
+        dock.setBackground(EnhancedDialog.shape(activity, 0xC9181716, 14, 0xFF816039));
+        launcher = new ImageView(activity);
+        launcher.setImageResource(R.drawable.comm_emblem);
+        launcher.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        launcher.setContentDescription(Strings.t("comm_chat"));
+        launcher.setFocusable(false);
+        launcher.setOnClickListener(v -> openChat());
+        launcher.setOnLongClickListener(v -> {
+            activity.toggleRoomVoice();
+            return true;
+        });
+        dock.addView(launcher, new LinearLayout.LayoutParams(dp(42), dp(42)));
         int measure = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
-        voiceButton.measure(measure, measure);
-        voiceButton.setMinWidth(voiceButton.getMeasuredWidth());
-        LinearLayout.LayoutParams gap = (LinearLayout.LayoutParams) voiceButton.getLayoutParams();
-        gap.leftMargin = dp(6);
         dock.measure(measure, measure);
         position.y = TouchControls.chatDockY(position.x, position.y, dock.getMeasuredWidth(), dock.getMeasuredHeight(), dp(5));
         if (position.y < 0) {
@@ -162,23 +169,11 @@ final class CommunicationOverlay {
         previewChannel = null;
     }
 
-    private TextView dockButton(String label, Runnable action) {
-        TextView button = EnhancedDialog.action(activity, Strings.t(label), false);
-        MenuIcons.apply(button,"comm_chat".equals(label)?"chat":"mic");
-        button.setFocusable(false);
-        button.setMinHeight(dp(44));
-        button.setTextSize(13);
-        button.setOnClickListener(v -> action.run());
-        dock.addView(button, new LinearLayout.LayoutParams(-2, -2));
-        return button;
-    }
-
     private void hideDock() {
         if (dock == null) return;
         activity.getWindowManager().removeViewImmediate(dock);
         dock = null;
-        chatButton = null;
-        voiceButton = null;
+        launcher = null;
     }
 
     void reposition() {
@@ -279,7 +274,9 @@ final class CommunicationOverlay {
 
     private final class Composer {
         final Dialog dialog = new Dialog(activity);
-        final TextView title, status, voice, send;
+        final TextView title, status, voice, send, textTab, voiceTab, voiceInfo;
+        final LinearLayout textBody, voicePanel;
+        boolean showingVoice;
         final ScrollView transcript;
         final LinearLayout rows;
         final EditText draft;
@@ -290,16 +287,16 @@ final class CommunicationOverlay {
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
             LinearLayout panel = new LinearLayout(activity);
             panel.setOrientation(LinearLayout.VERTICAL);
-            panel.setPadding(dp(12), dp(8), dp(12), dp(10));
-            panel.setBackground(EnhancedDialog.shape(activity, 0xF2151413, 12, 0xFF75603B));
+            panel.setPadding(dp(14), dp(12), dp(14), dp(12));
+            panel.setBackground(EnhancedDialog.shape(activity, 0xF5151417, 16, 0xFF9D7846));
             panel.setFocusableInTouchMode(true);
             LinearLayout header = new LinearLayout(activity);
             header.setGravity(Gravity.CENTER_VERTICAL);
             panel.addView(header);
-            title = EnhancedDialog.text(activity, "", 18, SettingsMenu.GOLD);
+            title = EnhancedDialog.text(activity, "", 17, SettingsMenu.GOLD);
             header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
             voice = EnhancedDialog.action(activity, "", false);
-            MenuIcons.apply(voice,"mic");
+            MenuIcons.apply(voice, "mic");
             voice.setOnClickListener(v -> activity.toggleRoomVoice());
             header.addView(voice);
             TextView close = EnhancedDialog.action(activity, Strings.t("close"), false);
@@ -310,7 +307,23 @@ final class CommunicationOverlay {
             header.addView(close, closeLayout);
 
             status = EnhancedDialog.text(activity, "", 12, SettingsMenu.DIM);
+            status.setPadding(0, dp(6), 0, dp(10));
             panel.addView(status);
+
+            LinearLayout tabs = new LinearLayout(activity);
+            tabs.setPadding(dp(3), dp(3), dp(3), dp(3));
+            tabs.setBackground(EnhancedDialog.shape(activity, 0xFF252326, 10, 0xFF51483F));
+            panel.addView(tabs, new LinearLayout.LayoutParams(-1, -2));
+            textTab = EnhancedDialog.action(activity, Strings.t("comm_chat"), false);
+            voiceTab = EnhancedDialog.action(activity, Strings.t("comm_voice"), false);
+            textTab.setOnClickListener(v -> showMode(false));
+            voiceTab.setOnClickListener(v -> showMode(true));
+            tabs.addView(textTab, new LinearLayout.LayoutParams(0, dp(38), 1));
+            tabs.addView(voiceTab, new LinearLayout.LayoutParams(0, dp(38), 1));
+
+            textBody = new LinearLayout(activity);
+            textBody.setOrientation(LinearLayout.VERTICAL);
+            panel.addView(textBody, new LinearLayout.LayoutParams(-1, 0, 1));
             transcript = new ScrollView(activity);
             transcript.setFillViewport(true);
             rows = new LinearLayout(activity);
@@ -318,17 +331,19 @@ final class CommunicationOverlay {
             transcript.addView(rows);
             LinearLayout.LayoutParams scrollLayout = new LinearLayout.LayoutParams(-1, 0, 1);
             scrollLayout.topMargin = dp(6);
-            panel.addView(transcript, scrollLayout);
+            textBody.addView(transcript, scrollLayout);
 
             LinearLayout compose = new LinearLayout(activity);
             compose.setGravity(Gravity.CENTER_VERTICAL);
-            panel.addView(compose);
+            compose.setPadding(0, dp(8), 0, 0);
+            textBody.addView(compose);
             draft = new EditText(activity);
             draft.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
             draft.setSingleLine(true);
             draft.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
             draft.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MultiplayerCommunication.MAX_TEXT)});
             draft.setHint(Strings.t("comm_placeholder"));
+            draft.setTextSize(14);
             EnhancedDialog.styleField(draft);
             compose.addView(draft, new LinearLayout.LayoutParams(0, -2, 1));
             send = EnhancedDialog.action(activity, Strings.t("comm_send"), true);
@@ -342,6 +357,26 @@ final class CommunicationOverlay {
                 if (send.isEnabled()) send();
                 return true;
             });
+
+            voicePanel = new LinearLayout(activity);
+            voicePanel.setOrientation(LinearLayout.VERTICAL);
+            voicePanel.setPadding(dp(8), dp(18), dp(8), dp(8));
+            panel.addView(voicePanel, new LinearLayout.LayoutParams(-1, 0, 1));
+            voiceInfo = EnhancedDialog.text(activity, "", 14, SettingsMenu.TEXT);
+            voiceInfo.setPadding(dp(6), dp(6), dp(6), dp(14));
+            voicePanel.addView(voiceInfo);
+            TextView voiceAction = EnhancedDialog.action(activity, Strings.t("comm_voice"), true);
+            MenuIcons.apply(voiceAction, "mic");
+            voiceAction.setOnClickListener(v -> activity.toggleRoomVoice());
+            voicePanel.addView(voiceAction, new LinearLayout.LayoutParams(-1, dp(44)));
+            addVoiceVolume(voicePanel);
+            TextView settings = EnhancedDialog.action(activity, Strings.t("comm_settings"), false);
+            MenuIcons.apply(settings, "settings");
+            settings.setOnClickListener(v -> openPreferences());
+            LinearLayout.LayoutParams settingsLayout = new LinearLayout.LayoutParams(-1, dp(42));
+            settingsLayout.topMargin = dp(10);
+            voicePanel.addView(settings, settingsLayout);
+            showMode(false);
 
             dialog.setContentView(panel);
             dialog.setCanceledOnTouchOutside(true);
@@ -371,12 +406,22 @@ final class CommunicationOverlay {
             window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         }
 
+        void showMode(boolean voiceMode) {
+            showingVoice = voiceMode;
+            textBody.setVisibility(voiceMode ? View.GONE : View.VISIBLE);
+            voicePanel.setVisibility(voiceMode ? View.VISIBLE : View.GONE);
+            textTab.setTextColor(voiceMode ? SettingsMenu.DIM : SettingsMenu.GOLD);
+            voiceTab.setTextColor(voiceMode ? SettingsMenu.GOLD : SettingsMenu.DIM);
+            textTab.setAlpha(voiceMode ? .70f : 1f);
+            voiceTab.setAlpha(voiceMode ? 1f : .70f);
+        }
+
         void show() {
             render();
             GameActivity.showImmersive(dialog);
             android.util.DisplayMetrics screen = activity.getResources().getDisplayMetrics();
             dialog.getWindow().setLayout(Math.min(screen.widthPixels - dp(24), dp(480)),
-                    Math.min((int) (screen.heightPixels * .72f), dp(244)));
+                    Math.min((int) (screen.heightPixels * .82f), dp(318)));
         }
 
         void render() {
@@ -398,6 +443,8 @@ final class CommunicationOverlay {
                             : chat.connecting() ? "comm_connecting" : "comm_link_failed"));
             setEnabled(send, ready && count > 0);
             renderVoice(voice, false);
+            voiceInfo.setText(Strings.t(chat.voiceOn() ? "comm_voice_active" : "comm_voice_join")
+                    + "  ·  " + Strings.t("comm_connected", count));
 
             List<MultiplayerCommunication.Message> messages = new ArrayList<>();
             for (MultiplayerCommunication.Message message : chat.messages()) messages.add(message);
@@ -413,9 +460,27 @@ final class CommunicationOverlay {
             displayedMessages = messages;
             for (int i = retainedCount; i < messages.size(); i++) {
                 MultiplayerCommunication.Message message = messages.get(i);
-                TextView row = EnhancedDialog.text(activity, message.author + "  ·  " + message.text, 14, SettingsMenu.TEXT);
-                row.setPadding(0, dp(3), 0, dp(3));
-                rows.addView(row);
+                boolean mine = message.author.equals(Strings.t("comm_you"));
+                LinearLayout outer = new LinearLayout(activity);
+                outer.setGravity(mine ? Gravity.RIGHT : Gravity.LEFT);
+                LinearLayout.LayoutParams outerParams = new LinearLayout.LayoutParams(-1, -2);
+                outerParams.bottomMargin = dp(7);
+                rows.addView(outer, outerParams);
+                LinearLayout bubble = new LinearLayout(activity);
+                bubble.setOrientation(LinearLayout.VERTICAL);
+                bubble.setPadding(dp(12), dp(7), dp(12), dp(9));
+                bubble.setBackground(EnhancedDialog.shape(activity,
+                        mine ? 0xEF403422 : 0xEE28272A, 10,
+                        mine ? 0xFF99794B : 0xFF555057));
+                outer.addView(bubble, new LinearLayout.LayoutParams(-2, -2));
+                TextView author = EnhancedDialog.text(activity, message.author, 11,
+                        mine ? SettingsMenu.GOLD : 0xFFB6A797);
+                bubble.addView(author);
+                TextView body = EnhancedDialog.text(activity, message.text, 14, SettingsMenu.TEXT);
+                body.setMaxWidth(dp(355));
+                body.setPadding(0, dp(3), 0, 0);
+                body.setTextIsSelectable(false);
+                bubble.addView(body);
             }
             if (atBottom) transcript.post(() -> transcript.scrollTo(0, rows.getHeight()));
         }
