@@ -1,5 +1,7 @@
 #pragma once
 #include "runtime/mimic_combat.h"
+#include "runtime/mimic_combat_guard.h"
+#include "runtime/mimic_animation/animation_native.h"
 #include "runtime/mimic_invasion.h"
 #include "runtime/mimic_runtime_access.h"
 #include "runtime/mimic_animation/animation_controller.h"
@@ -23,6 +25,48 @@ struct Binding {
 };
 inline std::mutex combatMutex;
 inline std::array<Binding,5> targets{};
+struct GuardBinding {
+    Binding identity{};
+    std::array<guard::Window,2> layers{};
+};
+inline std::array<GuardBinding,5> attackGuards{};
+inline std::array<std::atomic<unsigned>,size_t(guard::Verdict::Count)> guardCounts{};
+inline std::atomic<unsigned> guardUnbound{0};
+inline int64_t GuardStamp(Clock::time_point at){
+    return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();
+}
+inline bool SameBinding(const Binding& a,const Binding& b){
+    return a.actor&&a.actor==b.actor&&a.profile==b.profile&&a.key==b.key&&a.manager==b.manager&&
+        a.slot==b.slot&&a.logicalSlot==b.logicalSlot&&a.generation==b.generation&&a.map==b.map&&
+        a.receiptEpoch==b.receiptEpoch&&a.role==b.role;
+}
+inline guard::Native GuardTrack(const Heap& heap,uintptr_t component,int slot){
+    const auto t=animation::ReadTimeline(heap,component,slot);
+    if(!t.clock||t.id<0||!std::isfinite(t.time)||!std::isfinite(t.duration)||
+       t.time<0.f||t.time>120.25f||t.duration<=0.f||t.duration>120.f)return {};
+    return {t.id,t.token,int(t.time*1000.f),int(t.duration*1000.f),t.state,t.clock,t.loop};
+}
+// combatMutex owns both the binding and its two fixed-capacity leases.
+// No native function calls or allocation in the hit hot path.
+inline bool GuardAttack(const Heap& heap,const Binding& b,Clock::time_point now){
+    std::lock_guard lock(combatMutex);
+    if(b.logicalSlot<0||size_t(b.logicalSlot)>=targets.size()||!SameBinding(b,targets[size_t(b.logicalSlot)])){
+        ++guardUnbound;return false;
+    }
+    const auto component=Component(heap,b.actor);
+    const auto stamp=GuardStamp(now);
+    auto& g=attackGuards[size_t(b.logicalSlot)];
+    guard::Verdict last=guard::Verdict::NoAction;
+    bool allowed=false;
+    for(auto& w:g.layers){
+        if(!w.present&&!w.closed)continue;
+        const auto result=w.closed?w.stopReason:w.Check(GuardTrack(heap,component,w.source.slot),stamp);
+        if(result==guard::Verdict::Allow)allowed=true;
+        else if(result!=guard::Verdict::NoAction||last==guard::Verdict::NoAction)last=result;
+    }
+    ++guardCounts[size_t(allowed?guard::Verdict::Allow:last)];
+    return allowed;
+}
 struct ReceiptEntry {HitReceipt values{};Clock::time_point at{};};
 inline std::mutex receiptMutex;
 inline std::array<ReceiptEntry,kReceiptLimit> receipts{};
@@ -320,18 +364,33 @@ inline void BindOffline(uintptr_t actor,uintptr_t profile,const Packet& packet,C
     ++offlineSamples;
 }
 inline std::atomic<unsigned> hooks{0},statReads{0},statWrites{0},durReads{0},durUsed{0},durMisses{0};
-inline void Reset(){std::lock_guard lock(combatMutex);targets={};ClearReceipts();ClearPvp();}
+inline void Reset(){std::lock_guard lock(combatMutex);targets={};attackGuards={};ClearReceipts();ClearPvp();}
 inline void Suspend(std::size_t index){
     std::lock_guard lock(combatMutex);
     if(index<targets.size()){
         targets[index]={};
+        for(auto& w:attackGuards[index].layers)w.Stop(guard::Verdict::NoAction);
         std::lock_guard contactLock(pvpMutex);incomingContacts[index]={};appliedPairDamage[index]={};detachedReactions[index]={};pairPublications[index]={};
     }
 }
 inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at,
-                 int32_t key,uintptr_t manager,std::size_t slot,int32_t generation,int32_t map,invasion::Role role){
+                 int32_t key,uintptr_t manager,std::size_t slot,int32_t generation,int32_t map,invasion::Role role,
+                 const animation::NetState* state=nullptr,const Heap* heap=nullptr){
     std::lock_guard lock(combatMutex);
-    if(index<targets.size())targets[index]={actor,profile,packet,at,key,manager,slot,int32_t(index),generation,map,receiptEpoch.load(),role};
+    if(index>=targets.size())return;
+    const Binding next{actor,profile,packet,at,key,manager,slot,int32_t(index),generation,map,receiptEpoch.load(),role};
+    auto& g=attackGuards[index];
+    if(!SameBinding(next,g.identity)){g={};g.identity=next;}
+    targets[index]=next;
+    if(!state||!heap){g={};return;}
+    const auto now=GuardStamp(Clock::now()),sampled=GuardStamp(at);
+    const auto component=Component(*heap,actor);
+    for(int layer=0;layer<2;++layer){
+        auto& w=g.layers[size_t(layer)];
+        w.ObserveSource(guard::ReadSource(*state,layer),sampled,now);
+        // Watch the actual clock even in frames with no contact.
+        if(w.present&&!w.closed)w.Check(GuardTrack(*heap,component,w.source.slot),now);
+    }
 }
 inline Stats ReadStats(const Heap& heap,uintptr_t profile){
     Stats v{};for(std::size_t i=0;i<v.size();++i)v[i]=heap.Read<int32_t>(profile+kStatOffsets[i]);return v;
