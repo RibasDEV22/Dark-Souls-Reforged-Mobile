@@ -161,9 +161,8 @@ inline void RecordIncomingContact(const Binding& b,uintptr_t victim){
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return;
     incomingContacts[size_t(b.logicalSlot)]={victim,b.actor,b.profile,b.generation,b.map,b.receiptEpoch,Clock::now()};
 }
-// A replica's visual hit need not generate collision locally: the already
-// accepted outgoing receipt is then the independent contact witness.
-// Both routes are one-shot and preserve the same registered binding.
+// Pair admission requires a one-shot local native contact witness.
+// Preserve the registered binding and reject receipt-only authorization.
 inline bool ConsumeIncomingPairProof(const Binding& b,uintptr_t victim,Clock::time_point now,
                                     int occurrence,int64_t entryAt,int recipient,int alternate=-1){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return false;
@@ -175,14 +174,11 @@ inline bool ConsumeIncomingPairProof(const Binding& b,uintptr_t victim,Clock::ti
     const bool native=c.epoch==epoch&&c.victim==victim&&c.attacker==b.actor&&c.profile==b.profile&&
         c.generation==b.generation&&c.map==b.map&&c.at!=Clock::time_point{}&&
         now>=c.at&&now-c.at<=std::chrono::milliseconds(1200);
-    const auto stamp=[](Clock::time_point at){return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();};
-    const bool confirmed=d.epoch==epoch&&d.victim==victim&&d.attacker==b.actor&&d.profile==b.profile&&
-        d.manager==b.manager&&d.generation==b.generation&&d.map==b.map&&d.key==b.key&&d.captured!=Clock::time_point{}&&
-        animation::pair_clip::PairDamageCorroborates(occurrence,d.sequence,entryAt,stamp(d.captured),stamp(now),d.reaction,recipient,alternate);
-    if(!native&&!confirmed)return false;
-    if(native){++pairProofNative;c={};}
-    else ++pairProofDamage;
-    if(confirmed){d={};detachedReactions[size_t(b.logicalSlot)]={};}
+    // Only local native contact can authorize a paired reaction.
+    // Network receipts cannot independently establish contact.
+    (void)occurrence;(void)entryAt;(void)recipient;(void)alternate;
+    if(!native)return false;
+    ++pairProofNative;c={};d={};detachedReactions[size_t(b.logicalSlot)]={};
     return true;
 }
 inline std::atomic<unsigned> pvpQueued{0},pvpApplied{0},pvpDiscarded{0};
