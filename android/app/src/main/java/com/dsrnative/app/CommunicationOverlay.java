@@ -277,7 +277,7 @@ final class CommunicationOverlay {
         final TextView title, status, voice, send, textTab, voiceTab, voiceInfo;
         final LinearLayout textBody, voicePanel;
         boolean showingVoice;
-        final ScrollView transcript;
+        final ScrollView transcript, voiceScroll;
         final LinearLayout rows;
         final EditText draft;
         String displayedChannel;
@@ -361,7 +361,10 @@ final class CommunicationOverlay {
             voicePanel = new LinearLayout(activity);
             voicePanel.setOrientation(LinearLayout.VERTICAL);
             voicePanel.setPadding(dp(8), dp(18), dp(8), dp(8));
-            panel.addView(voicePanel, new LinearLayout.LayoutParams(-1, 0, 1));
+            voiceScroll = new ScrollView(activity);
+            voiceScroll.setFillViewport(false);
+            voiceScroll.addView(voicePanel);
+            panel.addView(voiceScroll, new LinearLayout.LayoutParams(-1, 0, 1));
             voiceInfo = EnhancedDialog.text(activity, "", 14, SettingsMenu.TEXT);
             voiceInfo.setPadding(dp(6), dp(6), dp(6), dp(14));
             voicePanel.addView(voiceInfo);
@@ -409,7 +412,7 @@ final class CommunicationOverlay {
         void showMode(boolean voiceMode) {
             showingVoice = voiceMode;
             textBody.setVisibility(voiceMode ? View.GONE : View.VISIBLE);
-            voicePanel.setVisibility(voiceMode ? View.VISIBLE : View.GONE);
+            voiceScroll.setVisibility(voiceMode ? View.VISIBLE : View.GONE);
             textTab.setTextColor(voiceMode ? SettingsMenu.DIM : SettingsMenu.GOLD);
             voiceTab.setTextColor(voiceMode ? SettingsMenu.GOLD : SettingsMenu.DIM);
             textTab.setAlpha(voiceMode ? .70f : 1f);
