@@ -359,7 +359,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     PairAnimationScope animationScope(canAdmit?accepted.actor:0);
     PairDamageScope damage(outgoingPvp&&canAdmit?victim:0,outgoingPvp&&canAdmit?attacker:0);
     if(admitPair)++pairAdmissions;
-    original(incomingPvp?IncomingProcessMode(mode,admitPair):NativeHitMode(mode,authority));
+    original(incomingPvp?mode:NativeHitMode(mode,authority));
     // Capture real reciprocal entry immediately; the frame sampler can
     // miss state 1/2 if the native controller advances in this same frame.
     if(outgoingPvp&&canAdmit){
@@ -434,18 +434,17 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     // plays. Logical damage and outgoing PvP receipts still report zero.
     hit.scope.deferReplica=pvp&&!incoming&&accepted.actor==victim;
     if(hit.scope.deferReplica)hit.scope.replica=accepted;
-    const bool visualIncoming=(incoming&&authority!=HitAuthority::Offline)||IncomingPairScope::Matches(victim,attacker);
-    if(visualIncoming&&IncomingPairScope::Matches(victim,attacker))++pairApplyVisual;
-    original(visualIncoming?IncomingApplyMode(mode):NativeHitMode(mode,authority));
+    // Authorized incoming PvP uses the original native flags, including
+    // native protection decisions. Expired bindings remain visual-only.
+    original(incoming&&authority!=HitAuthority::Offline?mode:NativeHitMode(mode,authority));
     // A disappearing/recycled target must never be interpreted as zero HP.
     if(!heap.Contains(victim,0x4b8)||heap.Read<uintptr_t>(victim)!=targetTable)return;
     int32_t after=hit.scope.logicalZero?0:heap.Read<int32_t>(victim+0x388);
     if(pvp&&incoming&&authority!=HitAuthority::Offline&&after>0)
         RecordIncomingContact(accepted,victim);
     if(pvp){
-        // Incoming online replicas are presentation-only; the sender's
-        // confirmed receipt owns their actual damage. Offline and outgoing
-        // online contacts can recover a skipped native HP application.
+        // Only offline and outgoing replica contacts may recover a skipped
+        // HP application. Incoming online damage is native-only.
         const bool owner=authority==HitAuthority::Offline||!incoming;
         int32_t damage=0;std::memcpy(&damage,static_cast<const std::byte*>(payload)+0x18c,4);
         uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
@@ -548,7 +547,7 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
        b.receiptEpoch!=receiptEpoch.load()||!netEnabled.load())return result;
     const int observed=heap.Read<int32_t>(victim+0x388);
     if(incoming){
-        // Unexpected direct native reductions are observable, but must
+        // Direct native reductions are observable, but must
         // not be turned into another outgoing damage receipt.
         if(observed>=0&&observed<before)++pairContactIncomingHp;
         return result;
