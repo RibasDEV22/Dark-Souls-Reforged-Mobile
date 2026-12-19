@@ -62,14 +62,26 @@ struct PairInbox {
         }
         return true;
     }
+    constexpr void Close(){closed=true;entry={};}
     constexpr void Expire(int64_t now){
-        if(entry.Valid()&&!Fresh(now-entryAt,1500)){closed=true;entry={};}
+        if(entry.Valid()&&!Fresh(now-entryAt,1500))Close();
     }
     constexpr bool Match(PairEvidence observed){
-        if(matched||!MirroredPair(entry,observed))return false;
+        // The receiver may already be in continuation or escape when an
+        // entry receipt arrives. Verified reciprocal ownership wins.
+        if(matched||!EntryFromInitiator(entry)||!observed.Valid()||
+           entry.param!=observed.param||(observed.Local()&1u)!=0)return false;
         matched=true;return true;
     }
 };
+// A replica can legitimately advance between the capture and arrival of
+// the latest sample. Keep the existing phase tolerance around that bounded
+// interval, without allowing an already completed entry to be replayed.
+constexpr bool PhaseCompatible(float remoteTime,int elapsed,int64_t sampleAge){
+    if(!(remoteTime>=0.f&&remoteTime<=.70f)||elapsed<0||elapsed>900||!Fresh(sampleAge,300))return false;
+    const float base=elapsed/1000.f,end=base+sampleAge/1000.f;
+    return remoteTime>=base-.40f&&remoteTime<=end+.40f;
+}
 constexpr bool KeepLiveOneShot(bool pending,bool resolved,int state,bool loop){
     return !loop&&(pending||(resolved&&state>=0&&state<3));
 }
@@ -100,6 +112,9 @@ struct PlaybackWatch {
     bool confirmed=false;
     constexpr bool Busy(int64_t now)const{return start>=0&&Fresh(now-start,3500);}
     constexpr bool Holds(int64_t now)const{return confirmed&&Busy(now)&&Fresh(now-last,120);}
+    constexpr bool Owns(int64_t now)const{
+        return Holds(now)||(!confirmed&&Busy(now)&&Fresh(now-start,300));
+    }
     constexpr void Begin(int token,int64_t now){if(token<0||now<0){*this={};return;}*this={-1,token,now,-1,false};}
     constexpr WatchResult Update(int local,int remote,int64_t now){
         if(!Busy(now)||(last>=0&&now<last)||remote<0||remote!=remoteToken){*this={};return WatchResult::Failed;}

@@ -107,22 +107,23 @@ inline EntrySlots InspectEntrySlots(const Heap& heap,uintptr_t component,int id)
     }
     return out;
 }
-enum class PlayResult { Rejected, Partial, Submitted };
-inline PlayResult DispatchRecipient(const Runtime& rt,const Heap& heap,uintptr_t actor,int id,uintptr_t component){
+enum class PlayResult { PreflightRejected, Rejected, Partial, Submitted };
+template<class Permit>
+inline PlayResult DispatchRecipient(const Runtime& rt,const Heap& heap,uintptr_t actor,int id,uintptr_t component,Permit permit){
     // Ghidra 02de528 is the native actor-level paired clip dispatcher.
     // Unlike two bare component requests it records the special handles
     // and current action state. Do not create a ThrowNode or replay damage.
     if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId||id<0||id>0xffffff||
-       !heap.Contains(actor,0x3f0)||!heap.Contains(component,0x48)||Component(heap,actor)!=component)return PlayResult::Rejected;
+       !heap.Contains(actor,0x3f0)||!heap.Contains(component,0x48)||Component(heap,actor)!=component)return PlayResult::PreflightRejected;
     const auto action=heap.Read<uintptr_t>(actor+0x20);
     const auto context=heap.Read<uintptr_t>(component+0x40);
     const auto managerAddress=rt.main.Addr(0x22cf200);
     if(!InRange(rt.main.base(),rt.main.size(),managerAddress,8)||
        !TextTarget(rt,rt.main.Addr(0x2de528))||!heap.Contains(actor,0x3f0)||
        !heap.Contains(action,4,4)||!heap.Contains(heap.Read<uintptr_t>(actor+0x3e8),0xb0)||
-       (context&&!heap.Contains(context,0x80)))return PlayResult::Rejected;
+       (context&&!heap.Contains(context,0x80)))return PlayResult::PreflightRejected;
     uintptr_t manager=0;std::memcpy(&manager,reinterpret_cast<const void*>(managerAddress),8);
-    if(!heap.Contains(manager,0x98))return PlayResult::Rejected;
+    if(!heap.Contains(manager,0x98)||!permit())return PlayResult::PreflightRejected;
     // An independent presentation may be overridden by the native state
     // machine; the watcher must still observe both real tracks.
     const auto result=Call<uint64_t>(rt,0x2de528,actor,id);
@@ -134,6 +135,9 @@ inline PlayResult DispatchRecipient(const Runtime& rt,const Heap& heap,uintptr_t
     const bool first=int32_t(a[0])==id&&a[1]==28;
     const bool second=int32_t(b[0])==id&&b[1]==12;
     return first&&second?PlayResult::Submitted:PlayResult::Partial;
+}
+inline PlayResult DispatchRecipient(const Runtime& rt,const Heap& heap,uintptr_t actor,int id,uintptr_t component){
+    return DispatchRecipient(rt,heap,actor,id,component,[](){return true;});
 }
 // Repair the missing recipient clip only after reciprocal native ownership
 // and an independent initiator timeline have been established.
@@ -262,11 +266,12 @@ inline LocalGraph ReadyGraph(const Runtime& rt,const Heap& heap,uintptr_t local,
 // Only submit the original recipient clip to the two documented slots.
 // No ThrowNode initialization, transform, HP, controller flags or native
 // hit calls. The game may override these ordinary animation requests.
+template<class Permit>
 inline PlayResult SubmitLocal(const Runtime& rt,const Heap& heap,uintptr_t local,
-                              uintptr_t peer,int id,LocalGraph graph){
+                              uintptr_t peer,int id,LocalGraph graph,Permit permit){
     const auto checked=ReadyGraph(rt,heap,local,peer,id);
     if(!checked.component||checked.component!=graph.component||
-       checked.slots!=graph.slots||checked.pool!=graph.pool)return PlayResult::Rejected;
-    return DispatchRecipient(rt,heap,local,id,graph.component);
+       checked.slots!=graph.slots||checked.pool!=graph.pool)return PlayResult::PreflightRejected;
+    return DispatchRecipient(rt,heap,local,id,graph.component,permit);
 }
 }

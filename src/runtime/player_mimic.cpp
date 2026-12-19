@@ -196,7 +196,7 @@ struct NetActor {
     int32_t publishedPairInstance=0;
     uint64_t pairReceiptEpoch=0;
     Clock::time_point nextPairProbe{};
-    int32_t pairFallbackToken=-1,pairFallbackParam=-1;
+    int32_t pairFallbackToken=-1,pairFallbackParam=-1,pairFallbackInstance=0;
     int32_t publishedPairReaction=-1;
     animation::pair_clip::PlaybackWatch pairWatch{};
     int watchLocalId=-1,watchRemoteId=-1,watchRemoteSlot=-1,watchLocalSlot=-1;
@@ -216,6 +216,30 @@ std::atomic<unsigned> pairClipCandidates{0},pairClipSubmitted{0},pairClipPartial
 std::atomic<int> pairClipLastId{-1};
 std::atomic<unsigned> pairClipStarted{0},pairClipFinished{0},pairClipUnconfirmed{0},pairClipLateEvidence{0};
 std::atomic<int> pairClipPhaseDifferenceMs{-1};
+enum class PairProbeReject : unsigned { Busy, Age, Role, Plan, Source, Track, Phase, Repeat, Evidence, Pose, Distance, Graph, Binding, Contact, Preflight, Count };
+std::array<std::atomic<unsigned>,static_cast<unsigned>(PairProbeReject::Count)> pairProbeRejects{};
+void RejectPairProbe(PairProbeReject reason){
+    const auto i=static_cast<unsigned>(reason);
+    const auto count=pairProbeRejects[i].fetch_add(1,std::memory_order_relaxed)+1;
+    if(count&&!(count&(count-1)))LOGI("NativePair","fallback rejected reason=%u count=%u",i,count);
+}
+// Release only pair-owned presentation state. The remote action ledger
+// is retained so an interrupted critical cannot be replayed as a new one.
+void ReleasePairWatch(size_t index,NetActor& n,bool closeEvidence){
+    const bool wasWatching=n.pairWatch.start>=0||n.watchLocalComponent!=0||n.watchRemoteComponent!=0;
+    n.pairWatch={};n.watchLocalComponent=n.watchRemoteComponent=0;
+    n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
+    if(closeEvidence)n.pairInbox.Close();
+    if(wasWatching){
+        animation::SuspendRemote(index);
+        n.animation.nextAnim={};n.animation.lastAnimSample={};
+        n.ResetMotion();n.rnmDiverged={};n.rnmMotionOwned=false;
+    }
+}
+void SuspendPairWatches(){
+    for(size_t i=0;i<remote.size();++i)if(remote[i].pairWatch.start>=0||remote[i].pairInbox.entry.Valid())
+        ReleasePairWatch(i,remote[i],true);
+}
 std::mutex netMutex;
 std::array<NetInput,kNetPeers> netInputs{};
 NetState netLocal{};
@@ -1433,7 +1457,7 @@ void RetireRemote(const Runtime& rt,const Heap& heap,const World& w,size_t index
     animation::SuspendRemote(index);
     death::ClearDeath(int(index));
     n.ResetMotion();
-    n.pairWatch={};n.pairInbox={};n.pairReceiptEpoch=0;
+    ReleasePairWatch(index,n,true);n.pairInbox={};n.pairReceiptEpoch=0;
     if(a.entity){
         if(!w.manager)return;
         if(a.entity==w.local||a.profile==heap.Read<uintptr_t>(w.local+0x508)){a={};}
@@ -2922,7 +2946,7 @@ void PrepareRnmFrame(const Runtime& rt) {
     const auto localSpatial=heap.Read<uintptr_t>(localController+0x258);
     for(size_t i=0;i<kNetPeers;++i){
         const auto& n=remote[i];const auto& a=n.actor;const auto& in=inputs[i];
-        if(n.pairWatch.Holds(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())||
+        if(n.pairWatch.Owns(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())||
            n.criticalMotion.Active(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count())||
            n.rnmRejected||a.spawned==Clock::time_point{}||
            now-a.spawned<std::chrono::milliseconds(500)||n.generation!=in.generation||
@@ -3046,13 +3070,13 @@ void TickNetwork(const Runtime& rt){
     const auto clearActions=[&](){if(sampledActor){animation::ResetNetworkActions();sampledActor=0;nextActionSample={};}};
     static std::optional<uint32_t> map;
     static uintptr_t lastWorld=0;
-    if(!netEnabled.load()&&!netCount.load()&&!joinWarpActive.load()&&!gateOverrideActive.load()){clearActions();return;}
+    if(!netEnabled.load()&&!netCount.load()&&!joinWarpActive.load()&&!gateOverrideActive.load()){clearActions();SuspendPairWatches();return;}
     Heap heap;auto w=ReadWorld(rt,heap);
     // During a join warp, do not run rest reconstruction or touch remote
     // actors against a world that is being unloaded. The admission state
     // survives a missing manager and gets the freshest host snapshot.
     if(joinWarpActive.load()){
-        clearActions();combat::Reset();
+        clearActions();SuspendPairWatches();combat::Reset();
         NetInput host{};int32_t admission=0,checkpoint=kUnknownCheckpoint;
         {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;
          host=netInputs[0];checkpoint=netHostCheckpoint;admission=netEnabled.load()?joinSpawnToken:0;netLocalAt={};}
@@ -3066,11 +3090,11 @@ void TickNetwork(const Runtime& rt){
         }
         return;
     }
-    if(!w.manager){clearActions();for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";if(netEnabled.load()&&!netHosting.load())joinSpawnStatus="warp: gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
-    if(lastWorld!=w.manager){for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();lastWorld=w.manager;map.reset();nextMap={};}
+    if(!w.manager){clearActions();SuspendPairWatches();for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();map.reset();lastWorld=0;netMap=0;resetStage=-1;netSampleStatus="gerenciador local indisponível";if(netEnabled.load()&&!netHosting.load())joinSpawnStatus="warp: gerenciador local indisponível";std::unique_lock lock(netMutex,std::try_to_lock);if(lock)netLocalAt={};return;}
+    if(lastWorld!=w.manager){SuspendPairWatches();for(size_t i=0;i<kNetPeers;++i)animation::DetachRemote(i);combat::Reset();lastWorld=w.manager;map.reset();nextMap={};}
     if(now>=nextMap){nextMap=now+std::chrono::milliseconds(100);map=ReadFrameMap(rt,heap);netMap=map.value_or(0);}
     bool enabled=netEnabled.load();
-    if(!enabled||!map)combat::Reset();
+    if(!enabled||!map){SuspendPairWatches();combat::Reset();}
     const bool actionReady=enabled&&map&&w.local&&heap.Contains(w.local,0x7e0)&&
         heap.Read<uintptr_t>(w.local)==rt.main.Addr(kPlayerVtable)&&heap.Read<int32_t>(w.local+0x388)>0&&
         heap.Read<int32_t>(w.manager+0x544)==0&&!resetPending.load()&&resetStage.load()<=0;
@@ -3120,7 +3144,7 @@ void TickNetwork(const Runtime& rt){
                 admission,host.generation,uint32_t(host.state[0]),map.value_or(0),clientReturnStage.load(),
                 joinSpawnStatus.load(),joinWarpGate.load(),joinWarpRequests.load());
         }
-        if(joinWarpActive.load()||joinSpawnAttempts.load()!=before){combat::Reset();return;}
+        if(joinWarpActive.load()||joinSpawnAttempts.load()!=before){SuspendPairWatches();combat::Reset();return;}
     }
     if(enabled&&map)ObserveWorld(rt,heap,w,*map,now);
     const bool resetting=enabled&&TickWorldReset(rt,heap,w,map,now);
@@ -3150,7 +3174,7 @@ void TickNetwork(const Runtime& rt){
                 if(peer.generation!=hit.generation||peer.actor.entity!=b.actor){++combat::pvpDiscarded;continue;}
                 ++combat::pairEvidenceReceived;combat::pairEvidenceLast=hit.pair.param;
                 auto& inbox=peer.pairInbox;
-                if(peer.pairReceiptEpoch!=hit.epoch){inbox={};peer.pairReceiptEpoch=hit.epoch;}
+                if(peer.pairReceiptEpoch!=hit.epoch){ReleasePairWatch(size_t(hit.slot),peer,true);inbox={};peer.pairReceiptEpoch=hit.epoch;}
                 const auto captured=std::chrono::duration_cast<std::chrono::milliseconds>(hit.evidenceAt.time_since_epoch()).count();
                 const int previousReactionSequence=inbox.reactionSequence;
                 const int previousInstance=inbox.instance;
@@ -3180,10 +3204,10 @@ void TickNetwork(const Runtime& rt){
     }
     // Local sampling runs before optional world synchronization.
     // Do not create or reposition mimics while native world reconstruction is active.
-    if(nativeBusy){combat::Reset();return;}
+    if(nativeBusy){SuspendPairWatches();combat::Reset();return;}
     // Object/prop reconciliation is optional; only the actual native
     // rebuild stage can prevent core player replication.
-    if(resetting)combat::Reset();
+    if(resetting){SuspendPairWatches();combat::Reset();}
     std::array<NetInput,kNetPeers> input{};
     int32_t admission=0,checkpoint=kUnknownCheckpoint;
     {std::unique_lock lock(netMutex,std::try_to_lock);if(!lock)return;input=netInputs;admission=joinSpawnToken;checkpoint=netHostCheckpoint;}
@@ -3206,6 +3230,7 @@ void TickNetwork(const Runtime& rt){
         // ordinary stale/dead snapshot to be immediately removed or healed.
         const bool confirmedDeath=sameActor&&sameSample&&a.role==in.role&&v[1]==0;
         if(sameActor&&(confirmedDeath||a.death.since!=Clock::time_point{})){
+            ReleasePairWatch(index,n,true);
             combat::Suspend(index);
             animation::SuspendRemote(index);
             if(a.death.since==Clock::time_point{}){
@@ -3244,13 +3269,13 @@ void TickNetwork(const Runtime& rt){
         if(a.entity&&(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||!fresh||n.generation!=in.generation||a.role!=in.role||a.local!=w.local||a.map!=*map)){
             RetireRemote(rt,heap,w,index,n);if(a.entity){++count;continue;}
         }
-        if(!fresh){combat::Suspend(index);n.ResetMotion();continue;}
+        if(!fresh){ReleasePairWatch(index,n,true);combat::Suspend(index);n.ResetMotion();continue;}
         if(a.entity){
             const auto fatalAt=combat::authority::TerminalAt(heap,a.entity);
             if(fatalAt!=Clock::time_point{}){
                 // Await the victim's authoritative zero snapshot. A rejected
                 // or lost receipt must not strand an otherwise living peer.
-                if(now-fatalAt<std::chrono::milliseconds(1200)){animation::SuspendRemote(index);++count;continue;}
+                if(now-fatalAt<std::chrono::milliseconds(1200)){ReleasePairWatch(index,n,true);animation::SuspendRemote(index);++count;continue;}
                 combat::authority::ClearTerminal(a.entity);
             }
         }
@@ -3289,13 +3314,14 @@ void TickNetwork(const Runtime& rt){
             n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
             n.nativePairParam=0xffffffffu;n.publishedPair={};n.publishedPairInstance=0;
             n.pairInbox={};n.pairReceiptEpoch=0;n.nextPairProbe={};
-            n.pairFallbackToken=n.pairFallbackParam=-1;n.publishedPairReaction=-1;n.pairWatch={};
+            n.pairFallbackToken=n.pairFallbackParam=-1;n.pairFallbackInstance=0;n.publishedPairReaction=-1;n.pairWatch={};
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
         ++count;
-        if(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||now-a.spawned<std::chrono::milliseconds(500)){combat::Suspend(index);continue;}
+        if(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||now-a.spawned<std::chrono::milliseconds(500)){ReleasePairWatch(index,n,true);combat::Suspend(index);continue;}
         if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
             ++localIsolationBlocks;
+            ReleasePairWatch(index,n,true);
             combat::Suspend(index);animation::SuspendRemote(index);
             n.ResetMotion();netPeerStatus[index]="movimento suspenso · isolamento local";continue;
         }
@@ -3303,22 +3329,34 @@ void TickNetwork(const Runtime& rt){
         const auto pairEvidence=pair.Evidence();
         const auto pairNow=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
         if(n.pairWatch.start>=0){
-            if(pair||resetting||n.watchLocalComponent!=Component(heap,w.local)||
+            if(pair||resetting||n.pairReceiptEpoch!=combat::receiptEpoch.load()||
+               n.watchLocalComponent!=Component(heap,w.local)||
                n.watchRemoteComponent!=Component(heap,a.entity)){
-                n.pairWatch={};++pairClipUnconfirmed;
+                ReleasePairWatch(index,n,true);++pairClipUnconfirmed;
             }else{
                 auto localTrack=animation::pair_clip::ExactTrack(heap,w.local,n.watchLocalId,n.watchLocalSlot);
-                if(!n.pairWatch.confirmed&&localTrack.id<0){
+                if(localTrack.id<0){
                     const int alternate=n.watchLocalSlot==28?12:28;
-                    localTrack=animation::pair_clip::ExactTrack(heap,w.local,n.watchLocalId,alternate);
-                    if(localTrack.id>=0)n.watchLocalSlot=alternate;
+                    const auto other=animation::pair_clip::ExactTrack(heap,w.local,n.watchLocalId,alternate);
+                    if(other.token>=0&&(!n.pairWatch.confirmed||other.token==n.pairWatch.localToken)){
+                        localTrack=other;n.watchLocalSlot=alternate;
+                    }
                 }
-                const auto remoteTrack=animation::pair_clip::ExactTrack(heap,a.entity,n.watchRemoteId,n.watchRemoteSlot);
+                auto remoteTrack=animation::pair_clip::ExactTrack(heap,a.entity,n.watchRemoteId,n.watchRemoteSlot);
+                if(remoteTrack.token<0){
+                    const int alternate=n.watchRemoteSlot==28?12:28;
+                    const auto other=animation::pair_clip::ExactTrack(heap,a.entity,n.watchRemoteId,alternate);
+                    if(other.token>=0&&other.token==n.pairWatch.remoteToken){remoteTrack=other;n.watchRemoteSlot=alternate;}
+                }
                 const auto result=n.pairWatch.Update(localTrack.token,remoteTrack.token,pairNow);
                 using Watch=animation::pair_clip::WatchResult;
                 if(result==Watch::Started)++pairClipStarted;
-                if(result==Watch::Finished)++pairClipFinished;
-                if(result==Watch::Failed)++pairClipUnconfirmed;
+                if(result==Watch::Finished||result==Watch::Failed){
+                    if(result==Watch::Finished)++pairClipFinished;else ++pairClipUnconfirmed;
+                    // A newer entry may already be queued for this peer.
+                    // Release the old writer claims without closing it.
+                    ReleasePairWatch(index,n,n.pairInbox.instance==n.pairFallbackInstance);
+                }
                 if(result==Watch::Started||result==Watch::Playing)
                     pairClipPhaseDifferenceMs=int(std::round((remoteTrack.time-localTrack.time)*1000.f));
             }
@@ -3326,63 +3364,79 @@ void TickNetwork(const Runtime& rt){
         // Reset per-binding evidence even if the native actor survived a
         // transient world/session reset. Never reopen an expired occurrence.
         const auto receiptEpoch=combat::receiptEpoch.load();
-        if(n.pairReceiptEpoch!=receiptEpoch){n.pairInbox={};n.pairReceiptEpoch=receiptEpoch;}
+        if(n.pairReceiptEpoch!=receiptEpoch){ReleasePairWatch(index,n,true);n.pairInbox={};n.pairReceiptEpoch=receiptEpoch;}
         auto& inbox=n.pairInbox;
         inbox.Expire(pairNow);
         if(inbox.Match(pairEvidence))++combat::pairEvidenceMatched;
-        // Independent paired-animation fallback. Only an actual local
-        // native contact, reciprocal sender entry evidence, fresh initiator
-        // timeline and a valid local ThrowParam can authorize submission.
-        // Recipient observation corroborates the plan when available.
-        bool localPairBusy=false;
-        for(const auto& peer:remote)if(peer.pairWatch.Busy(pairNow)){localPairBusy=true;break;}
-        if(!pair&&!resetting&&!localPairBusy&&!inbox.matched&&!inbox.closed&&now>=n.nextPairProbe&&
-           animation::pair_clip::EntryFromInitiator(inbox.entry)&&
-           animation::pair_clip::Fresh(pairNow-inbox.entryAt,900)&&
-           animation::pair_clip::Fresh(std::chrono::duration_cast<std::chrono::milliseconds>(now-in.at).count(),300)&&
-           invasion::DecideHit(a.role,netLocalRole.load(),invasion::Target::Player,true,false)==invasion::HitDecision::Authorize){
+        // Probe only live entry evidence. Report each failed gate without
+        // weakening identity, authority, native ownership or geometric checks.
+        if(inbox.entry.Valid()&&!inbox.closed&&!inbox.matched&&now>=n.nextPairProbe){
             n.nextPairProbe=now+std::chrono::milliseconds(50);
-            const auto plan=animation::pair_clip::ReadPlan(rt,heap,inbox.entry.param);
-            const auto source=animation::pair_clip::Source(v,plan);
-            const auto remoteTrack=animation::pair_clip::ExactTrack(heap,a.entity,source.id,source.slot);
-            const int token=source.token;
-            if(token>=0&&remoteTrack.token>=0&&
-               std::isfinite(remoteTrack.time)&&remoteTrack.time>=0.f&&
-               remoteTrack.time<=.70f&&std::abs(remoteTrack.time-source.elapsed/1000.f)<=.40f&&
-               (token!=n.pairFallbackToken||inbox.entry.param!=n.pairFallbackParam)&&
-               animation::pair_clip::EntryEvidence(plan,inbox.entry,inbox.reaction,inbox.reactionSlot,
-                   inbox.reactionAt>=0&&animation::pair_clip::Fresh(pairNow-inbox.reactionAt,900))){
+            const auto tryPair=[&](){
+                using namespace animation::pair_clip;
+                if(pair||resetting||std::any_of(remote.begin(),remote.end(),[&](const NetActor& peer){return peer.pairWatch.Busy(pairNow);}))
+                    return RejectPairProbe(PairProbeReject::Busy);
+                const auto sampleAge=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-in.at).count();
+                if(!Fresh(pairNow-inbox.entryAt,900)||!Fresh(sampleAge,300))return RejectPairProbe(PairProbeReject::Age);
+                if(invasion::DecideHit(a.role,netLocalRole.load(),invasion::Target::Player,true,false)!=invasion::HitDecision::Authorize)
+                    return RejectPairProbe(PairProbeReject::Role);
+                if(n.pairFallbackInstance==inbox.instance)return RejectPairProbe(PairProbeReject::Repeat);
+                const auto plan=ReadPlan(rt,heap,inbox.entry.param);
+                if(!plan.Valid())return RejectPairProbe(PairProbeReject::Plan);
+                const auto source=Source(v,plan);
+                if(source.token<0)return RejectPairProbe(PairProbeReject::Source);
+                const auto remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot);
+                if(remoteTrack.token<0)return RejectPairProbe(PairProbeReject::Track);
+                if(!PhaseCompatible(remoteTrack.time,source.elapsed,sampleAge))return RejectPairProbe(PairProbeReject::Phase);
+                if(source.token==n.pairFallbackToken&&inbox.entry.param==n.pairFallbackParam)
+                    return RejectPairProbe(PairProbeReject::Repeat);
+                if(!EntryEvidence(plan,inbox.entry,inbox.reaction,inbox.reactionSlot,
+                   inbox.reactionAt>=0&&Fresh(pairNow-inbox.reactionAt,900)))return RejectPairProbe(PairProbeReject::Evidence);
                 Pose localPose{},remotePose{};
-                if(ReadPose(heap,w.local,localPose)&&ReadPose(heap,a.entity,remotePose)){
-                    float distance2=0.f;
-                    for(size_t k=0;k<3;++k){const float d=localPose.position[k]-remotePose.position[k];distance2+=d*d;}
-                    if(std::isfinite(distance2)&&distance2<=16.f){
-                        const auto graph=animation::pair_clip::ReadyGraph(rt,heap,w.local,a.entity,plan.recipient);
-                        if(graph.component){
-                            combat::Binding bound{};
-                            {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
-                            if(Component(heap,w.local)==graph.component&&Component(heap,a.entity)!=graph.component&&
-                               bound.actor==a.entity&&bound.generation==in.generation&&bound.map==int32_t(*map)&&
-                               combat::authority::FreshBinding(bound)&&combat::ConsumeIncomingContact(bound,w.local,now)){
-                                n.pairFallbackToken=token;n.pairFallbackParam=inbox.entry.param;
-                                ++pairClipCandidates;pairClipLastId=plan.recipient;
-                                const auto result=animation::pair_clip::SubmitLocal(rt,heap,w.local,a.entity,plan.recipient,graph);
-                                if(result==animation::pair_clip::PlayResult::Submitted||result==animation::pair_clip::PlayResult::Partial){
-                                    if(result==animation::pair_clip::PlayResult::Submitted)++pairClipSubmitted;else ++pairClipPartial;
-                                    n.watchLocalId=plan.recipient;n.watchLocalSlot=28;
-                                    n.watchRemoteId=source.id;n.watchRemoteSlot=source.slot;
-                                    n.watchLocalComponent=graph.component;n.watchRemoteComponent=Component(heap,a.entity);
-                                    n.pairWatch.Begin(remoteTrack.token,pairNow);
-                                }else ++pairClipRejected;
-                            }
-                        }
+                if(!ReadPose(heap,w.local,localPose)||!ReadPose(heap,a.entity,remotePose))
+                    return RejectPairProbe(PairProbeReject::Pose);
+                float distance2=0.f;
+                for(size_t k=0;k<3;++k){const float d=localPose.position[k]-remotePose.position[k];distance2+=d*d;}
+                if(!std::isfinite(distance2)||distance2>16.f)return RejectPairProbe(PairProbeReject::Distance);
+                const auto graph=ReadyGraph(rt,heap,w.local,a.entity,plan.recipient);
+                if(!graph.component)return RejectPairProbe(PairProbeReject::Graph);
+                combat::Binding bound{};
+                {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
+                if(Component(heap,w.local)!=graph.component||Component(heap,a.entity)==graph.component||
+                   bound.actor!=a.entity||bound.generation!=in.generation||bound.map!=int32_t(*map)||
+                   bound.receiptEpoch!=n.pairReceiptEpoch||!combat::authority::FreshBinding(bound))
+                    return RejectPairProbe(PairProbeReject::Binding);
+                // Consume the contact at the last preflight boundary, after
+                // rechecking the graph. A rejected native dispatch itself
+                // may have side effects and is never retried.
+                bool attempted=false;
+                const auto result=animation::pair_clip::SubmitLocal(rt,heap,w.local,a.entity,plan.recipient,graph,[&](){
+                    const auto dispatchNow=Clock::now();
+                    const auto dispatchStamp=std::chrono::duration_cast<std::chrono::milliseconds>(dispatchNow.time_since_epoch()).count();
+                    const auto dispatchAge=std::chrono::duration_cast<std::chrono::milliseconds>(dispatchNow-in.at).count();
+                    const auto currentTrack=ExactTrack(heap,a.entity,source.id,source.slot);
+                    if(!Fresh(dispatchStamp-inbox.entryAt,900)||!combat::authority::FreshBinding(bound)||
+                       currentTrack.token!=remoteTrack.token||!PhaseCompatible(currentTrack.time,source.elapsed,dispatchAge))return false;
+                    if(!combat::ConsumeIncomingContact(bound,w.local,dispatchNow)){
+                        RejectPairProbe(PairProbeReject::Contact);return false;
                     }
-                }
-            }
+                    attempted=true;n.pairFallbackInstance=inbox.instance;
+                    n.pairFallbackToken=source.token;n.pairFallbackParam=inbox.entry.param;
+                    ++pairClipCandidates;pairClipLastId=plan.recipient;
+                    return true;
+                });
+                if(!attempted){RejectPairProbe(PairProbeReject::Preflight);return;}
+                if(result==PlayResult::Submitted||result==PlayResult::Partial){
+                    if(result==PlayResult::Submitted)++pairClipSubmitted;else ++pairClipPartial;
+                    n.watchLocalId=plan.recipient;n.watchLocalSlot=28;
+                    n.watchRemoteId=source.id;n.watchRemoteSlot=source.slot;
+                    n.watchLocalComponent=graph.component;n.watchRemoteComponent=Component(heap,a.entity);
+                    n.pairWatch.Begin(remoteTrack.token,pairNow);
+                }else ++pairClipRejected;
+            };
+            tryPair();
         }
-        const bool independentHold=n.pairWatch.Holds(pairNow)||
-            (!n.pairWatch.confirmed&&n.pairWatch.Busy(pairNow)&&
-             animation::pair_clip::Fresh(pairNow-n.pairWatch.start,300));
+        const bool independentHold=n.pairWatch.Owns(pairNow);
         if(pair){
             ++nativePairFrames;
             if(n.nativePairParam!=pair.param){
@@ -5108,6 +5162,9 @@ std::string NetworkStatus(){
         " · partial "+std::to_string(pairClipPartial.load())+
         " · rejected "+std::to_string(pairClipRejected.load())+
         " · last ID "+std::to_string(pairClipLastId.load())+
+        "\nPair probe rejects [busy/age/role/plan/source/track/phase/repeat/evidence/pose/distance/graph/binding/contact/preflight] "+[](){
+            std::string counts;for(const auto& value:pairProbeRejects){if(!counts.empty())counts+="/";counts+=std::to_string(value.load());}return counts;
+        }()+
         "\nPair clip playback · observed starts "+std::to_string(pairClipStarted.load())+
         " · local track released "+std::to_string(pairClipFinished.load())+
         " · unconfirmed/interrupted "+std::to_string(pairClipUnconfirmed.load())+

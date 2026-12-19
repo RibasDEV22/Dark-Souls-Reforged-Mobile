@@ -22,6 +22,17 @@ constexpr bool PairInboxTests(){
     return !inbox.Accept(30,30,{42,0x0201},-1,-1,3900);
 }
 static_assert(PairInboxTests());
+constexpr bool PairContinuationTests(){
+    pc::PairInbox inbox;
+    return inbox.Accept(1,1,{42,0x0201},-1,-1,100)&&
+        inbox.Match({42,0x0304})&&inbox.matched&&!inbox.Match({42,0x0102});
+}
+static_assert(PairContinuationTests());
+static_assert(pc::PhaseCompatible(.62f,150,250));
+static_assert(!pc::PhaseCompatible(.71f,300,250));
+static_assert(!pc::PhaseCompatible(.10f,650,0));
+static_assert(!pc::PhaseCompatible(.20f,150,301));
+static_assert(!pc::PhaseCompatible(.20f,150,-1));
 static_assert(pc::PairCaptureCandidate({3201,9000},1,233201,233201,28,false,false,1,.1f,1.f));
 static_assert(pc::PairCaptureCandidate({3201,9000},2,9000,9000,12,false,false,2,.1f,1.f));
 static_assert(!pc::PairCaptureCandidate({3201,9000},2,9000,9001,12,false,false,2,.1f,1.f));
@@ -29,7 +40,7 @@ static_assert(!pc::PairCaptureCandidate({3201,9000},2,9000,9000,12,false,true,2,
 constexpr bool PairWatchTests(){
     pc::PlaybackWatch w;
     w.Begin(4,1000);
-    if(w.Holds(1000)||w.Update(-1,4,1050)!=pc::WatchResult::Waiting)return false;
+    if(w.Holds(1000)||!w.Owns(1000)||w.Update(-1,4,1050)!=pc::WatchResult::Waiting)return false;
     if(w.Update(8,4,1100)!=pc::WatchResult::Started||!w.Holds(1100)||w.Holds(1221))return false;
     if(w.Update(8,4,1150)!=pc::WatchResult::Playing)return false;
     if(w.Update(-1,4,1200)!=pc::WatchResult::Finished||w.Busy(1200))return false;
@@ -37,7 +48,7 @@ constexpr bool PairWatchTests(){
     if(w.Update(8,5,2010)!=pc::WatchResult::Failed)return false;
     w.Begin(4,3000);
     if(w.Update(-1,4,3301)!=pc::WatchResult::Failed)return false;
-    return !w.Holds(3301);
+    return !w.Holds(3301)&&!w.Owns(3301);
 }
 static_assert(PairWatchTests());
 constexpr bool VisualRepairTests(){
