@@ -12,6 +12,15 @@ static_assert(NativeHitMode(7,HitAuthority::Offline)==6);
 static_assert(NativeHitMode(7,HitAuthority::Host)==6);
 static_assert(NativeHitMode(7,HitAuthority::Client)==6);
 static_assert(NativeHitMode(6,HitAuthority::Client)==6);
+// Authorized online contacts share the native PvE mode. Unknown or
+// blocked authority must not be promoted by the mode helper.
+static_assert(NativeHitMode(7,HitAuthority::Blocked)==7);
+static_assert(NativeHitMode(0,HitAuthority::Host)==0);
+static_assert(NativeHitMode(0,HitAuthority::Client)==0);
+static_assert(NativeHitMode(5,HitAuthority::Host)==4);
+static_assert(NativeHitMode(5,HitAuthority::Client)==4);
+static_assert(NativeHitMode(5,HitAuthority::None)==5);
+static_assert(NativeHitMode(5,HitAuthority::Blocked)==5);
 static_assert(ValidHitReceipt({1,100,0,1,100,80,0}));
 static_assert(!ValidHitReceipt({1,100,0,1,100,100,0}));
 static_assert(!ValidHitReceipt({1,100,0,1,100,110,0}));
@@ -27,6 +36,7 @@ static_assert(!IncomingPairCandidate(true,true,1,0,1));
 static_assert(IncomingProcessMode(7,true)==6);
 static_assert(IncomingProcessMode(6,false)==7);
 static_assert(IncomingProcessMode(7,false)==7);
+// Legacy visual-only helpers remain for unverified contact paths.
 static_assert(IncomingApplyMode(IncomingProcessMode(7,true))==7);
 static_assert(IncomingApplyMode(0)==1);
 // Pair damage is a native observed delta; a nested Apply must not be
