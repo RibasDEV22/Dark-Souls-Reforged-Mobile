@@ -59,6 +59,11 @@ import org.json.JSONObject;
 public final class SettingsMenu {
     /** Applies a setting now if it can be; false = at the next start. */
     static native boolean nativeApply(String key, String value);
+    private static native void nativeAudioRestoration(int percent);
+    private static int audioStrength(String value) {
+        try { return Math.max(0, Math.min(150, Integer.parseInt(value))); }
+        catch (RuntimeException e) { return 100; }
+    }
     private static native void nativeDeveloperAccess(boolean allowed);
     private static native boolean nativeRenderTraceRequest();
     private static native String nativeRenderTraceStatus();
@@ -196,6 +201,8 @@ public final class SettingsMenu {
         sDefaultGameDir = defaultGameDir;
         sSaveDir = saveDir == null ? "" : saveDir;
         Map<String, String> v = readSettings();
+        try { nativeAudioRestoration(audioStrength(v.get("vesper_audio_strength"))); }
+        catch (UnsatisfiedLinkError e) { android.util.Log.w("DSRNative", "Vesper audio unavailable", e); }
         // Performance mode used to set the geometry cache to 64 MB, now 96 MB: a 64 it set (the value from before it
         // is kept) becomes 96 from the next start.
         if ("1".equals(v.get("performance_mode")) && "64".equals(v.get("geo_cache_mb"))
@@ -999,6 +1006,11 @@ public final class SettingsMenu {
         refreshPreset();
         note(Strings.t("graphics_mixed_note"));
         section(pkgText("Performance and monitoring","Desempenho e monitoramento"));
+        section("Vesper Audio Restoration");
+        choice("vesper_audio_strength", pkgText("Restoration strength","Intensidade da restauração"),
+                pkgText("Real-time enhancement of original game audio","Melhoria em tempo real do áudio original"),
+                new String[]{"0","50","100","150"},
+                new String[]{"Original","Soft","Enhanced","Restored"}, "100");
         toggle("low_latency", Strings.t("low_latency"), Strings.t("graphics_live_note"), "1", "0", "0");
         TextView bench = chip("Benchmark · 30 s", false);
         MenuIcons.apply(bench,"pulse");
@@ -2269,7 +2281,10 @@ public final class SettingsMenu {
         if (key.equals("performance_mode")) performanceScale("1".equals(value));
         boolean now = false;
         try {
-            now = nativeApply(key, value);
+            if ("vesper_audio_strength".equals(key)) {
+                nativeAudioRestoration(audioStrength(value));
+                now = true;
+            } else now = nativeApply(key, value);
         } catch (Throwable e) {
             android.util.Log.w("DSRNative", "settings menu: nativeApply failed", e);
         }
