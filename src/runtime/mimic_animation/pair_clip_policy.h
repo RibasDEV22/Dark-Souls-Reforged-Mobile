@@ -22,8 +22,9 @@ constexpr bool EntryFromInitiator(PairEvidence pair){
 }
 // Native 316b80 transitions reciprocal 1/2 to 3/4 without ending the
 // interaction. 5/6 is escape and must never start a missing entry.
+constexpr bool ActiveInitiatorState(unsigned state){return state==1||state==3;}
 constexpr bool ActiveFromInitiator(PairEvidence pair){
-    return pair.Valid()&&((pair.Local()==1&&pair.Remote()==2)||(pair.Local()==3&&pair.Remote()==4));
+    return pair.Valid()&&ActiveInitiatorState(pair.Local());
 }
 constexpr bool ActiveFromRecipient(PairEvidence pair){
     return ActiveFromInitiator({pair.param,int32_t(pair.Remote()|(pair.Local()<<8))});

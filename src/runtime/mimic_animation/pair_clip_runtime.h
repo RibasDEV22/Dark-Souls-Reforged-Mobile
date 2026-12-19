@@ -34,7 +34,7 @@ inline bool SameThrowTable(const Runtime& rt,const Heap& heap,const ThrowTableVi
     return root==v.root&&heap.Read<uintptr_t>(v.root+8)==v.container&&heap.Read<uintptr_t>(v.container+0x38)==v.table&&
            heap.Read<uint16_t>(v.table+0xa)==v.count&&heap.Read<int32_t>(v.table-0x10)==v.raw;
 }
-inline ClipPlan ReadPlan(const Runtime& rt,const Heap& heap,int32_t param){
+inline ClipPlan ReadPlan(const Runtime& rt,const Heap& heap,int32_t param,uintptr_t expectedRow=0){
     if(param<0)return {};
     const auto view=ReadThrowTable(rt,heap);
     if(!view.table)return {};
@@ -54,6 +54,7 @@ inline ClipPlan ReadPlan(const Runtime& rt,const Heap& heap,int32_t param){
         const auto offset=heap.Read<uint32_t>(record+4);
         if(offset>0x4000000||offset<0x30||!heap.Contains(table+offset,0x3c,4))return {};
         const auto row=table+offset;
+        if(expectedRow&&row!=expectedRow)return {};
         ClipPlan plan{heap.Read<int32_t>(row+0x24),heap.Read<int32_t>(row+0x28)};
         if(!SameThrowTable(rt,heap,view)||
            heap.Read<uint32_t>(entry)!=uint32_t(param)||heap.Read<int32_t>(entry+4)!=idx||
@@ -312,8 +313,18 @@ inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t lo
         [&]{return native_pair::Read(rt,heap,local,peer);},
         [&]{return IsolatedAnimation(rt,heap,local,peer);});
 }
+// Shared reciprocal repair in either direction. NPCs remain NPCs.
+inline void RepairEntityTarget(const Runtime& rt,const Heap& heap,uintptr_t player,uintptr_t entity,
+                               VisualRepair& repair,int64_t now,int& lastUnpairedToken){
+    RepairRecipient(rt,heap,entity,player,repair,now,lastUnpairedToken,
+        [&]{
+            const auto current=native_pair::ReadEntity(rt,heap,player);
+            if(current.actor!=entity)return native_pair::Observation{};
+            return native_pair::Observation{current.pair.param,current.pair.remoteState,current.pair.localState};
+        },
+        [&]{return IsolatedAnimationGraphs(heap,entity,player);});
+}
 // Entity is an observed native initiator, never a synthesized player.
-// Only the registered player/mimic recipient may receive a visual repair.
 inline void RepairEntityRecipient(const Runtime& rt,const Heap& heap,uintptr_t player,uintptr_t entity,
                                   VisualRepair& repair,int64_t now,int& lastUnpairedToken){
     if(!entity){repair={};lastUnpairedToken=-1;return;}
@@ -331,10 +342,8 @@ inline bool LocalNodeIdle(const Heap& heap,uintptr_t actor){
            heap.Read<uint8_t>(node+0x20)==0;
 }
 struct LocalGraph {uintptr_t component=0,slots=0,pool=0;};
-inline LocalGraph ReadyGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t peer,int id){
-    const auto live=ReadLivePlayerTable(rt,heap);
-    if(!live||live.local!=local||!RegisteredMimic(rt,heap,live,peer)||
-       !IsolatedAnimation(rt,heap,local,peer)||!LocalNodeIdle(heap,local)||
+inline LocalGraph ReadyIndependentGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t peer,int id){
+    if(!IsolatedAnimationGraphs(heap,local,peer)||!LocalNodeIdle(heap,local)||
        heap.Read<int32_t>(local+0x388)<=0||ReadActiveCritical(heap,local).Valid())return {};
     const auto component=Component(heap,local),slots=Slots(heap,component);
     const auto pool=heap.Read<uintptr_t>(component+0x10);
@@ -355,6 +364,11 @@ inline LocalGraph ReadyGraph(const Runtime& rt,const Heap& heap,uintptr_t local,
     if(!(Call<int>(rt,kAnimationKeyValid,pool,id)&1))return {};
     return {component,slots,pool};
 }
+inline LocalGraph ReadyGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t peer,int id){
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||live.local!=local||!RegisteredMimic(rt,heap,live,peer))return {};
+    return ReadyIndependentGraph(rt,heap,local,peer,id);
+}
 // The native actor update (2d152c) can call 2de650 before the
 // asynchronous animation consumer resolves either returned handle.
 // Protect only a successfully submitted independent local reaction. Reuse
@@ -362,7 +376,7 @@ inline LocalGraph ReadyGraph(const Runtime& rt,const Heap& heap,uintptr_t local,
 // No native animation is synthesized;
 // no locomotion, HP, node state or transform is written by this guard.
 inline std::atomic<bool> recipientCleanupHook{false};
-inline std::atomic<uintptr_t> recipientStartupActor{0};
+inline std::atomic<uintptr_t> recipientStartupActor{0},entityStartupActor{0};
 inline std::atomic<unsigned> recipientStartupArmed{0},recipientStartupDeferred{0},recipientStartupReleased{0},
     recipientStartupTimedOut{0},recipientStartupInvalid{0},recipientPlaybackDeferred{0};
 struct RecipientStartup {
@@ -371,21 +385,26 @@ struct RecipientStartup {
     int32_t peerKey=-1,id=-1,sourceId=-1,sourceSlot=-1,sourceToken=-1;
     Clock::time_point at{};
     PlaybackWatch watch{};
+    uint32_t sourceParam=0xffffffffu,entityHandle=0xffffffffu;
+    uintptr_t sourceNode=0,sourceRow=0;
 };
 inline std::mutex recipientStartupMutex;
-inline RecipientStartup recipientStartup{};
+inline RecipientStartup recipientStartup{},entityStartup{};
 inline bool RecipientHandles(const Heap& heap,uintptr_t actor,int id){
     if(!heap.Contains(actor,0x510)||id<0)return false;
     const auto a=heap.Read<std::array<uint32_t,2>>(actor+0x14c),b=heap.Read<std::array<uint32_t,2>>(actor+0x154);
     return int32_t(a[0])==id&&a[1]==28&&int32_t(b[0])==id&&b[1]==12;
 }
-inline void ClearRecipientStartupLocked(){
-    recipientStartupActor.store(0,std::memory_order_release);recipientStartup={};
+inline void ClearPlaybackLocked(RecipientStartup& lease,std::atomic<uintptr_t>& published){
+    published.store(0,std::memory_order_release);lease={};
 }
+inline void ClearRecipientStartupLocked(){ClearPlaybackLocked(recipientStartup,recipientStartupActor);}
 inline void CancelRecipientStartup(uintptr_t peer){
-    if(!peer||!recipientStartupActor.load(std::memory_order_acquire))return;
+    if(!peer||(!recipientStartupActor.load(std::memory_order_acquire)&&
+               !entityStartupActor.load(std::memory_order_acquire)))return;
     std::lock_guard lock(recipientStartupMutex);
     if(recipientStartup.peer==peer){ClearRecipientStartupLocked();++recipientStartupReleased;}
+    if(entityStartup.peer==peer){ClearPlaybackLocked(entityStartup,entityStartupActor);++recipientStartupReleased;}
 }
 inline void ArmRecipientStartup(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t peer,LocalGraph graph,int id,const Timeline& source){
     if(!recipientCleanupHook.load()||!netEnabled.load()||source.token<0||!SpecialSlot(source.slot)||
@@ -410,27 +429,39 @@ inline void ArmRecipientStartup(const Runtime& rt,const Heap& heap,uintptr_t loc
     recipientStartupActor.store(local,std::memory_order_release);++recipientStartupArmed;
 }
 inline bool HoldRecipientCleanup(const Runtime& rt,uintptr_t actor){
-    if(!actor||recipientStartupActor.load(std::memory_order_acquire)!=actor)return false;
+    if(!actor)return false;
+    const bool entity=entityStartupActor.load(std::memory_order_acquire)==actor;
+    if(!entity&&recipientStartupActor.load(std::memory_order_acquire)!=actor)return false;
     std::unique_lock lock(recipientStartupMutex,std::try_to_lock);
-    if(!lock||recipientStartup.local!=actor)return false;
-    auto& lease=recipientStartup;
+    if(!lock)return false;
+    auto& lease=entity?entityStartup:recipientStartup;
+    auto& published=entity?entityStartupActor:recipientStartupActor;
+    if(lease.local!=actor)return false;
+    const auto clear=[&](){ClearPlaybackLocked(lease,published);};
     const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-lease.at).count();
     if(!lease.watch.Busy(age)){
-        ClearRecipientStartupLocked();++recipientStartupTimedOut;return false;
+        clear();++recipientStartupTimedOut;return false;
     }
     Heap heap;
     const auto live=ReadLivePlayerTable(rt,heap);
-    const bool identity=netEnabled.load()&&live&&live.local==lease.local&&live.profile==lease.profile&&
+    const auto claim=entity?native_pair::ReadEntityClaim(rt,heap,lease.peer):native_pair::EntityClaim{};
+    const bool pairIdentity=entity?
+        (claim.actor==actor&&claim.source.param==lease.sourceParam&&claim.source.partner==lease.entityHandle&&
+         claim.source.address==lease.sourceNode&&claim.source.parameter==lease.sourceRow&&
+         ActiveInitiatorState(claim.source.state)&&
+         heap.Read<uintptr_t>(lease.peer+0x508)==lease.peerProfile&&heap.Read<int32_t>(lease.peer+0x500)==lease.peerKey&&
+         IsolatedAnimationGraphs(heap,actor,lease.peer)):
+        (live.local==lease.local&&RegisteredMimic(rt,heap,live,lease.peer,lease.peerProfile,lease.peerKey)&&
+         IsolatedAnimation(rt,heap,actor,lease.peer));
+    const bool identity=netEnabled.load()&&live&&live.profile==lease.profile&&
         live.manager==lease.manager&&live.entries==lease.entries&&heap.Contains(live.manager,0x548)&&
-        heap.Read<int32_t>(live.manager+0x544)==0&&
-        RegisteredMimic(rt,heap,live,lease.peer,lease.peerProfile,lease.peerKey)&&
-        IsolatedAnimation(rt,heap,actor,lease.peer)&&LocalNodeIdle(heap,actor)&&
+        heap.Read<int32_t>(live.manager+0x544)==0&&pairIdentity&&LocalNodeIdle(heap,actor)&&
         heap.Read<int32_t>(actor+0x388)>0&&heap.Read<int32_t>(lease.peer+0x388)>0&&
         Component(heap,actor)==lease.graph.component&&Slots(heap,lease.graph.component)==lease.graph.slots&&
         heap.Read<uintptr_t>(lease.graph.component+0x10)==lease.graph.pool&&
         Component(heap,lease.peer)==lease.sourceComponent&&Slots(heap,lease.sourceComponent)==lease.sourceSlots;
     if(!identity||!RecipientHandles(heap,actor,lease.id)){
-        ClearRecipientStartupLocked();++recipientStartupInvalid;return false;
+        clear();++recipientStartupInvalid;return false;
     }
     const auto action=heap.Read<uintptr_t>(actor+0x20);
     auto source=ExactTrack(heap,lease.peer,lease.sourceId,lease.sourceSlot);
@@ -440,7 +471,7 @@ inline bool HoldRecipientCleanup(const Runtime& rt,uintptr_t actor){
         if(candidate.token==lease.sourceToken){source=candidate;lease.sourceSlot=alternate;}
     }
     if(!heap.Contains(action,4,4)||heap.Read<int32_t>(action)!=lease.id||source.token!=lease.sourceToken){
-        ClearRecipientStartupLocked();++recipientStartupInvalid;return false;
+        clear();++recipientStartupInvalid;return false;
     }
     bool pending=false,conflicting=false;
     int token28=-1,token12=-1;
@@ -456,17 +487,132 @@ inline bool HoldRecipientCleanup(const Runtime& rt,uintptr_t actor){
     const auto protection=ProtectOwnedPlayback(lease.watch,age,token28,token12,
                                                source.token,pending,conflicting);
     if(protection==PlaybackProtection::Release){
-        ClearRecipientStartupLocked();++recipientStartupReleased;return false;
+        clear();++recipientStartupReleased;return false;
     }
     if(protection==PlaybackProtection::Active)++recipientPlaybackDeferred;
     else ++recipientStartupDeferred;
     return true;
+}
+
+inline void CancelEntityPlayback(uintptr_t source=0){
+    if(!entityStartupActor.load(std::memory_order_acquire))return;
+    std::lock_guard lock(recipientStartupMutex);
+    if(!source||entityStartup.peer==source){
+        ClearPlaybackLocked(entityStartup,entityStartupActor);++recipientStartupReleased;
+    }
+}
+inline bool EntityPlaybackAvailable(Clock::time_point now){
+    std::lock_guard lock(recipientStartupMutex);
+    if(!entityStartupActor.load(std::memory_order_relaxed))return true;
+    const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-entityStartup.at).count();
+    if(entityStartup.watch.Busy(age))return false;
+    ClearPlaybackLocked(entityStartup,entityStartupActor);++recipientStartupTimedOut;return true;
+}
+inline bool ArmEntityPlayback(const Runtime& rt,const Heap& heap,uintptr_t player,uintptr_t entity,
+                              const native_pair::EntityClaim& claim,LocalGraph graph,int id,const Timeline& source){
+    if(!recipientCleanupHook.load()||!netEnabled.load()||source.token<0||
+       !RecipientHandles(heap,entity,id)||!LocalNodeIdle(heap,entity)||
+       !IsolatedAnimationGraphs(heap,entity,player))return false;
+    const auto live=ReadLivePlayerTable(rt,heap);
+    const auto current=native_pair::ReadEntityClaim(rt,heap,player);
+    if(!live||current.actor!=entity||current.source.address!=claim.source.address||
+       current.source.param!=claim.source.param||current.source.partner!=claim.source.partner||
+       current.source.parameter!=claim.source.parameter||current.source.state!=claim.source.state||
+       Component(heap,entity)!=graph.component||Slots(heap,graph.component)!=graph.slots||
+       heap.Read<uintptr_t>(graph.component+0x10)!=graph.pool)return false;
+    const auto sc=Component(heap,player),ss=Slots(heap,sc);
+    if(!ss||ExactTrack(heap,player,source.id,source.slot).token!=source.token)return false;
+    std::lock_guard lock(recipientStartupMutex);
+    if(entityStartupActor.load(std::memory_order_relaxed)){
+        const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-entityStartup.at).count();
+        if(entityStartup.watch.Busy(age))return false;
+        ClearPlaybackLocked(entityStartup,entityStartupActor);
+    }
+    entityStartup={entity,live.profile,live.manager,live.entries,player,heap.Read<uintptr_t>(player+0x508),
+        sc,ss,graph,heap.Read<int32_t>(player+0x500),id,source.id,source.slot,source.token,Clock::now()};
+    entityStartup.sourceParam=claim.source.param;entityStartup.entityHandle=claim.source.partner;
+    entityStartup.sourceNode=claim.source.address;entityStartup.sourceRow=claim.source.parameter;
+    entityStartup.watch.Begin(source.token,0);
+    entityStartupActor.store(entity,std::memory_order_release);++recipientStartupArmed;return true;
+}
+// An independently missing recipient node is not a reason to fabricate
+// reciprocal evidence. Only a real initiator claim, exact local ThrowParam
+// row and actual playing source track may authorize a visual request.
+inline std::atomic<unsigned> detachedEntityAttempts{0},detachedEntitySubmitted{0};
+inline PhaseTrack DetachedEntitySource(const Runtime& rt,const Heap& heap,uintptr_t player,
+                                        const native_pair::EntityClaim& claim){
+    if(!claim||!ActiveInitiatorState(claim.source.state)||
+       !LocalNodeIdle(heap,claim.actor)||heap.Read<int32_t>(player+0x388)<=0||
+       heap.Read<int32_t>(claim.actor+0x388)<=0)return {};
+    const auto base=ReadPlan(rt,heap,int32_t(claim.source.param),claim.source.parameter);
+    return CapturePairedTrack(heap,player,base,claim.source.state,28);
+}
+inline bool EntityPresentationOwned(const Runtime& rt,const Heap& heap,uintptr_t player){
+    if(native_pair::ReadEntity(rt,heap,player))return true;
+    const auto claim=native_pair::ReadEntityClaim(rt,heap,player);
+    return DetachedEntitySource(rt,heap,player,claim).track.token>=0;
+}
+inline void RepairDetachedEntity(const Runtime& rt,const Heap& heap,uintptr_t player,
+                                 const native_pair::EntityClaim& claim,VisualRepair& repair,int64_t now){
+    if(!recipientCleanupHook.load()||!netEnabled.load()||!claim)return;
+    const auto entity=claim.actor;
+    const auto source=DetachedEntitySource(rt,heap,player,claim);
+    if(source.phase<0||source.track.token<0)return;
+    const auto base=ReadPlan(rt,heap,int32_t(claim.source.param),claim.source.parameter);
+    const auto plan=PhasePlan(base,source.phase);
+    if(!plan.Valid()||!repair.ObservePhase(int32_t(claim.source.param),source.phase,now))return;
+    const auto slots=InspectEntrySlots(heap,Component(heap,entity),plan.recipient);
+    if(slots.active){repair.MarkObserved();return;}
+    if(!repair.Ready(now,source.track.time,slots.pending,slots.occupied,slots.matching)||
+       !EntityPlaybackAvailable(Clock::now()))return;
+    const auto graph=ReadyIndependentGraph(rt,heap,entity,player,plan.recipient);
+    if(!graph.component)return;
+    const auto permit=[&](){
+        const auto current=native_pair::ReadEntityClaim(rt,heap,player);
+        if(!netEnabled.load()||current.actor!=entity||current.source.address!=claim.source.address||
+           current.source.param!=claim.source.param||current.source.parameter!=claim.source.parameter||
+           current.source.partner!=claim.source.partner||!LocalNodeIdle(heap,entity)||
+           !IsolatedAnimationGraphs(heap,entity,player))return false;
+        const auto verified=DetachedEntitySource(rt,heap,player,current);
+        const auto checked=ReadPlan(rt,heap,int32_t(current.source.param),current.source.parameter);
+        const auto candidate=PhasePlan(checked,verified.phase);
+        const auto entry=InspectEntrySlots(heap,graph.component,plan.recipient);
+        return verified.phase==source.phase&&verified.track.token==source.track.token&&
+            verified.track.id==source.track.id&&verified.track.time<=.70f&&
+            candidate.Valid()&&candidate.initiator==plan.initiator&&candidate.recipient==plan.recipient&&
+            Component(heap,entity)==graph.component&&Slots(heap,graph.component)==graph.slots&&
+            heap.Read<uintptr_t>(graph.component+0x10)==graph.pool&&
+            !entry.pending&&!entry.occupied&&!entry.matching;
+    };
+    repair.attempted=true;++detachedEntityAttempts;
+    const auto result=DispatchRecipient(rt,heap,entity,plan.recipient,graph.component,permit);
+    if(result==PlayResult::Submitted){
+        repair.submitted=true;++detachedEntitySubmitted;
+        ArmEntityPlayback(rt,heap,player,entity,claim,graph,plan.recipient,source.track);
+    }
+}
+// Reuse the same occurrence ledger for reciprocal and independent repair.
+// Never send a player-directed animation request to an unresolved entity.
+inline void RepairEntityInteraction(const Runtime& rt,const Heap& heap,uintptr_t player,
+                                     const native_pair::EntityClaim& claim,VisualRepair& repair,int64_t now,
+                                     int& lastUnpairedToken){
+    if(!claim){repair={};lastUnpairedToken=-1;return;}
+    const auto reciprocal=native_pair::ReadEntity(rt,heap,player);
+    if(reciprocal.actor==claim.actor){
+        if(ActiveFromInitiator(reciprocal.pair.Evidence()))
+            RepairEntityTarget(rt,heap,player,claim.actor,repair,now,lastUnpairedToken);
+        else if(ActiveFromRecipient(reciprocal.pair.Evidence()))
+            RepairEntityRecipient(rt,heap,player,claim.actor,repair,now,lastUnpairedToken);
+        else {repair={};lastUnpairedToken=-1;}
+    }else RepairDetachedEntity(rt,heap,player,claim,repair,now);
 }
 inline std::string RecipientStartupStatus(){
     return "\nRecipient startup · cleanup hook "+std::string(recipientCleanupHook.load()?"ON":"OFF")+
         " · armed "+std::to_string(recipientStartupArmed.load())+
         " · deferred "+std::to_string(recipientStartupDeferred.load())+
         " · active protected "+std::to_string(recipientPlaybackDeferred.load())+
+        " · detached entity attempts "+std::to_string(detachedEntityAttempts.load())+
+        " · detached entity submitted "+std::to_string(detachedEntitySubmitted.load())+
         " · released "+std::to_string(recipientStartupReleased.load())+
         " · timeout "+std::to_string(recipientStartupTimedOut.load())+
         " · invalid "+std::to_string(recipientStartupInvalid.load());

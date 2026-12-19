@@ -52,6 +52,9 @@ constexpr bool CoalescedPairTests(){
 }
 static_assert(CoalescedPairTests());
 static_assert(pc::ActiveFromInitiator({42,0x0403}));
+static_assert(pc::ActiveInitiatorState(1)&&pc::ActiveInitiatorState(3));
+static_assert(!pc::ActiveInitiatorState(0)&&!pc::ActiveInitiatorState(2)&&!pc::ActiveInitiatorState(4));
+static_assert(!pc::ActiveInitiatorState(5)&&!pc::ActiveInitiatorState(6));
 static_assert(pc::ActiveFromRecipient({42,0x0304}));
 static_assert(!pc::ActiveFromInitiator({42,0x0605}));
 static_assert(pc::EntryEvidence({3201,9000},{42,0x0403},-1,-1,false));

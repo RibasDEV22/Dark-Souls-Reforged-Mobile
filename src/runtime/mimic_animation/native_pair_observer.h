@@ -100,19 +100,34 @@ inline uintptr_t ResolveEntityHandle(const Runtime& rt,const Heap& heap,const Li
        heap.Read<uintptr_t>(g+8)!=entries||heap.Read<uintptr_t>(entry)!=actor)return 0;
     return actor;
 }
-inline EntityPair ReadEntity(const Runtime& rt,const Heap& heap,uintptr_t player){
+struct EntityClaim {
+    uintptr_t actor=0;
+    Node source{};
+    explicit operator bool()const{return actor&&source.address;}
+};
+// A claim is not reciprocal proof. It identifies the intended local entity
+// from the source's real native node, without inventing the target state.
+inline EntityClaim ReadEntityClaim(const Runtime& rt,const Heap& heap,uintptr_t player){
     if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return {};
     const auto node=ReadNode(heap,player);
-    if(!node.address)return {};
+    if(!node.address||node.param>0x7fffffffu)return {};
     const auto live=ReadLivePlayerTable(rt,heap);
     if(!live||(player!=live.local&&!RegisteredMimic(rt,heap,live,player)))return {};
     const auto actor=ResolveEntityHandle(rt,heap,live,node.partner);
     if(!actor||actor==player)return {};
+    const auto current=ReadNode(heap,player);
+    if(current.address!=node.address||current.parameter!=node.parameter||current.param!=node.param||
+       current.state!=node.state||current.partner!=node.partner||current.actorHandle!=node.actorHandle)return {};
+    return {actor,node};
+}
+inline EntityPair ReadEntity(const Runtime& rt,const Heap& heap,uintptr_t player){
+    const auto claim=ReadEntityClaim(rt,heap,player);
+    if(!claim)return {};
+    const auto actor=claim.actor;
     const auto pair=ReadValidated(rt,heap,player,actor,[&]{
-        const auto current=ReadLivePlayerTable(rt,heap);
-        return current&&current.manager==live.manager&&current.local==live.local&&
-            (player==current.local||RegisteredMimic(rt,heap,current,player))&&
-            ResolveEntityHandle(rt,heap,current,node.partner)==actor;
+        const auto current=ReadEntityClaim(rt,heap,player);
+        return current.actor==actor&&current.source.address==claim.source.address&&
+            current.source.param==claim.source.param&&current.source.partner==claim.source.partner;
     });
     return pair?EntityPair{actor,pair}:EntityPair{};
 }
