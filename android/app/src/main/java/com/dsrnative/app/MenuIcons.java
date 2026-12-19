@@ -75,6 +75,22 @@ final class MenuIcons {
                 line(c,p,3,3,21,12,3,21,7,12,3,3);c.drawLine(7,12,21,12,p);break;
             case "shield":
                 line(c,p,12,3,20,6,19,15,12,21,5,15,4,6,12,3);c.drawLine(12,7,12,16,p);break;
+            case "region":
+                line(c,p,3,6,9,3,15,6,21,3,21,18,15,21,9,18,3,21,3,6);
+                c.drawLine(9,3,9,18,p);c.drawLine(15,6,15,21,p);break;
+            case "location":
+                c.drawCircle(12,9,3,p);line(c,p,12,22,5,12,5,8,7,5,10,3,14,3,17,5,19,8,19,12,12,22);break;
+            case "character":
+                c.drawCircle(12,7,4,p);c.drawArc(3,12,21,28,180,180,false,p);break;
+            case "souls":
+                line(c,p,12,2,7,9,6,14,8,19,12,22,16,19,18,14,17,9,12,2);
+                line(c,p,12,9,10,14,12,17,14,14,12,9);break;
+            case "humanity":
+                c.drawCircle(12,12,7,p);c.drawCircle(12,12,3,p);
+                c.drawLine(12,2,12,5,p);c.drawLine(12,19,12,22,p);
+                c.drawLine(2,12,5,12,p);c.drawLine(19,12,22,12,p);break;
+            case "resume":
+                line(c,p,8,4,19,12,8,20,8,4);break;
             case "pulse":
                 line(c,p,2,12,7,12,10,5,14,19,17,12,22,12);break;
             default: c.drawCircle(12,12,7,p);break;
@@ -87,3 +103,4 @@ final class MenuIcons {
         c.drawPath(path,p);
     }
 }
+
