@@ -9,7 +9,7 @@ import java.util.function.Consumer;
 /** Server-validated connection lease; encrypted remembered grant is separate. */
 final class DeveloperModeManager {
     // TEMPORARY: disable this single switch when central developer auth returns.
-    static final boolean TEMPORARY_LOCAL_AUTH = true;
+    static final boolean TEMPORARY_LOCAL_AUTH = false;
     private static final String LOCAL_CODE_SHA256 = "3df121be2a55146615e9b0c791061f15c59957ec220b84b93bfd262df5068e64";
     private boolean localLease;
     private long nextLocalAttempt;
