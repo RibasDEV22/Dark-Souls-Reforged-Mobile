@@ -34,10 +34,45 @@ constexpr bool EntryEvidence(ClipPlan plan,PairEvidence pair,int reaction,int sl
     return plan.Valid()&&EntryFromInitiator(pair)&&
         (reaction<0||(freshReaction&&Corroborates(plan,pair,reaction,slot)));
 }
+constexpr bool Fresh(int64_t age,int64_t limit){return age>=0&&age<=limit;}
+// Correlate a single sender-side native interaction. A late entry or
+// reaction must never reopen an occurrence after its continuation/escape,
+// expiration or verified native playback. Sequence numbers are scoped to
+// the current peer generation; no damage is carried by these observations.
+struct PairInbox {
+    int32_t instance=0, reaction=-1, reactionSlot=-1, reactionSequence=0;
+    int64_t entryAt=-1,reactionAt=-1;
+    PairEvidence entry{};
+    bool closed=false,matched=false;
+    constexpr bool Accept(int32_t occurrence,int32_t sequence,PairEvidence evidence,
+                          int id,int slot,int64_t captured){
+        if(occurrence<=0||sequence<occurrence||captured<0||
+           !PairFields(0,id,slot,evidence)||!evidence.Valid()||
+           occurrence<instance)return false;
+        if(occurrence>instance){*this={};instance=occurrence;}
+        if(closed)return false;
+        if(!EntryFromInitiator(evidence)){
+            closed=true;entry={};return true;
+        }
+        if(entry.Valid()&&!(entry==evidence))return false;
+        entry=evidence;
+        if(entryAt<0||captured<entryAt)entryAt=captured;
+        if(id>=0&&sequence>reactionSequence){
+            reaction=id;reactionSlot=slot;reactionSequence=sequence;reactionAt=captured;
+        }
+        return true;
+    }
+    constexpr void Expire(int64_t now){
+        if(entry.Valid()&&!Fresh(now-entryAt,1500)){closed=true;entry={};}
+    }
+    constexpr bool Match(PairEvidence observed){
+        if(matched||!MirroredPair(entry,observed))return false;
+        matched=true;return true;
+    }
+};
 constexpr bool KeepLiveOneShot(bool pending,bool resolved,int state,bool loop){
     return !loop&&(pending||(resolved&&state>=0&&state<3));
 }
-constexpr bool Fresh(int64_t age,int64_t limit){return age>=0&&age<=limit;}
 // Native movement and visual playback are separate. Allow at most one
 // missing-entry repair per continuous verified native interaction.
 struct VisualRepair {

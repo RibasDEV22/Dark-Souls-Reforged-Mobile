@@ -243,6 +243,7 @@ inline bool IdlePairNode(const Heap& heap,uintptr_t actor){
 // Bounded diagnostics: report only the first occurrence and powers of two.
 enum class PairReject : unsigned { Hooks, Binding, Payload, Identity, Manager, Isolation, Health, LocalNode, RemoteNode, Count };
 inline std::array<std::atomic<unsigned>,static_cast<unsigned>(PairReject::Count)> pairRejects{};
+inline std::atomic<unsigned> pairMarkerMissing{0},pairMarkerSeen{0},pairNativeUnobserved{0};
 inline bool RejectPair(PairReject reason){
     const auto index=static_cast<unsigned>(reason);
     const unsigned count=pairRejects[index].fetch_add(1,std::memory_order_relaxed)+1;
@@ -252,12 +253,14 @@ inline bool RejectPair(PairReject reason){
 }
 inline bool CanAdmitIncomingPair(const Runtime& rt,const Heap& heap,const Binding& b,
                                  uintptr_t victim,uintptr_t attacker,const void* payload,uintptr_t arg5){
-    if(!payload||!netEnabled.load()||!pairProcessApplyHook.load()||hpHooks.load()!=2)
-        return RejectPair(PairReject::Hooks);
-    if(b.receiptEpoch!=receiptEpoch.load()||!FreshBinding(b))return RejectPair(PairReject::Binding);
+    if(!payload||!netEnabled.load())return RejectPair(PairReject::Hooks);
     const auto bytes=static_cast<const uint8_t*>(payload);
-    // Ordinary contacts are not pair attempts; avoid noisy logging.
-    if(!IncomingPairCandidate(true,true,bytes[0xb5],bytes[0x114],arg5))return false;
+    // Distinguish ordinary contacts from marked candidates and exclusions.
+    if(bytes[0xb5]!=1){++pairMarkerMissing;return false;}
+    ++pairMarkerSeen;
+    if(!pairProcessApplyHook.load()||hpHooks.load()!=2)return RejectPair(PairReject::Hooks);
+    if(b.receiptEpoch!=receiptEpoch.load()||!FreshBinding(b))return RejectPair(PairReject::Binding);
+    if(!IncomingPairCandidate(true,true,bytes[0xb5],bytes[0x114],arg5))return RejectPair(PairReject::Payload);
     const auto live=ReadLivePlayerTable(rt,heap);
     if(!live||live.local!=victim||b.actor!=attacker||b.manager!=live.manager)
         return RejectPair(PairReject::Identity);
@@ -318,7 +321,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
         if(pair&&pair.localState==2&&pair.remoteState==1){
             ++pairAdmitted;
             LOGI("MimicCombat","native incoming pair admitted param=%u",pair.param);
-        }
+        }else ++pairNativeUnobserved;
     }
 }
 inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t arg4,uintptr_t mode){
@@ -538,6 +541,11 @@ inline std::string StatusLine(){
         "\nNative incoming pair · apply hook "+std::string(pairProcessApplyHook.load()?"ON":"OFF")+
         " · attempts "+std::to_string(pairAdmissions.load())+" · admitted "+std::to_string(pairAdmitted.load())+
         " · visual apply "+std::to_string(pairApplyVisual.load())+
+        " · marked "+std::to_string(pairMarkerSeen.load())+" · ordinary "+std::to_string(pairMarkerMissing.load())+
+        " · native unobserved "+std::to_string(pairNativeUnobserved.load())+
+        " · rejects [hooks/binding/payload/id/manager/isolation/hp/local/remote] "+[](){
+            std::string counts;for(const auto& value:pairRejects){if(!counts.empty())counts+="/";counts+=std::to_string(value.load());}return counts;
+        }()+
         "\nPvP rede · fila "+std::to_string(pvpQueued.load())+" · aplicados "+std::to_string(pvpApplied.load())+" · descartados "+std::to_string(pvpDiscarded.load())+
         "\nÚltimo dano · "+std::to_string(lastDamage.load())+" · bits "+std::to_string(lastDamageBits.load())+
         " · HP "+std::to_string(lastBefore.load())+" → "+std::to_string(lastAfter.load())+

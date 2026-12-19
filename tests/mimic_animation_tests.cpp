@@ -2,6 +2,26 @@
 #include "runtime/mimic_animation/pair_clip_policy.h"
 namespace pc=dsr::player_mimic::animation::pair_clip;
 static_assert(pc::EntryFromInitiator({10,0x0201}));
+constexpr bool PairInboxTests(){
+    pc::PairInbox inbox;
+    if(!inbox.Accept(10,11,{42,0x0201},9000,28,1050))return false;
+    // Entry-only packet arrives after the recipient evidence; do not
+    // discard the corroborating clip or renew the entry deadline.
+    if(!inbox.Accept(10,10,{42,0x0201},-1,-1,1000)||
+       inbox.entryAt!=1000||inbox.reaction!=9000)return false;
+    if(!inbox.Match({42,0x0102})||inbox.Match({42,0x0102}))return false;
+    if(!inbox.Accept(10,12,{42,0x0403},-1,-1,1150)||!inbox.closed)return false;
+    if(inbox.Accept(10,11,{42,0x0201},9000,28,1050))return false;
+    // A second execution of the same param has its own identity.
+    if(!inbox.Accept(20,20,{42,0x0201},-1,-1,2000)||inbox.matched||inbox.closed)return false;
+    if(inbox.Accept(10,12,{42,0x0201},-1,-1,2100))return false;
+    inbox.Expire(3501);
+    if(!inbox.closed||inbox.Accept(20,21,{42,0x0201},9000,28,2200))return false;
+    // Continuation arriving ahead of entry must never re-arm fallback.
+    if(!inbox.Accept(30,31,{42,0x0403},-1,-1,4000)||!inbox.closed)return false;
+    return !inbox.Accept(30,30,{42,0x0201},-1,-1,3900);
+}
+static_assert(PairInboxTests());
 static_assert(pc::PairCaptureCandidate({3201,9000},1,233201,233201,28,false,false,1,.1f,1.f));
 static_assert(pc::PairCaptureCandidate({3201,9000},2,9000,9000,12,false,false,2,.1f,1.f));
 static_assert(!pc::PairCaptureCandidate({3201,9000},2,9000,9001,12,false,false,2,.1f,1.f));
