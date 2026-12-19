@@ -376,9 +376,9 @@ inline LocalGraph ReadyGraph(const Runtime& rt,const Heap& heap,uintptr_t local,
 // No native animation is synthesized;
 // no locomotion, HP, node state or transform is written by this guard.
 inline std::atomic<bool> recipientCleanupHook{false};
-inline std::atomic<uintptr_t> recipientStartupActor{0},entityStartupActor{0};
 inline std::atomic<unsigned> recipientStartupArmed{0},recipientStartupDeferred{0},recipientStartupReleased{0},
-    recipientStartupTimedOut{0},recipientStartupInvalid{0},recipientPlaybackDeferred{0};
+    recipientStartupTimedOut{0},recipientStartupInvalid{0},recipientPlaybackDeferred{0},
+    playbackConflicts{0},playbackCapacityRejected{0};
 struct RecipientStartup {
     uintptr_t local=0,profile=0,manager=0,entries=0,peer=0,peerProfile=0,sourceComponent=0,sourceSlots=0;
     LocalGraph graph{};
@@ -387,62 +387,171 @@ struct RecipientStartup {
     PlaybackWatch watch{};
     uint32_t sourceParam=0xffffffffu,entityHandle=0xffffffffu;
     uintptr_t sourceNode=0,sourceRow=0;
+    bool entity=false;
+};
+// One bounded table for the local player and the five possible replicas.
+// Both participants are exclusive, even when their roles are reversed.
+inline constexpr size_t kPlaybackCapacity=6;
+struct PlaybackSlot {
+    std::atomic<uintptr_t> published{0};
+    RecipientStartup lease{};
+    uint64_t serial=0;
+};
+struct PlaybackTicket {
+    size_t index=kPlaybackCapacity;
+    uint64_t serial=0;
+    explicit operator bool()const{return index<kPlaybackCapacity&&serial!=0;}
 };
 inline std::mutex recipientStartupMutex;
-inline RecipientStartup recipientStartup{},entityStartup{};
+inline std::array<PlaybackSlot,kPlaybackCapacity> playbackSlots{};
+inline uint64_t playbackSerial=0;
+inline std::atomic<unsigned> playbackUsed{0},playbackPeak{0};
 inline bool RecipientHandles(const Heap& heap,uintptr_t actor,int id){
     if(!heap.Contains(actor,0x510)||id<0)return false;
     const auto a=heap.Read<std::array<uint32_t,2>>(actor+0x14c),b=heap.Read<std::array<uint32_t,2>>(actor+0x154);
     return int32_t(a[0])==id&&a[1]==28&&int32_t(b[0])==id&&b[1]==12;
 }
-inline void ClearPlaybackLocked(RecipientStartup& lease,std::atomic<uintptr_t>& published){
-    published.store(0,std::memory_order_release);lease={};
+inline void ClearPlaybackLocked(PlaybackSlot& slot){
+    if(!slot.serial)return;
+    slot.published.store(0,std::memory_order_release);slot.lease={};slot.serial=0;
+    playbackUsed.fetch_sub(1,std::memory_order_release);
 }
-inline void ClearRecipientStartupLocked(){ClearPlaybackLocked(recipientStartup,recipientStartupActor);}
-inline void CancelRecipientStartup(uintptr_t peer){
-    if(!peer||(!recipientStartupActor.load(std::memory_order_acquire)&&
-               !entityStartupActor.load(std::memory_order_acquire)))return;
-    std::lock_guard lock(recipientStartupMutex);
-    if(recipientStartup.peer==peer){ClearRecipientStartupLocked();++recipientStartupReleased;}
-    if(entityStartup.peer==peer){ClearPlaybackLocked(entityStartup,entityStartupActor);++recipientStartupReleased;}
-}
-inline void ArmRecipientStartup(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t peer,LocalGraph graph,int id,const Timeline& source){
-    if(!recipientCleanupHook.load()||!netEnabled.load()||source.token<0||!SpecialSlot(source.slot)||
-       !RecipientHandles(heap,local,id)||!LocalNodeIdle(heap,local)||!IsolatedAnimation(rt,heap,local,peer))return;
-    const auto live=ReadLivePlayerTable(rt,heap);
-    if(!live||live.local!=local||!RegisteredMimic(rt,heap,live,peer)||
-       Component(heap,local)!=graph.component||Slots(heap,graph.component)!=graph.slots||
-       heap.Read<uintptr_t>(graph.component+0x10)!=graph.pool)return;
-    const auto sourceComponent=Component(heap,peer),sourceSlots=Slots(heap,sourceComponent);
-    if(!sourceSlots)return;
-    const auto track=ExactTrack(heap,peer,source.id,source.slot);
-    if(track.token!=source.token)return;
-    std::lock_guard lock(recipientStartupMutex);
-    if(recipientStartupActor.load(std::memory_order_relaxed)){
-        const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-recipientStartup.at).count();
-        if(recipientStartup.watch.Busy(age))return; // never renew or replace a live lease
-        ClearRecipientStartupLocked();++recipientStartupTimedOut;
+inline void SweepPlaybackLocked(Clock::time_point now){
+    for(auto& slot:playbackSlots){
+        if(!slot.serial)continue;
+        const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-slot.lease.at).count();
+        if(!slot.lease.watch.Busy(age)||(!slot.published.load(std::memory_order_relaxed)&&!Fresh(age,300))){
+            ClearPlaybackLocked(slot);++recipientStartupTimedOut;
+        }
     }
-    recipientStartup={local,live.profile,live.manager,live.entries,peer,heap.Read<uintptr_t>(peer+0x508),
-        sourceComponent,sourceSlots,graph,heap.Read<int32_t>(peer+0x500),id,source.id,source.slot,source.token,Clock::now()};
-    recipientStartup.watch.Begin(source.token,0);
-    recipientStartupActor.store(local,std::memory_order_release);++recipientStartupArmed;
 }
-inline bool HoldRecipientCleanup(const Runtime& rt,uintptr_t actor){
+inline bool PlaybackConflict(const RecipientStartup& a,const RecipientStartup& b){
+    return a.local==b.local||a.local==b.peer||a.peer==b.local||a.peer==b.peer||
+           a.graph.component==b.graph.component||a.sourceComponent==b.sourceComponent||
+           a.graph.component==b.sourceComponent||a.sourceComponent==b.graph.component||
+           a.graph.slots==b.graph.slots||a.sourceSlots==b.sourceSlots||
+           a.graph.slots==b.sourceSlots||a.sourceSlots==b.graph.slots;
+}
+inline PlaybackTicket ReservePlayback(RecipientStartup lease){
+    if(!lease.local||!lease.peer||lease.local==lease.peer||!netEnabled.load()||
+       lease.sourceToken<0||!lease.graph.component||!lease.graph.slots||!lease.sourceComponent||!lease.sourceSlots)return {};
+    std::lock_guard lock(recipientStartupMutex);
+    if(!netEnabled.load())return {};
+    const auto now=Clock::now();
+    SweepPlaybackLocked(now);
+    size_t free=kPlaybackCapacity;
+    for(size_t i=0;i<playbackSlots.size();++i){
+        const auto& slot=playbackSlots[i];
+        if(!slot.serial){if(free==kPlaybackCapacity)free=i;continue;}
+        if(PlaybackConflict(slot.lease,lease)){++playbackConflicts;return {};}
+    }
+    if(free==kPlaybackCapacity){++playbackCapacityRejected;return {};}
+    if(++playbackSerial==0)++playbackSerial;
+    auto& slot=playbackSlots[free];
+    lease.at=now;lease.watch.Begin(lease.sourceToken,0);
+    slot.lease=lease;slot.serial=playbackSerial;
+    const auto used=playbackUsed.fetch_add(1,std::memory_order_release)+1;
+    if(used>playbackPeak.load(std::memory_order_relaxed))playbackPeak.store(used,std::memory_order_relaxed);
+    return {free,slot.serial};
+}
+inline bool PlaybackReservationCurrent(PlaybackTicket ticket){
+    if(!ticket||!netEnabled.load())return false;
+    std::lock_guard lock(recipientStartupMutex);
+    const auto& slot=playbackSlots[ticket.index];
+    const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-slot.lease.at).count();
+    return slot.serial==ticket.serial&&!slot.published.load(std::memory_order_relaxed)&&Fresh(age,300);
+}
+inline bool CompletePlayback(PlaybackTicket ticket,bool publish){
+    if(!ticket)return false;
+    std::lock_guard lock(recipientStartupMutex);
+    auto& slot=playbackSlots[ticket.index];
+    if(slot.serial!=ticket.serial)return false; // stale completion cannot affect a reused slot
+    const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-slot.lease.at).count();
+    if(!publish||!netEnabled.load()||!Fresh(age,300)){
+        ClearPlaybackLocked(slot);return false;
+    }
+    slot.published.store(slot.lease.local,std::memory_order_release);++recipientStartupArmed;return true;
+}
+inline void CancelRecipientStartup(uintptr_t peer){
+    if(!peer||!playbackUsed.load(std::memory_order_acquire))return;
+    std::lock_guard lock(recipientStartupMutex);
+    for(auto& slot:playbackSlots)
+        if(slot.serial&&(slot.lease.peer==peer||slot.lease.local==peer)){
+            ClearPlaybackLocked(slot);++recipientStartupReleased;
+        }
+}
+inline void CancelEntityPlayback(uintptr_t source=0){
+    if(!playbackUsed.load(std::memory_order_acquire))return;
+    std::lock_guard lock(recipientStartupMutex);
+    for(auto& slot:playbackSlots)
+        if(slot.serial&&slot.lease.entity&&(!source||slot.lease.peer==source)){
+            ClearPlaybackLocked(slot);++recipientStartupReleased;
+        }
+}
+inline void CancelAllPlayback(){
+    if(!playbackUsed.load(std::memory_order_acquire))return;
+    std::lock_guard lock(recipientStartupMutex);
+    for(auto& slot:playbackSlots)if(slot.serial){ClearPlaybackLocked(slot);++recipientStartupReleased;}
+}
+inline RecipientStartup MakePlaybackLease(const Runtime& rt,const Heap& heap,uintptr_t recipient,uintptr_t sourceActor,
+                                           LocalGraph graph,int id,const Timeline& source,
+                                           const native_pair::EntityClaim& claim={}){
+    if(!netEnabled.load()||source.token<0||!SpecialSlot(source.slot)||!LocalNodeIdle(heap,recipient)||
+       !IsolatedAnimationGraphs(heap,recipient,sourceActor))return {};
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||!heap.Contains(live.manager,0x548)||heap.Read<int32_t>(live.manager+0x544)!=0||
+       heap.Read<int32_t>(recipient+0x388)<=0||heap.Read<int32_t>(sourceActor+0x388)<=0||
+       Component(heap,recipient)!=graph.component||Slots(heap,graph.component)!=graph.slots||
+       heap.Read<uintptr_t>(graph.component+0x10)!=graph.pool)return {};
+    if(claim){
+        const auto current=native_pair::ReadEntityClaim(rt,heap,sourceActor);
+        if(current.actor!=recipient||current.source.address!=claim.source.address||
+           current.source.param!=claim.source.param||current.source.partner!=claim.source.partner||
+           current.source.parameter!=claim.source.parameter||current.source.state!=claim.source.state||
+           !ActiveInitiatorState(current.source.state))return {};
+    }else if(live.local!=recipient||!RegisteredMimic(rt,heap,live,sourceActor))return {};
+    const auto sc=Component(heap,sourceActor),ss=Slots(heap,sc);
+    if(!ss||ExactTrack(heap,sourceActor,source.id,source.slot).token!=source.token)return {};
+    RecipientStartup lease{recipient,live.profile,live.manager,live.entries,sourceActor,heap.Read<uintptr_t>(sourceActor+0x508),
+        sc,ss,graph,heap.Read<int32_t>(sourceActor+0x500),id,source.id,source.slot,source.token};
+    if(claim){
+        lease.entity=true;lease.sourceParam=claim.source.param;lease.entityHandle=claim.source.partner;
+        lease.sourceNode=claim.source.address;lease.sourceRow=claim.source.parameter;
+    }
+    return lease;
+}
+// Reserve both participants before dispatch, but never hold the table lock
+// across guest calls. The ticket prevents late completion after reset/reuse.
+template<class Permit>
+inline PlayResult SubmitProtectedPlayback(const Runtime& rt,const Heap& heap,uintptr_t recipient,uintptr_t sourceActor,
+                                           int id,LocalGraph graph,const Timeline& source,
+                                           const native_pair::EntityClaim& claim,Permit permit){
+    if(claim&&!recipientCleanupHook.load())return PlayResult::PreflightRejected;
+    const auto lease=MakePlaybackLease(rt,heap,recipient,sourceActor,graph,id,source,claim);
+    const auto ticket=ReservePlayback(lease);
+    if(!ticket)return PlayResult::PreflightRejected;
+    const auto result=DispatchRecipient(rt,heap,recipient,id,graph.component,[&]{
+        if(!PlaybackReservationCurrent(ticket))return false;
+        const auto current=MakePlaybackLease(rt,heap,recipient,sourceActor,graph,id,source,claim);
+        return current.local==recipient&&current.manager==lease.manager&&current.entries==lease.entries&&
+            current.profile==lease.profile&&current.peerProfile==lease.peerProfile&&current.peerKey==lease.peerKey&&
+            current.sourceComponent==lease.sourceComponent&&current.sourceSlots==lease.sourceSlots&&
+            permit()&&PlaybackReservationCurrent(ticket);
+    });
+    const bool publish=result==PlayResult::Submitted&&recipientCleanupHook.load()&&RecipientHandles(heap,recipient,id);
+    CompletePlayback(ticket,publish);
+    return result;
+}
+inline bool ObservePlaybackLocked(const Runtime& rt,const Heap& heap,PlaybackSlot& selected,bool cleanup){
+    auto& lease=selected.lease;
+    const bool entity=lease.entity;
+    const auto actor=lease.local;
     if(!actor)return false;
-    const bool entity=entityStartupActor.load(std::memory_order_acquire)==actor;
-    if(!entity&&recipientStartupActor.load(std::memory_order_acquire)!=actor)return false;
-    std::unique_lock lock(recipientStartupMutex,std::try_to_lock);
-    if(!lock)return false;
-    auto& lease=entity?entityStartup:recipientStartup;
-    auto& published=entity?entityStartupActor:recipientStartupActor;
-    if(lease.local!=actor)return false;
-    const auto clear=[&](){ClearPlaybackLocked(lease,published);};
+    const auto clear=[&](){ClearPlaybackLocked(selected);};
     const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-lease.at).count();
     if(!lease.watch.Busy(age)){
         clear();++recipientStartupTimedOut;return false;
     }
-    Heap heap;
     const auto live=ReadLivePlayerTable(rt,heap);
     const auto claim=entity?native_pair::ReadEntityClaim(rt,heap,lease.peer):native_pair::EntityClaim{};
     const bool pairIdentity=entity?
@@ -489,51 +598,39 @@ inline bool HoldRecipientCleanup(const Runtime& rt,uintptr_t actor){
     if(protection==PlaybackProtection::Release){
         clear();++recipientStartupReleased;return false;
     }
-    if(protection==PlaybackProtection::Active)++recipientPlaybackDeferred;
-    else ++recipientStartupDeferred;
+    if(cleanup){
+        if(protection==PlaybackProtection::Active)++recipientPlaybackDeferred;
+        else ++recipientStartupDeferred;
+    }
     return true;
 }
 
-inline void CancelEntityPlayback(uintptr_t source=0){
-    if(!entityStartupActor.load(std::memory_order_acquire))return;
+inline bool HoldRecipientCleanup(const Runtime& rt,uintptr_t actor){
+    if(!actor)return false;
+    bool published=false;
+    for(const auto& slot:playbackSlots)
+        if(slot.published.load(std::memory_order_acquire)==actor){published=true;break;}
+    if(!published)return false;
+    // No guest calls hold this lock. Only a protected actor takes it.
     std::lock_guard lock(recipientStartupMutex);
-    if(!source||entityStartup.peer==source){
-        ClearPlaybackLocked(entityStartup,entityStartupActor);++recipientStartupReleased;
-    }
+    Heap heap;
+    for(auto& slot:playbackSlots)
+        if(slot.serial&&slot.published.load(std::memory_order_relaxed)==actor)
+            return ObservePlaybackLocked(rt,heap,slot,true);
+    return false;
 }
-inline bool EntityPlaybackAvailable(Clock::time_point now){
+// Release completed or invalid playback even if the native cleanup hook is
+// never called again. Bounded, frame-owned maintenance; no guest calls.
+inline void MaintainPlayback(const Runtime& rt,const Heap& heap){
+    bool active=false;
+    for(const auto& slot:playbackSlots)
+        if(slot.published.load(std::memory_order_acquire)){active=true;break;}
+    if(!active)return;
     std::lock_guard lock(recipientStartupMutex);
-    if(!entityStartupActor.load(std::memory_order_relaxed))return true;
-    const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-entityStartup.at).count();
-    if(entityStartup.watch.Busy(age))return false;
-    ClearPlaybackLocked(entityStartup,entityStartupActor);++recipientStartupTimedOut;return true;
-}
-inline bool ArmEntityPlayback(const Runtime& rt,const Heap& heap,uintptr_t player,uintptr_t entity,
-                              const native_pair::EntityClaim& claim,LocalGraph graph,int id,const Timeline& source){
-    if(!recipientCleanupHook.load()||!netEnabled.load()||source.token<0||
-       !RecipientHandles(heap,entity,id)||!LocalNodeIdle(heap,entity)||
-       !IsolatedAnimationGraphs(heap,entity,player))return false;
-    const auto live=ReadLivePlayerTable(rt,heap);
-    const auto current=native_pair::ReadEntityClaim(rt,heap,player);
-    if(!live||current.actor!=entity||current.source.address!=claim.source.address||
-       current.source.param!=claim.source.param||current.source.partner!=claim.source.partner||
-       current.source.parameter!=claim.source.parameter||current.source.state!=claim.source.state||
-       Component(heap,entity)!=graph.component||Slots(heap,graph.component)!=graph.slots||
-       heap.Read<uintptr_t>(graph.component+0x10)!=graph.pool)return false;
-    const auto sc=Component(heap,player),ss=Slots(heap,sc);
-    if(!ss||ExactTrack(heap,player,source.id,source.slot).token!=source.token)return false;
-    std::lock_guard lock(recipientStartupMutex);
-    if(entityStartupActor.load(std::memory_order_relaxed)){
-        const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-entityStartup.at).count();
-        if(entityStartup.watch.Busy(age))return false;
-        ClearPlaybackLocked(entityStartup,entityStartupActor);
-    }
-    entityStartup={entity,live.profile,live.manager,live.entries,player,heap.Read<uintptr_t>(player+0x508),
-        sc,ss,graph,heap.Read<int32_t>(player+0x500),id,source.id,source.slot,source.token,Clock::now()};
-    entityStartup.sourceParam=claim.source.param;entityStartup.entityHandle=claim.source.partner;
-    entityStartup.sourceNode=claim.source.address;entityStartup.sourceRow=claim.source.parameter;
-    entityStartup.watch.Begin(source.token,0);
-    entityStartupActor.store(entity,std::memory_order_release);++recipientStartupArmed;return true;
+    SweepPlaybackLocked(Clock::now());
+    for(auto& slot:playbackSlots)
+        if(slot.serial&&slot.published.load(std::memory_order_relaxed))
+            ObservePlaybackLocked(rt,heap,slot,false);
 }
 // An independently missing recipient node is not a reason to fabricate
 // reciprocal evidence. Only a real initiator claim, exact local ThrowParam
@@ -563,8 +660,7 @@ inline void RepairDetachedEntity(const Runtime& rt,const Heap& heap,uintptr_t pl
     if(!plan.Valid()||!repair.ObservePhase(int32_t(claim.source.param),source.phase,now))return;
     const auto slots=InspectEntrySlots(heap,Component(heap,entity),plan.recipient);
     if(slots.active){repair.MarkObserved();return;}
-    if(!repair.Ready(now,source.track.time,slots.pending,slots.occupied,slots.matching)||
-       !EntityPlaybackAvailable(Clock::now()))return;
+    if(!repair.Ready(now,source.track.time,slots.pending,slots.occupied,slots.matching))return;
     const auto graph=ReadyIndependentGraph(rt,heap,entity,player,plan.recipient);
     if(!graph.component)return;
     const auto permit=[&](){
@@ -584,11 +680,10 @@ inline void RepairDetachedEntity(const Runtime& rt,const Heap& heap,uintptr_t pl
             heap.Read<uintptr_t>(graph.component+0x10)==graph.pool&&
             !entry.pending&&!entry.occupied&&!entry.matching;
     };
-    repair.attempted=true;++detachedEntityAttempts;
-    const auto result=DispatchRecipient(rt,heap,entity,plan.recipient,graph.component,permit);
-    if(result==PlayResult::Submitted){
-        repair.submitted=true;++detachedEntitySubmitted;
-        ArmEntityPlayback(rt,heap,player,entity,claim,graph,plan.recipient,source.track);
+    const auto result=SubmitProtectedPlayback(rt,heap,entity,player,plan.recipient,graph,source.track,claim,permit);
+    if(result!=PlayResult::PreflightRejected){
+        repair.attempted=true;++detachedEntityAttempts;
+        if(result==PlayResult::Submitted){repair.submitted=true;++detachedEntitySubmitted;}
     }
 }
 // Reuse the same occurrence ledger for reciprocal and independent repair.
@@ -615,17 +710,21 @@ inline std::string RecipientStartupStatus(){
         " · detached entity submitted "+std::to_string(detachedEntitySubmitted.load())+
         " · released "+std::to_string(recipientStartupReleased.load())+
         " · timeout "+std::to_string(recipientStartupTimedOut.load())+
-        " · invalid "+std::to_string(recipientStartupInvalid.load());
+        " · invalid "+std::to_string(recipientStartupInvalid.load())+
+        " · slots "+std::to_string(playbackUsed.load())+"/"+std::to_string(kPlaybackCapacity)+
+        " · peak "+std::to_string(playbackPeak.load())+
+        " · conflicts "+std::to_string(playbackConflicts.load())+
+        " · capacity rejected "+std::to_string(playbackCapacityRejected.load());
 }
 // Only submit the original recipient clip to the two documented slots.
 // No ThrowNode initialization, transform, HP, controller flags or native
 // hit calls. The game may override these ordinary animation requests.
 template<class Permit>
 inline PlayResult SubmitLocal(const Runtime& rt,const Heap& heap,uintptr_t local,
-                              uintptr_t peer,int id,LocalGraph graph,Permit permit){
+                              uintptr_t peer,int id,LocalGraph graph,const Timeline& source,Permit permit){
     const auto checked=ReadyGraph(rt,heap,local,peer,id);
     if(!checked.component||checked.component!=graph.component||
        checked.slots!=graph.slots||checked.pool!=graph.pool)return PlayResult::PreflightRejected;
-    return DispatchRecipient(rt,heap,local,id,graph.component,permit);
+    return SubmitProtectedPlayback(rt,heap,local,peer,id,graph,source,{},permit);
 }
 }

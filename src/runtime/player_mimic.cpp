@@ -256,7 +256,7 @@ void ReleasePairWatch(size_t index,NetActor& n,bool closeEvidence){
     }
 }
 void SuspendPairWatches(){
-    ResetLocalEntityRepair();animation::pair_clip::CancelEntityPlayback();
+    ResetLocalEntityRepair();animation::pair_clip::CancelAllPlayback();
     for(size_t i=0;i<remote.size();++i){
         auto& n=remote[i];
         if(n.pairWatch.start>=0||n.pairInbox.entry.Valid())ReleasePairWatch(i,n,true);
@@ -3125,9 +3125,10 @@ void TickNetwork(const Runtime& rt){
         heap.Read<uintptr_t>(w.local)==rt.main.Addr(kPlayerVtable)&&heap.Read<int32_t>(w.local+0x388)>0&&
         heap.Read<int32_t>(w.manager+0x544)==0&&!resetPending.load()&&resetStage.load()<=0;
     const auto epoch=resetGeneration.load();
-    if(!actionReady)clearActions();
+    if(!actionReady){if(sampledActor)SuspendPairWatches();clearActions();}
     else {
         if(sampledActor!=w.local||sampledWorld!=w.manager||sampledMap!=*map||sampledEpoch!=epoch){
+            if(sampledActor)SuspendPairWatches();
             clearActions();sampledActor=w.local;sampledWorld=w.manager;sampledMap=*map;sampledEpoch=epoch;nextActionSample={};
         }
         if(now>=nextActionSample){
@@ -3267,6 +3268,7 @@ void TickNetwork(const Runtime& rt){
     if(enabled&&map)SyncAdmissionCheckpoint(rt,heap,w,input[0],checkpoint,now);
     // Admission was serviced before optional world reconciliation above.
     TickWorldGate(rt,heap,w,map,now);
+    if(actionReady&&!resetting)animation::pair_clip::MaintainPlayback(rt,heap);
     const auto localEntityClaim=actionReady&&!resetting?
         animation::native_pair::ReadEntityClaim(rt,heap,w.local):animation::native_pair::EntityClaim{};
     const bool localEntityOwned=localEntityClaim&&animation::pair_clip::EntityPresentationOwned(rt,heap,w.local);
@@ -3455,12 +3457,14 @@ void TickNetwork(const Runtime& rt){
            invasion::DecideHit(a.role,netLocalRole.load(),invasion::Target::Player,true,false)==invasion::HitDecision::Authorize){
             // The ledger belongs to one recipient and one reciprocal partner.
             if(n.nativeRecipientPartner!=a.entity){
+                animation::pair_clip::CancelEntityPlayback(a.entity);
                 n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=a.entity;
             }
             animation::pair_clip::RepairLocalRecipient(rt,heap,w.local,a.entity,
                 n.nativeRecipientRepair,pairNow,n.nativeRecipientLastUnpaired);
         }else if(actionReady&&!resetting&&entityOwned&&a.role!=invasion::Role::Invader){
             if(n.nativeRecipientPartner!=entityClaim.actor){
+                animation::pair_clip::CancelEntityPlayback(a.entity);
                 n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=entityClaim.actor;
             }
             animation::pair_clip::RepairEntityInteraction(rt,heap,a.entity,entityClaim,
@@ -3562,7 +3566,7 @@ void TickNetwork(const Runtime& rt){
                 // rechecking the graph. A rejected native dispatch itself
                 // may have side effects and is never retried.
                 bool attempted=false;
-                const auto result=animation::pair_clip::SubmitLocal(rt,heap,w.local,a.entity,plan.recipient,graph,[&](){
+                const auto result=animation::pair_clip::SubmitLocal(rt,heap,w.local,a.entity,plan.recipient,graph,remoteTrack,[&](){
                     const auto dispatchNow=Clock::now();
                     const auto dispatchStamp=std::chrono::duration_cast<std::chrono::milliseconds>(dispatchNow.time_since_epoch()).count();
                     const auto dispatchAge=std::chrono::duration_cast<std::chrono::milliseconds>(dispatchNow-in.at).count();
@@ -3594,7 +3598,6 @@ void TickNetwork(const Runtime& rt){
                     if(!explicitPair)++reactionOnlySubmissions;
                     if(result==PlayResult::Submitted){
                         ++pairClipSubmitted;
-                        ArmRecipientStartup(rt,heap,w.local,a.entity,graph,plan.recipient,remoteTrack);
                     }else ++pairClipPartial;
                     n.watchLocalId=plan.recipient;n.watchLocalSlot=28;
                     n.watchRemoteId=source.id;n.watchRemoteSlot=remoteTrack.slot;
