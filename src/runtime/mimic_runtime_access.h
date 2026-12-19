@@ -80,9 +80,23 @@ inline bool RegisteredMimic(const Runtime& rt,const Heap& heap,const LivePlayerT
     if(!heap.Contains(actualProfile,0x640)||actualProfile==live.profile||
        actualKey<32760||actualKey>32766||(profile&&profile!=actualProfile)||
        (key>=0&&key!=actualKey))return false;
-    for(size_t i=1;i<6;++i)
-        if(heap.Read<uintptr_t>(live.entries+i*0x38)==actor)return true;
-    return false;
+    // Reject stale table snapshots and ambiguous native slot ownership.
+    const auto current=ReadLivePlayerTable(rt,heap);
+    if(!current||current.manager!=live.manager||current.entries!=live.entries||
+       current.local!=live.local||current.profile!=live.profile)return false;
+    size_t matches=0;
+    for(size_t i=1;i<6;++i) {
+        const auto entry=heap.Read<uintptr_t>(live.entries+i*0x38);
+        if(entry==actor) { ++matches; continue; }
+        if(entry==live.local)return false;
+        if(entry&&heap.Contains(entry,0x510)&&
+           heap.Read<uintptr_t>(entry)==rt.main.Addr(0x1b02b20)&&
+           heap.Read<uintptr_t>(entry+0x508)==actualProfile)return false;
+    }
+    return matches==1&&heap.Read<uintptr_t>(actor+0x508)==actualProfile&&
+        heap.Read<int32_t>(actor+0x500)==actualKey&&
+        heap.Read<uintptr_t>(live.entries)==live.local&&
+        heap.Read<uintptr_t>(live.local+0x508)==live.profile;
 }
 inline bool IsolatedAnimation(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t actor) {
     const auto live=ReadLivePlayerTable(rt,heap);
