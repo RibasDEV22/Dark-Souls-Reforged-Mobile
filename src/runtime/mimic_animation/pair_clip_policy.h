@@ -129,6 +129,13 @@ constexpr bool PhaseCompatible(float remoteTime,int elapsed,int64_t sampleAge){
     const float base=elapsed/1000.f,end=base+sampleAge/1000.f;
     return remoteTime>=base-.40f&&remoteTime<=end+.40f;
 }
+// At the verified actor-level paired cleanup call, allow the native
+// consumer only a short startup grace. Once either expected track is
+// playing, or the request changes, normal native cleanup wins again.
+inline constexpr int64_t kRecipientStartupMs=180;
+constexpr bool RecipientStartupGrace(int64_t age,bool identity,bool sameHandles,bool pending,bool playing,bool conflicting){
+    return identity&&sameHandles&&pending&&!playing&&!conflicting&&Fresh(age,kRecipientStartupMs);
+}
 constexpr bool KeepLiveOneShot(bool pending,bool resolved,int state,bool loop){
     return !loop&&(pending||(resolved&&state>=0&&state<3));
 }

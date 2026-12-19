@@ -223,6 +223,7 @@ void RejectPairProbe(PairProbeReject reason){
 // Release only pair-owned presentation state. The remote action ledger
 // is retained so an interrupted critical cannot be replayed as a new one.
 void ReleasePairWatch(size_t index,NetActor& n,bool closeEvidence){
+    animation::pair_clip::CancelRecipientStartup(n.actor.entity);
     const bool wasWatching=n.pairWatch.start>=0||n.watchLocalComponent!=0||n.watchRemoteComponent!=0;
     n.pairWatch={};n.watchLocalComponent=n.watchRemoteComponent=0;
     n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
@@ -3440,7 +3441,10 @@ void TickNetwork(const Runtime& rt){
                 });
                 if(!attempted){RejectPairProbe(PairProbeReject::Preflight);return;}
                 if(result==PlayResult::Submitted||result==PlayResult::Partial){
-                    if(result==PlayResult::Submitted)++pairClipSubmitted;else ++pairClipPartial;
+                    if(result==PlayResult::Submitted){
+                        ++pairClipSubmitted;
+                        ArmRecipientStartup(rt,heap,w.local,a.entity,graph,plan.recipient,remoteTrack);
+                    }else ++pairClipPartial;
                     n.watchLocalId=plan.recipient;n.watchLocalSlot=28;
                     n.watchRemoteId=source.id;n.watchRemoteSlot=remoteTrack.slot;
                     n.watchLocalComponent=graph.component;n.watchRemoteComponent=Component(heap,a.entity);

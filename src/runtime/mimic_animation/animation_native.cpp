@@ -3,6 +3,7 @@
 #include "runtime/mimic_death/death_resolver.h"
 #include "runtime/mimic_animation/animation_catalog.h"
 #include "runtime/mimic_animation/native_pair_observer.h"
+#include "runtime/mimic_animation/pair_clip_runtime.h"
 
 namespace dsr::player_mimic::animation {
 std::atomic<uintptr_t> animationSource{0};
@@ -374,6 +375,35 @@ void ConsumeSlotsHook(uintptr_t slots,float step){
         for(size_t i=0;i<kNetPeers;++i)if(slots==remoteSlots[i].load()){++remoteTicks[i];remoteLastTick[i]=TickStamp();break;}
     }
 }
+namespace {
+constexpr uint64_t kRecipientCleanup=0x2de650,kRecipientCleanupCaller=0x2d152c,kRecipientCleanupCallerEnd=0x2d1664;
+void RecipientCleanup(uintptr_t actor){
+    const auto& rt=GetRuntime();
+    if(pair_clip::HoldRecipientCleanup(rt,actor))return;
+    Call(rt,kRecipientCleanup,actor);
+}
+void InstallRecipientCleanup(Runtime& rt){
+    // The supplied 1.0.0 export identifies one direct cleanup branch in
+    // this actor update. Do not intercept ThrowNode cleanup or other
+    // callers of 2de650. The pristine and live instructions must agree.
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return;
+    uint64_t site=0;uint32_t expected=0;bool tail=false;unsigned candidates=0;
+    for(uint64_t pc=kRecipientCleanupCaller;pc<kRecipientCleanupCallerEnd;pc+=4){
+        if(!TextTarget(rt,rt.main.Addr(pc))||pc+4>rt.main_nso.image.size())break;
+        uint32_t op=0,pristine=0;
+        std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+        std::memcpy(&pristine,rt.main_nso.image.data()+pc,4);
+        const uint32_t branch=uint32_t((int64_t(kRecipientCleanup)-int64_t(pc))/4)&0x03ffffffu;
+        if(op!=pristine||(op!=(0x94000000u|branch)&&op!=(0x14000000u|branch)))continue;
+        site=pc;expected=op;tail=(op&0xfc000000u)==0x14000000u;++candidates;
+    }
+    std::string why;
+    if(candidates==1)pair_clip::recipientCleanupHook=rt.main.HookCall(
+        site,expected,reinterpret_cast<const void*>(&RecipientCleanup),&why,tail);
+    LOGI("NativePair","recipient startup cleanup candidates=%u hook=%d %s",
+         candidates,int(pair_clip::recipientCleanupHook.load()),why.c_str());
+}
+}
 void InstallHooks(Runtime& runtime){
         // Exact Switch 1.0.0 BL sites to main+97388, including gameplay state
         // controllers that bypass the event dispatcher. One shared veneer.
@@ -408,6 +438,7 @@ void InstallHooks(Runtime& runtime){
             updateHook=runtime.main.HookCall(kConsumeCallsite,expected,reinterpret_cast<const void*>(&ConsumeSlotsHook),&why);
             LOGI("PlayerMimic","animation consumer hook=%d %s",int(updateHook.load()),why.c_str());
         }
+        InstallRecipientCleanup(runtime);
         LOGI("PlayerMimic","native animation hooks installed: %u/89 (normal=%u simple=%u overlay=%u)",
             animationHooks.load()+animationSimpleHooks.load()+animationOverlayHooks.load(),
             animationHooks.load(),animationSimpleHooks.load(),animationOverlayHooks.load());
@@ -474,7 +505,7 @@ std::string LocalStatus() {
         " · repetições evitadas: "+std::to_string(suppressedRepeats.load());
 }
 std::string NetworkStatus(){
-    return
+    return pair_clip::RecipientStartupStatus()+
         "\nMimic native-first · permitidos "+std::to_string(netNativeLoopAllowed.load())+" · adotados "+std::to_string(netNativeLoopAdopted.load())+" · fallback "+std::to_string(netNativeLoopFallback.load())+
         "\nMimic actions · comandos observados "+std::to_string(richCapture.load())+" · instâncias "+std::to_string(richObserved.load())+" · captura ocupada "+std::to_string(richMissed.load())+
         "\nP2P animação · amostras "+std::to_string(netAnimSamples.load())+" · fallback "+std::to_string(netAnimFallbackSamples.load())+

@@ -125,6 +125,15 @@ constexpr bool VisualPhaseRepairTests(){
     return !r.ObservePhase(10,0,1250)&&!r.Ready(1250,.3f,false,false,false);
 }
 static_assert(VisualPhaseRepairTests());
+static_assert(pc::RecipientStartupGrace(0,true,true,true,false,false));
+static_assert(pc::RecipientStartupGrace(180,true,true,true,false,false));
+static_assert(!pc::RecipientStartupGrace(181,true,true,true,false,false));
+static_assert(!pc::RecipientStartupGrace(-1,true,true,true,false,false));
+static_assert(!pc::RecipientStartupGrace(25,false,true,true,false,false));
+static_assert(!pc::RecipientStartupGrace(25,true,false,true,false,false));
+static_assert(!pc::RecipientStartupGrace(25,true,true,false,false,false));
+static_assert(!pc::RecipientStartupGrace(25,true,true,true,true,false));
+static_assert(!pc::RecipientStartupGrace(25,true,true,true,false,true));
 static_assert(pc::KeepLiveOneShot(true,false,-1,false));
 static_assert(pc::KeepLiveOneShot(false,true,2,false));
 static_assert(!pc::KeepLiveOneShot(false,true,3,false));
