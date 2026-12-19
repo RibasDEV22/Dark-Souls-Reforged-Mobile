@@ -35,6 +35,7 @@ constexpr int kSampleRate = 48000;
 constexpr int kChannels = 2;
 // Independent game PCM gain; does not change Android's media stream or WebRTC.
 std::atomic<int> g_voice_game_gain{100};
+std::atomic<int> g_restoration_strength{100};
 constexpr int32_t kBufferFrames = 3072;  // host stream buffer: at least 64 ms at 48 kHz
 
 // Guest AudioOutBuffer: our layout within the SDK's struct.
@@ -306,8 +307,15 @@ private:
     // Vesper: causal enhancement of mixed PCM, without modifying guest buffers.
     const int16_t* RestoreAudio(const int16_t* in, size_t frames) {
         if (!in || !frames) return in;
+        const float strength = g_restoration_strength.load(std::memory_order_relaxed) * 0.01f;
+        if (strength == 0.0f && restoration_mix_ == 0.0f) {
+            restoration_ = {};
+            restoration_gain_ = 1.0f;
+            return in;
+        }
         restored_.resize(frames * kChannels);
         for (size_t i = 0; i < frames; ++i) {
+            restoration_mix_ += std::clamp(strength - restoration_mix_, -0.0005f, 0.0005f);
             float out[kChannels];
             for (int ch = 0; ch < kChannels; ++ch) {
                 auto& st = restoration_[ch];
@@ -345,9 +353,11 @@ private:
                     + 0.075f * st.amount * st.harmonic_lp
                     + 0.065f * gate * attack * band
                     - 0.045f * harsh * (1.0f - attack) * high;
+                out[ch] = x + restoration_mix_ * (out[ch] - x);
             }
             const float peak = std::max(std::abs(out[0]), std::abs(out[1]));
-            const float target = peak > 0.98f ? 0.98f / peak : 1.0f;
+            const float ceiling = 1.0f - 0.02f * std::min(restoration_mix_, 1.0f);
+            const float target = peak > ceiling ? ceiling / peak : 1.0f;
             restoration_gain_ = std::min(target, restoration_gain_ + 0.0002f);
             for (int ch = 0; ch < kChannels; ++ch)
                 restored_[i * kChannels + ch] = static_cast<int16_t>(
@@ -410,11 +420,12 @@ private:
         if (!stream_) Reopen("no stream");  // a reopen that failed earlier: tried again now and then
         while (stream_ && frames) {
             aaudio_result_t n = AAudioStream_write(stream_, pcm, int32_t(frames), 100'000'000);
-            if (n >= 0) {
+            if (n > 0) {
                 pcm += size_t(n) * kChannels;
                 frames -= size_t(n);
                 continue;
             }
+            if (n == 0) break;  // timeout: pace remaining frames rather than spin
             if (write_errors_++ < 10 || write_errors_ % 1000 == 0)
                 LOGW(kTag, "AAudio write failed: %s (%llu so far)", AAudio_convertResultToText(n),
                      (unsigned long long)write_errors_);
@@ -470,6 +481,7 @@ private:
     std::array<RestorationState, kChannels> restoration_{};
     std::vector<int16_t> restored_;
     float restoration_gain_ = 1.0f;
+    float restoration_mix_ = 0.0f;
     float voice_gain_ = 1.0f;
     uint64_t frames_played_ = 0, buffers_played_ = 0, next_report_ = 0;
     int peak_ = 0;
@@ -500,6 +512,10 @@ AudioOut* Out(void* guest) { return *static_cast<AudioOut**>(guest); }
 }  // namespace
 
 #if defined(__ANDROID__)
+extern "C" JNIEXPORT void JNICALL
+Java_com_dsrnative_app_SettingsMenu_nativeAudioRestoration(JNIEnv*, jclass, jint percent) {
+    g_restoration_strength.store(std::clamp(static_cast<int>(percent), 0, 150), std::memory_order_relaxed);
+}
 extern "C" JNIEXPORT void JNICALL
 Java_com_dsrnative_app_MultiplayerCommunication_nativeSetGameVoiceGain(JNIEnv*, jclass, jint percent) {
     g_voice_game_gain.store(std::clamp(static_cast<int>(percent), 0, 100), std::memory_order_relaxed);
