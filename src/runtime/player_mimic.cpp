@@ -191,13 +191,10 @@ struct NetActor {
     animation::RemoteState animation;
     animation::CriticalMotionHold criticalMotion;
     uint32_t nativePairParam=0xffffffffu;
-    animation::PairEvidence publishedPair{};
     animation::pair_clip::PairInbox pairInbox{};
-    int32_t publishedPairInstance=0;
     uint64_t pairReceiptEpoch=0;
     Clock::time_point nextPairProbe{};
     int32_t pairFallbackToken=-1,pairFallbackParam=-1,pairFallbackInstance=0;
-    int32_t publishedPairReaction=-1;
     animation::pair_clip::PlaybackWatch pairWatch{};
     int watchLocalId=-1,watchRemoteId=-1,watchRemoteSlot=-1,watchLocalSlot=-1;
     uintptr_t watchLocalComponent=0,watchRemoteComponent=0;
@@ -214,7 +211,7 @@ std::array<NetActor,kNetPeers> remote;
 std::atomic<unsigned> nativePairStarts{0},nativePairFrames{0};
 std::atomic<unsigned> pairClipCandidates{0},pairClipSubmitted{0},pairClipPartial{0},pairClipRejected{0};
 std::atomic<int> pairClipLastId{-1};
-std::atomic<unsigned> pairClipStarted{0},pairClipFinished{0},pairClipUnconfirmed{0},pairClipLateEvidence{0};
+std::atomic<unsigned> pairClipStarted{0},pairClipFinished{0},pairClipUnconfirmed{0};
 std::atomic<int> pairClipPhaseDifferenceMs{-1};
 enum class PairProbeReject : unsigned { Busy, Age, Role, Plan, Source, Track, Phase, Repeat, Evidence, Pose, Distance, Graph, Binding, Contact, Preflight, Count };
 std::array<std::atomic<unsigned>,static_cast<unsigned>(PairProbeReject::Count)> pairProbeRejects{};
@@ -3186,6 +3183,7 @@ void TickNetwork(const Runtime& rt){
                 // the authority and cannot be replayed by late receipts.
                 const auto observed=animation::native_pair::Read(rt,heap,w.local,b.actor).Evidence();
                 if(inbox.Match(observed))++combat::pairEvidenceMatched;
+                else if(observed.Valid()&&inbox.entry.Valid()&&observed.param==inbox.entry.param)inbox.Close();
                 continue;
             }
             if(hit.reaction>=0){
@@ -3312,9 +3310,9 @@ void TickNetwork(const Runtime& rt){
             n.rnmSequence=0;n.rnmConsumed={};n.rnmDiverged={};n.rnmRejected=false;n.rnmMotionOwned=false;
             n.watchLocalComponent=n.watchRemoteComponent=0;
             n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
-            n.nativePairParam=0xffffffffu;n.publishedPair={};n.publishedPairInstance=0;
+            n.nativePairParam=0xffffffffu;
             n.pairInbox={};n.pairReceiptEpoch=0;n.nextPairProbe={};
-            n.pairFallbackToken=n.pairFallbackParam=-1;n.pairFallbackInstance=0;n.publishedPairReaction=-1;n.pairWatch={};
+            n.pairFallbackToken=n.pairFallbackParam=-1;n.pairFallbackInstance=0;n.pairWatch={};
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
         ++count;
@@ -3368,6 +3366,7 @@ void TickNetwork(const Runtime& rt){
         auto& inbox=n.pairInbox;
         inbox.Expire(pairNow);
         if(inbox.Match(pairEvidence))++combat::pairEvidenceMatched;
+        else if(pairEvidence.Valid()&&inbox.entry.Valid()&&pairEvidence.param==inbox.entry.param)inbox.Close();
         // Probe only live entry evidence. Report each failed gate without
         // weakening identity, authority, native ownership or geometric checks.
         if(inbox.entry.Valid()&&!inbox.closed&&!inbox.matched&&now>=n.nextPairProbe){
@@ -3440,14 +3439,13 @@ void TickNetwork(const Runtime& rt){
         if(pair){
             ++nativePairFrames;
             if(n.nativePairParam!=pair.param){
-                n.publishedPair={};n.publishedPairInstance=0;n.publishedPairReaction=-1;
                 ++nativePairStarts;
                 LOGI("NativePair","param=%u local=%u remote=%u slot=%zu",
                      pair.param,unsigned(pair.localState),unsigned(pair.remoteState),index);
             }
             n.nativePairParam=pair.param;
         }else if(n.nativePairParam!=0xffffffffu){
-            n.nativePairParam=0xffffffffu;n.publishedPair={};n.publishedPairInstance=0;n.publishedPairReaction=-1;
+            n.nativePairParam=0xffffffffu;
             // Expire stale writer claims and re-evaluate continuous state.
             // Preserve consumed tokens so completed actions are not replayed.
             animation::SuspendRemote(index);n.animation.nextAnim={};
@@ -3601,42 +3599,25 @@ void TickNetwork(const Runtime& rt){
         // Owned validates the registered entity/profile; ApplyCombat keeps
         // its separate, stricter permission to modify profile attributes.
         combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map),a.role);
-        // Export observed native entry/continuation/escape separately from
-        // hits, including pairs whose entry never changed HP.
-        if(pairEvidence.Valid()&&!(pairEvidence==n.publishedPair)&&
-           invasion::DecideHit(netLocalRole.load(),a.role,invasion::Target::Player,true,false)==invasion::HitDecision::Authorize){
+        // Share the occurrence ledger with Process: a native entry can be
+        // shorter than a sampling interval. Invalid evidence closes the
+        // frame publisher without reissuing any previously sent phase.
+        {
             combat::Binding bound{};
             {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
-            // A transition back into entry denotes a new occurrence, even
-            // for the same ThrowParam. Later evidence carries its initial ID.
-            if(animation::pair_clip::EntryFromInitiator(pairEvidence)&&
-                !animation::pair_clip::EntryFromInitiator(n.publishedPair)){
-                n.publishedPairInstance=0;n.publishedPairReaction=-1;
-            }
-            const auto sequence=combat::RecordPvp(bound,v[1],v[1],{},pairEvidence,n.publishedPairInstance);
-            if(sequence){
-                if(n.publishedPairInstance==0)n.publishedPairInstance=int32_t(sequence);
-                n.publishedPair=pairEvidence;
-            }
-        }
-        // Hit apply may precede resolution of the recipient track. Publish
-        // the observed entry once, separately from any damage receipt.
-        if(animation::pair_clip::EntryFromInitiator(pairEvidence)&&n.publishedPairInstance>0&&
-           n.publishedPair==pairEvidence&&n.publishedPairReaction<0&&
-           invasion::DecideHit(netLocalRole.load(),a.role,invasion::Target::Player,true,false)==invasion::HitDecision::Authorize){
-            const auto plan=animation::pair_clip::ReadPlan(rt,heap,pairEvidence.param);
-            if(plan.Valid()&&hybrid_animation::CriticalClip(plan.recipient)){
-                for(int slot:{28,12}){
-                    const auto t=animation::pair_clip::ExactTrack(heap,a.entity,plan.recipient,slot);
-                    if(t.token<0)continue;
-                    combat::Binding bound{};
-                    {std::lock_guard lock(combat::combatMutex);bound=combat::targets[index];}
-                    if(combat::RecordPvp(bound,v[1],v[1],{t.id,slot,t.token},pairEvidence,n.publishedPairInstance)){
-                        n.publishedPairReaction=t.token;++pairClipLateEvidence;
+            const bool authorized=invasion::DecideHit(netLocalRole.load(),a.role,invasion::Target::Player,true,false)==invasion::HitDecision::Authorize;
+            const auto currentPair=animation::native_pair::Read(rt,heap,w.local,a.entity).Evidence();
+            animation::CriticalObservation reaction{};
+            if(authorized&&animation::pair_clip::EntryFromInitiator(currentPair)){
+                const auto plan=animation::pair_clip::ReadPlan(rt,heap,currentPair.param);
+                if(plan.Valid()&&hybrid_animation::CriticalClip(plan.recipient)){
+                    for(int slot:{28,12}){
+                        const auto t=animation::pair_clip::ExactTrack(heap,a.entity,plan.recipient,slot);
+                        if(t.token>=0){reaction={t.id,slot,t.token};break;}
                     }
-                    break;
                 }
             }
+            combat::PublishPair(bound,w.local,v[1],authorized?currentPair:animation::PairEvidence{},reaction);
         }
         a.death.priorId=v[108]>=0?v[108]:death::CurrentBaseClip(heap,a.entity);
         // Preserve a locally observed native critical reaction rather than
@@ -5168,7 +5149,9 @@ std::string NetworkStatus(){
         "\nPair clip playback · observed starts "+std::to_string(pairClipStarted.load())+
         " · local track released "+std::to_string(pairClipFinished.load())+
         " · unconfirmed/interrupted "+std::to_string(pairClipUnconfirmed.load())+
-        " · late reaction evidence "+std::to_string(pairClipLateEvidence.load())+
+        " · hook evidence "+std::to_string(combat::pairHookEvidence.load())+
+        " · frame evidence "+std::to_string(combat::pairFrameEvidence.load())+
+        " · reaction evidence "+std::to_string(combat::pairReactionEvidence.load())+
         " · last phase difference ms "+std::to_string(pairClipPhaseDifferenceMs.load())+
         "\nInvader outgoing · native contacts "+std::to_string(combat::authority::invaderContact.load())+
         " · authorized "+std::to_string(combat::authority::invaderAuthorized.load())+

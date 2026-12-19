@@ -96,10 +96,10 @@ inline std::atomic<unsigned> pvpReactionsSent{0},pvpReactionsSeen{0},pvpReaction
 inline std::atomic<int> pvpLastReaction{-1};
 inline std::atomic<unsigned> pairEvidenceSent{0},pairEvidenceReceived{0},pairEvidenceMatched{0};
 inline std::atomic<int> pairEvidenceLast{-1};
-inline uint32_t RecordPvp(const Binding& b,int32_t before,int32_t after,animation::CriticalObservation reaction,
+// Caller holds pvpMutex. Both the native contact hook and frame sampler
+// publish into the same occurrence stream.
+inline uint32_t RecordPvpLocked(const Binding& b,int32_t before,int32_t after,animation::CriticalObservation reaction,
                       animation::PairEvidence pair={},int32_t pairInstance=0){
-
-    std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||pvpSequence>=0x7fffffffu)return false;
     HitReceipt row{int32_t(pvpSequence+1),b.map,b.logicalSlot,b.generation,before,after,0};
     const int id=reaction.Valid()?reaction.id:-1,slot=reaction.Valid()?reaction.slot:-1;
@@ -114,6 +114,52 @@ inline uint32_t RecordPvp(const Binding& b,int32_t before,int32_t after,animatio
     if(id>=0)++pvpReactionsSent;
     if(pair.Valid())++pairEvidenceSent;
     return pvpSequence;
+}
+inline uint32_t RecordPvp(const Binding& b,int32_t before,int32_t after,animation::CriticalObservation reaction,
+                      animation::PairEvidence pair={},int32_t pairInstance=0){
+    std::lock_guard lock(pvpMutex);
+    return RecordPvpLocked(b,before,after,reaction,pair,pairInstance);
+}
+struct PairPublication {
+    uintptr_t local=0,actor=0,profile=0,manager=0;
+    int32_t generation=0,map=0,key=0,instance=0,reactionToken=-1;
+    uint64_t epoch=0;
+    animation::PairEvidence phase{};
+    bool Matches(const Binding& b,uintptr_t owner)const{
+        return local==owner&&actor==b.actor&&profile==b.profile&&manager==b.manager&&
+            generation==b.generation&&map==b.map&&key==b.key&&epoch==b.receiptEpoch;
+    }
+};
+inline std::array<PairPublication,5> pairPublications{};
+inline std::atomic<unsigned> pairHookEvidence{0},pairFrameEvidence{0},pairReactionEvidence{0};
+// The entry may occur and transition inside one native frame. This single
+// publisher preserves its sequence across both observation paths.
+inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::PairEvidence evidence,
+                        animation::CriticalObservation reaction={},bool fromHook=false,bool newOccurrence=false){
+    if(!local||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return false;
+    std::lock_guard lock(pvpMutex);
+    if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return false;
+    auto& state=pairPublications[size_t(b.logicalSlot)];
+    if(!state.Matches(b,local)){
+        state={};state.local=local;state.actor=b.actor;state.profile=b.profile;state.manager=b.manager;
+        state.generation=b.generation;state.map=b.map;state.key=b.key;state.epoch=b.receiptEpoch;
+    }
+    if(!evidence.Valid()){state.phase={};state.instance=0;state.reactionToken=-1;return false;}
+    const bool entry=evidence.Local()==1&&evidence.Remote()==2;
+    const bool priorEntry=state.phase.Local()==1&&state.phase.Remote()==2;
+    if(newOccurrence||evidence.param!=state.phase.param||(entry&&!priorEntry)){
+        state.phase={};state.instance=0;state.reactionToken=-1;
+    }
+    const bool newPhase=!(state.phase==evidence)||state.instance==0;
+    const bool newReaction=entry&&reaction.Valid()&&(reaction.slot==12||reaction.slot==28)&&state.reactionToken<0;
+    if(!newPhase&&!newReaction)return false;
+    const auto seq=RecordPvpLocked(b,hp,hp,newReaction?reaction:animation::CriticalObservation{},evidence,state.instance);
+    if(!seq)return false;
+    if(state.instance==0)state.instance=int32_t(seq);
+    state.phase=evidence;
+    if(newReaction){state.reactionToken=reaction.token;++pairReactionEvidence;}
+    if(fromHook)++pairHookEvidence;else ++pairFrameEvidence;
+    return true;
 }
 inline std::vector<int32_t> PvpReceipts(){
     std::lock_guard lock(pvpMutex);std::vector<int32_t> out;
@@ -156,7 +202,7 @@ inline bool DeferPair(const PvpPending& hit,Clock::time_point now){
     if(!netEnabled.load()||hit.epoch!=receiptEpoch.load()||pvpPending.size()>=32)return false;
     pvpPending.push_back(hit);return true;
 }
-inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();incomingContacts={};}
+inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();incomingContacts={};pairPublications={};}
 inline void ClearReceipts(){std::lock_guard lock(receiptMutex);++receiptEpoch;receipts={};}
 // Offline diagnostics have their own lifecycle. Network resets must never
 // clear the local mirror or require a P2P room for its native combat path.
@@ -178,7 +224,7 @@ inline void Suspend(std::size_t index){
     std::lock_guard lock(combatMutex);
     if(index<targets.size()){
         targets[index]={};
-        std::lock_guard contactLock(pvpMutex);incomingContacts[index]={};
+        std::lock_guard contactLock(pvpMutex);incomingContacts[index]={};pairPublications[index]={};
     }
 }
 inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at,

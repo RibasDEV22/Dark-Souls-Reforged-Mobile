@@ -32,6 +32,15 @@ constexpr uintptr_t IncomingProcessMode(uintptr_t mode,bool admitPair){
     return admitPair?mode&~uintptr_t(1):mode|uintptr_t(1);
 }
 constexpr uintptr_t IncomingApplyMode(uintptr_t mode){return mode|uintptr_t(1);}
+// A paired native call may contain ordinary Apply callbacks. Publish only
+// the residual confirmed loss not already published by those callbacks.
+constexpr int32_t ConfirmedPairResidual(int32_t before,int32_t after,int32_t accounted){
+    if(before<=0||before>10000000||after<0||after>before||accounted<0||accounted>before-after)return 0;
+    return before-after-accounted;
+}
+constexpr bool NativePairDamagePath(uint8_t marker,bool reciprocal,bool scoped){
+    return marker==1||marker==2||reciprocal||scoped;
+}
 // Host receipts confirm observed native HP reductions. Never use a
 // receipt as a command to subtract HP or identify an NPC in another world.
 inline constexpr size_t kReceiptWords=7,kReceiptLimit=32;

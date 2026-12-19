@@ -29,4 +29,21 @@ static_assert(IncomingProcessMode(6,false)==7);
 static_assert(IncomingProcessMode(7,false)==7);
 static_assert(IncomingApplyMode(IncomingProcessMode(7,true))==7);
 static_assert(IncomingApplyMode(0)==1);
+// Pair damage is a native observed delta; a nested Apply must not be
+// reported twice, and an invalid health sample never authorizes damage.
+static_assert(ConfirmedPairResidual(100,60,0)==40);
+static_assert(ConfirmedPairResidual(100,60,25)==15);
+static_assert(ConfirmedPairResidual(100,60,40)==0);
+static_assert(ConfirmedPairResidual(100,0,20)==80);
+static_assert(ConfirmedPairResidual(100,100,0)==0);
+static_assert(ConfirmedPairResidual(100,110,0)==0);
+static_assert(ConfirmedPairResidual(100,-1,0)==0);
+static_assert(ConfirmedPairResidual(100,60,41)==0);
+static_assert(ConfirmedPairResidual(100,60,-1)==0);
+static_assert(ConfirmedPairResidual(10000001,0,0)==0);
+static_assert(NativePairDamagePath(1,false,false));
+static_assert(NativePairDamagePath(2,false,false));
+static_assert(NativePairDamagePath(0,true,false));
+static_assert(NativePairDamagePath(0,false,true));
+static_assert(!NativePairDamagePath(0,false,false));
 int main(){return 0;}
