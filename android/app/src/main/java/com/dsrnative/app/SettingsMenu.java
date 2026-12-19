@@ -191,6 +191,26 @@ public final class SettingsMenu {
             sDefaultGameDir = "";
     private static volatile String sSaveDir = "";
     private static SettingsMenu sOpen;
+    private static SessionDashboard sDashboard;
+
+    static void showDashboard(Activity activity) {
+        activity.runOnUiThread(() -> {
+            if (sOpen != null || sDashboard != null || TouchControls.sEditing || updaterHold || activity.isFinishing()) return;
+            try {
+                menuHeld(true);
+                TouchControls.releaseForMenu();
+                sDashboard = new SessionDashboard(activity, () -> {
+                    sDashboard = null;
+                    if (sOpen == null && !TouchControls.sEditing) menuHeld(false);
+                });
+                sDashboard.show();
+            } catch (RuntimeException error) {
+                android.util.Log.w("DSRNative", "session dashboard unavailable", error);
+                sDashboard = null;
+                menuHeld(false);
+            }
+        });
+    }
     /** Called by native code at game start. */
     public static void configure(Activity activity, String settingsPath, String driversDir, String runningDriver,
             String gameDir, String defaultGameDir, String saveDir) {
@@ -244,7 +264,7 @@ public final class SettingsMenu {
                 return;
             }
             if (w.equals("-")) return;
-            if (sOpen != null || TouchControls.sEditing || updaterHold) {  // after the menu or editor closes
+            if (sOpen != null || sDashboard != null || TouchControls.sEditing || updaterHold) {  // after the menu or editor closes
                 final String names = w;
                 new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
                         () -> showCheatWarning(activity, names), 3000);
@@ -277,7 +297,7 @@ public final class SettingsMenu {
         final SharedPreferences prefs = activity.getSharedPreferences("dsrnative", Context.MODE_PRIVATE);
         if (prefs.getBoolean("menu_tip_shown", false)) return;
         activity.runOnUiThread(() -> new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-            if (activity.isFinishing() || sOpen != null || TouchControls.sEditing || updaterHold) return;
+            if (activity.isFinishing() || sOpen != null || sDashboard != null || TouchControls.sEditing || updaterHold) return;
             try {
                 EnhancedDialog d = new EnhancedDialog.Builder(activity)
                         .setTitle(Strings.t("tip_t"))
@@ -296,10 +316,14 @@ public final class SettingsMenu {
         }, 1500));
     }
 
-    /** Called by native code when - and + have been held for a second. */
+    /** Called by native code for the back gesture, edge swipe and controller shortcut. */
     public static void show(final Activity activity) {
+        showDashboard(activity);
+    }
+
+    static void showSettings(final Activity activity) {
         activity.runOnUiThread(() -> {
-            if (sOpen != null || TouchControls.sEditing || updaterHold) return;
+            if (sOpen != null || sDashboard != null || TouchControls.sEditing || updaterHold) return;
             try {
                 new SettingsMenu(activity).open(1);
             } catch (Exception e) {
@@ -2449,3 +2473,4 @@ public final class SettingsMenu {
         GameActivity.showImmersive(d);
     }
 }
+

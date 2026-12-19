@@ -5,6 +5,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
@@ -174,6 +175,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             "dpad_up", "dpad_down", "dpad_left", "dpad_right", "stick_base", "stick_nub", "ring"};
     /** The images of the skin in use (name -> bitmap); empty: the plain shapes. */
     private static volatile Map<String, Bitmap> sSkin = new HashMap<>();
+    private static volatile Bitmap sSessionMenuIcon;
     private static String sSkinName = "";
 
     /** The player's skins folder (next to settings.txt). */
@@ -229,6 +231,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         final Context app = context.getApplicationContext();
         new Thread(() -> {
             Map<String, Bitmap> m = new HashMap<>();
+            Bitmap menuIcon = loadSkinImage(app, SKIN_DEFAULT, null, "session_menu");
             if (!n.equals(SKIN_CLASSIC)) {
                 File dir = n.equals(SKIN_DEFAULT) ? null : new File(skinsDir(settingsPath), n);
                 for (String base : SKIN_IMAGES) {
@@ -240,6 +243,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             synchronized (TouchControls.class) {
                 if (!n.equals(sSkinName)) return;  // another skin was picked meanwhile
                 sSkin = m;
+                sSessionMenuIcon = menuIcon;
             }
             final TouchControls v = sView;
             if (v != null) v.postInvalidate();
@@ -373,6 +377,13 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private final float mDensity;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private boolean mShown = true;
+    private int mSessionMenuPointer = -1;
+
+    private boolean onSessionMenu(float x, float y) {
+        float size = 48f * mDensity;
+        return x >= 8f * mDensity && x <= 8f * mDensity + size
+                && y >= 8f * mDensity && y <= 8f * mDensity + size;
+    }
 
     private static final int K_BUTTON = 0, K_STICK = 1, K_RSTICK = 2, K_NONE = 3, K_ACTION = 4;
 
@@ -1251,6 +1262,36 @@ public final class TouchControls extends View implements InputManager.InputDevic
             return true;
         }
         final int action = e.getActionMasked();
+        if (mShown && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN)) {
+            int index = e.getActionIndex();
+            if (mSessionMenuPointer < 0 && onSessionMenu(e.getX(index), e.getY(index))) {
+                mSessionMenuPointer = e.getPointerId(index);
+                return true;
+            }
+        }
+        if (mSessionMenuPointer >= 0) {
+            if (action == MotionEvent.ACTION_CANCEL) {
+                mSessionMenuPointer = -1;
+                releaseAll();
+                sendState();
+                invalidate();
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+                int index = e.getActionIndex();
+                if (e.getPointerId(index) == mSessionMenuPointer) {
+                    boolean open = onSessionMenu(e.getX(index), e.getY(index)) && (e.getFlags() & 0x20) == 0;
+                    mSessionMenuPointer = -1;
+                    if (open) {
+                        releaseAll();
+                        sendState();
+                        invalidate();
+                        SettingsMenu.showDashboard(mActivity);
+                    }
+                    return true;
+                }
+            }
+        }
         if (edgeSwipe(e)) return true;
         if (!mShown) {
             if (action == MotionEvent.ACTION_DOWN) checkDoubleTap(e.getX(), e.getY());
@@ -1845,6 +1886,22 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private void drawControls(Canvas c) {
         if (mEditing) c.drawColor(0x50000000);
         final Map<String, Bitmap> skin = sSkin;
+        if (!mEditing) {
+            float left = 8f * mDensity, top = 8f * mDensity, size = 48f * mDensity;
+            Bitmap menuIcon = sSessionMenuIcon;
+            if (menuIcon != null) {
+                mFill.setColor(Color.WHITE);
+                c.drawBitmap(menuIcon, null, new RectF(left, top, left + size, top + size), mFill);
+            } else {
+                mFill.setColor(0xaa201d19);
+                c.drawCircle(left + size / 2, top + size / 2, size / 2, mFill);
+                mText.setColor(Color.WHITE);
+                float oldSize = mText.getTextSize();
+                mText.setTextSize(21f * mDensity);
+                c.drawText("☰", left + size / 2, top + size * .65f, mText);
+                mText.setTextSize(oldSize);
+            }
+        }
         // Stick (the knob stays inside the ring).
         final float bx = mStickBaseX, by = mStickBaseY;
         final boolean stickSel = mEditing && ("stick".equals(mDragGroup) || "stick".equals(mSelGroup));
@@ -1925,3 +1982,4 @@ public final class TouchControls extends View implements InputManager.InputDevic
         if (mEditing) drawEditor(c);
     }
 }
+
