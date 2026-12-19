@@ -217,6 +217,30 @@ struct PlaybackWatch {
         last=now;return WatchResult::Playing;
     }
 };
+// The existing watch also governs the actor-update cleanup guard. It is
+// independent of actor class: callers must validate identity, ownership,
+// controller and exact tracks before supplying these observations.
+// No lease can be renewed by replaying a request or by changing its token.
+enum class PlaybackProtection { Release, Pending, Active };
+constexpr PlaybackProtection ProtectOwnedPlayback(PlaybackWatch& watch,int64_t now,
+                                                  int slot28,int slot12,int source,
+                                                  bool pending,bool conflicting){
+    if(conflicting||!watch.Busy(now)||source<0||source!=watch.remoteToken)
+        return PlaybackProtection::Release;
+    int local=slot28>=0?slot28:slot12;
+    if(watch.confirmed){
+        if(slot28!=watch.localToken&&slot12!=watch.localToken)
+            return PlaybackProtection::Release;
+        local=watch.localToken;
+    }
+    if(local<0){
+        return RecipientStartupGrace(now-watch.start,true,true,pending,false,false)
+            ?PlaybackProtection::Pending:PlaybackProtection::Release;
+    }
+    const auto result=watch.Update(local,source,now);
+    return result==WatchResult::Started||result==WatchResult::Playing
+        ?PlaybackProtection::Active:PlaybackProtection::Release;
+}
 constexpr bool PairCaptureCandidate(ClipPlan plan,unsigned state,int request,int resolved,
                                     int slot,bool loop,bool pending,int trackState,float time,float duration){
     if(!plan.Valid()||!SpecialSlot(slot)||loop||pending||trackState<1||trackState>=3||

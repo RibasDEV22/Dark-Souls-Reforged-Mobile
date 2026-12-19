@@ -329,18 +329,20 @@ inline LocalGraph ReadyGraph(const Runtime& rt,const Heap& heap,uintptr_t local,
 }
 // The native actor update (2d152c) can call 2de650 before the
 // asynchronous animation consumer resolves either returned handle.
-// Protect ONLY a successfully submitted independent local reaction while
-// its exact request remains pending. No native animation is synthesized;
+// Protect only a successfully submitted independent local reaction. Reuse
+// PlaybackWatch for the bounded pending and confirmed-track ownership.
+// No native animation is synthesized;
 // no locomotion, HP, node state or transform is written by this guard.
 inline std::atomic<bool> recipientCleanupHook{false};
 inline std::atomic<uintptr_t> recipientStartupActor{0};
 inline std::atomic<unsigned> recipientStartupArmed{0},recipientStartupDeferred{0},recipientStartupReleased{0},
-    recipientStartupTimedOut{0},recipientStartupInvalid{0};
+    recipientStartupTimedOut{0},recipientStartupInvalid{0},recipientPlaybackDeferred{0};
 struct RecipientStartup {
     uintptr_t local=0,profile=0,manager=0,entries=0,peer=0,peerProfile=0,sourceComponent=0,sourceSlots=0;
     LocalGraph graph{};
     int32_t peerKey=-1,id=-1,sourceId=-1,sourceSlot=-1,sourceToken=-1;
     Clock::time_point at{};
+    PlaybackWatch watch{};
 };
 inline std::mutex recipientStartupMutex;
 inline RecipientStartup recipientStartup{};
@@ -371,20 +373,21 @@ inline void ArmRecipientStartup(const Runtime& rt,const Heap& heap,uintptr_t loc
     std::lock_guard lock(recipientStartupMutex);
     if(recipientStartupActor.load(std::memory_order_relaxed)){
         const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-recipientStartup.at).count();
-        if(Fresh(age,kRecipientStartupMs))return; // never renew or replace a live lease
+        if(recipientStartup.watch.Busy(age))return; // never renew or replace a live lease
         ClearRecipientStartupLocked();++recipientStartupTimedOut;
     }
     recipientStartup={local,live.profile,live.manager,live.entries,peer,heap.Read<uintptr_t>(peer+0x508),
         sourceComponent,sourceSlots,graph,heap.Read<int32_t>(peer+0x500),id,source.id,source.slot,source.token,Clock::now()};
+    recipientStartup.watch.Begin(source.token,0);
     recipientStartupActor.store(local,std::memory_order_release);++recipientStartupArmed;
 }
 inline bool HoldRecipientCleanup(const Runtime& rt,uintptr_t actor){
     if(!actor||recipientStartupActor.load(std::memory_order_acquire)!=actor)return false;
     std::unique_lock lock(recipientStartupMutex,std::try_to_lock);
     if(!lock||recipientStartup.local!=actor)return false;
-    const auto& lease=recipientStartup;
+    auto& lease=recipientStartup;
     const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-lease.at).count();
-    if(!Fresh(age,kRecipientStartupMs)){
+    if(!lease.watch.Busy(age)){
         ClearRecipientStartupLocked();++recipientStartupTimedOut;return false;
     }
     Heap heap;
@@ -402,29 +405,40 @@ inline bool HoldRecipientCleanup(const Runtime& rt,uintptr_t actor){
         ClearRecipientStartupLocked();++recipientStartupInvalid;return false;
     }
     const auto action=heap.Read<uintptr_t>(actor+0x20);
-    const auto source=ExactTrack(heap,lease.peer,lease.sourceId,lease.sourceSlot);
+    auto source=ExactTrack(heap,lease.peer,lease.sourceId,lease.sourceSlot);
+    if(source.token!=lease.sourceToken){
+        const int alternate=lease.sourceSlot==28?12:28;
+        const auto candidate=ExactTrack(heap,lease.peer,lease.sourceId,alternate);
+        if(candidate.token==lease.sourceToken){source=candidate;lease.sourceSlot=alternate;}
+    }
     if(!heap.Contains(action,4,4)||heap.Read<int32_t>(action)!=lease.id||source.token!=lease.sourceToken){
         ClearRecipientStartupLocked();++recipientStartupInvalid;return false;
     }
-    bool pending=false,playing=false,conflicting=false;
+    bool pending=false,conflicting=false;
+    int token28=-1,token12=-1;
     for(int slot:{28,12}){
         const auto record=lease.graph.slots+size_t(slot)*0xa8;
         const bool queued=heap.Read<uint8_t>(record+0xa1)!=0;
         const auto request=heap.Read<int32_t>(record);
         const auto timeline=ExactTrack(heap,actor,lease.id,slot);
         pending|=queued&&request==lease.id;
-        playing|=timeline.token>=0;
+        (slot==28?token28:token12)=timeline.token;
         conflicting|=request!=lease.id;
     }
-    if(!RecipientStartupGrace(age,true,true,pending,playing,conflicting)){
+    const auto protection=ProtectOwnedPlayback(lease.watch,age,token28,token12,
+                                               source.token,pending,conflicting);
+    if(protection==PlaybackProtection::Release){
         ClearRecipientStartupLocked();++recipientStartupReleased;return false;
     }
-    ++recipientStartupDeferred;return true;
+    if(protection==PlaybackProtection::Active)++recipientPlaybackDeferred;
+    else ++recipientStartupDeferred;
+    return true;
 }
 inline std::string RecipientStartupStatus(){
     return "\nRecipient startup · cleanup hook "+std::string(recipientCleanupHook.load()?"ON":"OFF")+
         " · armed "+std::to_string(recipientStartupArmed.load())+
         " · deferred "+std::to_string(recipientStartupDeferred.load())+
+        " · active protected "+std::to_string(recipientPlaybackDeferred.load())+
         " · released "+std::to_string(recipientStartupReleased.load())+
         " · timeout "+std::to_string(recipientStartupTimedOut.load())+
         " · invalid "+std::to_string(recipientStartupInvalid.load());

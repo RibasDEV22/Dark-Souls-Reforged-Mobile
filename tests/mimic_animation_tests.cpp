@@ -100,6 +100,24 @@ constexpr bool PairWatchTests(){
     return !w.Holds(3301)&&!w.Owns(3301);
 }
 static_assert(PairWatchTests());
+constexpr bool OwnedPairPlaybackTests(){
+    using P=pc::PlaybackProtection;
+    pc::PlaybackWatch w;
+    w.Begin(4,0);
+    if(pc::ProtectOwnedPlayback(w,100,-1,-1,4,true,false)!=P::Pending)return false;
+    if(pc::ProtectOwnedPlayback(w,130,8,-1,4,false,false)!=P::Active)return false;
+    if(pc::ProtectOwnedPlayback(w,250,-1,8,4,false,false)!=P::Active)return false;
+    if(pc::ProtectOwnedPlayback(w,900,8,9,4,false,false)!=P::Active)return false;
+    if(pc::ProtectOwnedPlayback(w,910,8,9,5,false,false)!=P::Release)return false;
+    if(pc::ProtectOwnedPlayback(w,920,8,9,4,false,true)!=P::Release)return false;
+    if(pc::ProtectOwnedPlayback(w,930,10,11,4,false,false)!=P::Release)return false;
+    if(pc::ProtectOwnedPlayback(w,3501,8,9,4,false,false)!=P::Release)return false;
+    w.Begin(4,0);
+    if(pc::ProtectOwnedPlayback(w,181,-1,-1,4,true,false)!=P::Release)return false;
+    w.Begin(4,0);
+    return pc::ProtectOwnedPlayback(w,301,8,-1,4,false,false)==P::Release;
+}
+static_assert(OwnedPairPlaybackTests());
 constexpr bool VisualRepairTests(){
     pc::VisualRepair r;
     r.Observe(10,1000);
