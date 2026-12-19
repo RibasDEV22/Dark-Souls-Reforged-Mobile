@@ -205,6 +205,7 @@ struct NetActor {
     animation::pair_clip::PlaybackWatch pairWatch{};
     animation::pair_clip::VisualRepair nativeRecipientRepair{};
     int nativeRecipientLastUnpaired=-1;
+    uintptr_t nativeRecipientPartner=0;
     int pairFallbackPhase=-1;
     bool pairFallbackExplicit=false,pairFallbackConfirmed=false;
     int watchLocalId=-1,watchRemoteId=-1,watchRemoteSlot=-1,watchLocalSlot=-1;
@@ -219,7 +220,12 @@ struct NetActor {
     }
 };
 std::array<NetActor,kNetPeers> remote;
-std::atomic<unsigned> nativePairStarts{0},nativePairFrames{0};
+std::atomic<unsigned> nativePairStarts{0},nativePairFrames{0},entityPairFrames{0},localEntityPairFrames{0};
+// Local entity repair is frame-owned, reset with the existing pair lifecycle.
+animation::pair_clip::VisualRepair localEntityRepair{};
+uintptr_t localEntityPlayer=0,localEntityPartner=0;
+int localEntityLastUnpaired=-1;
+void ResetLocalEntityRepair(){localEntityRepair={};localEntityPlayer=localEntityPartner=0;localEntityLastUnpaired=-1;}
 std::atomic<unsigned> pairClipCandidates{0},pairClipSubmitted{0},pairClipPartial{0},pairClipRejected{0};
 std::atomic<int> pairClipLastId{-1};
 std::atomic<unsigned> pairClipStarted{0},pairClipFinished{0},pairClipUnconfirmed{0};
@@ -247,10 +253,11 @@ void ReleasePairWatch(size_t index,NetActor& n,bool closeEvidence){
     }
 }
 void SuspendPairWatches(){
+    ResetLocalEntityRepair();
     for(size_t i=0;i<remote.size();++i){
         auto& n=remote[i];
         if(n.pairWatch.start>=0||n.pairInbox.entry.Valid())ReleasePairWatch(i,n,true);
-        n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.pairFallbackConfirmed=false;
+        n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;n.pairFallbackConfirmed=false;
     }
 }
 std::mutex netMutex;
@@ -1156,7 +1163,7 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
     const auto pairStamp=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
     animation::pair_clip::RepairLocalRecipient(runtime,heap,world.local,active.entity,
         active.animation.localPairVisual,pairStamp,active.animation.lastUnpairedToken);
-    if(nativePair){
+    if(nativePair||animation::native_pair::ReadEntity(runtime,heap,active.entity)){
         // The engine owns both actors while their paired action runs.
         // Drop queued mirror commands instead of interrupting its timeline.
         animation::ClearAnimation();
@@ -1471,7 +1478,7 @@ void RetireRemote(const Runtime& rt,const Heap& heap,const World& w,size_t index
     death::ClearDeath(int(index));
     n.ResetMotion();
     ReleasePairWatch(index,n,true);n.pairInbox={};n.pairReceiptEpoch=0;
-    n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;
+    n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;
     if(a.entity){
         if(!w.manager)return;
         if(a.entity==w.local||a.profile==heap.Read<uintptr_t>(w.local+0x508)){a={};}
@@ -2968,7 +2975,8 @@ void PrepareRnmFrame(const Runtime& rt) {
            in.state[1]<=0||now<in.at||now-in.at>=std::chrono::milliseconds(1500)||
            !Owned(heap,w,a))continue;
         if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){++localIsolationBlocks;continue;}
-        if(animation::native_pair::Read(rt,heap,w.local,a.entity))continue;
+        if(animation::native_pair::Read(rt,heap,w.local,a.entity)||
+           animation::native_pair::ReadEntity(rt,heap,a.entity))continue;
         const auto controller=heap.Read<uintptr_t>(a.entity+0x50);
         if(!heap.Contains(controller,0x340)||controller==localController||
            heap.Read<uintptr_t>(controller)!=rt.main.Addr(rnm::kRemoteVtable))continue;
@@ -3010,7 +3018,8 @@ uint32_t RnmSpatialReceive(uintptr_t spatial) {
                 ++localIsolationBlocks;return 0;
             }
             // A pair can begin inside the native frame, after preparation.
-            if(animation::native_pair::Read(rt,heap,live.local,f.actor))return 0;
+            if(animation::native_pair::Read(rt,heap,live.local,f.actor)||
+               animation::native_pair::ReadEntity(rt,heap,f.actor))return 0;
             // Consume each accepted DSRM snapshot once. 05bc76c copies the
             // basic record and clears the extended-format byte, leaving the
             // native identity and auxiliary fields untouched.
@@ -3204,7 +3213,7 @@ void TickNetwork(const Runtime& rt){
                 auto& inbox=peer.pairInbox;
                 if(peer.pairReceiptEpoch!=hit.epoch){
                     ReleasePairWatch(size_t(hit.slot),peer,true);inbox={};peer.reactionLookup={};peer.pairReceiptEpoch=hit.epoch;
-                    peer.nativeRecipientRepair={};peer.nativeRecipientLastUnpaired=-1;
+                    peer.nativeRecipientRepair={};peer.nativeRecipientLastUnpaired=-1;peer.nativeRecipientPartner=0;
                     peer.pairFallbackInstance=0;peer.pairFallbackPhase=-1;peer.pairFallbackExplicit=false;
                     peer.pairFallbackToken=peer.pairFallbackParam=peer.pairFallbackSourceId=peer.pairFallbackReplicaToken=-1;
                 }
@@ -3255,6 +3264,16 @@ void TickNetwork(const Runtime& rt){
     if(enabled&&map)SyncAdmissionCheckpoint(rt,heap,w,input[0],checkpoint,now);
     // Admission was serviced before optional world reconciliation above.
     TickWorldGate(rt,heap,w,map,now);
+    const auto localEntityPair=actionReady&&!resetting?animation::native_pair::ReadEntity(rt,heap,w.local):animation::native_pair::EntityPair{};
+    if(localEntityPair){
+        ++localEntityPairFrames;
+        if(localEntityPlayer!=w.local||localEntityPartner!=localEntityPair.actor){
+            ResetLocalEntityRepair();localEntityPlayer=w.local;localEntityPartner=localEntityPair.actor;
+        }
+        const auto stamp=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+        animation::pair_clip::RepairEntityRecipient(rt,heap,w.local,localEntityPair.actor,
+            localEntityRepair,stamp,localEntityLastUnpaired);
+    }else ResetLocalEntityRepair();
     unsigned count=0;
     for(size_t index=0;index<kNetPeers;++index){
         auto& n=remote[index];auto& a=n.actor;auto& in=input[index];auto& v=in.state;
@@ -3357,7 +3376,7 @@ void TickNetwork(const Runtime& rt){
             n.pairInbox={};n.pairReceiptEpoch=0;n.nextPairProbe={};
             n.pairFallbackToken=n.pairFallbackParam=n.pairFallbackSourceId=n.pairFallbackReplicaToken=-1;
             n.pairFallbackInstance=0;n.lastNativePairAt=-1;n.reactionLookup={};n.pairWatch={};
-            n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;
+            n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;
             n.pairFallbackPhase=-1;n.pairFallbackExplicit=false;n.pairFallbackConfirmed=false;
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
@@ -3370,10 +3389,13 @@ void TickNetwork(const Runtime& rt){
             n.ResetMotion();netPeerStatus[index]="movimento suspenso · isolamento local";continue;
         }
         const auto pair=animation::native_pair::Read(rt,heap,w.local,a.entity);
+        const auto entityPair=pair?animation::native_pair::EntityPair{}:animation::native_pair::ReadEntity(rt,heap,a.entity);
+        const bool nativePairOwned=bool(pair)||bool(entityPair);
+        if(entityPair)++entityPairFrames;
         const auto pairEvidence=pair.Evidence();
         const auto pairNow=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
         if(n.pairWatch.start>=0){
-            if(pair||resetting||n.pairReceiptEpoch!=combat::receiptEpoch.load()||
+            if(nativePairOwned||localEntityPair||resetting||n.pairReceiptEpoch!=combat::receiptEpoch.load()||
                n.watchLocalComponent!=Component(heap,w.local)||
                n.watchRemoteComponent!=Component(heap,a.entity)){
                 ReleasePairWatch(index,n,true);++pairClipUnconfirmed;
@@ -3413,7 +3435,7 @@ void TickNetwork(const Runtime& rt){
         // transient world/session reset. Never reopen an expired occurrence.
         const auto receiptEpoch=combat::receiptEpoch.load();
         if(n.pairReceiptEpoch!=receiptEpoch){ReleasePairWatch(index,n,true);n.pairInbox={};n.reactionLookup={};n.pairReceiptEpoch=receiptEpoch;
-            n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;
+            n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;
             n.pairFallbackInstance=0;n.pairFallbackPhase=-1;n.pairFallbackExplicit=false;
             n.pairFallbackToken=n.pairFallbackParam=n.pairFallbackSourceId=n.pairFallbackReplicaToken=-1;}
         // A reciprocal native pair is the strongest evidence. Online
@@ -3423,9 +3445,19 @@ void TickNetwork(const Runtime& rt){
         // isolation and current reciprocal ownership before dispatch.
         if(actionReady&&!resetting&&pair&&animation::pair_clip::ActiveFromRecipient(pairEvidence)&&
            invasion::DecideHit(a.role,netLocalRole.load(),invasion::Target::Player,true,false)==invasion::HitDecision::Authorize){
+            // The ledger belongs to one recipient and one reciprocal partner.
+            if(n.nativeRecipientPartner!=a.entity){
+                n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=a.entity;
+            }
             animation::pair_clip::RepairLocalRecipient(rt,heap,w.local,a.entity,
                 n.nativeRecipientRepair,pairNow,n.nativeRecipientLastUnpaired);
-        }else {n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;}
+        }else if(actionReady&&!resetting&&entityPair){
+            if(n.nativeRecipientPartner!=entityPair.actor){
+                n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=entityPair.actor;
+            }
+            animation::pair_clip::RepairEntityRecipient(rt,heap,a.entity,entityPair.actor,
+                n.nativeRecipientRepair,pairNow,n.nativeRecipientLastUnpaired);
+        }else {n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;}
         auto& inbox=n.pairInbox;
         const bool awaitContinuation=n.pairFallbackExplicit&&n.pairFallbackConfirmed&&n.pairFallbackPhase==0&&
             n.pairFallbackInstance==inbox.instance&&n.pairFallbackParam==inbox.entry.param;
@@ -3437,12 +3469,12 @@ void TickNetwork(const Runtime& rt){
         // independently applied, exact paired reaction may be recovered
         // by a bounded local ThrowParam lookup instead.
         const bool explicitPair=inbox.entry.Valid()&&!inbox.closed&&!inbox.matched;
-        const bool possibleReaction=!pair&&!explicitPair&&animation::pair_clip::HasSpecialSource(v);
+        const bool possibleReaction=!nativePairOwned&&!localEntityPair&&!explicitPair&&animation::pair_clip::HasSpecialSource(v);
         if((explicitPair||possibleReaction)&&now>=n.nextPairProbe){
             n.nextPairProbe=now+std::chrono::milliseconds(50);
             const auto tryPair=[&](){
                 using namespace animation::pair_clip;
-                if(pair||resetting||std::any_of(remote.begin(),remote.end(),[&](const NetActor& peer){return peer.pairWatch.Busy(pairNow);}))
+                if(nativePairOwned||localEntityPair||resetting||std::any_of(remote.begin(),remote.end(),[&](const NetActor& peer){return peer.pairWatch.Busy(pairNow);}))
                     return RejectPairProbe(PairProbeReject::Busy);
                 const auto sampleAge=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-in.at).count();
                 if(!Fresh(sampleAge,300))return RejectPairProbe(PairProbeReject::Age);
@@ -3565,14 +3597,15 @@ void TickNetwork(const Runtime& rt){
             tryPair();
         }
         const bool independentHold=n.pairWatch.Owns(pairNow);
-        if(pair){
+        if(nativePairOwned){
+            const auto& observed=pair?pair:entityPair.pair;
             ++nativePairFrames;
-            if(n.nativePairParam!=pair.param){
+            if(n.nativePairParam!=observed.param){
                 ++nativePairStarts;
                 LOGI("NativePair","param=%u local=%u remote=%u slot=%zu",
-                     pair.param,unsigned(pair.localState),unsigned(pair.remoteState),index);
+                     observed.param,unsigned(observed.localState),unsigned(observed.remoteState),index);
             }
-            n.nativePairParam=pair.param;
+            n.nativePairParam=observed.param;
         }else if(n.nativePairParam!=0xffffffffu){
             n.nativePairParam=0xffffffffu;
             // Expire stale writer claims and re-evaluate continuous state.
@@ -3585,7 +3618,7 @@ void TickNetwork(const Runtime& rt){
         const bool criticalHold=n.criticalMotion.Update(criticalTrack,
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
         const NetInput* visualInput=&in;
-        if(pair||criticalHold||independentHold){n.ResetMotion();n.rnmDiverged={};n.rnmMotionOwned=false;}
+        if(nativePairOwned||criticalHold||independentHold){n.ResetMotion();n.rnmDiverged={};n.rnmMotionOwned=false;}
         else {
         const bool nativeOwns=RnmOwnsMotion(rt,heap,n,in,now);
         if(nativeOwns!=n.rnmMotionOwned){
@@ -3714,8 +3747,8 @@ void TickNetwork(const Runtime& rt){
         }
         // Do not change model/equipment/handedness while the native pair
         // controller owns the actor. Resume ordinary refresh after release.
-        const bool appearanceDue=!pair&&!independentHold&&now>=n.nextAppearance;
-        const bool gripDue=!pair&&!independentHold&&n.appearance&&v[57]>=0&&v[57]!=n.selectors[0]&&now>=n.nextGrip;
+        const bool appearanceDue=!nativePairOwned&&!independentHold&&now>=n.nextAppearance;
+        const bool gripDue=!nativePairOwned&&!independentHold&&n.appearance&&v[57]>=0&&v[57]!=n.selectors[0]&&now>=n.nextGrip;
         // Handedness is an animation prerequisite; refresh changed selectors
         // before playback instead of waiting for the next appearance sweep.
         if(appearanceDue||gripDue){
@@ -3752,7 +3785,7 @@ void TickNetwork(const Runtime& rt){
         // Preserve a locally observed native critical reaction rather than
         // replacing it with the remote owner's still-stale locomotion.
         const bool sourceCritical=hybrid_animation::CriticalClip(v[108])||hybrid_animation::CriticalClip(v[111]);
-        if(pair||(criticalHold&&!sourceCritical)||independentHold)
+        if(nativePairOwned||(criticalHold&&!sourceCritical)||independentHold)
             animation::TickPassiveRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,Clock::now());
         else animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,visualInput->state,visualInput->hints,visualInput->actions,visualInput->at,Clock::now());
     }
@@ -5263,6 +5296,8 @@ std::string NetworkStatus(){
     }
     out+="\nNative paired action · starts "+std::to_string(nativePairStarts.load())+
         " · owned frames "+std::to_string(nativePairFrames.load())+
+        " · mimic/entity frames "+std::to_string(entityPairFrames.load())+
+        " · local/entity frames "+std::to_string(localEntityPairFrames.load())+
         "\nNative pair evidence · sent "+std::to_string(combat::pairEvidenceSent.load())+
         " · received "+std::to_string(combat::pairEvidenceReceived.load())+
         " · mirrored "+std::to_string(combat::pairEvidenceMatched.load())+

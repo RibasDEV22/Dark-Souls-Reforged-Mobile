@@ -98,9 +98,9 @@ inline bool RegisteredMimic(const Runtime& rt,const Heap& heap,const LivePlayerT
         heap.Read<uintptr_t>(live.entries)==live.local&&
         heap.Read<uintptr_t>(live.local+0x508)==live.profile;
 }
-inline bool IsolatedAnimation(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t actor) {
-    const auto live=ReadLivePlayerTable(rt,heap);
-    if(!live||live.local!=local||!RegisteredMimic(rt,heap,live,actor))return false;
+// Shared graph ownership predicate; actor identity must be validated separately.
+inline bool IsolatedAnimationGraphs(const Heap& heap,uintptr_t local,uintptr_t actor) {
+    if(!local||!actor||local==actor)return false;
     const auto src=Component(heap,local),dst=Component(heap,actor);
     if(!src||!dst||src==dst)return false;
     const auto ss=heap.Read<uintptr_t>(src+0x18),ds=heap.Read<uintptr_t>(dst+0x18);
@@ -112,5 +112,10 @@ inline bool IsolatedAnimation(const Runtime& rt,const Heap& heap,uintptr_t local
         Component(heap,local)==src&&Component(heap,actor)==dst&&
         Controller(heap,local)==lc&&Controller(heap,actor)==rc&&
         heap.Read<uintptr_t>(src+0x18)==ss&&heap.Read<uintptr_t>(dst+0x18)==ds;
+}
+inline bool IsolatedAnimation(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t actor) {
+    const auto live=ReadLivePlayerTable(rt,heap);
+    return live&&live.local==local&&RegisteredMimic(rt,heap,live,actor)&&
+        IsolatedAnimationGraphs(heap,local,actor);
 }
 } // namespace dsr::player_mimic::runtime_access

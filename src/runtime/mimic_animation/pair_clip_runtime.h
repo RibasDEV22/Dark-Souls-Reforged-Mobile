@@ -150,7 +150,7 @@ inline Timeline CaptureEntry(const Runtime& rt,const Heap& heap,uintptr_t local,
         const auto actor=heap.Read<uintptr_t>(live.entries+entry*0x38);
         if(native_pair::Read(rt,heap,local,actor)){paired=true;break;}
     }
-    if(!paired)return {};
+    if(!paired&&!native_pair::ReadEntity(rt,heap,local))return {};
     const auto plan=ReadPlan(rt,heap,int32_t(node.param));
     if(!plan.Valid())return {};
     return CapturePairedTrack(heap,local,plan,node.state,preferred).track;
@@ -211,8 +211,10 @@ inline PlayResult DispatchRecipient(const Runtime& rt,const Heap& heap,uintptr_t
 }
 // Repair the missing recipient clip only after reciprocal native ownership
 // and an independent initiator timeline have been established.
-inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t remote,
-                                    int param,int id,uintptr_t dc,uintptr_t ds,bool localRecipient=false){
+template<class ReadPair,class Isolated>
+inline unsigned RestorePairedEntry(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t remote,
+                                    int param,int id,uintptr_t dc,uintptr_t ds,bool localRecipient,
+                                    ReadPair readPair,Isolated isolated){
     const auto recipient=localRecipient?local:remote;
     const auto initiator=localRecipient?remote:local;
     const auto base=ReadPlan(rt,heap,param);
@@ -221,11 +223,11 @@ inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t
     if(phase<0)return 0;
     const auto plan=PhasePlan(base,phase);
     const auto verified=[&](){
-        const auto pair=native_pair::Read(rt,heap,local,remote);
+        const auto pair=readPair();
         return pair&&pair.param==uint32_t(param)&&
             (localRecipient?ActiveFromRecipient(pair.Evidence()):ActiveFromInitiator(pair.Evidence()))&&
             PhaseAllowed(localRecipient?pair.localState:pair.remoteState,phase)&&
-            IsolatedAnimation(rt,heap,local,remote)&&Component(heap,recipient)==dc&&Slots(heap,dc)==ds&&
+            isolated()&&Component(heap,recipient)==dc&&Slots(heap,dc)==ds&&
             heap.Read<int32_t>(remote+0x388)>0&&heap.Read<int32_t>(local+0x388)>0;
     };
     if(!verified())return 0;
@@ -243,24 +245,32 @@ inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t
     if(!currentPlan.Valid()||currentPlan.recipient!=id||currentPlan.initiator!=plan.initiator)return 0;
     // Select the real active initiator phase, not only the node state:
     // the entry clip may be retiring while continuation is queued.
-    const auto currentPair=native_pair::Read(rt,heap,local,remote);
+    const auto currentPair=readPair();
     if(!currentPair||currentPair.param!=uint32_t(param))return 0;
     const auto live=CapturePairedTrack(heap,initiator,currentBase,
         localRecipient?currentPair.remoteState:currentPair.localState,28);
     if(live.phase!=phase||live.track.token<0||live.track.time>.70f||!verified())return 0;
     const auto finalSlots=InspectEntrySlots(heap,dc,id);
     if(finalSlots.pending||finalSlots.occupied||finalSlots.matching)return 0;
-    const auto result=DispatchRecipient(rt,heap,recipient,id,dc);
+    const auto result=DispatchRecipient(rt,heap,recipient,id,dc,verified);
     return result==PlayResult::Submitted?2u:result==PlayResult::Partial?1u:0u;
+}
+inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t remote,
+                                    int param,int id,uintptr_t dc,uintptr_t ds,bool localRecipient=false){
+    return RestorePairedEntry(rt,heap,local,remote,param,id,dc,ds,localRecipient,
+        [&]{return native_pair::Read(rt,heap,local,remote);},
+        [&]{return IsolatedAnimation(rt,heap,local,remote);});
 }
 // Native pair is already established; no synthetic ThrowNode, HP write or
 // position change. Both online and offline can recover the local recipient.
 inline std::atomic<unsigned> localPairFrames{0},localPairMissing{0},localPairSubmitted{0},localPairObserved{0},localPairNoNodes{0};
 inline std::atomic<int> localPairLastClip{-1};
 inline std::string LocalPairStatus(){return "\nLocal pair · frames "+std::to_string(localPairFrames.load())+" · missing "+std::to_string(localPairMissing.load())+" · submitted "+std::to_string(localPairSubmitted.load())+" · observed "+std::to_string(localPairObserved.load())+" · critical without pair "+std::to_string(localPairNoNodes.load())+" · last clip "+std::to_string(localPairLastClip.load());}
-inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t local,
-                                 uintptr_t peer,VisualRepair& repair,int64_t now,int& lastUnpairedToken){
-    const auto pair=native_pair::Read(rt,heap,local,peer);
+template<class ReadPair,class Isolated>
+inline void RepairRecipient(const Runtime& rt,const Heap& heap,uintptr_t local,
+                                 uintptr_t peer,VisualRepair& repair,int64_t now,int& lastUnpairedToken,
+                                 ReadPair readPair,Isolated isolated){
+    const auto pair=readPair();
     if(!pair||!ActiveFromRecipient(pair.Evidence())||pair.param>0x7fffffffu){
         repair={};
         if(!pair){
@@ -285,16 +295,34 @@ inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t lo
     const auto slots=InspectEntrySlots(heap,dc,plan.recipient);
     if(slots.active){if(repair.MarkObserved())++localPairObserved;return;}
     if(!repair.Ready(now,source.track.time,slots.pending,slots.occupied,slots.matching))return;
-    const auto current=native_pair::Read(rt,heap,local,peer);
+    const auto current=readPair();
     if(!current||current.param!=pair.param||!ActiveFromRecipient(current.Evidence())||
        !PhaseAllowed(current.localState,source.phase))return;
     repair.attempted=true;++localPairMissing;localPairLastClip=plan.recipient;
-    repair.submitted=RestoreReplicaEntry(rt,heap,local,peer,int32_t(pair.param),
-        plan.recipient,dc,ds,true)>0;
+    repair.submitted=RestorePairedEntry(rt,heap,local,peer,int32_t(pair.param),
+        plan.recipient,dc,ds,true,readPair,isolated)>0;
     if(repair.submitted)++localPairSubmitted;
     LOGI("NativePair","local recipient repair param=%u phase=%d id=%d accepted=%d",
          pair.param,source.phase,plan.recipient,int(repair.submitted));
 
+}
+inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t local,
+                                 uintptr_t peer,VisualRepair& repair,int64_t now,int& lastUnpairedToken){
+    RepairRecipient(rt,heap,local,peer,repair,now,lastUnpairedToken,
+        [&]{return native_pair::Read(rt,heap,local,peer);},
+        [&]{return IsolatedAnimation(rt,heap,local,peer);});
+}
+// Entity is an observed native initiator, never a synthesized player.
+// Only the registered player/mimic recipient may receive a visual repair.
+inline void RepairEntityRecipient(const Runtime& rt,const Heap& heap,uintptr_t player,uintptr_t entity,
+                                  VisualRepair& repair,int64_t now,int& lastUnpairedToken){
+    if(!entity){repair={};lastUnpairedToken=-1;return;}
+    RepairRecipient(rt,heap,player,entity,repair,now,lastUnpairedToken,
+        [&]{
+            const auto current=native_pair::ReadEntity(rt,heap,player);
+            return current.actor==entity?current.pair:native_pair::Observation{};
+        },
+        [&]{return IsolatedAnimationGraphs(heap,player,entity);});
 }
 inline bool LocalNodeIdle(const Heap& heap,uintptr_t actor){
     if(!heap.Contains(actor,0x3f0))return false;

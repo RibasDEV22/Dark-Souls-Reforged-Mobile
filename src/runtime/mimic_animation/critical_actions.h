@@ -57,6 +57,17 @@ constexpr bool MirroredPair(PairEvidence sender,PairEvidence receiver){
     return sender.Valid()&&receiver.Valid()&&sender.param==receiver.param&&
         sender.Local()==receiver.Remote()&&sender.Remote()==receiver.Local();
 }
+// Native partner handles are local to the loaded character manager.
+// Do not confuse the 14-bit index with a portable entity identity.
+struct EntityPairSlot {
+    uint32_t group=0xffffffffu,index=0xffffffffu;
+    constexpr bool Valid()const{return group<29&&index<2048;}
+};
+constexpr EntityPairSlot DecodeEntityPairHandle(uint32_t handle){
+    if(handle==0xffffffffu)return {};
+    const EntityPairSlot slot{(handle>>14)&0x3fu,handle&0x3fffu};
+    return slot.Valid()?slot:EntityPairSlot{};
+}
 constexpr bool NativePairIdentity(uint32_t aHandle,uint32_t bHandle,
                                   uint32_t aPartner,uint32_t bPartner,
                                   uint32_t aParam,uint32_t bParam){

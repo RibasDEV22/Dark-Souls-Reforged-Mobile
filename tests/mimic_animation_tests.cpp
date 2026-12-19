@@ -2,6 +2,14 @@
 #include "runtime/mimic_animation/pair_clip_policy.h"
 namespace pc=dsr::player_mimic::animation::pair_clip;
 static_assert(pc::EntryFromInitiator({10,0x0201}));
+namespace pair_identity=dsr::player_mimic::animation;
+static_assert(pair_identity::DecodeEntityPairHandle((7u<<20)|(3u<<14)|17u).group==3);
+static_assert(pair_identity::DecodeEntityPairHandle((7u<<20)|(3u<<14)|17u).index==17);
+static_assert(pair_identity::DecodeEntityPairHandle((28u<<14)|2047u).Valid());
+static_assert(!pair_identity::DecodeEntityPairHandle((29u<<14)|1u).Valid());
+static_assert(!pair_identity::DecodeEntityPairHandle(2048u).Valid());
+static_assert(!pair_identity::DecodeEntityPairHandle(0xffffffffu).Valid());
+
 constexpr bool PairInboxTests(){
     pc::PairInbox inbox;
     if(!inbox.Accept(10,11,{42,0x0201},9000,28,1050))return false;
