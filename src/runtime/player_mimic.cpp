@@ -3164,7 +3164,7 @@ void TickNetwork(const Runtime& rt){
     const bool resetting=enabled&&TickWorldReset(rt,heap,w,map,now);
     const int nativeStage=heap.Read<int32_t>(w.manager+0x544);
     const bool nativeBusy=nativeStage!=0;
-    // Only the guest frame thread may mutate the current local player's HP.
+    // Receipts below are visual evidence only; local HP is never written here.
     if(enabled&&map&&!resetting&&!nativeBusy){
         for(const auto& hit:combat::TakePvp()){
             const auto receiptNow=Clock::now();
@@ -3727,7 +3727,7 @@ void TickNetwork(const Runtime& rt){
         if(!Owned(heap,w,a)){combat::Suspend(index);animation::SuspendRemote(index);continue;}
         // Owned validates the registered entity/profile; ApplyCombat keeps
         // its separate, stricter permission to modify profile attributes.
-        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map),a.role);
+        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map),a.role,&v,&heap);
         // Share the occurrence ledger with Process: a native entry can be
         // shorter than a sampling interval. Invalid evidence closes the
         // frame publisher without reissuing any previously sent phase.
