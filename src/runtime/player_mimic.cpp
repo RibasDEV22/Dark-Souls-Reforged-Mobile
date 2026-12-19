@@ -3196,8 +3196,10 @@ void TickNetwork(const Runtime& rt){
             }
             if(hit.damage==0)continue;
             Call(rt,kSetHp,w.local,std::max(0,hp[0]-hit.damage));
-            if(heap.Read<int32_t>(w.local+0x388)<hp[0])++combat::pvpApplied;
-            else ++combat::pvpDiscarded;
+            if(heap.Read<int32_t>(w.local+0x388)<hp[0]){
+                ++combat::pvpApplied;
+                combat::RecordAppliedPairDamage(b,w.local,hit.sequence,hit.reaction,hit.evidenceAt);
+            }else ++combat::pvpDiscarded;
         }
     }
     // Local sampling runs before optional world synchronization.
@@ -3376,7 +3378,7 @@ void TickNetwork(const Runtime& rt){
                 if(pair||resetting||std::any_of(remote.begin(),remote.end(),[&](const NetActor& peer){return peer.pairWatch.Busy(pairNow);}))
                     return RejectPairProbe(PairProbeReject::Busy);
                 const auto sampleAge=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-in.at).count();
-                if(!Fresh(pairNow-inbox.entryAt,900)||!Fresh(sampleAge,300))return RejectPairProbe(PairProbeReject::Age);
+                if(!Fresh(pairNow-inbox.entryAt,1200)||!Fresh(sampleAge,300))return RejectPairProbe(PairProbeReject::Age);
                 if(invasion::DecideHit(a.role,netLocalRole.load(),invasion::Target::Player,true,false)!=invasion::HitDecision::Authorize)
                     return RejectPairProbe(PairProbeReject::Role);
                 if(n.pairFallbackInstance==inbox.instance)return RejectPairProbe(PairProbeReject::Repeat);
@@ -3384,13 +3386,14 @@ void TickNetwork(const Runtime& rt){
                 if(!plan.Valid())return RejectPairProbe(PairProbeReject::Plan);
                 const auto source=Source(v,plan);
                 if(source.token<0)return RejectPairProbe(PairProbeReject::Source);
-                const auto remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot);
+                auto remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot);
+                if(remoteTrack.token<0)remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot==28?12:28);
                 if(remoteTrack.token<0)return RejectPairProbe(PairProbeReject::Track);
                 if(!PhaseCompatible(remoteTrack.time,source.elapsed,sampleAge))return RejectPairProbe(PairProbeReject::Phase);
                 if(source.token==n.pairFallbackToken&&inbox.entry.param==n.pairFallbackParam)
                     return RejectPairProbe(PairProbeReject::Repeat);
                 if(!EntryEvidence(plan,inbox.entry,inbox.reaction,inbox.reactionSlot,
-                   inbox.reactionAt>=0&&Fresh(pairNow-inbox.reactionAt,900)))return RejectPairProbe(PairProbeReject::Evidence);
+                   inbox.reactionAt>=0&&Fresh(pairNow-inbox.reactionAt,1200)))return RejectPairProbe(PairProbeReject::Evidence);
                 Pose localPose{},remotePose{};
                 if(!ReadPose(heap,w.local,localPose)||!ReadPose(heap,a.entity,remotePose))
                     return RejectPairProbe(PairProbeReject::Pose);
@@ -3413,10 +3416,10 @@ void TickNetwork(const Runtime& rt){
                     const auto dispatchNow=Clock::now();
                     const auto dispatchStamp=std::chrono::duration_cast<std::chrono::milliseconds>(dispatchNow.time_since_epoch()).count();
                     const auto dispatchAge=std::chrono::duration_cast<std::chrono::milliseconds>(dispatchNow-in.at).count();
-                    const auto currentTrack=ExactTrack(heap,a.entity,source.id,source.slot);
-                    if(!Fresh(dispatchStamp-inbox.entryAt,900)||!combat::authority::FreshBinding(bound)||
+                    const auto currentTrack=ExactTrack(heap,a.entity,source.id,remoteTrack.slot);
+                    if(!Fresh(dispatchStamp-inbox.entryAt,1200)||!combat::authority::FreshBinding(bound)||
                        currentTrack.token!=remoteTrack.token||!PhaseCompatible(currentTrack.time,source.elapsed,dispatchAge))return false;
-                    if(!combat::ConsumeIncomingContact(bound,w.local,dispatchNow)){
+                    if(!combat::ConsumeIncomingPairProof(bound,w.local,dispatchNow,inbox.instance,inbox.entryAt,plan.recipient)){
                         RejectPairProbe(PairProbeReject::Contact);return false;
                     }
                     attempted=true;n.pairFallbackInstance=inbox.instance;
@@ -3428,7 +3431,7 @@ void TickNetwork(const Runtime& rt){
                 if(result==PlayResult::Submitted||result==PlayResult::Partial){
                     if(result==PlayResult::Submitted)++pairClipSubmitted;else ++pairClipPartial;
                     n.watchLocalId=plan.recipient;n.watchLocalSlot=28;
-                    n.watchRemoteId=source.id;n.watchRemoteSlot=source.slot;
+                    n.watchRemoteId=source.id;n.watchRemoteSlot=remoteTrack.slot;
                     n.watchLocalComponent=graph.component;n.watchRemoteComponent=Component(heap,a.entity);
                     n.pairWatch.Begin(remoteTrack.token,pairNow);
                 }else ++pairClipRejected;
@@ -3608,7 +3611,7 @@ void TickNetwork(const Runtime& rt){
             const bool authorized=invasion::DecideHit(netLocalRole.load(),a.role,invasion::Target::Player,true,false)==invasion::HitDecision::Authorize;
             const auto currentPair=animation::native_pair::Read(rt,heap,w.local,a.entity).Evidence();
             animation::CriticalObservation reaction{};
-            if(authorized&&animation::pair_clip::EntryFromInitiator(currentPair)){
+            if(authorized&&animation::pair_clip::ActiveFromInitiator(currentPair)){
                 const auto plan=animation::pair_clip::ReadPlan(rt,heap,currentPair.param);
                 if(plan.Valid()&&hybrid_animation::CriticalClip(plan.recipient)){
                     for(int slot:{28,12}){
@@ -5149,6 +5152,8 @@ std::string NetworkStatus(){
         "\nPair clip playback · observed starts "+std::to_string(pairClipStarted.load())+
         " · local track released "+std::to_string(pairClipFinished.load())+
         " · unconfirmed/interrupted "+std::to_string(pairClipUnconfirmed.load())+
+        " · native contact proof "+std::to_string(combat::pairProofNative.load())+
+        " · applied damage proof "+std::to_string(combat::pairProofDamage.load())+
         " · hook evidence "+std::to_string(combat::pairHookEvidence.load())+
         " · frame evidence "+std::to_string(combat::pairFrameEvidence.load())+
         " · reaction evidence "+std::to_string(combat::pairReactionEvidence.load())+

@@ -395,7 +395,12 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     // mirrors remote locomotion, changes the local actor or moves the replica.
     SuspendRemote(index);
     const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
-    if(!graph)return;
+    if(!graph){
+        // Local recipient repair doesn't need the replica's writer binding.
+        // Its own native-pair and isolated-component preflights still apply.
+        pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,TickStamp(),n.lastUnpairedToken);
+        return;
+    }
     if(!n.passiveOwnership){
         // Native paired playback may replace a request with the same ID.
         // Discard stale writer ownership, but never reset source token ledgers.
@@ -410,7 +415,7 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     const auto pair=native_pair::Read(rt,heap,local,entity);
     const auto stamp=TickStamp();
     pair_clip::RepairLocalRecipient(rt,heap,local,entity,n.localPairVisual,stamp,n.lastUnpairedToken);
-    if(!pair||pair.localState!=1||pair.remoteState!=2||pair.param>0x7fffffffu){n.nativeVisual={};return;}
+    if(!pair||!pair_clip::ActiveFromInitiator(pair.Evidence())||pair.param>0x7fffffffu){n.nativeVisual={};return;}
     auto& repair=n.nativeVisual;
     const auto plan=pair_clip::ReadPlan(rt,heap,int32_t(pair.param));
     if(!plan.Valid())return;

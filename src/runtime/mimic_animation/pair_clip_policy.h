@@ -11,6 +11,14 @@ constexpr bool SpecialSlot(int slot){return slot==12||slot==28;}
 constexpr bool EntryFromInitiator(PairEvidence pair){
     return pair.Valid()&&pair.Local()==1&&pair.Remote()==2;
 }
+// Native 316b80 transitions reciprocal 1/2 to 3/4 without ending the
+// interaction. 5/6 is escape and must never start a missing entry.
+constexpr bool ActiveFromInitiator(PairEvidence pair){
+    return pair.Valid()&&((pair.Local()==1&&pair.Remote()==2)||(pair.Local()==3&&pair.Remote()==4));
+}
+constexpr bool ActiveFromRecipient(PairEvidence pair){
+    return ActiveFromInitiator({pair.param,int32_t(pair.Remote()|(pair.Local()<<8))});
+}
 // The native initiator resolver can change the weapon category and add
 // 1000 for the alternate grip; neither rule identifies a pair alone.
 constexpr bool InitiatorVariant(int source,int base){
@@ -24,20 +32,34 @@ constexpr bool SourceFrame(ClipPlan plan,int id,int slot,int elapsed,int duratio
            elapsed<=duration-100&&(state==2||state==4);
 }
 constexpr bool Corroborates(ClipPlan plan,PairEvidence pair,int reaction,int slot){
-    return plan.Valid()&&EntryFromInitiator(pair)&&reaction==plan.recipient&&
+    return plan.Valid()&&ActiveFromInitiator(pair)&&reaction==plan.recipient&&
            SpecialSlot(slot);
 }
 // A pair-only entry receipt can precede or lack the replica recipient track.
-// The caller still requires a fresh initiator timeline and consumes a real
-// registered local contact; contradictory recipient evidence is rejected.
+// The caller still requires a fresh initiator timeline and consumes a
+// registered local contact or independently applied, correlated PvP damage.
 constexpr bool EntryEvidence(ClipPlan plan,PairEvidence pair,int reaction,int slot,bool freshReaction){
-    return plan.Valid()&&EntryFromInitiator(pair)&&
+    return plan.Valid()&&ActiveFromInitiator(pair)&&
         (reaction<0||(freshReaction&&Corroborates(plan,pair,reaction,slot)));
 }
 constexpr bool Fresh(int64_t age,int64_t limit){return age>=0&&age<=limit;}
+// Damage receipts and pair observations are separate streams of events in
+// the same per-sender sequence; only consume a fresh, actually applied
+// damage witness close to this occurrence. An explicit mismatching
+// reaction cannot authorize the planned recipient clip.
+constexpr bool PairDamageCorroborates(int occurrence,int sequence,int64_t entryAt,int64_t damageAt,
+                                     int64_t now,int reaction,int recipient){
+    if(occurrence<=0||sequence<=0||entryAt<0||damageAt<0||recipient<0||
+       !Fresh(now-entryAt,1200)||!Fresh(now-damageAt,1200))return false;
+    const auto relative=damageAt-entryAt;
+    const auto order=int64_t(sequence)-occurrence;
+    return relative>=-250&&relative<=950&&order>=-8&&order<=8&&
+           (reaction==-1||reaction==recipient);
+}
 // Correlate a single sender-side native interaction. A late entry or
-// reaction must never reopen an occurrence after its continuation/escape,
-// expiration or verified native playback. Sequence numbers are scoped to
+// reaction must never reopen an occurrence after escape, expiration or
+// verified native playback. Continuation is still an active interaction.
+// Sequence numbers are scoped to
 // the current peer generation; no damage is carried by these observations.
 struct PairInbox {
     int32_t instance=0, reaction=-1, reactionSlot=-1, reactionSequence=0;
@@ -51,11 +73,13 @@ struct PairInbox {
            occurrence<instance)return false;
         if(occurrence>instance){*this={};instance=occurrence;}
         if(closed)return false;
-        if(!EntryFromInitiator(evidence)){
-            closed=true;entry={};return true;
+        if(entry.Valid()&&entry.param!=evidence.param)return false;
+        if(!ActiveFromInitiator(evidence)){
+            Close();return true;
         }
-        if(entry.Valid()&&!(entry==evidence))return false;
-        entry=evidence;
+        // The entry and continuation can arrive in one JNI batch or out
+        // of order. Keep the actual entry when it exists; never renew age.
+        if(!entry.Valid()||EntryFromInitiator(evidence))entry=evidence;
         if(entryAt<0||captured<entryAt)entryAt=captured;
         if(id>=0&&sequence>reactionSequence){
             reaction=id;reactionSlot=slot;reactionSequence=sequence;reactionAt=captured;
@@ -69,8 +93,8 @@ struct PairInbox {
     constexpr bool Match(PairEvidence observed){
         // The receiver may already be in continuation or escape when an
         // entry receipt arrives. Verified reciprocal ownership wins.
-        if(matched||!EntryFromInitiator(entry)||!observed.Valid()||
-           entry.param!=observed.param||(observed.Local()&1u)!=0)return false;
+        if(matched||!ActiveFromInitiator(entry)||!ActiveFromRecipient(observed)||
+           entry.param!=observed.param)return false;
         matched=true;return true;
     }
 };
@@ -78,7 +102,7 @@ struct PairInbox {
 // the latest sample. Keep the existing phase tolerance around that bounded
 // interval, without allowing an already completed entry to be replayed.
 constexpr bool PhaseCompatible(float remoteTime,int elapsed,int64_t sampleAge){
-    if(!(remoteTime>=0.f&&remoteTime<=.70f)||elapsed<0||elapsed>900||!Fresh(sampleAge,300))return false;
+    if(!(remoteTime>=0.f&&remoteTime<=.90f)||elapsed<0||elapsed>900||!Fresh(sampleAge,300))return false;
     const float base=elapsed/1000.f,end=base+sampleAge/1000.f;
     return remoteTime>=base-.40f&&remoteTime<=end+.40f;
 }
@@ -131,8 +155,8 @@ constexpr bool PairCaptureCandidate(ClipPlan plan,unsigned state,int request,int
                                     int slot,bool loop,bool pending,int trackState,float time,float duration){
     if(!plan.Valid()||!SpecialSlot(slot)||loop||pending||trackState<1||trackState>=3||
        !(duration>0.f&&duration<=120.f&&time>=0.f&&time<duration-.035f))return false;
-    if(state==1)return InitiatorVariant(request,plan.initiator)&&InitiatorVariant(resolved,plan.initiator);
-    if(state==2)return request==plan.recipient&&resolved==plan.recipient;
+    if(state==1||state==3)return InitiatorVariant(request,plan.initiator)&&InitiatorVariant(resolved,plan.initiator);
+    if(state==2||state==4)return request==plan.recipient&&resolved==plan.recipient;
     return false;
 }
 }

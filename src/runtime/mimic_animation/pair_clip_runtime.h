@@ -68,7 +68,7 @@ inline Timeline ExactTrack(const Heap& heap,uintptr_t actor,int id,int slot){
 inline Timeline CaptureEntry(const Runtime& rt,const Heap& heap,uintptr_t local,int preferred){
     if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return {};
     const auto node=native_pair::ReadNode(heap,local);
-    if(!node.address||(node.state!=1&&node.state!=2)||node.param>0x7fffffffu)return {};
+    if(!node.address||node.state<1||node.state>4||node.param>0x7fffffffu)return {};
     const auto live=ReadLivePlayerTable(rt,heap);
     if(!live||live.local!=local)return {};
     bool paired=false;
@@ -147,7 +147,8 @@ inline unsigned RestoreReplicaEntry(const Runtime& rt,const Heap& heap,uintptr_t
     const auto initiator=localRecipient?remote:local;
     const auto verified=[&](){
         const auto pair=native_pair::Read(rt,heap,local,remote);
-        return pair&&pair.param==uint32_t(param)&&pair.localState==(localRecipient?2:1)&&pair.remoteState==(localRecipient?1:2)&&
+        return pair&&pair.param==uint32_t(param)&&
+            (localRecipient?ActiveFromRecipient(pair.Evidence()):ActiveFromInitiator(pair.Evidence()))&&
             IsolatedAnimation(rt,heap,local,remote)&&Component(heap,recipient)==dc&&Slots(heap,dc)==ds&&
             heap.Read<int32_t>(remote+0x388)>0&&heap.Read<int32_t>(local+0x388)>0;
     };
@@ -193,7 +194,7 @@ inline std::string LocalPairStatus(){return "\nLocal pair · frames "+std::to_st
 inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t local,
                                  uintptr_t peer,VisualRepair& repair,int64_t now,int& lastUnpairedToken){
     const auto pair=native_pair::Read(rt,heap,local,peer);
-    if(!pair||pair.localState!=2||pair.remoteState!=1||pair.param>0x7fffffffu){
+    if(!pair||!ActiveFromRecipient(pair.Evidence())||pair.param>0x7fffffffu){
         repair={};
         if(!pair){
             const auto t=ReadActiveCritical(heap,peer);
@@ -222,7 +223,7 @@ inline void RepairLocalRecipient(const Runtime& rt,const Heap& heap,uintptr_t lo
             t.state,t.time,t.duration))continue;
         if(!repair.Ready(now,t.time,slots.pending,slots.occupied,slots.matching))continue;
         const auto current=native_pair::Read(rt,heap,local,peer);
-        if(!current||current.param!=pair.param||current.localState!=2||current.remoteState!=1)return;
+        if(!current||current.param!=pair.param||!ActiveFromRecipient(current.Evidence()))return;
         repair.attempted=true;++localPairMissing;localPairLastClip=plan.recipient;
         repair.submitted=RestoreReplicaEntry(rt,heap,local,peer,int32_t(pair.param),
             plan.recipient,dc,ds,true)>0;

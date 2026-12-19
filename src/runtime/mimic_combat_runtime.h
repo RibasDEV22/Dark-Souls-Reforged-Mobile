@@ -75,21 +75,53 @@ struct IncomingContact {
     Clock::time_point at{};
 };
 inline std::array<IncomingContact,5> incomingContacts{};
+// Only the frame thread records this after a validated damage receipt
+// actually reduced local HP. It is not another damage operation.
+struct AppliedPairDamage {
+    uintptr_t victim=0,attacker=0,profile=0,manager=0;
+    int32_t generation=0,map=0,key=0,sequence=0,reaction=-1;
+    uint64_t epoch=0;
+    Clock::time_point captured{};
+};
+inline std::array<AppliedPairDamage,5> appliedPairDamage{};
+inline std::atomic<unsigned> pairProofNative{0},pairProofDamage{0};
+inline void RecordAppliedPairDamage(const Binding& b,uintptr_t victim,int seq,int reaction,Clock::time_point captured){
+    if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5||seq<=0)return;
+    std::lock_guard lock(pvpMutex);
+    if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return;
+    auto& d=appliedPairDamage[size_t(b.logicalSlot)];
+    if(d.epoch==b.receiptEpoch&&d.generation==b.generation&&d.attacker==b.actor&&d.sequence>=seq)return;
+    d={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,seq,reaction,b.receiptEpoch,captured};
+}
 inline void RecordIncomingContact(const Binding& b,uintptr_t victim){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return;
     incomingContacts[size_t(b.logicalSlot)]={victim,b.actor,b.profile,b.generation,b.map,b.receiptEpoch,Clock::now()};
 }
-inline bool ConsumeIncomingContact(const Binding& b,uintptr_t victim,Clock::time_point now){
+// A replica's visual hit need not generate collision locally: the already
+// accepted outgoing receipt is then the independent contact witness.
+// Both routes are one-shot and preserve the same registered binding.
+inline bool ConsumeIncomingPairProof(const Binding& b,uintptr_t victim,Clock::time_point now,
+                                    int occurrence,int64_t entryAt,int recipient){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return false;
     std::lock_guard lock(pvpMutex);
+    const auto epoch=receiptEpoch.load();
+    if(!netEnabled.load()||b.receiptEpoch!=epoch)return false;
     auto& c=incomingContacts[size_t(b.logicalSlot)];
-    if(!netEnabled.load()||c.epoch!=receiptEpoch.load()||c.epoch!=b.receiptEpoch||
-       c.victim!=victim||c.attacker!=b.actor||c.profile!=b.profile||
-       c.generation!=b.generation||c.map!=b.map||c.at==Clock::time_point{}||
-       now<c.at||now-c.at>std::chrono::milliseconds(1200))return false;
-    c={};return true;
+    auto& d=appliedPairDamage[size_t(b.logicalSlot)];
+    const bool native=c.epoch==epoch&&c.victim==victim&&c.attacker==b.actor&&c.profile==b.profile&&
+        c.generation==b.generation&&c.map==b.map&&c.at!=Clock::time_point{}&&
+        now>=c.at&&now-c.at<=std::chrono::milliseconds(1200);
+    const auto stamp=[](Clock::time_point at){return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();};
+    const bool confirmed=d.epoch==epoch&&d.victim==victim&&d.attacker==b.actor&&d.profile==b.profile&&
+        d.manager==b.manager&&d.generation==b.generation&&d.map==b.map&&d.key==b.key&&d.captured!=Clock::time_point{}&&
+        animation::pair_clip::PairDamageCorroborates(occurrence,d.sequence,entryAt,stamp(d.captured),stamp(now),d.reaction,recipient);
+    if(!native&&!confirmed)return false;
+    if(native){++pairProofNative;c={};}
+    else ++pairProofDamage;
+    if(confirmed)d={};
+    return true;
 }
 inline std::atomic<unsigned> pvpQueued{0},pvpApplied{0},pvpDiscarded{0};
 inline std::atomic<unsigned> pvpReactionsSent{0},pvpReactionsSeen{0},pvpReactionsMatched{0};
@@ -124,7 +156,7 @@ struct PairPublication {
     uintptr_t local=0,actor=0,profile=0,manager=0;
     int32_t generation=0,map=0,key=0,instance=0,reactionToken=-1;
     uint64_t epoch=0;
-    animation::PairEvidence phase{};
+    animation::PairEvidence phase{},entryEvidence{};
     bool Matches(const Binding& b,uintptr_t owner)const{
         return local==owner&&actor==b.actor&&profile==b.profile&&manager==b.manager&&
             generation==b.generation&&map==b.map&&key==b.key&&epoch==b.receiptEpoch;
@@ -144,22 +176,31 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
         state={};state.local=local;state.actor=b.actor;state.profile=b.profile;state.manager=b.manager;
         state.generation=b.generation;state.map=b.map;state.key=b.key;state.epoch=b.receiptEpoch;
     }
-    if(!evidence.Valid()){state.phase={};state.instance=0;state.reactionToken=-1;return false;}
+    if(!evidence.Valid()){state.phase={};state.entryEvidence={};state.instance=0;state.reactionToken=-1;return false;}
     const bool entry=evidence.Local()==1&&evidence.Remote()==2;
     const bool priorEntry=state.phase.Local()==1&&state.phase.Remote()==2;
     if(newOccurrence||evidence.param!=state.phase.param||(entry&&!priorEntry)){
-        state.phase={};state.instance=0;state.reactionToken=-1;
+        state.phase={};state.entryEvidence={};state.instance=0;state.reactionToken=-1;
     }
+    if(entry)state.entryEvidence=evidence;
     const bool newPhase=!(state.phase==evidence)||state.instance==0;
-    const bool newReaction=entry&&reaction.Valid()&&(reaction.slot==12||reaction.slot==28)&&state.reactionToken<0;
-    if(!newPhase&&!newReaction)return false;
-    const auto seq=RecordPvpLocked(b,hp,hp,newReaction?reaction:animation::CriticalObservation{},evidence,state.instance);
-    if(!seq)return false;
-    if(state.instance==0)state.instance=int32_t(seq);
-    state.phase=evidence;
-    if(newReaction){state.reactionToken=reaction.token;++pairReactionEvidence;}
-    if(fromHook)++pairHookEvidence;else ++pairFrameEvidence;
-    return true;
+    const bool newReaction=animation::pair_clip::ActiveFromInitiator(evidence)&&state.entryEvidence.Valid()&&
+        reaction.Valid()&&(reaction.slot==12||reaction.slot==28)&&state.reactionToken<0;
+    bool published=false;
+    if(newPhase){
+        const auto seq=RecordPvpLocked(b,hp,hp,{},evidence,state.instance);
+        if(!seq)return false;
+        if(state.instance==0)state.instance=int32_t(seq);
+        state.phase=evidence;published=true;
+        if(fromHook)++pairHookEvidence;else ++pairFrameEvidence;
+    }
+    // The recipient may resolve only after the controller transitions to
+    // 3/4. Reuse the actually captured entry (not an invented pair), so
+    // that late reaction evidence retains this occurrence's identity.
+    if(newReaction&&RecordPvpLocked(b,hp,hp,reaction,state.entryEvidence,state.instance)){
+        state.reactionToken=reaction.token;++pairReactionEvidence;published=true;
+    }
+    return published;
 }
 inline std::vector<int32_t> PvpReceipts(){
     std::lock_guard lock(pvpMutex);std::vector<int32_t> out;
@@ -202,7 +243,7 @@ inline bool DeferPair(const PvpPending& hit,Clock::time_point now){
     if(!netEnabled.load()||hit.epoch!=receiptEpoch.load()||pvpPending.size()>=32)return false;
     pvpPending.push_back(hit);return true;
 }
-inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();incomingContacts={};pairPublications={};}
+inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();incomingContacts={};appliedPairDamage={};pairPublications={};}
 inline void ClearReceipts(){std::lock_guard lock(receiptMutex);++receiptEpoch;receipts={};}
 // Offline diagnostics have their own lifecycle. Network resets must never
 // clear the local mirror or require a P2P room for its native combat path.
@@ -224,7 +265,7 @@ inline void Suspend(std::size_t index){
     std::lock_guard lock(combatMutex);
     if(index<targets.size()){
         targets[index]={};
-        std::lock_guard contactLock(pvpMutex);incomingContacts[index]={};pairPublications[index]={};
+        std::lock_guard contactLock(pvpMutex);incomingContacts[index]={};appliedPairDamage[index]={};pairPublications[index]={};
     }
 }
 inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at,

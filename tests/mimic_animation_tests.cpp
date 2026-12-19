@@ -10,15 +10,20 @@ constexpr bool PairInboxTests(){
     if(!inbox.Accept(10,10,{42,0x0201},-1,-1,1000)||
        inbox.entryAt!=1000||inbox.reaction!=9000)return false;
     if(!inbox.Match({42,0x0102})||inbox.Match({42,0x0102}))return false;
-    if(!inbox.Accept(10,12,{42,0x0403},-1,-1,1150)||!inbox.closed)return false;
+    if(!inbox.Accept(10,12,{42,0x0403},-1,-1,1150)||inbox.closed||!inbox.matched||
+       inbox.entryAt!=1000)return false;
+    if(!inbox.Accept(10,13,{42,0x0605},-1,-1,1200)||!inbox.closed)return false;
     if(inbox.Accept(10,11,{42,0x0201},9000,28,1050))return false;
     // A second execution of the same param has its own identity.
     if(!inbox.Accept(20,20,{42,0x0201},-1,-1,2000)||inbox.matched||inbox.closed)return false;
     if(inbox.Accept(10,12,{42,0x0201},-1,-1,2100))return false;
     inbox.Expire(3501);
     if(!inbox.closed||inbox.Accept(20,21,{42,0x0201},9000,28,2200))return false;
-    // Continuation arriving ahead of entry must never re-arm fallback.
-    if(!inbox.Accept(30,31,{42,0x0403},-1,-1,4000)||!inbox.closed)return false;
+    // Continuation can arrive before entry (or be the first observation).
+    if(!inbox.Accept(30,31,{42,0x0403},-1,-1,4000)||inbox.closed)return false;
+    if(!inbox.Accept(30,30,{42,0x0201},-1,-1,3900)||inbox.entryAt!=3900||
+       !pc::EntryFromInitiator(inbox.entry))return false;
+    if(!inbox.Accept(30,32,{42,0x0506},-1,-1,4100)||!inbox.closed)return false;
     return !inbox.Accept(30,30,{42,0x0201},-1,-1,3900);
 }
 static_assert(PairInboxTests());
@@ -28,8 +33,33 @@ constexpr bool PairContinuationTests(){
         inbox.Match({42,0x0304})&&inbox.matched&&!inbox.Match({42,0x0102});
 }
 static_assert(PairContinuationTests());
+constexpr bool CoalescedPairTests(){
+    pc::PairInbox inbox;
+    return inbox.Accept(1,1,{42,0x0201},-1,-1,100)&&
+           inbox.Accept(1,2,{42,0x0403},-1,-1,200)&&
+           !inbox.closed&&inbox.entryAt==100&&
+           pc::EntryEvidence({3201,9000},inbox.entry,-1,-1,false)&&
+           !inbox.Accept(1,3,{43,0x0403},-1,-1,250)&&
+           inbox.Match({42,0x0304});
+}
+static_assert(CoalescedPairTests());
+static_assert(pc::ActiveFromInitiator({42,0x0403}));
+static_assert(pc::ActiveFromRecipient({42,0x0304}));
+static_assert(!pc::ActiveFromInitiator({42,0x0605}));
+static_assert(pc::EntryEvidence({3201,9000},{42,0x0403},-1,-1,false));
+static_assert(pc::PairDamageCorroborates(20,21,1000,1200,1300,-1,9000));
+static_assert(pc::PairDamageCorroborates(20,19,1000,900,1300,9000,9000));
+static_assert(!pc::PairDamageCorroborates(20,21,1000,1200,1300,9001,9000));
+static_assert(!pc::PairDamageCorroborates(20,10,1000,1200,1300,-1,9000));
+static_assert(!pc::PairDamageCorroborates(20,21,1000,700,1300,-1,9000));
+static_assert(!pc::PairDamageCorroborates(20,21,1000,1200,2300,-1,9000));
+static_assert(!pc::PairDamageCorroborates(20,21,1000,2000,2100,-1,9000));
+static_assert(pc::PairCaptureCandidate({3201,9000},3,233201,233201,28,false,false,1,.1f,1.f));
+static_assert(pc::PairCaptureCandidate({3201,9000},4,9000,9000,12,false,false,2,.1f,1.f));
+static_assert(!pc::PairCaptureCandidate({3201,9000},5,233201,233201,28,false,false,1,.1f,1.f));
 static_assert(pc::PhaseCompatible(.62f,150,250));
-static_assert(!pc::PhaseCompatible(.71f,300,250));
+static_assert(pc::PhaseCompatible(.71f,300,250));
+static_assert(!pc::PhaseCompatible(.91f,500,250));
 static_assert(!pc::PhaseCompatible(.10f,650,0));
 static_assert(!pc::PhaseCompatible(.20f,150,301));
 static_assert(!pc::PhaseCompatible(.20f,150,-1));
