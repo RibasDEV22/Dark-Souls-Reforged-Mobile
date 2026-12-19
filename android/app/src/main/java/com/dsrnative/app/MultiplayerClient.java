@@ -519,7 +519,26 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private final EnemyHealthSync enemyHealth=new EnemyHealthSync();
     private String pvpRoom,pvpEpoch;
     private long nextPvpPoll;
-    private int pvpSent,pvpReceived;
+    private int pvpSent,pvpReceived,pvpFirstSent,pvpRetries;
+    // New receipts are eligible on the next state tick. Retransmit each row
+    // independently; do not serialize the entire recent native ring at 18 Hz.
+    private static final class PvpSendStamp {
+        final int seq,map,generation;
+        final String victim,dest,link;
+        final long at;
+        PvpSendStamp(int seq,int map,int generation,String victim,String dest,String link,long at){
+            this.seq=seq;this.map=map;this.generation=generation;this.victim=victim;this.dest=dest;this.link=link;this.at=at;
+        }
+        boolean stillDue(int map,int generation,String victim,String dest,String link,long now,long retry){
+            return this.map!=map||this.generation!=generation||!this.victim.equals(victim)||
+                !this.dest.equals(dest)||!java.util.Objects.equals(this.link,link)||now<at||now-at>=retry;
+        }
+    }
+    private static final class PvpSendBatch {
+        final JSONArray rows=new JSONArray();
+        final java.util.ArrayList<PvpSendStamp> stamps=new java.util.ArrayList<>();
+    }
+    private final Map<Integer,PvpSendStamp> pvpSendStamps=new java.util.LinkedHashMap<>();
     // A direct route can overtake a relayed batch. A bounded sequence
     // window deduplicates retransmissions without losing legitimate earlier
     // receipts merely because a newer one arrived first.
@@ -540,7 +559,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void enterPvp(){
         if(room.id.equals(pvpRoom))return;
         pvpRoom=room.id;pvpEpoch=java.util.UUID.randomUUID().toString();
-        pvpSeen.clear();nextPvpPoll=0;pvpSent=pvpReceived=0;
+        pvpSeen.clear();pvpSendStamps.clear();nextPvpPoll=0;pvpSent=pvpReceived=pvpFirstSent=pvpRetries=0;
     }
     private boolean pvpOpponents(Member a,Member b){
         if(a==null||b==null||!a.online||!b.online||a.id.equals(b.id))return false;
@@ -554,12 +573,13 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void sendPvp(Map<String,String> targets,int map,long now)throws JSONException{
         enterPvp();
         if(now<nextPvpPoll)return;
-        // Poll the bounded receipt stream sooner so entry evidence has
-        // more chance of reaching the receiver while its track is active.
-        nextPvpPoll=now+150;
+        // The 18 Hz state tick already provides a low-latency wakeup.
+        // Only new rows (or rows whose individual retry deadline elapsed)
+        // are serialized; the old 150 ms gate delayed even first delivery.
+        nextPvpPoll=now+50;
         int[] raw=SettingsMenu.nativePvpReceipts();
-        if(raw==null||raw.length%12!=0||raw.length>384)return;
-        Map<String,JSONArray> batches=new HashMap<>();
+        if(raw==null||raw.length==0||raw.length%12!=0||raw.length>384)return;
+        Map<String,PvpSendBatch> batches=new HashMap<>();
         String relay=null;
         if(!host())for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){relay=m.id;break;}
         for(int i=0;i<raw.length;i+=12){
@@ -575,15 +595,31 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             // through the authenticated host only when the direct link is absent.
             String dest=targets.containsKey(victim)?victim:host()?null:relay;
             if(dest==null||!targets.containsKey(dest))continue;
-            JSONArray rows=batches.computeIfAbsent(dest,k->new JSONArray());
-            if(rows.length()>=32)continue;
-            rows.put(json("seq",raw[i],"victim",victim,"damage",before-after,"age",age,
+            final String link=targets.get(dest);
+            if(link==null)continue;
+            final PvpSendStamp previous=pvpSendStamps.get(raw[i]);
+            // A young pair entry/reaction may need one earlier retry; later
+            // retransmissions and ordinary damage keep the previous cadence.
+            final long retry=pairParam>=0&&age<=350?100:150;
+            if(previous!=null&&!previous.stillDue(map,gen,victim,dest,link,now,retry))continue;
+            PvpSendBatch batch=batches.computeIfAbsent(dest,k->new PvpSendBatch());
+            if(batch.rows.length()>=32)continue;
+            batch.rows.put(json("seq",raw[i],"victim",victim,"damage",before-after,"age",age,
                           "reaction",reaction,"reactionSlot",reactionSlot,"pairParam",pairParam,"pairStates",pairStates,"pairInstance",pairInstance));
+            batch.stamps.add(new PvpSendStamp(raw[i],map,gen,victim,dest,link,now));
         }
-        for(Map.Entry<String,JSONArray> e:batches.entrySet()){
-            JSONObject msg=json("pvpv",1,"room",room.id,"attacker",self,"epoch",pvpEpoch,"map",map,"hits",e.getValue());
+        for(Map.Entry<String,PvpSendBatch> e:batches.entrySet()){
+            PvpSendBatch batch=e.getValue();
+            JSONObject msg=json("pvpv",1,"room",room.id,"attacker",self,"epoch",pvpEpoch,"map",map,"hits",batch.rows);
             peers.sendText(java.util.Collections.singletonMap(e.getKey(),targets.get(e.getKey())),msg.toString(),n->{});
-            pvpSent+=e.getValue().length();
+            for(PvpSendStamp stamp:batch.stamps){
+                if(!pvpSendStamps.containsKey(stamp.seq)){
+                    if(pvpSendStamps.size()>=64)pvpSendStamps.remove(pvpSendStamps.keySet().iterator().next());
+                    pvpFirstSent++;
+                }else pvpRetries++;
+                pvpSendStamps.put(stamp.seq,stamp);
+            }
+            pvpSent+=batch.rows.length();
         }
     }
     private static boolean validPvpReaction(int damage,int id,int slot){
@@ -1157,6 +1193,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             SettingsMenu.nativeNetworkSubmit(frame);bridgeFrames++;
             bridgeSubmitted=true;
             final long worldStartNs=android.os.SystemClock.elapsedRealtimeNanos();
+            // The state snapshot and native binding submission are already
+            // queued. Send the paired animation evidence before optional
+            // registry/world synchronization can postpone this frame.
+            if(ownValid&&peers!=null&&!targets.isEmpty())sendPvp(targets,own[0],now);
             groundItems.enter(room.id,self);
             reportInvasionHealth(own,now);
             worldSync.enter(room.id);worldReset.enter(room.id);worldEvents.enter(room.id);worldRegistry.enter(room.id);combatReceipts.enter(room.id);
@@ -1230,9 +1270,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                         peers.sendText(java.util.Collections.singletonMap(m.id,m.link),reset.toString(),n->{});break;
                     }
                 }
-                // State is always queued first. Diagnostic receipts use only
-                // spare channel capacity and are individually acknowledged.
-                if(ownValid)sendPvp(targets,own[0],now);
+                // Optional world-health diagnostics remain after state and
+                // time-sensitive PvP animation evidence.
                 if(enemyHealth.due(now)){
                     JSONObject enemy=enemyHealth.sample(host(),room.id,ownValid?own[0]:0,
                         SettingsMenu.nativeEnemyHealthSample(),developer.remoteActive());
@@ -1375,7 +1414,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         b.append("\nEntrada v2 · token Java ").append(joinSpawnToken).append(" · função ").append(member(self)==null?"indefinida":member(self).role);
         try { b.append("\n").append(new String(SettingsMenu.nativeNetworkReport(),java.nio.charset.StandardCharsets.UTF_8)); }
         catch (RuntimeException|UnsatisfiedLinkError failure) { b.append("\nWarp v2 · diagnóstico JNI indisponível: ").append(failure.getClass().getSimpleName()); }
-        return b.append(groundItems.report()).append("\n").append(SettingsMenu.nativeGroundStatus()).append(worldSync.report(now,host())).append(worldReset.report()).append(worldEvents.report()).append(worldRegistry.report(android.os.SystemClock.elapsedRealtime(),host())).append(combatReceipts.report(host())).append(enemyHealth.report(host(),now)).append("\nPvP rede · enviados ").append(pvpSent).append(" · aceitos ").append(pvpReceived).toString();
+        return b.append(groundItems.report()).append("\n").append(SettingsMenu.nativeGroundStatus()).append(worldSync.report(now,host())).append(worldReset.report()).append(worldEvents.report()).append(worldRegistry.report(android.os.SystemClock.elapsedRealtime(),host())).append(combatReceipts.report(host())).append(enemyHealth.report(host(),now)).append("\nPvP rede · enviados ").append(pvpSent).append(" · novos ").append(pvpFirstSent).append(" · retransmissões ").append(pvpRetries).append(" · aceitos ").append(pvpReceived).toString();
     }
     private JSONObject fallbackState(long now){
         if(!stateActive())return null;

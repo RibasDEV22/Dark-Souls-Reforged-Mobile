@@ -147,7 +147,7 @@ inline bool ConsumeIncomingPairProof(const Binding& b,uintptr_t victim,Clock::ti
 inline std::atomic<unsigned> pvpQueued{0},pvpApplied{0},pvpDiscarded{0};
 inline std::atomic<unsigned> pvpReactionsSent{0},pvpReactionsSeen{0},pvpReactionsMatched{0};
 inline std::atomic<int> pvpLastReaction{-1};
-inline std::atomic<unsigned> pairEvidenceSent{0},pairEvidenceReceived{0},pairEvidenceMatched{0};
+inline std::atomic<unsigned> pairEvidenceSent{0},pairEvidenceReceived{0},pairEvidenceMatched{0},pairDeferred{0};
 inline std::atomic<int> pairEvidenceLast{-1};
 // Caller holds pvpMutex. Both the native contact hook and frame sampler
 // publish into the same occurrence stream.
@@ -262,7 +262,7 @@ inline bool DeferPair(const PvpPending& hit,Clock::time_point now){
     if(!hit.pair.Valid()||now<hit.at||now-hit.at>std::chrono::milliseconds(900))return false;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||hit.epoch!=receiptEpoch.load()||pvpPending.size()>=32)return false;
-    pvpPending.push_back(hit);return true;
+    pvpPending.push_back(hit);++pairDeferred;return true;
 }
 inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();incomingContacts={};appliedPairDamage={};pairPublications={};}
 inline void ClearReceipts(){std::lock_guard lock(receiptMutex);++receiptEpoch;receipts={};}

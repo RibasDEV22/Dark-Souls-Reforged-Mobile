@@ -3167,17 +3167,31 @@ void TickNetwork(const Runtime& rt){
             }
             combat::Binding b{};
             {std::lock_guard lock(combat::combatMutex);b=combat::targets[size_t(hit.slot)];}
-            if(!b.actor&&hit.pair.Valid()&&combat::DeferPair(hit,receiptNow))continue;
-            if(b.receiptEpoch!=hit.epoch||b.generation!=hit.generation||b.map!=hit.map||!combat::authority::FreshBinding(b)||
-               !combat::authority::Registered(rt,heap,b,w.manager,w.entries,w.local,false)||
-               invasion::DecideHit(b.role,netLocalRole.load(),invasion::Target::Player,true,false)!=invasion::HitDecision::Authorize){
+            // JNI acceptance precedes native graph/actor rebinding by a
+            // frame. A new-generation visual receipt must not disappear
+            // merely because the old binding is still visible here.
+            const bool bindingReady=b.actor&&b.receiptEpoch==hit.epoch&&b.generation==hit.generation&&b.map==hit.map&&
+                combat::authority::FreshBinding(b)&&combat::authority::Registered(rt,heap,b,w.manager,w.entries,w.local,false);
+            if(!bindingReady){
+                // A newer registered generation makes the old receipt
+                // obsolete. Only an absent, same, or pending newer actor
+                // can justify a bounded visual-only retry.
+                const bool pendingGeneration=!b.actor||b.receiptEpoch!=hit.epoch||b.generation<=hit.generation||
+                    (b.generation>=INT32_MAX-2&&hit.generation==1);
+                if(pendingGeneration&&hit.pair.Valid()&&combat::DeferPair(hit,receiptNow))continue;
+                ++combat::pvpDiscarded;continue;
+            }
+            if(invasion::DecideHit(b.role,netLocalRole.load(),invasion::Target::Player,true,false)!=invasion::HitDecision::Authorize){
                 ++combat::pvpDiscarded;continue;
             }
             const auto hp=heap.Read<std::array<int32_t,2>>(w.local+0x388);
             if(hp[0]<=0||hp[0]>hp[1]||hp[1]>10000000){++combat::pvpDiscarded;continue;}
             if(hit.pair.Valid()){
                 auto& peer=remote[size_t(hit.slot)];
-                if(peer.generation!=hit.generation||peer.actor.entity!=b.actor){++combat::pvpDiscarded;continue;}
+                if(peer.generation!=hit.generation||peer.actor.entity!=b.actor){
+                    if(combat::DeferPair(hit,receiptNow))continue;
+                    ++combat::pvpDiscarded;continue;
+                }
                 ++combat::pairEvidenceReceived;combat::pairEvidenceLast=hit.pair.param;
                 auto& inbox=peer.pairInbox;
                 if(peer.pairReceiptEpoch!=hit.epoch){ReleasePairWatch(size_t(hit.slot),peer,true);inbox={};peer.reactionLookup={};peer.pairReceiptEpoch=hit.epoch;}
@@ -5214,6 +5228,7 @@ std::string NetworkStatus(){
         " · unconfirmed/interrupted "+std::to_string(pairClipUnconfirmed.load())+
         " · native contact proof "+std::to_string(combat::pairProofNative.load())+
         " · applied damage proof "+std::to_string(combat::pairProofDamage.load())+
+        " · visual requeue "+std::to_string(combat::pairDeferred.load())+
         " · reaction-only lookups "+std::to_string(reactionOnlyLookups.load())+
         " · matched "+std::to_string(reactionOnlyMatches.load())+
         " · submitted "+std::to_string(reactionOnlySubmissions.load())+
