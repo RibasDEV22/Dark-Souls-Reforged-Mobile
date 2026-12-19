@@ -84,7 +84,10 @@ struct AppliedPairDamage {
     Clock::time_point captured{};
 };
 inline std::array<AppliedPairDamage,5> appliedPairDamage{};
+// Zero-damage observations never replace the original HP witness.
+inline std::array<AppliedPairDamage,5> detachedReactions{};
 inline std::atomic<unsigned> pairProofNative{0},pairProofDamage{0};
+inline std::atomic<unsigned> detachedReactionSeen{0},detachedReactionUsed{0};
 inline void RecordAppliedPairDamage(const Binding& b,uintptr_t victim,int seq,int reaction,int reactionSlot,Clock::time_point captured){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5||seq<=0)return;
     std::lock_guard lock(pvpMutex);
@@ -93,26 +96,55 @@ inline void RecordAppliedPairDamage(const Binding& b,uintptr_t victim,int seq,in
     if(d.epoch==b.receiptEpoch&&d.generation==b.generation&&d.attacker==b.actor&&d.sequence>=seq)return;
     d={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,seq,reaction,reactionSlot,b.receiptEpoch,captured};
 }
-inline bool ExactAppliedWitness(const AppliedPairDamage& d,const Binding& b,uintptr_t victim,Clock::time_point now){
+inline bool FreshDamageIdentity(const AppliedPairDamage& d,const Binding& b,uintptr_t victim,Clock::time_point now){
     return netEnabled.load()&&d.epoch==receiptEpoch.load()&&d.epoch==b.receiptEpoch&&d.victim==victim&&
         d.attacker==b.actor&&d.profile==b.profile&&d.manager==b.manager&&d.generation==b.generation&&
         d.map==b.map&&d.key==b.key&&d.sequence>0&&d.captured!=Clock::time_point{}&&
-        now>=d.captured&&now-d.captured<=std::chrono::milliseconds(900)&&
+        now>=d.captured&&now-d.captured<=std::chrono::milliseconds(900);
+}
+inline bool ExactAppliedWitness(const AppliedPairDamage& d,const Binding& b,uintptr_t victim,Clock::time_point now){
+    return FreshDamageIdentity(d,b,victim,now)&&
         animation::pair_clip::SpecialSlot(d.reactionSlot)&&hybrid_animation::CriticalClip(d.reaction);
+}
+inline void RecordDetachedReaction(const Binding& b,uintptr_t victim,int seq,int reaction,int slot,
+                                   Clock::time_point captured,Clock::time_point now){
+    if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5||seq<=0||
+       !animation::pair_clip::SpecialSlot(slot)||!hybrid_animation::CriticalClip(reaction)||
+       captured==Clock::time_point{}||now<captured||now-captured>std::chrono::milliseconds(900))return;
+    std::lock_guard lock(pvpMutex);
+    if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return;
+    auto& r=detachedReactions[size_t(b.logicalSlot)];
+    if(FreshDamageIdentity(r,b,victim,now)&&r.sequence>=seq)return;
+    r={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,seq,reaction,slot,b.receiptEpoch,captured};
+    ++detachedReactionSeen;
+}
+// Caller owns pvpMutex. Preserve the original damage sequence, timestamp
+// and identity. A detached observation is only an animation candidate and
+// still has to match the exact locally verified ThrowParam/source track.
+inline AppliedPairDamage CorrelatedReaction(const AppliedPairDamage& d,const AppliedPairDamage& r,
+                                              const Binding& b,uintptr_t victim,Clock::time_point now){
+    if(ExactAppliedWitness(d,b,victim,now))return d;
+    if(d.reaction>=0||!FreshDamageIdentity(d,b,victim,now)||!ExactAppliedWitness(r,b,victim,now))return {};
+    const auto stamp=[](Clock::time_point at){return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();};
+    if(!animation::pair_clip::DetachedReactionCorrelates(d.sequence,r.sequence,stamp(d.captured),stamp(r.captured)))return {};
+    auto joined=d;joined.reaction=r.reaction;joined.reactionSlot=r.reactionSlot;return joined;
 }
 inline AppliedPairDamage PeekAppliedReaction(const Binding& b,uintptr_t victim,Clock::time_point now){
     if(!b.actor||!victim||b.logicalSlot<0||b.logicalSlot>=5)return {};
     std::lock_guard lock(pvpMutex);
-    const auto& d=appliedPairDamage[size_t(b.logicalSlot)];
-    return ExactAppliedWitness(d,b,victim,now)?d:AppliedPairDamage{};
+    const auto index=size_t(b.logicalSlot);
+    return CorrelatedReaction(appliedPairDamage[index],detachedReactions[index],b,victim,now);
 }
 inline bool ConsumeAppliedReaction(const Binding& b,uintptr_t victim,Clock::time_point now,int seq,int reaction){
     if(!b.actor||!victim||b.logicalSlot<0||b.logicalSlot>=5)return false;
     std::lock_guard lock(pvpMutex);
-    auto& d=appliedPairDamage[size_t(b.logicalSlot)];
-    if(!ExactAppliedWitness(d,b,victim,now)||d.sequence!=seq||d.reaction!=reaction)return false;
+    const auto index=size_t(b.logicalSlot);
+    auto& d=appliedPairDamage[index];auto& r=detachedReactions[index];
+    const auto joined=CorrelatedReaction(d,r,b,victim,now);
+    if(joined.sequence!=seq||joined.reaction!=reaction)return false;
     // This is a visual authorization only. The HP reduction has already occurred.
-    d={};++pairProofDamage;return true;
+    if(d.reaction<0)++detachedReactionUsed;
+    d={};r={};++pairProofDamage;return true;
 }
 inline void RecordIncomingContact(const Binding& b,uintptr_t victim){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return;
@@ -141,7 +173,7 @@ inline bool ConsumeIncomingPairProof(const Binding& b,uintptr_t victim,Clock::ti
     if(!native&&!confirmed)return false;
     if(native){++pairProofNative;c={};}
     else ++pairProofDamage;
-    if(confirmed)d={};
+    if(confirmed){d={};detachedReactions[size_t(b.logicalSlot)]={};}
     return true;
 }
 inline std::atomic<unsigned> pvpQueued{0},pvpApplied{0},pvpDiscarded{0};
@@ -250,7 +282,7 @@ inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t
     // Pair observations use their original capture age; damage retains
     // the existing receipt lifetime behavior.
     const auto now=Clock::now(),evidenceAt=now-std::chrono::milliseconds(age);
-    const auto at=pair.Valid()?evidenceAt:now;
+    const auto at=damage==0?evidenceAt:now;
     pvpPending.push_back({slot,gen,map,damage,reaction,reactionSlot,pair,at,evidenceAt,sequence,pairInstance,receiptEpoch.load()});++pvpQueued;return true;
 }
 inline std::vector<PvpPending> TakePvp(){
@@ -259,12 +291,14 @@ inline std::vector<PvpPending> TakePvp(){
 // Retain only visual evidence briefly when a registered peer has not
 // bound yet. Damage receipts never enter this retry path.
 inline bool DeferPair(const PvpPending& hit,Clock::time_point now){
-    if(!hit.pair.Valid()||now<hit.at||now-hit.at>std::chrono::milliseconds(900))return false;
+    const bool visualOnly=hit.damage==0&&(hit.pair.Valid()||
+        (animation::pair_clip::SpecialSlot(hit.reactionSlot)&&hybrid_animation::CriticalClip(hit.reaction)));
+    if(!visualOnly||now<hit.at||now-hit.at>std::chrono::milliseconds(900))return false;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||hit.epoch!=receiptEpoch.load()||pvpPending.size()>=32)return false;
     pvpPending.push_back(hit);++pairDeferred;return true;
 }
-inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();incomingContacts={};appliedPairDamage={};pairPublications={};}
+inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();incomingContacts={};appliedPairDamage={};detachedReactions={};pairPublications={};}
 inline void ClearReceipts(){std::lock_guard lock(receiptMutex);++receiptEpoch;receipts={};}
 // Offline diagnostics have their own lifecycle. Network resets must never
 // clear the local mirror or require a P2P room for its native combat path.
@@ -286,7 +320,7 @@ inline void Suspend(std::size_t index){
     std::lock_guard lock(combatMutex);
     if(index<targets.size()){
         targets[index]={};
-        std::lock_guard contactLock(pvpMutex);incomingContacts[index]={};appliedPairDamage[index]={};pairPublications[index]={};
+        std::lock_guard contactLock(pvpMutex);incomingContacts[index]={};appliedPairDamage[index]={};detachedReactions[index]={};pairPublications[index]={};
     }
 }
 inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at,

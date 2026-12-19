@@ -83,6 +83,14 @@ constexpr bool ReactionFitsSource(int64_t captured,int64_t sampled,int elapsed){
 constexpr bool SameVisualSource(int id,int token,int replicaToken,int oldId,int oldToken,int oldReplicaToken){
     return id>=0&&id==oldId&&((token>=0&&token==oldToken)||(replicaToken>=0&&replicaToken==oldReplicaToken));
 }
+// Separate critical observation and confirmed damage may arrive in either
+// order. Require tightly correlated sender sequence and capture time.
+constexpr bool DetachedReactionCorrelates(int damageSequence,int reactionSequence,int64_t damageAt,int64_t reactionAt){
+    const int64_t order=int64_t(reactionSequence)-damageSequence;
+    const int64_t delta=reactionAt-damageAt;
+    return damageSequence>0&&reactionSequence>0&&damageAt>=0&&reactionAt>=0&&
+           order!=0&&order>=-2&&order<=2&&delta>=-150&&delta<=350;
+}
 // Damage receipts and pair observations are separate streams of events in
 // the same per-sender sequence; only consume a fresh, actually applied
 // damage witness close to this occurrence. An explicit mismatching
@@ -129,8 +137,8 @@ struct PairInbox {
         return true;
     }
     constexpr void Close(){closed=true;entry={};}
-    constexpr void Expire(int64_t now){
-        if(entry.Valid()&&!Fresh(now-entryAt,1500))Close();
+    constexpr void Expire(int64_t now,bool awaitingVerifiedContinuation=false){
+        if(entry.Valid()&&!Fresh(now-entryAt,awaitingVerifiedContinuation?3500:1500))Close();
     }
     constexpr bool Match(PairEvidence observed){
         // The receiver may already be in continuation or escape when an

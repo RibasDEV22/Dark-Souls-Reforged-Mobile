@@ -198,11 +198,15 @@ struct NetActor {
     int32_t pairFallbackSourceId=-1,pairFallbackReplicaToken=-1;
     int64_t lastNativePairAt=-1;
     struct ReactionLookup {
-        int32_t sequence=0,attempts=0;
+        int32_t sequence=0,attempts=0,reaction=-1,reactionSlot=-1;
         Clock::time_point next{};
         animation::pair_clip::ReactionVisual visual{};
     } reactionLookup{};
     animation::pair_clip::PlaybackWatch pairWatch{};
+    animation::pair_clip::VisualRepair nativeRecipientRepair{};
+    int nativeRecipientLastUnpaired=-1;
+    int pairFallbackPhase=-1;
+    bool pairFallbackExplicit=false,pairFallbackConfirmed=false;
     int watchLocalId=-1,watchRemoteId=-1,watchRemoteSlot=-1,watchLocalSlot=-1;
     uintptr_t watchLocalComponent=0,watchRemoteComponent=0;
     int32_t rnmSequence=0;
@@ -235,7 +239,7 @@ void ReleasePairWatch(size_t index,NetActor& n,bool closeEvidence){
     const bool wasWatching=n.pairWatch.start>=0||n.watchLocalComponent!=0||n.watchRemoteComponent!=0;
     n.pairWatch={};n.watchLocalComponent=n.watchRemoteComponent=0;
     n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
-    if(closeEvidence)n.pairInbox.Close();
+    if(closeEvidence){n.pairInbox.Close();n.pairFallbackConfirmed=false;}
     if(wasWatching){
         animation::SuspendRemote(index);
         n.animation.nextAnim={};n.animation.lastAnimSample={};
@@ -243,8 +247,11 @@ void ReleasePairWatch(size_t index,NetActor& n,bool closeEvidence){
     }
 }
 void SuspendPairWatches(){
-    for(size_t i=0;i<remote.size();++i)if(remote[i].pairWatch.start>=0||remote[i].pairInbox.entry.Valid())
-        ReleasePairWatch(i,remote[i],true);
+    for(size_t i=0;i<remote.size();++i){
+        auto& n=remote[i];
+        if(n.pairWatch.start>=0||n.pairInbox.entry.Valid())ReleasePairWatch(i,n,true);
+        n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.pairFallbackConfirmed=false;
+    }
 }
 std::mutex netMutex;
 std::array<NetInput,kNetPeers> netInputs{};
@@ -1464,6 +1471,7 @@ void RetireRemote(const Runtime& rt,const Heap& heap,const World& w,size_t index
     death::ClearDeath(int(index));
     n.ResetMotion();
     ReleasePairWatch(index,n,true);n.pairInbox={};n.pairReceiptEpoch=0;
+    n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;
     if(a.entity){
         if(!w.manager)return;
         if(a.entity==w.local||a.profile==heap.Read<uintptr_t>(w.local+0x508)){a={};}
@@ -3178,7 +3186,7 @@ void TickNetwork(const Runtime& rt){
                 // can justify a bounded visual-only retry.
                 const bool pendingGeneration=!b.actor||b.receiptEpoch!=hit.epoch||b.generation<=hit.generation||
                     (b.generation>=INT32_MAX-2&&hit.generation==1);
-                if(pendingGeneration&&hit.pair.Valid()&&combat::DeferPair(hit,receiptNow))continue;
+                if(pendingGeneration&&combat::DeferPair(hit,receiptNow))continue;
                 ++combat::pvpDiscarded;continue;
             }
             if(invasion::DecideHit(b.role,netLocalRole.load(),invasion::Target::Player,true,false)!=invasion::HitDecision::Authorize){
@@ -3194,7 +3202,12 @@ void TickNetwork(const Runtime& rt){
                 }
                 ++combat::pairEvidenceReceived;combat::pairEvidenceLast=hit.pair.param;
                 auto& inbox=peer.pairInbox;
-                if(peer.pairReceiptEpoch!=hit.epoch){ReleasePairWatch(size_t(hit.slot),peer,true);inbox={};peer.reactionLookup={};peer.pairReceiptEpoch=hit.epoch;}
+                if(peer.pairReceiptEpoch!=hit.epoch){
+                    ReleasePairWatch(size_t(hit.slot),peer,true);inbox={};peer.reactionLookup={};peer.pairReceiptEpoch=hit.epoch;
+                    peer.nativeRecipientRepair={};peer.nativeRecipientLastUnpaired=-1;
+                    peer.pairFallbackInstance=0;peer.pairFallbackPhase=-1;peer.pairFallbackExplicit=false;
+                    peer.pairFallbackToken=peer.pairFallbackParam=peer.pairFallbackSourceId=peer.pairFallbackReplicaToken=-1;
+                }
                 const auto captured=std::chrono::duration_cast<std::chrono::milliseconds>(hit.evidenceAt.time_since_epoch()).count();
                 const int previousReactionSequence=inbox.reactionSequence;
                 const int previousInstance=inbox.instance;
@@ -3217,7 +3230,13 @@ void TickNetwork(const Runtime& rt){
                 if(localReaction.Valid()&&localReaction.id==hit.reaction)++combat::pvpReactionsMatched;
                 // Pair-only receipts carry their own correlated clip.
             }
-            if(hit.damage==0)continue;
+            if(hit.damage==0){
+                // A distinct native Apply can report the resolved special
+                // track after the damage callback. Join only correlated
+                // observations; this cannot authorize or repeat HP loss.
+                combat::RecordDetachedReaction(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,hit.evidenceAt,receiptNow);
+                continue;
+            }
             Call(rt,kSetHp,w.local,std::max(0,hp[0]-hit.damage));
             if(heap.Read<int32_t>(w.local+0x388)<hp[0]){
                 ++combat::pvpApplied;
@@ -3339,6 +3358,8 @@ void TickNetwork(const Runtime& rt){
             n.pairInbox={};n.pairReceiptEpoch=0;n.nextPairProbe={};
             n.pairFallbackToken=n.pairFallbackParam=n.pairFallbackSourceId=n.pairFallbackReplicaToken=-1;
             n.pairFallbackInstance=0;n.lastNativePairAt=-1;n.reactionLookup={};n.pairWatch={};
+            n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;
+            n.pairFallbackPhase=-1;n.pairFallbackExplicit=false;n.pairFallbackConfirmed=false;
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
         }
         ++count;
@@ -3374,12 +3395,16 @@ void TickNetwork(const Runtime& rt){
                 }
                 const auto result=n.pairWatch.Update(localTrack.token,remoteTrack.token,pairNow);
                 using Watch=animation::pair_clip::WatchResult;
-                if(result==Watch::Started)++pairClipStarted;
+                if(result==Watch::Started){++pairClipStarted;n.pairFallbackConfirmed=true;}
                 if(result==Watch::Finished||result==Watch::Failed){
                     if(result==Watch::Finished)++pairClipFinished;else ++pairClipUnconfirmed;
-                    // A newer entry may already be queued for this peer.
-                    // Release the old writer claims without closing it.
-                    ReleasePairWatch(index,n,n.pairInbox.instance==n.pairFallbackInstance);
+                    // Keep a confirmed phase-0 occurrence eligible for its
+                    // separately verified phase-1 track. A failed start,
+                    // escape or a newer occurrence cannot inherit that proof.
+                    const bool allowContinuation=n.pairFallbackExplicit&&n.pairFallbackConfirmed&&
+                        n.pairFallbackPhase==0&&n.pairInbox.instance==n.pairFallbackInstance&&
+                        n.pairInbox.entry.Valid()&&!n.pairInbox.closed;
+                    ReleasePairWatch(index,n,n.pairInbox.instance==n.pairFallbackInstance&&!allowContinuation);
                 }
                 if(result==Watch::Started||result==Watch::Playing)
                     pairClipPhaseDifferenceMs=int(std::round((remoteTrack.time-localTrack.time)*1000.f));
@@ -3388,9 +3413,24 @@ void TickNetwork(const Runtime& rt){
         // Reset per-binding evidence even if the native actor survived a
         // transient world/session reset. Never reopen an expired occurrence.
         const auto receiptEpoch=combat::receiptEpoch.load();
-        if(n.pairReceiptEpoch!=receiptEpoch){ReleasePairWatch(index,n,true);n.pairInbox={};n.reactionLookup={};n.pairReceiptEpoch=receiptEpoch;}
+        if(n.pairReceiptEpoch!=receiptEpoch){ReleasePairWatch(index,n,true);n.pairInbox={};n.reactionLookup={};n.pairReceiptEpoch=receiptEpoch;
+            n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;
+            n.pairFallbackInstance=0;n.pairFallbackPhase=-1;n.pairFallbackExplicit=false;
+            n.pairFallbackToken=n.pairFallbackParam=n.pairFallbackSourceId=n.pairFallbackReplicaToken=-1;}
+        // A reciprocal native pair is the strongest evidence. Online
+        // previously suspended independent playback for that case without
+        // ever running the recipient recovery used by the offline bot.
+        // The shared recovery checks exact live tracks, ThrowParam, graph
+        // isolation and current reciprocal ownership before dispatch.
+        if(actionReady&&!resetting&&pair&&animation::pair_clip::ActiveFromRecipient(pairEvidence)&&
+           invasion::DecideHit(a.role,netLocalRole.load(),invasion::Target::Player,true,false)==invasion::HitDecision::Authorize){
+            animation::pair_clip::RepairLocalRecipient(rt,heap,w.local,a.entity,
+                n.nativeRecipientRepair,pairNow,n.nativeRecipientLastUnpaired);
+        }else {n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;}
         auto& inbox=n.pairInbox;
-        inbox.Expire(pairNow);
+        const bool awaitContinuation=n.pairFallbackExplicit&&n.pairFallbackConfirmed&&n.pairFallbackPhase==0&&
+            n.pairFallbackInstance==inbox.instance&&n.pairFallbackParam==inbox.entry.param;
+        inbox.Expire(pairNow,awaitContinuation);
         if(inbox.Match(pairEvidence))++combat::pairEvidenceMatched;
         else if(pairEvidence.Valid()&&inbox.entry.Valid()&&pairEvidence.param==inbox.entry.param)inbox.Close();
         if(pair)n.lastNativePairAt=pairNow;
@@ -3423,11 +3463,11 @@ void TickNetwork(const Runtime& rt){
                 ClipPlan base{},plan{};
                 SourceClip source{};
                 int selectedPhase=0,pairParam=-1,occurrence=0;
+                bool continuationProof=false;
                 int64_t evidenceAt=-1;
                 combat::AppliedPairDamage witness{};
                 if(explicitPair){
-                    if(!Fresh(pairNow-inbox.entryAt,1200))return RejectPairProbe(PairProbeReject::Age);
-                    if(n.pairFallbackInstance==inbox.instance)return RejectPairProbe(PairProbeReject::Repeat);
+                    if(!Fresh(pairNow-inbox.entryAt,awaitContinuation?3500:1200))return RejectPairProbe(PairProbeReject::Age);
                     pairParam=inbox.entry.param;occurrence=inbox.instance;evidenceAt=inbox.entryAt;
                     base=ReadPlan(rt,heap,pairParam);
                     if(!base.Valid())return RejectPairProbe(PairProbeReject::Plan);
@@ -3437,7 +3477,11 @@ void TickNetwork(const Runtime& rt){
                         const auto continued=Source(v,continuation);
                         if(continued.token>=0){source=continued;plan=continuation;selectedPhase=1;}
                     }
-                    if(!EntryEvidence(base,inbox.entry,inbox.reaction,inbox.reactionSlot,
+                    if(n.pairFallbackInstance==occurrence){
+                        continuationProof=awaitContinuation&&selectedPhase==1&&n.pairFallbackParam==pairParam;
+                        if(!continuationProof)return RejectPairProbe(PairProbeReject::Repeat);
+                        evidenceAt=inbox.continuationAt;
+                    }else if(!EntryEvidence(base,inbox.entry,inbox.reaction,inbox.reactionSlot,
                        inbox.reactionAt>=0&&Fresh(pairNow-inbox.reactionAt,1200)))return RejectPairProbe(PairProbeReject::Evidence);
                 }else{
                     witness=combat::PeekAppliedReaction(bound,w.local,Clock::now());
@@ -3446,7 +3490,9 @@ void TickNetwork(const Runtime& rt){
                     if(!ReactionOnlyWindow(pairNow,evidenceAt,inbox.lastEvidenceAt,n.lastNativePairAt))return;
                     if(n.pairFallbackInstance==witness.sequence)return RejectPairProbe(PairProbeReject::Repeat);
                     auto& lookup=n.reactionLookup;
-                    if(lookup.sequence!=witness.sequence){lookup={};lookup.sequence=witness.sequence;}
+                    if(lookup.sequence!=witness.sequence||lookup.reaction!=witness.reaction||lookup.reactionSlot!=witness.reactionSlot){
+                        lookup={};lookup.sequence=witness.sequence;lookup.reaction=witness.reaction;lookup.reactionSlot=witness.reactionSlot;
+                    }
                     auto current=Source(v,lookup.visual.plan);
                     if(lookup.visual.param<0||current.id!=lookup.visual.source.id||current.token!=lookup.visual.source.token){
                         lookup.visual={};
@@ -3486,12 +3532,19 @@ void TickNetwork(const Runtime& rt){
                        currentTrack.token!=remoteTrack.token||!PhaseCompatible(currentTrack.time,source.elapsed,dispatchAge))return false;
                     const auto checked=ReadPlan(rt,heap,pairParam);
                     if(checked.initiator!=base.initiator||checked.recipient!=base.recipient)return false;
-                    const bool proof=explicitPair?
-                        combat::ConsumeIncomingPairProof(bound,w.local,dispatchNow,occurrence,evidenceAt,plan.recipient,
+                    // The next phase is visual continuation of the same
+                    // already-authorized, actually observed interaction.
+                    // Do not consume another contact or damage witness.
+                    const bool proof=continuationProof?
+                        (inbox.instance==occurrence&&!inbox.closed&&!inbox.matched&&
+                         n.pairFallbackExplicit&&n.pairFallbackConfirmed&&n.pairFallbackPhase==0&&
+                         inbox.continuationAt>=0&&Fresh(dispatchStamp-inbox.continuationAt,1200)&&Fresh(dispatchStamp-inbox.entryAt,3500)):
+                        explicitPair?combat::ConsumeIncomingPairProof(bound,w.local,dispatchNow,occurrence,evidenceAt,plan.recipient,
                             selectedPhase==1?base.recipient:-1):
                         combat::ConsumeAppliedReaction(bound,w.local,dispatchNow,witness.sequence,plan.recipient);
                     if(!proof){RejectPairProbe(PairProbeReject::Contact);return false;}
                     attempted=true;n.pairFallbackInstance=occurrence;
+                    n.pairFallbackPhase=selectedPhase;n.pairFallbackExplicit=explicitPair;n.pairFallbackConfirmed=false;
                     n.pairFallbackToken=source.token;n.pairFallbackParam=pairParam;
                     n.pairFallbackSourceId=source.id;n.pairFallbackReplicaToken=remoteTrack.token;
                     ++pairClipCandidates;pairClipLastId=plan.recipient;
@@ -5229,6 +5282,8 @@ std::string NetworkStatus(){
         " · native contact proof "+std::to_string(combat::pairProofNative.load())+
         " · applied damage proof "+std::to_string(combat::pairProofDamage.load())+
         " · visual requeue "+std::to_string(combat::pairDeferred.load())+
+        " · separate reaction evidence "+std::to_string(combat::detachedReactionSeen.load())+
+        " · correlated "+std::to_string(combat::detachedReactionUsed.load())+
         " · reaction-only lookups "+std::to_string(reactionOnlyLookups.load())+
         " · matched "+std::to_string(reactionOnlyMatches.load())+
         " · submitted "+std::to_string(reactionOnlySubmissions.load())+
