@@ -1,4 +1,125 @@
-# DSRM Desktop — Foundation I & II
+# DSRM Desktop — Windows x64 development runtime
+
+## Current status — 2026-12-20
+
+The Windows target now has a development boot path and native launcher linked
+to the same core, Vulkan backend, generated shaders and public HLE modules as
+Android. It is **not a verified playable release**. The last existing desktop
+CI failure observed during this session was in the pinned Dynarmic/mcl
+`lift_sequence.hpp` dependent template specialization under CLANG64 Clang
+23; a source compatibility fix is committed. No new compilation, gameplay
+run, test suite or desktop workflow dispatch was performed.
+
+### Build and start
+
+The **Desktop Build (Windows x64)** workflow remains independent and manually
+dispatched. Its artifact contains `DSRM-Desktop.exe`, the generated shaders,
+dependency license and this guide, not game data. Install current Windows
+drivers for a Vulkan-capable GPU; the runtime checks for Vulkan 1.1+ and a
+combined graphics/presentation queue. AMD driver and actual hardware
+compatibility still require validation.
+
+For a local build, use the MSYS2 CLANG64 environment with clang, CMake, Ninja,
+Vulkan headers, shaderc, Boost and winpthreads (see the desktop workflow for
+the precise dependency names). The workflow is the authoritative build and
+packaging recipe.
+
+Double-click `DSRM-Desktop.exe`, select your own local game directory
+containing `exefs/main`, configure Graphics or Controls, and choose Play.
+The development program also provides `--gpu`, `--inspect <game_dir>` and
+`--run <game_dir>` for GPU information, non-executing import inspection
+and development boot respectively.
+
+Settings, caches and saves are separate from Android under
+`%LOCALAPPDATA%\DSRM\desktop`. Only one process can lock that data directory
+at a time. Directory traversal, temporary save snapshots and cache writes
+use Windows-native UTF-16 filesystem boundaries. Do not move valuable saves
+into this development runtime before validating save/load; no migration
+is attempted.
+
+### Keyboard and mouse
+
+| Input | Action |
+| --- | --- |
+| WASD / Alt | Move / walk |
+| Mouse | Relative camera |
+| Space / hold Space | Dodge / sprint |
+| LMB / Shift+LMB | Light / strong attack |
+| RMB / Shift or Ctrl+RMB | Guard / left-hand skill |
+| Q / middle click | Lock on |
+| E / R / F | Interact / use item / change grip |
+| Arrows / C / G | Equipment / left stick click / gestures |
+| Esc; Enter or E; Backspace or Space | Game menu; confirm; back |
+| F1 | Quick launcher |
+| F2 | Graphics |
+| F3 | FPS title |
+| F4 | Controls and sensitivity |
+| F5 / F6 | Save / log folder |
+| F7 | Global directory (read-only) |
+| F10 | Release or capture mouse |
+| F11 | Borderless fullscreen |
+| Alt+F4 | Native close confirmation |
+
+XInput is supported, and Windows creates no mobile touch buttons. Raw Input
+uses the shared relative-camera path when available; a confined cursor
+fallback is available if Raw Input registration fails. Loss of focus or
+native dialogs clears inputs and releases capture. Clicking while F10 has
+freed the cursor does not trigger attacks. In-game button remapping and
+native menu detection must still be validated.
+
+### Graphics and audio
+
+The launcher persists shared Enhanced Rendering settings, divided into
+post-processing, materials/shadows, reconstruction, presentation and
+performance categories. The common live-setting queue is used for supported
+changes; no independent PC renderer or shader pack is maintained.
+Windowed output sizes are 960x540, 1280x720, 1600x900 and 1920x1080,
+fitted to available monitor space. These are presentation sizes, not
+a claim of native 1080p guest rendering. Internal resolution (50/75/100%
+of 720p), HUD/effects target (720/900/1080), shadow maps, background
+pipeline compilation and 30/60 FPS cap apply at the next launch.
+Experimental reconstruction, water and frame generation retain their
+existing implementation and hardware/scene gates.
+
+The audio adapter uses WinMM PCM with bounded device recovery and
+the shared PCM processing path. Local movie decoding uses Media Foundation,
+with per-thread COM initialization, serialized reader calls and bounded
+guest packet buffers. Unsupported formats remain unsupported. Windows N
+may require the Media Feature Pack.
+
+### Multiplayer
+
+The launcher and F7 can query the existing global lobby through native
+WinHTTP WebSocket/TLS. The directory shows room entries and presence using
+a distinct desktop build ID. It does **not** join or host games, exchange
+gameplay state, activate developer access, bypass version/identity checks,
+or advertise text/voice capability. Full desktop multiplayer still requires
+an authorized Windows Nexus SDK/transport, the gameplay/session bridge and
+its identity, grant and lease validation. The Android client and its
+existing networking remain in place.
+
+### Validation still required
+
+- Compile and package the Windows executable with the manual desktop workflow.
+- Verify boot, real gameplay, unsupported imports/instructions and integrity
+  of C++ stream/locale and guest TLS/aggregate/variadic ABI cases. Binary128
+  add/multiply/compare/conversion and nested guest FP state now have explicit
+  adapters; this is not full emulation/ABI verification.
+- Validate AMD/other Windows Vulkan drivers, resizing, controls and performance,
+  media formats, audio device changes, input contexts and save/load.
+- Validate Android regressions once the shared changes can be checked.
+- Full multiplayer/session transport and cooperative runtime shutdown are not
+  implemented here. Exiting a running guest still uses an explicit
+  immediate-close confirmation; save in-game first.
+
+The geometry write-watch and checked owned-memory store changes are
+source-level improvements, not measured performance gains. The historical
+foundation notes below describe the state at their respective commits,
+not current release readiness.
+
+---
+
+# Historical foundation notes — Foundation I & II
 
 This is the first Windows x86-64 target of the existing repository, not a new
 emulator or a port of the original PC executable. No Android emulator or game
