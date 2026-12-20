@@ -110,6 +110,6 @@ static void* nvn_DeviceGetProcAddress(const void* device, const char* name) {
 }
 static struct NvnBootstrapRegistrar {
     NvnBootstrapRegistrar() {
-        dsr::hle::nvn::RegisterNvnProc("nvnDeviceGetProcAddress", reinterpret_cast<void*>(&nvn_DeviceGetProcAddress));
+        dsr::hle::nvn::RegisterNvnProc("nvnDeviceGetProcAddress", DSR_HLE_TARGET(nvn_DeviceGetProcAddress));
     }
 } g_nvn_bootstrap_registrar;

@@ -25,6 +25,7 @@
 #include <sstream>
 
 #include "arch/arch.h"
+#include "arch/guest_target.h"
 #include "common/log.h"
 #include "common/adaptive_runtime.h"
 #include "hle/os/heap.h"
@@ -3063,7 +3064,7 @@ void InstallRnmSpatial(Runtime& rt) {
     if(matches!=1){LOGI("RNM","native spatial call not uniquely verified: %u; Legacy retained",matches);return;}
     std::string why;
     rnmSpatialHook=rt.main.HookCall(site,rnm::ExpectedBl(site,rnm::kSpatialReceive),
-        reinterpret_cast<const void*>(&RnmSpatialReceive),&why);
+        DSR_HLE_TARGET(RnmSpatialReceive),&why);
     LOGI("RNM","native spatial hook=%d %s",int(rnmSpatialHook.load()),why.c_str());
 }
 bool RnmOwnsMotion(const Runtime& rt,const Heap& heap,NetActor& n,const NetInput& in,Clock::time_point now){
@@ -5104,7 +5105,7 @@ void Install(Runtime& runtime) {
         return;
     }
     std::string error;
-    installed = runtime.main.HookCall(kFrameCall, 0x9400eeab, reinterpret_cast<const void*>(&FrameCall), &error);
+    installed = runtime.main.HookCall(kFrameCall, 0x9400eeab, DSR_HLE_TARGET(FrameCall), &error);
     if (installed) {
         status = "desativado";
         LOGI("PlayerMimic", "frame hook installed for supported Switch 1.0.0");
@@ -5121,7 +5122,7 @@ void Install(Runtime& runtime) {
         }
         if(matches==1){
             const uint32_t expected=0x94000000u|(uint32_t((int64_t(0x6bd850)-int64_t(placementSite))/4)&0x03ffffffu);
-            std::string why;joinLoadHook=runtime.main.HookCall(placementSite,expected,reinterpret_cast<const void*>(&JoinLoadPlacement),&why);
+            std::string why;joinLoadHook=runtime.main.HookCall(placementSite,expected,DSR_HLE_TARGET(JoinLoadPlacement),&why);
             LOGI("PlayerMimic","join native placement hook=%d %s",int(joinLoadHook.load()),why.c_str());
         }
         std::vector<uint64_t> resolverSites;
@@ -5137,14 +5138,14 @@ void Install(Runtime& runtime) {
         if(resolverOk)for(const uint64_t pc:resolverSites){
             const uint32_t expected=0x94000000u|(uint32_t((int64_t(0x34f1ec)-int64_t(pc))/4)&0x03ffffffu);
             std::string why;
-            const bool hooked=runtime.main.HookCall(pc,expected,reinterpret_cast<const void*>(&JoinResolveDestination),&why);
+            const bool hooked=runtime.main.HookCall(pc,expected,DSR_HLE_TARGET(JoinResolveDestination),&why);
             resolverOk=resolverOk&&hooked;
             LOGI("PlayerMimic","warp resolver site=%llx hook=%d %s",static_cast<unsigned long long>(pc),int(hooked),why.c_str());
         }
         joinResolveHook=resolverOk;
         LOGI("PlayerMimic","warp virtual destination hook=%d sites=%zu",int(resolverOk),resolverSites.size());
         std::string restError;
-        bonfireRestHook=runtime.main.HookCall(0x1861b8,0x94053442,reinterpret_cast<const void*>(&BonfireRestBody),&restError);
+        bonfireRestHook=runtime.main.HookCall(0x1861b8,0x94053442,DSR_HLE_TARGET(BonfireRestBody),&restError);
         LOGI("PlayerMimic","invasion bonfire gate hook=%d %s",int(bonfireRestHook.load()),restError.c_str());
         InstallWalkingEstus(runtime);
         animation::InstallHooks(runtime);

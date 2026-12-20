@@ -1,3 +1,4 @@
+#include "arch/guest_target.h"
 #include "runtime/mimic_animation/animation_native.h"
 #include "runtime/mimic_death/death_controller.h"
 #include "runtime/mimic_death/death_resolver.h"
@@ -402,7 +403,7 @@ void InstallRecipientCleanup(Runtime& rt){
     }
     std::string why;
     if(candidates==1)pair_clip::recipientCleanupHook=rt.main.HookCall(
-        site,expected,reinterpret_cast<const void*>(&RecipientCleanup),&why,tail);
+        site,expected,DSR_HLE_TARGET(RecipientCleanup),&why,tail);
     LOGI("NativePair","recipient startup cleanup candidates=%u hook=%d %s",
          candidates,int(pair_clip::recipientCleanupHook.load()),why.c_str());
 }
@@ -421,7 +422,7 @@ void InstallHooks(Runtime& runtime){
         for(uint64_t pc:sites){
             const uint32_t expected=0x94000000u|(uint32_t((int64_t(kNativePlay)-int64_t(pc))/4)&0x03ffffffu);
             std::string why;
-            if(runtime.main.HookCall(pc,expected,reinterpret_cast<const void*>(&NativePlayHook),&why))++animationHooks;
+            if(runtime.main.HookCall(pc,expected,DSR_HLE_TARGET(NativePlayHook),&why))++animationHooks;
             else LOGW("PlayerMimic","animation hook main+%llx: %s",static_cast<unsigned long long>(pc),why.c_str());
         }
         auto extra=[&](uint64_t pc,uint64_t target,const void* callback,std::atomic<unsigned>& counter){
@@ -432,13 +433,13 @@ void InstallHooks(Runtime& runtime){
         };
         // Hook the wrapper call, NOT its internal BL, so its post-play flags
         // are preserved on both the source and destination.
-        extra(0x2a52ac,kNativePlaySimple,reinterpret_cast<const void*>(&NativeSimpleHook),animationSimpleHooks);
+        extra(0x2a52ac,kNativePlaySimple,DSR_HLE_TARGET(NativeSimpleHook),animationSimpleHooks);
         for(uint64_t pc:{0x2a5398ull,0x2cb400ull,0x2cb440ull})
-            extra(pc,kNativePlayOverlay,reinterpret_cast<const void*>(&NativeOverlayHook),animationOverlayHooks);
+            extra(pc,kNativePlayOverlay,DSR_HLE_TARGET(NativeOverlayHook),animationOverlayHooks);
         {
             std::string why;
             const uint32_t expected=0x94000000u|(uint32_t((int64_t(kConsumeSlots)-int64_t(kConsumeCallsite))/4)&0x03ffffffu);
-            updateHook=runtime.main.HookCall(kConsumeCallsite,expected,reinterpret_cast<const void*>(&ConsumeSlotsHook),&why);
+            updateHook=runtime.main.HookCall(kConsumeCallsite,expected,DSR_HLE_TARGET(ConsumeSlotsHook),&why);
             LOGI("PlayerMimic","animation consumer hook=%d %s",int(updateHook.load()),why.c_str());
         }
         InstallRecipientCleanup(runtime);

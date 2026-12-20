@@ -27,6 +27,8 @@ file(GLOB_RECURSE DSR_CORE_SOURCES CONFIGURE_DEPENDS
     src/arch/*.cpp
     src/hle/*.cpp
     src/runtime/*.cpp)
+# x64 translator uses Win32 and Dynarmic; only the Windows target links it.
+list(FILTER DSR_CORE_SOURCES EXCLUDE REGEX "/arch/x64/")
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64" OR ANDROID_ABI STREQUAL "arm64-v8a")
     list(APPEND DSR_CORE_SOURCES src/arch/arm64/abi.S)

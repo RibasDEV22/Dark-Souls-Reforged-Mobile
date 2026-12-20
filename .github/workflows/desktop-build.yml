@@ -15,7 +15,7 @@ concurrency:
 jobs:
   windows-x64:
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install native CLANG64 toolchain
@@ -29,11 +29,13 @@ jobs:
             mingw-w64-clang-x86_64-ninja
             mingw-w64-clang-x86_64-vulkan-headers
             mingw-w64-clang-x86_64-shaderc
+            mingw-w64-clang-x86_64-boost
+            git
       - name: Configure Windows Release
         shell: msys2 {0}
         run: |
           cmake -S . -B build-desktop -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
       - name: Compile native Windows foundation
         shell: msys2 {0}
@@ -41,7 +43,7 @@ jobs:
       - name: Package shared shaders and executable
         shell: msys2 {0}
         run: |
-          cmake --install build-desktop --prefix "${PWD}/dist-desktop"
+          cmake --install build-desktop --prefix "${PWD}/dist-desktop" --component DesktopRuntime
           cp docs/desktop/README.md dist-desktop/README.md
       - uses: actions/upload-artifact@v4
         with:

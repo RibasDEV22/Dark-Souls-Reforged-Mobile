@@ -1,4 +1,4 @@
-// Vulkan backend (Android).
+// Shared Vulkan backend (Android and Win64).
 //
 // Executes recorded NVN command lists on the device GPU:
 //   - render targets, clears and texture copies on real GPU images (keyed by guest storage address);
@@ -11,15 +11,21 @@
 // buffer, submitted and waited on. NVN syncs are therefore always already signaled, and the streaming
 // buffer and descriptor pool can be reset at the start of every list. Dynamic rendering (Vulkan 1.3)
 // avoids render-pass objects entirely.
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(DSR_DESKTOP_RENDERER)
 
 #include "platform/vulkan_surface.h"
+#include "platform/graphics_host.h"
+#if defined(_WIN32)
+#include "platform/vulkan_device_selection.h"
+#endif
+#if defined(__ANDROID__)
 #include <android/choreographer.h>
 #include <android/looper.h>
 #include <pthread.h>
 #include <vulkan/vulkan.h>
 #include <adrenotools/bcenabler.h>
 #include <adrenotools/driver.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -40,9 +46,11 @@
 #include <unordered_set>
 #include <vector>
 
+#if defined(__ANDROID__)
 #include <sys/resource.h>
 #include <dlfcn.h>
 #include <unistd.h>
+#endif
 
 #include "common/log.h"
 #include "common/profiler.h"
@@ -102,6 +110,7 @@ namespace dsr::hle::nvn {
 #include "hle/nvn/vk_dispatch.h"
 namespace {
 constexpr const char* kTag = "vulkan";
+namespace hostgfx = dsr::platform::graphics;
 
 // Opens the Vulkan driver: a custom one (settings.txt `gpu_driver`, prepared by the Android front end into the
 // app's private folder) through libadrenotools, or the system's libvulkan. Loads the global entry points.
@@ -112,9 +121,10 @@ bool LoadVulkanLibrary() {
     int& state = g_vk_lib_state;
     if (state) return state == 1;
     state = 2;
+    g_custom_driver = false;
+#if defined(__ANDROID__)
     const RuntimeConfig& cfg = GetRuntime().config;
     void* lib = nullptr;
-    g_custom_driver = false;
     if (!cfg.gpu_driver_lib.empty() && !g_system_driver_only) {
         lib = adrenotools_open_libvulkan(RTLD_NOW | RTLD_LOCAL, ADRENOTOOLS_DRIVER_CUSTOM, nullptr,
                                          (cfg.native_lib_dir + "/").c_str(), cfg.gpu_driver_dir.c_str(),
@@ -130,6 +140,9 @@ bool LoadVulkanLibrary() {
     vkGetInstanceProcAddr = lib
         ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr"))
         : dsr::platform::vulkan::SystemGetInstanceProcAddr();
+#else
+    vkGetInstanceProcAddr = dsr::platform::vulkan::SystemGetInstanceProcAddr();
+#endif
     if (!vkGetInstanceProcAddr) {
         LOGE(kTag, "the Vulkan driver has no vkGetInstanceProcAddr");
         return false;
@@ -737,19 +750,40 @@ private:
         }
         last_.store(t, std::memory_order_release);
         dsr::ReportDisplayRefresh(t, period_.load(std::memory_order_relaxed));
+#if defined(__ANDROID__)
         AChoreographer_postFrameCallback64(choreographer_, &Callback, this);
+#endif
     }
     void Run() {
-        pthread_setname_np(pthread_self(), "dsr-vsync");
+        hostgfx::ThreadName("dsr-vsync");
+#if defined(__ANDROID__)
         ALooper_prepare(0);
         choreographer_ = AChoreographer_getInstance();
         if (!choreographer_) return;
         AChoreographer_postFrameCallback64(choreographer_, &Callback, this);
         for (;;) ALooper_pollOnce(-1, nullptr, nullptr, nullptr);
+#else
+        LARGE_INTEGER frequency{};
+        if (!QueryPerformanceFrequency(&frequency) || !frequency.QuadPart) return;
+        for (;;) {
+            if (FAILED(DwmFlush())) { std::this_thread::sleep_for(std::chrono::milliseconds(100)); continue; }
+            DWM_TIMING_INFO timing{};
+            timing.cbSize = sizeof(timing);
+            LARGE_INTEGER counter{};
+            if (FAILED(DwmGetCompositionTimingInfo(nullptr, &timing)) || !QueryPerformanceCounter(&counter)) continue;
+            if (!timing.qpcVBlank || timing.qpcVBlank > uint64_t(counter.QuadPart)) continue;
+            const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            const int64_t delta = int64_t(double(counter.QuadPart - timing.qpcVBlank) * 1e9 / frequency.QuadPart);
+            if (delta < 100'000'000 && now - delta > last_.load(std::memory_order_relaxed)) Tick(now - delta);
+        }
+#endif
     }
     std::atomic<bool> started_{false};
     std::atomic<int64_t> last_{0}, period_{0};
+#if defined(__ANDROID__)
     AChoreographer* choreographer_ = nullptr;
+#endif
 };
 VsyncClock g_vsync;
 
@@ -1741,7 +1775,7 @@ public:
         char name[64];
         time_t now = time(nullptr);
         tm t;
-        localtime_r(&now, &t);
+        hostgfx::LocalTime(&now, &t);
         strftime(name, sizeof(name), "dsr_frame_%Y%m%d_%H%M%S.bin", &t);
         const int fd = dsr::platform::CreateUserFile(name, "application/octet-stream");
         size_t bytes = 0;
@@ -1759,8 +1793,8 @@ public:
                 hd.flags |= 2;
             }
             if (fd >= 0) {
-                bytes += size_t(write(fd, &hd, sizeof(hd)));
-                if (px) bytes += size_t(write(fd, px, n));
+                bytes += hostgfx::WriteFd(fd, &hd, sizeof(hd));
+                if (px) bytes += hostgfx::WriteFd(fd, px, n);
             }
             if (px) vkUnmapMemory(device_, it.memory);
             if (it.buffer) vkDestroyBuffer(device_, it.buffer, nullptr);
@@ -1768,7 +1802,7 @@ public:
             if (it.image) vkDestroyImage(device_, it.image, nullptr);
             if (it.image_memory) vkFreeMemory(device_, it.image_memory, nullptr);
         }
-        if (fd >= 0) close(fd);
+        if (fd >= 0) hostgfx::CloseFd(fd);
         LOGI(kTag, "frame capture %d: %zu images, %zu bytes -> Download/DSRNative/logs/%s", captures_done_,
              capture_items_.size(), bytes, fd >= 0 ? name : "(could not create file)");
         capture_items_.clear();
@@ -2705,6 +2739,21 @@ private:
             return false;
         }
         LoadInstanceFunctions(instance_);
+#if defined(_WIN32)
+        // Native desktop requires a window before renderer creation; select a
+        // GPU/queue that can actually present to its Win32 surface.
+        auto* native_window = dsr::video::GetNativeWindow();
+        VkSurfaceKHR selection_surface = VK_NULL_HANDLE;
+        if (dsr::platform::vulkan::CreateSurface(vkGetInstanceProcAddr, instance_, native_window, &selection_surface) != VK_SUCCESS)
+            return false;
+        const auto selected = dsr::platform::vulkan::PickPresentDevice(vkGetInstanceProcAddr, instance_, selection_surface);
+        vkDestroySurfaceKHR(instance_, selection_surface, nullptr);
+        if (!selected.physical) { LOGE(kTag, "No suitable Windows Vulkan GPU"); return false; }
+        phys_ = selected.physical;
+        props_ = selected.properties;
+        family_ = selected.family;
+        efg_timestamp_bits_ = selected.timestamp_bits;
+#else
         uint32_t n = 0;
         vkEnumeratePhysicalDevices(instance_, &n, nullptr);
         if (!n) {
@@ -2715,6 +2764,7 @@ private:
         vkEnumeratePhysicalDevices(instance_, &n, pds.data());
         phys_ = pds[0];
         vkGetPhysicalDeviceProperties(phys_, &props_);
+#endif
         LOGI(kTag, "GPU: %s, Vulkan %u.%u.%u, driver 0x%x (%u.%u)", props_.deviceName, VK_VERSION_MAJOR(props_.apiVersion),
              VK_VERSION_MINOR(props_.apiVersion), VK_VERSION_PATCH(props_.apiVersion), props_.driverVersion,
              VK_VERSION_MAJOR(props_.driverVersion), VK_VERSION_MINOR(props_.driverVersion));
@@ -2730,6 +2780,7 @@ private:
         // Qualcomm's Adreno 6xx drivers (512.x before 512.514) do not expose the BC texture formats the GPU
         // supports; BCeNabler (libadrenotools) patches the driver in memory to expose them, which saves the
         // software decoding (and BC6H/BC7 then look right).
+#if defined(__ANDROID__)
         if (GetRuntime().config.bc_enabler) {
             const adrenotools_bcn_type bcn = adrenotools_get_bcn_type(
                 VK_VERSION_MAJOR(props_.driverVersion), VK_VERSION_MINOR(props_.driverVersion), props_.vendorID);
@@ -2743,8 +2794,10 @@ private:
                 bc_patched_ = patched == 1;
             }
         }
+#endif
         vkGetPhysicalDeviceMemoryProperties(phys_, &mem_props_);
 
+#if !defined(_WIN32)
         uint32_t qn = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(phys_, &qn, nullptr);
         std::vector<VkQueueFamilyProperties> qf(qn);
@@ -2756,6 +2809,7 @@ private:
                 efg_timestamp_bits_ = qf[i].timestampValidBits;
                 break;
             }
+#endif
         if (family_ == UINT32_MAX) {
             LOGE(kTag, "no graphics queue — continuing without graphics");
             return false;
@@ -3143,9 +3197,9 @@ private:
         if (!pipeline_cache_ || revision == cache_saved_revision_.load() ||
             cache_saving_.load() || PipelineCachePath().empty() || cache_saving_.exchange(true)) return;
         std::thread([this, revision] {
-            pthread_setname_np(pthread_self(), "dsr-vk-cache");
+            hostgfx::ThreadName("dsr-vk-cache");
             dsr::platform::UseAllCores();
-            setpriority(PRIO_PROCESS, 0, 8);  // best effort; never boost above the render thread
+            hostgfx::BackgroundPriority();  // best effort; never boost above the render thread
             if (WritePipelineCache()) cache_saved_revision_.store(revision);
             cache_saving_.store(false);
         }).detach();
@@ -3166,9 +3220,9 @@ private:
         const std::string tmp = path + ".tmp";
         if (FILE* f = fopen(tmp.c_str(), "wb")) {
             bool ok = fwrite(data.data(), 1, n, f) == n;
-            if (ok) ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
+            if (ok) ok = hostgfx::SyncFile(f);
             if (fclose(f) != 0) ok = false;
-            if (ok && rename(tmp.c_str(), path.c_str()) == 0) return true;
+            if (ok && hostgfx::ReplaceFile(tmp, path)) return true;
             remove(tmp.c_str());
         }
         return false;
@@ -3299,6 +3353,7 @@ private:
     // 120 Hz or 90 Hz panel, 60 fps frames otherwise land on uneven numbers of refreshes: smooth video and
     // camera pans judder). ANativeWindow_setFrameRate is API 30+: looked up at run time.
     void SetWindowFrameRate() {
+#if defined(__ANDROID__)
         using Fn = int32_t (*)(ANativeWindow*, float, int8_t);
         // Looked up in libandroid.so itself: it is not in the global symbol scope our library sees, so a lookup
         // with RTLD_DEFAULT failed on every device (an AYN Thor on Android 13 logged "not available"), and the
@@ -3318,6 +3373,10 @@ private:
         window_fps_ = int(fps);
         const int32_t r = fn(static_cast<ANativeWindow*>(window_), fps, 1 /* FIXED_SOURCE */);
         LOGI(kTag, "window frame rate set to %.0f fps (fixed source): %s", fps, r == 0 ? "ok" : "refused");
+#else
+        // Windows owns display mode; do not force a monitor refresh-rate change.
+        window_fps_ = WindowPresentationFps();
+#endif
     }
     // `present_mode` setting. FIFO is the only mode every device must offer, so it is the fallback.
     VkPresentModeKHR ChoosePresentMode() {
@@ -3385,6 +3444,14 @@ private:
             window_ = w;
         }
         if (!window_) return false;
+#if defined(_WIN32)
+        const auto client = dsr::platform::vulkan::DrawableExtent(window_);
+        if (!client.width || !client.height) return false;
+        if (client.width != last_client_extent_.width || client.height != last_client_extent_.height) {
+            swapchain_dirty_ = true;
+            last_client_extent_ = client;
+        }
+#endif
         if (!surface_) {
             VkResult r = dsr::platform::vulkan::CreateSurface(
                 vkGetInstanceProcAddr, instance_, window_, &surface_);
@@ -3423,7 +3490,11 @@ private:
         // display hardware, as a rule) instead of the GPU clearing and filling a screen-sized image every frame
         // (2340x1080 from 1560x720 on the OnePlus 6T: twice the pixels of the game's own frame).
         const VkExtent2D window_extent = extent;
-        if ((dsr::GetRuntime().config.compositor_scaling || adaptive_low_) && frame_w_ > 0 && frame_h_ > 0 && extent.width && extent.height) {
+        if ((dsr::GetRuntime().config.compositor_scaling || adaptive_low_) && frame_w_ > 0 && frame_h_ > 0 && extent.width && extent.height
+#if defined(_WIN32)
+            && caps.currentExtent.width == UINT32_MAX
+#endif
+        ) {
             const double k = std::min(1.0, std::max(double(frame_w_) / extent.width, double(frame_h_) / extent.height))
                              * (adaptive_low_ ? dsr::GetRuntime().config.adaptive_output_scale : 1.0);
             if (k < 0.999) {
@@ -4262,7 +4333,7 @@ private:
     double bg_ms_ = 0;
 
     void BgMain() {
-        pthread_setname_np(pthread_self(), "dsr-texconv");
+        hostgfx::ThreadName("dsr-texconv");
         dsr::platform::UseAllCores();
         std::vector<BcTask> tasks;
         for (;;) {
@@ -4855,7 +4926,7 @@ private:
         if (rec_started_ || !dsr::GetRuntime().config.record_thread) return;
         rec_started_ = true;
         std::thread([this] {
-            pthread_setname_np(pthread_self(), "dsr-record");
+            hostgfx::ThreadName("dsr-record");
             dsr::performance::FrameWorkerRegistration hintWorker(true);
             profiler::RegisterCurrentThread("dsr-record");
             if (dsr::GetRuntime().config.fast_cores)
@@ -4984,6 +5055,8 @@ private:
     static void CpuRelax() {
 #if defined(__aarch64__)
         asm volatile("yield" ::: "memory");
+#elif defined(__x86_64__)
+        __builtin_ia32_pause();
 #endif
     }
     // The recorder runs on the performance cores: on the efficiency cores the driver's recording is several
@@ -7004,44 +7077,41 @@ private:
         if((occ_frame_%120)!=0)return;
         const auto path=c.cache_dir+"/enhanced_water_status.txt";
         // Snapshot only on the render thread; the worker owns the bytes and all disk I/O.
-        char* bytes = nullptr; size_t size = 0;
-        FILE* out=::open_memstream(&bytes, &size);if(!out)return;
-        std::fprintf(out,"Vesper Water V3.11 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
-        std::fprintf(out,"Verified capture pair fallback draws: %llu\n",(unsigned long long)water_verified_pair_draws_);
-        std::fprintf(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
-        std::fprintf(out,"Procedural attempts: %llu queued: %llu\nVariant failures: slots=%llu vertex=%llu fragment=%llu normal=%llu\n",
+        std::string out; out.reserve(32768);
+        hostgfx::Append(out,"Vesper Water V3.11 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
+        hostgfx::Append(out,"Verified capture pair fallback draws: %llu\n",(unsigned long long)water_verified_pair_draws_);
+        hostgfx::Append(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
+        hostgfx::Append(out,"Procedural attempts: %llu queued: %llu\nVariant failures: slots=%llu vertex=%llu fragment=%llu normal=%llu\n",
             (unsigned long long)water_procedural_attempt_,(unsigned long long)water_procedural_queued_,(unsigned long long)water_slot_reject_,(unsigned long long)water_vertex_reject_,(unsigned long long)water_module_reject_,(unsigned long long)water_normal_reject_);
-        std::fprintf(out,"Water compile waits: %llu\n",(unsigned long long)water_compile_waits_);
-        std::fprintf(out,"Coarse/unverified wave meshes: %llu; native map reflection draws: %llu\n",(unsigned long long)water_wave_coarse_,(unsigned long long)water_map_reflection_queued_);
-        std::fprintf(out,"Vertex waves queued: %llu flat: %llu rejected: %llu pipeline fallback: %llu\n",(unsigned long long)water_wave_queued_,(unsigned long long)water_wave_flat_,(unsigned long long)water_wave_rejected_,(unsigned long long)water_wave_pipeline_fallback_);
-        std::fprintf(out,"Alternate stage handles: %u resolved=%u extra pairs=%u\n",water_native_.alternate_handles,water_native_.alternate_resolved,water_native_.alternate_pairs);
-        std::fprintf(out,"Software-depth Vesper draws (current snapshot required): %llu; late_depth option: %d\n",(unsigned long long)water_software_depth_queued_,int(late_depth_));
-        std::fprintf(out,"Retained exact pairs: %llu reflection retries: %llu resource retries: %llu\n",(unsigned long long)water_retained_pairs_,(unsigned long long)water_reflection_retry_,(unsigned long long)water_resource_retry_);
-        std::fprintf(out,"Observed program pairs: %llu\nExact eligible: %llu blocked mode: %llu shadow overlap: %llu\nVS-only draws: %llu FS-only draws: %llu\nGuard failures (nonexclusive): targets=%llu destination=%llu depth_alpha=%llu fragment_abi=%llu dimensions=%llu vertex_abi=%llu\n",
+        hostgfx::Append(out,"Water compile waits: %llu\n",(unsigned long long)water_compile_waits_);
+        hostgfx::Append(out,"Coarse/unverified wave meshes: %llu; native map reflection draws: %llu\n",(unsigned long long)water_wave_coarse_,(unsigned long long)water_map_reflection_queued_);
+        hostgfx::Append(out,"Vertex waves queued: %llu flat: %llu rejected: %llu pipeline fallback: %llu\n",(unsigned long long)water_wave_queued_,(unsigned long long)water_wave_flat_,(unsigned long long)water_wave_rejected_,(unsigned long long)water_wave_pipeline_fallback_);
+        hostgfx::Append(out,"Alternate stage handles: %u resolved=%u extra pairs=%u\n",water_native_.alternate_handles,water_native_.alternate_resolved,water_native_.alternate_pairs);
+        hostgfx::Append(out,"Software-depth Vesper draws (current snapshot required): %llu; late_depth option: %d\n",(unsigned long long)water_software_depth_queued_,int(late_depth_));
+        hostgfx::Append(out,"Retained exact pairs: %llu reflection retries: %llu resource retries: %llu\n",(unsigned long long)water_retained_pairs_,(unsigned long long)water_reflection_retry_,(unsigned long long)water_resource_retry_);
+        hostgfx::Append(out,"Observed program pairs: %llu\nExact eligible: %llu blocked mode: %llu shadow overlap: %llu\nVS-only draws: %llu FS-only draws: %llu\nGuard failures (nonexclusive): targets=%llu destination=%llu depth_alpha=%llu fragment_abi=%llu dimensions=%llu vertex_abi=%llu\n",
             (unsigned long long)water_draws_observed_,(unsigned long long)water_exact_eligible_,(unsigned long long)water_blocked_mode_,(unsigned long long)water_shadow_overlap_,
             (unsigned long long)water_vs_only_,(unsigned long long)water_fs_only_,
             (unsigned long long)water_guard_rejects_[0],(unsigned long long)water_guard_rejects_[1],(unsigned long long)water_guard_rejects_[2],(unsigned long long)water_guard_rejects_[3],(unsigned long long)water_guard_rejects_[4],(unsigned long long)water_guard_rejects_[5]);
-        for(const auto& [pair,count]:water_partial_pairs_)std::fprintf(out,"partial vs=%016llx fs=%016llx draws=%llu\n",(unsigned long long)pair.first,(unsigned long long)pair.second,(unsigned long long)count);
-        std::fprintf(out,"Vesper current-depth copies: %llu; forced read-only software draws: %llu; snapshot cache hits: %llu\n",(unsigned long long)water_current_depth_copies_,(unsigned long long)water_forced_depth_queued_,(unsigned long long)water_depth_cache_hits_);
-        std::fprintf(out,"GPU visibility queries: visible=%llu zero=%llu unavailable=%llu hardware-visible=%llu hardware-zero=%llu software-visible=%llu software-zero=%llu\n",(unsigned long long)water_queries_visible_,(unsigned long long)water_queries_empty_,(unsigned long long)water_queries_unavailable_,(unsigned long long)water_hw_visible_,(unsigned long long)water_hw_empty_,(unsigned long long)water_sw_visible_,(unsigned long long)water_sw_empty_);
-        std::fprintf(out,"Vesper recorder: recorded=%llu descriptor failures=%llu (lifetime counters)\n",(unsigned long long)water_recorded_.load(std::memory_order_relaxed),(unsigned long long)water_recorder_dropped_.load(std::memory_order_relaxed));
+        for(const auto& [pair,count]:water_partial_pairs_)hostgfx::Append(out,"partial vs=%016llx fs=%016llx draws=%llu\n",(unsigned long long)pair.first,(unsigned long long)pair.second,(unsigned long long)count);
+        hostgfx::Append(out,"Vesper current-depth copies: %llu; forced read-only software draws: %llu; snapshot cache hits: %llu\n",(unsigned long long)water_current_depth_copies_,(unsigned long long)water_forced_depth_queued_,(unsigned long long)water_depth_cache_hits_);
+        hostgfx::Append(out,"GPU visibility queries: visible=%llu zero=%llu unavailable=%llu hardware-visible=%llu hardware-zero=%llu software-visible=%llu software-zero=%llu\n",(unsigned long long)water_queries_visible_,(unsigned long long)water_queries_empty_,(unsigned long long)water_queries_unavailable_,(unsigned long long)water_hw_visible_,(unsigned long long)water_hw_empty_,(unsigned long long)water_sw_visible_,(unsigned long long)water_sw_empty_);
+        hostgfx::Append(out,"Vesper recorder: recorded=%llu descriptor failures=%llu (lifetime counters)\n",(unsigned long long)water_recorded_.load(std::memory_order_relaxed),(unsigned long long)water_recorder_dropped_.load(std::memory_order_relaxed));
         // Last 360 presentation frames, including those with no identified water draw.
         for(uint64_t frame=occ_frame_>water_frames_.size()?occ_frame_-water_frames_.size():0;frame<occ_frame_;++frame){
             const auto& f=water_frames_[frame%water_frames_.size()];
-            if(f.frame!=frame){std::fprintf(out,"frame=%llu queued=0 (no observed water)\n",(unsigned long long)frame);continue;}
-            std::fprintf(out,"frame=%llu queued=%u forced=%u reflection=%u hw_visible=%u hw_zero=%u sw_visible=%u sw_zero=%u unavailable=%u\n",
+            if(f.frame!=frame){hostgfx::Append(out,"frame=%llu queued=0 (no observed water)\n",(unsigned long long)frame);continue;}
+            hostgfx::Append(out,"frame=%llu queued=%u forced=%u reflection=%u hw_visible=%u hw_zero=%u sw_visible=%u sw_zero=%u unavailable=%u\n",
                 (unsigned long long)frame,f.queued,f.forced,f.reflection,f.hw_visible,f.hw_zero,f.sw_visible,f.sw_zero,f.unavailable);
         }
         for(const auto& [key,stats]:water_pair_draw_stats_)
-            std::fprintf(out,"draw stats vs=%016llx fs=%016llx procedural=%llu reflection=%llu software_depth=%llu candidates=%08x chosen=%08x depth_funcs=%08x\n",
+            hostgfx::Append(out,"draw stats vs=%016llx fs=%016llx procedural=%llu reflection=%llu software_depth=%llu candidates=%08x chosen=%08x depth_funcs=%08x\n",
                 (unsigned long long)key.first,(unsigned long long)key.second,(unsigned long long)stats.procedural,(unsigned long long)stats.reflection,(unsigned long long)stats.software_depth,stats.candidate_mask,stats.chosen_mask,stats.depth_funcs);
         for(const auto& [key,stat]:water_candidate_stats_)
-            std::fprintf(out,"reflection candidate vs=%016llx fs=%016llx slot=%u count=%llu producer=%016llx size=%dx%d format=%d\n",
+            hostgfx::Append(out,"reflection candidate vs=%016llx fs=%016llx slot=%u count=%llu producer=%016llx size=%dx%d format=%d\n",
                 (unsigned long long)key.first.first,(unsigned long long)key.first.second,key.second,(unsigned long long)stat.count,(unsigned long long)stat.producer,stat.width,stat.height,stat.format);
-        for(const auto& pair:water_native_.pairs)std::fprintf(out,"pair vs=%016llx fs=%016llx reflective=%d\n",(unsigned long long)pair.vs,(unsigned long long)pair.fs,int(pair.reflective));
-        const bool ok = std::fclose(out) == 0;
-        if (ok && bytes) water_status_writer_.Submit(path, std::string(bytes, size));
-        std::free(bytes);
+        for(const auto& pair:water_native_.pairs)hostgfx::Append(out,"pair vs=%016llx fs=%016llx reflective=%d\n",(unsigned long long)pair.vs,(unsigned long long)pair.fs,int(pair.reflective));
+        if (!out.empty()) water_status_writer_.Submit(path, std::move(out));
     }
     std::set<std::pair<uint64_t,uint64_t>> water_native_logged_, water_applied_logged_;
     void RefreshNativeWater(bool urgent=false) {
@@ -7055,18 +7125,17 @@ private:
         // GuestRangeValid is for NVN pools, NOT the main module or CPU heap.
         // Use the same bounded kernel-mediated reads as the runtime reader.
         uintptr_t heap=0;size_t heap_size=0;dsr::hle::os::GuestHeapRange(&heap,&heap_size);
-        FILE* mem=std::fopen("/proc/self/mem","rb");
+        hostgfx::SelfMemoryReader mem;
         if(!mem){water_registry_status_="cannot open self memory";if(!water_registry_reported_)LOGW(kTag,"VesperWater: cannot read guest module/heap");water_registry_reported_=true;return;}
         auto next = dsr::reforged_water::Discover(rt.main.base(),
             [&](uint64_t a,void* dst,size_t n) {
                 const auto in=[&](uint64_t b,uint64_t size){return b&&a>=b&&n<=size&&a-b<=size-n;};
                 if(!a||!n||a>uint64_t(INT64_MAX)-n||(!in(rt.main.base(),rt.main.size())&&!in(heap,heap_size)&&!GuestRangeValid(a,n)))return false;
-                return pread(fileno(mem),dst,n,static_cast<off_t>(a))==static_cast<ssize_t>(n);
+                return mem.Read(a,dst,n);
             }, [](uint64_t a,bool fragment)->uint64_t {
                 const auto c=GetProgramCode(reinterpret_cast<const void*>(a));
                 return c && c->stage==(fragment?1:0) ? c->hash : 0;
             });
-        std::fclose(mem);
         const auto live_pairs=next.pairs.size();
         dsr::reforged_water::RetainDiscoveredPairs(next,water_native_);
         water_retained_pairs_=next.pairs.size()-live_pairs;
@@ -7093,16 +7162,15 @@ private:
         phantom_scan_frame_=occ_frame_;
         if(!rt.main.base()||rt.main.size()<0x2317588+8)return;
         uintptr_t heap=0;size_t heap_size=0;dsr::hle::os::GuestHeapRange(&heap,&heap_size);
-        FILE* mem=std::fopen("/proc/self/mem","rb");if(!mem)return;
+        hostgfx::SelfMemoryReader mem;if(!mem)return;
         auto next=dsr::enhanced_phantom::Discover(rt.main.base(),[&](uint64_t a,void* dst,size_t n){
             const auto in=[&](uint64_t b,uint64_t size){return b&&a>=b&&n<=size&&a-b<=size-n;};
             if(!a||!n||a>uint64_t(INT64_MAX)-n||(!in(rt.main.base(),rt.main.size())&&!in(heap,heap_size)&&!GuestRangeValid(a,n)))return false;
-            return pread(fileno(mem),dst,n,static_cast<off_t>(a))==static_cast<ssize_t>(n);
+            return mem.Read(a,dst,n);
         },[](uint64_t a,bool fragment)->uint64_t{
             const auto c=GetProgramCode(reinterpret_cast<const void*>(a));
             return c&&c->stage==(fragment?1:0)?c->hash:0;
         });
-        std::fclose(mem);
         dsr::enhanced_phantom::Merge(next,phantom_programs_);
         if(!phantom_registry_reported_||next.discovery_stage!=phantom_programs_.discovery_stage||
            next.sets!=phantom_programs_.sets||next.registered!=phantom_programs_.registered||
@@ -9340,7 +9408,7 @@ private:
                 dsr::platform::UseAllCores();
                 // Below the render threads: new pipelines are built in the background and must not take CPU
                 // time from the frame being drawn (camera turns into new scenery stuttered).
-                setpriority(PRIO_PROCESS, 0, 8);
+                hostgfx::BackgroundPriority();
                 for (;;) {
                     std::shared_ptr<PipelineJob> j;
                     {
@@ -10066,7 +10134,7 @@ private:
     std::atomic<uint64_t> copy_batches_done_{0};
     bool copy_started_ = false;
     void CopyWorker() {
-        pthread_setname_np(pthread_self(), "dsr-copy");
+        hostgfx::ThreadName("dsr-copy");
         dsr::performance::FrameWorkerRegistration hintWorker(false);
         dsr::platform::PreferFastCores("copy thread");
         for (;;) {
@@ -10310,12 +10378,7 @@ private:
             bc_convert_ms_ = bc_disk_ms_ = 0;
         }
         {
-            long rss_kb = 0;
-            if (FILE* f = fopen("/proc/self/statm", "r")) {
-                long pages = 0, resident = 0;
-                if (fscanf(f, "%ld %ld", &pages, &resident) == 2) rss_kb = resident * (sysconf(_SC_PAGESIZE) / 1024);
-                fclose(f);
-            }
+            long rss_kb = hostgfx::ResidentKiB();
             uint64_t gpu = 0;
             for (auto& [a, img] : images_) {
                 VkMemoryRequirements req{};
@@ -13496,6 +13559,9 @@ private:
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     std::atomic<bool> swapchain_dirty_{false};  // set by the recorder (acquire/present), read by the render thread
     VkExtent2D sc_extent_{};
+#if defined(_WIN32)
+    VkExtent2D last_client_extent_{};
+#endif
     int window_fps_ = 0;  // the rate last given to ANativeWindow_setFrameRate
     int frame_w_ = 0, frame_h_ = 0;  // the game's presented frame the swapchain is sized for (compositor_scaling)
     std::vector<VkImage> sc_images_;
@@ -13688,4 +13754,4 @@ Backend* CreatePlatformBackend() { return new RecoveringBackend; }
 
 }  // namespace dsr::hle::nvn
 
-#endif  // __ANDROID__
+#endif  // Android or shared desktop renderer

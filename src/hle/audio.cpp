@@ -25,6 +25,8 @@
 #if defined(__ANDROID__)
 #include <aaudio/AAudio.h>
 #include <jni.h>
+#elif defined(_WIN32)
+#include "platform/windows/desktop_audio.h"
 #endif
 
 namespace {
@@ -93,6 +95,9 @@ public:
                  AAudioStream_getPerformanceMode(stream_) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY ? "low latency"
                                                                                                    : "normal");
         }
+#elif defined(_WIN32)
+        if (!desktop_sink_.Open(dsr::GetRuntime().config.low_latency))
+            LOGW(kTag, "Windows audio unavailable, pacing through the null sink");
 #endif
         return true;
     }
@@ -128,6 +133,8 @@ public:
             AAudioStream_close(stream_);
             stream_ = nullptr;
         }
+#elif defined(_WIN32)
+        desktop_sink_.Close();
 #endif
     }
 
@@ -162,10 +169,14 @@ private:
                 // played or released, so the game's audio thread waits too.
 #if defined(__ANDROID__)
                 if (stream_) AAudioStream_requestPause(stream_);
+#elif defined(_WIN32)
+                desktop_sink_.Pause(true);
 #endif
                 dsr::platform::WaitWhilePaused();
 #if defined(__ANDROID__)
                 if (stream_) AAudioStream_requestStart(stream_);
+#elif defined(_WIN32)
+                desktop_sink_.Pause(false);
 #endif
             }
             const size_t frames = b->data_size / (sizeof(int16_t) * size_t(channels_));
@@ -434,6 +445,8 @@ private:
             // replaced as well, once in a while.
             if (!Reopen(AAudio_convertResultToText(n))) break;
         }
+#elif defined(_WIN32)
+        frames -= desktop_sink_.Write(pcm, frames);
 #endif
         (void)pcm;
         // No stream (null sink, or a write that failed): the samples are consumed in real time, so the game's audio
@@ -496,6 +509,9 @@ private:
     bool pacing_ = false;
     std::thread worker_;
     bool running_ = false;
+#if defined(_WIN32)
+    dsr::desktop::AudioSink desktop_sink_;
+#endif
 #if defined(__ANDROID__)
     // Written by the worker thread (Open / Reopen), read by Pace: swapped under stream_m_.
     int last_xruns_ = 0, stable_windows_ = 0;

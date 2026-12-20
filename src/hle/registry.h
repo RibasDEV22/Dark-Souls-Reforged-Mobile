@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "arch/guest_target.h"
 
 namespace dsr::hle {
 
@@ -42,13 +43,13 @@ struct AutoRegister {
 
 #define HLE_FUNC(mangled, ret, name, params)                                                         \
     static ret name params;                                                                          \
-    static ::dsr::hle::AutoRegister hle_reg_##name(#mangled, reinterpret_cast<void*>(&name), \
+    static ::dsr::hle::AutoRegister hle_reg_##name(#mangled, DSR_HLE_TARGET(name), \
                                                                 false);                               \
     static ret name params
 
 // Register an existing host function (e.g. a libc function with an identical ABI) under a guest name.
 #define HLE_ALIAS(mangled, fn)                                                                        \
-    static ::dsr::hle::AutoRegister hle_alias_##mangled(#mangled, reinterpret_cast<void*>(&fn), \
+    static ::dsr::hle::AutoRegister hle_alias_##mangled(#mangled, DSR_HLE_TARGET(fn), \
                                                                      false)
 
 #define HLE_DATA(mangled, object)                                                                     \

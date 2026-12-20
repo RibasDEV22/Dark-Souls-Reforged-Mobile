@@ -1,4 +1,4 @@
-# DSRM Desktop — Foundation I
+# DSRM Desktop — Foundation I & II
 
 This is the first Windows x86-64 target of the existing repository, not a new
 emulator or a port of the original PC executable. No Android emulator or game
@@ -81,3 +81,44 @@ change saves, or bind the guest's functions to executable x64 callbacks.
 Foundation I was committed without running compilation or tests by request.
 The desktop pipeline is manual; hardware/driver compatibility, ARM64 execution
 and Android regression checks must be validated later.
+
+## Foundation II — translator and shared runtime adapters
+
+This patch adds a Dynarmic AArch64 translator at pinned upstream revision
+`a41c380246d3d9f9874f0f792d234dc0cc17c180` (0BSD). The native Windows build
+links it and compiles the shared NVN renderer, recorder, shader translator,
+game PCM processing and native input/audio adapters into a separate runtime
+archive. The archived upstream revision is reproducible, not a representation
+of the latest Dynarmic development.
+
+Implemented in source:
+
+- Per-thread guest execution contexts, bounded owned VM mappings, register
+  frames, exclusive monitor, code-cache epoch invalidation, thunk interception,
+  scalar/float typed HLE bridges and guest setjmp/longjmp within a guest frame.
+- AAPCS64 scalar stack argument decoding, typed NVN registration and typed
+  runtime hook registration without duplicating the existing game logic.
+- Win64 reserve/commit/discard for the shared guest heap and WaitOnAddress
+  integration for existing synchronization primitives.
+- Same Vulkan backend with native GPU selection, Win32 resize handling, DWM
+  timing samples, native cache/file helpers and driver-specific Android guards.
+- WinMM PCM output with bounded ring; the existing audio restoration remains
+  shared. Win32 keyboard, Raw Input mouse, XInput gamepad mapping into PadState.
+- Manual desktop workflow obtains the pinned translator dependency and builds
+  only the Windows targets, without running tests.
+
+**Not yet a playable build:** the developer executable remains an inspection
+front end; the runtime-parts archive is compiled separately and isn't linked
+into the executable. Full host service integration, HLE data mappings/TLS,
+varargs and aggregate ABI handling, interpreter fallback, write-watch,
+guest thread/lifecycle setup, filesystem, cutscene/audio-input, Nexus transport,
+UI/settings and runtime launch remain necessary. Instruction cache epochs are
+observed at a slice boundary; concurrent live code patching needs coordinated
+quiescence before it is safe. The conservative checked memory callbacks are a
+correctness-first base, not a benchmarked fast-memory solution. The existing
+runtime's CanExecuteGuest() remains false on x64 deliberately until the game
+can boot through its HLE flow. No game data or proprietary game assets are
+included.
+
+No build, gameplay run, smoke test, or regression suite was executed during
+this patch, as requested. The workflow has not been dispatched.

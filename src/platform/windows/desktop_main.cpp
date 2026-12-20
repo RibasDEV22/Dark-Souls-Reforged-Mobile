@@ -1,6 +1,6 @@
 // Native desktop foundation: enumerate the graphics host and optionally map
 // a local, already-extracted NSO with the very same loader as Android.
-// This intentionally does not launch guest machine code before the JIT exists.
+// The CPU translator is linked, but the complete game runtime is not bootable.
 #include "platform/windows/desktop_vulkan.h"
 #include "arch/arch.h"
 #include "common/log.h"
@@ -42,7 +42,7 @@ int InspectGame(const std::filesystem::path& dir) {
     bytes.shrink_to_fit();
 
     // All unresolved imports remain mapped only for analysis. Never execute
-    // these AArch64 veneers: the x64 guest execution backend is not present.
+    // these AArch64 veneers: complete HLE binding is not present.
     dsr::loader::ImportResolver resolver;
     resolver.unimplemented_entry = dsr::arch::UnimplementedEntry();
     dsr::loader::Module module;
@@ -53,7 +53,7 @@ int InspectGame(const std::filesystem::path& dir) {
     LOGI("desktop", "NSO Build ID: %s", nso.build_id_hex.c_str());
     LOGI("desktop", "Mapped %zu MiB, %zu symbols, %zu relocations and %zu imports (unbound).",
         module.size() >> 20, nso.symbols.size(), nso.relocs.size(), module.imports().size());
-    LOGI("desktop", "ARM64 guest execution is not available in this foundation.");
+    LOGI("desktop", "Dynarmic translation core is integrated; full game boot is not yet enabled.");
     return 0;
 }
 

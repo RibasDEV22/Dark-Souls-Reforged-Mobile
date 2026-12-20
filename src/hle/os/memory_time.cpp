@@ -1,7 +1,8 @@
 // nn::os memory heap, ticks and randomness.
 #include <time.h>
-#include <sys/mman.h>
-#include <unistd.h>
+#include <chrono>
+#include <thread>
+#include "common/virtual_memory.h"
 
 #include <cstring>
 #include <map>
@@ -67,8 +68,8 @@ HLE_FUNC(_ZN2nn2os17SetMemoryHeapSizeEm, uint32_t, nn_os_SetMemoryHeapSize, (siz
     std::lock_guard<std::mutex> lk(g_heap_mutex);
     size = AlignUp(size, kBlockUnit);
     if (!g_heap_base) {
-        void* p = mmap(nullptr, kHeapReserve, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (p == MAP_FAILED) FATAL(kTag, "cannot reserve %zu bytes of address space for the guest heap", kHeapReserve);
+        void* p = dsr::vm::Reserve(kHeapReserve);
+        if (!p) FATAL(kTag, "cannot reserve %zu bytes of address space for the guest heap", kHeapReserve);
         // Align base to the block unit so block addresses match Switch alignment expectations.
         uintptr_t b = AlignUp(reinterpret_cast<uintptr_t>(p), kBlockUnit);
         g_heap_base = b;
@@ -76,15 +77,15 @@ HLE_FUNC(_ZN2nn2os17SetMemoryHeapSizeEm, uint32_t, nn_os_SetMemoryHeapSize, (siz
     }
     if (size > kHeapReserve - kBlockUnit) return kResultOutOfMemory;
     if (size > g_heap_size) {
-        if (mprotect(reinterpret_cast<void*>(g_heap_base + g_heap_size), size - g_heap_size, PROT_READ | PROT_WRITE))
-            FATAL(kTag, "mprotect heap growth failed");
+        if (!dsr::vm::CommitReadWrite(reinterpret_cast<void*>(g_heap_base + g_heap_size), size - g_heap_size))
+            FATAL(kTag, "guest heap commitment failed");
         InsertFree(g_heap_base + g_heap_size, size - g_heap_size);
     } else if (size < g_heap_size) {
         LOGW(kTag, "heap shrink request ignored (%zu -> %zu)", g_heap_size, size);
         return 0;
     }
     g_heap_size = size;
-    LOGI(kTag, "guest heap: base 0x%lx size %zu MiB", (unsigned long)g_heap_base, size >> 20);
+    LOGI(kTag, "guest heap: base %p size %zu MiB", reinterpret_cast<void*>(g_heap_base), size >> 20);
     return 0;
 }
 
@@ -119,7 +120,13 @@ HLE_FUNC(_ZN2nn2os15FreeMemoryBlockEmm, void, nn_os_FreeMemoryBlock, (uintptr_t 
     // Give the pages back to the OS but keep the range mapped (they read as zeros: a change the write tracking
     // cannot see).
     WatchBeforeWrite(reinterpret_cast<void*>(addr), it->second);
-    madvise(reinterpret_cast<void*>(addr), it->second, MADV_DONTNEED);
+    if (!dsr::vm::DiscardReadWrite(reinterpret_cast<void*>(addr), it->second)) {
+#if defined(_WIN32)
+        FATAL(kTag, "cannot restore zeroed free guest heap pages");
+#else
+        LOGW(kTag, "guest heap page discard failed");
+#endif
+    }
     InsertFree(addr, it->second);
     g_used.erase(it);
 }
@@ -160,8 +167,7 @@ HLE_FUNC(_ZN2nn2os13GetSystemTickEv, int64_t, nn_os_GetSystemTick, ()) {
         if (!streak_start) streak_start = t;
         if (++dense >= 32 && t - streak_start > 19200) {
             dense = 0;
-            timespec ts{0, 500'000};
-            nanosleep(&ts, nullptr);
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
             napped = true;
         }
     } else {

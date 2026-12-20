@@ -346,7 +346,7 @@ struct Proc {
     const char* name;
     void* fn;
 };
-#define P(n, f) {n, reinterpret_cast<void*>(&f)}
+#define P(n, f) {n, DSR_HLE_TARGET(f)}
 const Proc kProcs[] = {
     P("nvnBlendStateSetDefaults", BlendSetDefaults), P("nvnBlendStateSetBlendTarget", BlendSetTarget),
     P("nvnBlendStateSetBlendFunc", BlendSetFunc), P("nvnBlendStateSetBlendEquation", BlendSetEquation),

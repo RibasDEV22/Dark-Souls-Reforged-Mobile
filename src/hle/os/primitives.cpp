@@ -1,7 +1,15 @@
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#endif
+#include <chrono>
 
 #include <climits>
 #include <thread>
@@ -11,9 +19,8 @@
 namespace dsr::hle::os {
 
 int64_t NowNs() {
-    timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return int64_t(ts.tv_sec) * 1'000'000'000 + ts.tv_nsec;
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 // 19.2 MHz: ticks = ns * 12 / 625
@@ -29,6 +36,18 @@ int64_t TicksToNs(int64_t t) {
 int64_t NowTicks() { return NsToTicks(NowNs()); }
 
 bool FutexWait(std::atomic<uint32_t>* addr, uint32_t expected, int64_t timeout_ns) {
+#if defined(_WIN32)
+    // Round upward so Win32's millisecond timeout does not expire early.
+    DWORD ms=INFINITE;
+    if(timeout_ns>=0) {
+        uint64_t rounded=uint64_t(timeout_ns)/1000000 + (timeout_ns%1000000!=0);
+        ms=DWORD(rounded>=INFINITE?INFINITE-1:rounded);
+    }
+    BlockedScope blocked;
+    if (addr->load(std::memory_order_acquire) != expected) return true;
+    BOOL ok = WaitOnAddress(reinterpret_cast<volatile void*>(addr), &expected, sizeof(expected), ms);
+    return ok || GetLastError()!=ERROR_TIMEOUT;
+#else
     timespec ts, *pts = nullptr;
     if (timeout_ns >= 0) {
         ts.tv_sec = timeout_ns / 1'000'000'000;
@@ -38,6 +57,7 @@ bool FutexWait(std::atomic<uint32_t>* addr, uint32_t expected, int64_t timeout_n
     BlockedScope blocked;  // diagnostics (DumpGuestThreads)
     long r = syscall(SYS_futex, reinterpret_cast<uint32_t*>(addr), FUTEX_WAIT_PRIVATE, expected, pts, nullptr, 0);
     return !(r == -1 && errno == ETIMEDOUT);
+#endif
 }
 
 void FutexWake(std::atomic<uint32_t>* addr, int count) {

@@ -1,4 +1,5 @@
 #include "platform/windows/desktop_vulkan.h"
+#include "platform/vulkan_device_selection.h"
 #include <algorithm>
 #include <cstring>
 #include <vector>
@@ -66,62 +67,14 @@ bool VulkanHost::Open(std::string& error) {
         error = "Win32 surface failed: " + std::to_string(surface_result); return false;
     }
 
-    auto devices = Resolve<PFN_vkEnumeratePhysicalDevices>(get, instance_, "vkEnumeratePhysicalDevices");
-    auto props = Resolve<PFN_vkGetPhysicalDeviceProperties>(get, instance_, "vkGetPhysicalDeviceProperties");
+    const auto selected = platform::vulkan::PickPresentDevice(get, instance_, surface_);
+    if (!selected.physical) { error = "No Vulkan 1.1+ GPU with compatible graphics/present queue"; return false; }
+    physical_ = selected.physical;
+    queue_family_ = selected.family;
+    properties_ = selected.properties;
     auto features = Resolve<PFN_vkGetPhysicalDeviceFeatures>(get, instance_, "vkGetPhysicalDeviceFeatures");
-    auto queues = Resolve<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(get, instance_, "vkGetPhysicalDeviceQueueFamilyProperties");
-    auto present = Resolve<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>(get, instance_, "vkGetPhysicalDeviceSurfaceSupportKHR");
-    auto device_extensions = Resolve<PFN_vkEnumerateDeviceExtensionProperties>(get, instance_, "vkEnumerateDeviceExtensionProperties");
-    if (!devices || !props || !features || !queues || !present || !device_extensions) {
-        error = "Incomplete Vulkan device dispatch"; return false;
-    }
-
-    uint32_t count = 0;
-    if (devices(instance_, &count, nullptr) != VK_SUCCESS || !count) {
-        error = "No Vulkan physical devices"; return false;
-    }
-    std::vector<VkPhysicalDevice> found(count);
-    if (devices(instance_, &count, found.data()) != VK_SUCCESS) {
-        error = "Cannot enumerate Vulkan physical devices"; return false;
-    }
-    found.resize(count);
-    int best = -1;
-    for (const auto pd : found) {
-        VkPhysicalDeviceProperties p{};
-        props(pd, &p);
-        if (p.apiVersion < VK_API_VERSION_1_1) continue;
-        uint32_t ne = 0;
-        if (device_extensions(pd, nullptr, &ne, nullptr) != VK_SUCCESS || !ne) continue;
-        std::vector<VkExtensionProperties> exts(ne);
-        if (device_extensions(pd, nullptr, &ne, exts.data()) != VK_SUCCESS) continue;
-        exts.resize(ne);
-        if (std::none_of(exts.begin(), exts.end(), [](const auto& e) {
-                return strcmp(e.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
-            })) continue;
-        uint32_t nq = 0;
-        queues(pd, &nq, nullptr);
-        std::vector<VkQueueFamilyProperties> q(nq);
-        queues(pd, &nq, q.data());
-        for (uint32_t i = 0; i < nq; ++i) {
-            VkBool32 support = VK_FALSE;
-            if (!q[i].queueCount || !(q[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) ||
-                present(pd, i, surface_, &support) != VK_SUCCESS || !support) continue;
-            // The shared renderer currently uses one graphics/present queue.
-            const int score = (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 300 :
-                p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 200 :
-                p.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU ? 100 : 0)
-                + int(VK_API_VERSION_MINOR(p.apiVersion));
-            if (score > best) {
-                best = score;
-                physical_ = pd;
-                properties_ = p;
-                queue_family_ = i;
-                features(pd, &features_);
-            }
-            break;
-        }
-    }
-    if (!physical_) { error = "No Vulkan 1.1+ GPU with swapchain and combined graphics/present queue"; return false; }
+    if (!features) { error = "Missing vkGetPhysicalDeviceFeatures"; return false; }
+    features(physical_, &features_);
     return true;
 }
 } // namespace dsr::desktop

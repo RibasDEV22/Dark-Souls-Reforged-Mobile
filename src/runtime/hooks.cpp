@@ -33,6 +33,7 @@
 #include "runtime/render_pause.h"
 #include "runtime/achievement_trigger_queue.h"
 #include "arch/arch.h"
+#include "arch/guest_target.h"
 #include "hle/nvn/enhanced_rendering/policy.h"
 
 namespace dsr {
@@ -186,7 +187,7 @@ void InstallAchievementAwardHook(Runtime& rt) {
     g_achievement_events.Reset();
     g_original_award.store(rt.main.Addr(target), std::memory_order_release);
     std::string err;
-    if (!rt.main.HookFunction(start, reinterpret_cast<void*>(&AchievementAwardRequest), &err)) {
+    if (!rt.main.HookFunction(start, DSR_HLE_TARGET(AchievementAwardRequest), &err)) {
         g_original_award.store(0, std::memory_order_release);
         LOGW("hooks", "achievement trigger bridge disabled: %s", err.c_str());
         return;
@@ -489,7 +490,7 @@ static void InstallSwipeCamera(Runtime& rt, const GameBuild& b) {
         std::string err;
         if (!ok)
             LOGW("hooks", "swipe camera: stick vector not found at main+0x%lx", (unsigned long)h.fn);
-        else if (rt.main.HookFunction(h.fn, reinterpret_cast<void*>(&StickVector), &err))
+        else if (rt.main.HookFunction(h.fn, DSR_HLE_TARGET(StickVector), &err))
             hooked++;
         else
             LOGW("hooks", "swipe camera: stick vector hook failed: %s", err.c_str());
@@ -502,7 +503,7 @@ static void InstallSwipeCamera(Runtime& rt, const GameBuild& b) {
         std::string err;
         if (code[0] != 0xF9400409 || code[1] != 0x321E0BEA || code[2] != 0x9B2A7C2B)
             LOGW("hooks", "swipe camera: input mapping getter not found at main+0x%lx", (unsigned long)h.getter);
-        else if (rt.main.HookFunction(h.getter, reinterpret_cast<void*>(&InputMapEntry), &err))
+        else if (rt.main.HookFunction(h.getter, DSR_HLE_TARGET(InputMapEntry), &err))
             hooked++;
         else
             LOGW("hooks", "swipe camera: input mapping hook failed: %s", err.c_str());
@@ -516,7 +517,7 @@ static void InstallSwipeCamera(Runtime& rt, const GameBuild& b) {
         if (code[0] != 0xF9400409 || code[1] != 0x321E0BEA || code[2] != 0x9B2A7C2B || code[23] != 0xF94003E8 ||
             code[30] != 0xD65F03C0)
             LOGW("hooks", "swipe camera: action mapping getter not found at main+0x%lx", (unsigned long)h.fn);
-        else if (rt.main.HookFunction(h.fn, reinterpret_cast<void*>(&ActionMapEntry), &err))
+        else if (rt.main.HookFunction(h.fn, DSR_HLE_TARGET(ActionMapEntry), &err))
             hooked++;
         else
             LOGW("hooks", "swipe camera: action mapping hook failed: %s", err.c_str());
@@ -1307,7 +1308,7 @@ void InstallGameHooks() {
         const uint32_t adrp = rt.main.EncodeAdrp(b.step_adrp, 8, reinterpret_cast<uintptr_t>(step));
         const bool adrp_ok = rt.main.PatchInstruction(b.step_adrp, b.step_adrp_insn, adrp, &err);
         bool ok = adrp_ok && rt.main.PatchInstruction(b.step_adrp + 4, b.step_ldr_insn, 0xBD400108, &err);  // ldr s8, [x8]
-        if (ok) ok = rt.main.HookFunction(b.limiter, reinterpret_cast<void*>(&FrameLimiter), &err);
+        if (ok) ok = rt.main.HookFunction(b.limiter, DSR_HLE_TARGET(FrameLimiter), &err);
         if (ok) {
             g_game_step = step;
             ApplyGrazeFix(rt, step + 1);
@@ -1409,9 +1410,9 @@ void InstallGameHooks() {
     }
     InstallSwipeCamera(rt, b);
     const Hook hooks[] = {
-        {b.log, reinterpret_cast<void*>(&EngineLog), "engine log"},
-        {b.vlog, reinterpret_cast<void*>(&EngineLogV), "engine vlog"},
-        {b.panic, reinterpret_cast<void*>(&EnginePanic), "DL_PANIC"},
+        {b.log, DSR_HLE_TARGET(EngineLog), "engine log"},
+        {b.vlog, DSR_HLE_TARGET(EngineLogV), "engine vlog"},
+        {b.panic, DSR_HLE_TARGET(EnginePanic), "DL_PANIC"},
     };
     for (const Hook& h : hooks) {
         std::string err;

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include "arch/guest_target.h"
 
 namespace dsr::hle::nvn {
 // An entry point handled as a no-op, reached through the named stub (whose argument points here): its first

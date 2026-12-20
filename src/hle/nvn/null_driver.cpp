@@ -844,7 +844,7 @@ struct Proc {
     const char* name;
     void* fn;
 };
-#define P(n, f) {n, reinterpret_cast<void*>(&f)}
+#define P(n, f) {n, DSR_HLE_TARGET(f)}
 
 const Proc kProcs[] = {
     // device
@@ -934,7 +934,7 @@ const char* const kNopPrefixes[] = {
 struct Registrar {
     Registrar() {
         for (const Proc& p : kProcs) RegisterNvnProc(p.name, p.fn);
-        for (const char* prefix : kNopPrefixes) RegisterNvnPrefix(prefix, reinterpret_cast<void*>(&Nop));
+        for (const char* prefix : kNopPrefixes) RegisterNvnPrefix(prefix, DSR_HLE_TARGET(Nop));
     }
 } g_registrar;
 

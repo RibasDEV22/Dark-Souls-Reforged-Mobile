@@ -1,7 +1,7 @@
 #pragma once
 #include <atomic>
 // The NVN front end (null_driver.cpp + commands.cpp) records what the game asks for into host command
-// lists; a Backend executes them. On Android the backend is Vulkan (vk_backend.cpp); elsewhere it is a
+// lists; a Backend executes them. On Android and desktop runtime builds the backend is Vulkan (vk_backend.cpp); other hosts use a
 // null backend that only counts, so the recorder can be unit-tested on any host.
 
 #include <cstdint>

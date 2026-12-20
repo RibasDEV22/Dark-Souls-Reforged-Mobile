@@ -1,3 +1,4 @@
+#include "arch/guest_target.h"
 #include "runtime/mimic_death/death_resolver.h"
 #include "runtime/mimic_animation/animation_native.h"
 #include <array>
@@ -208,9 +209,9 @@ void InstallResolver(Runtime& rt){
     if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId)return;
     struct Hook {uint64_t pc;uint32_t instruction;const void* fn;};
     const std::array<Hook,3> sites{{
-        {0x2a71c8,0x940000c5,reinterpret_cast<const void*>(&ReactionHp)},
-        {0x2a7234,0x940000aa,reinterpret_cast<const void*>(&ReactionHp)},
-        {0x2a741c,0x97ffbec6,reinterpret_cast<const void*>(&StoreReaction)}
+        {0x2a71c8,0x940000c5,DSR_HLE_TARGET(ReactionHp)},
+        {0x2a7234,0x940000aa,DSR_HLE_TARGET(ReactionHp)},
+        {0x2a741c,0x97ffbec6,DSR_HLE_TARGET(StoreReaction)}
     }};
     for(size_t i=0;i<sites.size();++i){
         const auto& s=sites[i];if(!TextTarget(rt,rt.main.Addr(s.pc)))continue;

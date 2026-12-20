@@ -1,3 +1,4 @@
+#include "arch/guest_target.h"
 #include "runtime/ground_items/ground_item_sync.h"
 #include "runtime/ground_items/ground_item_policy.h"
 #include "runtime/mimic_runtime_access.h"
@@ -263,10 +264,10 @@ bool Hook(Runtime& rt,uint64_t at,uint64_t target,const void* fn){
 void Install(Runtime& rt){
     if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId||rt.config.dry_run||!arch::CanExecuteGuest())return;
     bool ok=true;
-    for(auto at:{0x114764u,0x1147e4u,0x114864u,0x1149b8u})ok=Hook(rt,at,kPickup,reinterpret_cast<const void*>(&PickupHook))&&ok;
-    ok=Hook(rt,0x339c98,kCreateDispatch,reinterpret_cast<const void*>(&CreateHook))&&ok;
-    ok=Hook(rt,0x339e90,kInsert,reinterpret_cast<const void*>(&InsertHook))&&ok;
-    ok=Hook(rt,0x339f40,kOverflow,reinterpret_cast<const void*>(&OverflowHook))&&ok;
+    for(auto at:{0x114764u,0x1147e4u,0x114864u,0x1149b8u})ok=Hook(rt,at,kPickup,DSR_HLE_TARGET(PickupHook))&&ok;
+    ok=Hook(rt,0x339c98,kCreateDispatch,DSR_HLE_TARGET(CreateHook))&&ok;
+    ok=Hook(rt,0x339e90,kInsert,DSR_HLE_TARGET(InsertHook))&&ok;
+    ok=Hook(rt,0x339f40,kOverflow,DSR_HLE_TARGET(OverflowHook))&&ok;
     installed=ok;LOGI("GroundItems","installed=%d",int(ok));
 }
 void Session(int32_t token){requested=token>0?token:0;}

@@ -156,7 +156,7 @@ void ReaperLoop() {
     }
 }
 void ReapList(const CmdList* l) {
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(DSR_DESKTOP_RENDERER)
     static std::once_flag started;
     std::call_once(started, [] { std::thread(ReaperLoop).detach(); });
     {
@@ -690,7 +690,7 @@ public:
 
 private:
     static bool Threaded() {
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(DSR_DESKTOP_RENDERER)
         return g_test_backend == nullptr;
 #else
         return false;
@@ -869,7 +869,7 @@ struct Proc {
     const char* name;
     void* fn;
 };
-#define P(n, f) {n, reinterpret_cast<void*>(&f)}
+#define P(n, f) {n, DSR_HLE_TARGET(f)}
 const Proc kProcs[] = {
     P("nvnCommandBufferBeginRecording", BeginRecording),
     P("nvnCommandBufferEndRecording", EndRecording),
@@ -990,7 +990,7 @@ Backend& GetBackend() {
 void SetBackendForTesting(Backend* b) { g_test_backend = b; }
 
 // ---- null backend (non-Android hosts) -------------------------------------------------------------------
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(DSR_DESKTOP_RENDERER)
 namespace {
 class NullBackend final : public Backend {
 public:

@@ -3,6 +3,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#if defined(DSR_X64_GUEST_BACKEND)
+#include "arch/x64/guest_abi.h"
+#include "common/log.h"
+#endif
 
 extern "C" {
 // Per-thread host x18 (shadow call stack pointer) captured on every host -> guest transition.
@@ -32,16 +36,31 @@ void* RestoreHostX18Entry();
 void* UnimplementedEntry();
 void* UnimplementedNamedEntry();
 void FlushICache(void* start, size_t size);
-bool CanExecuteGuest();  // false on non-arm64 hosts (dry-run builds)
+bool CanExecuteGuest();  // complete game runtime availability, not just instruction translation
 
 // Calls a guest function. The assembly shim shifts x1..x7 into x0..x6 and leaves v0-v7 alone, so any
 // signature whose arguments all fit in registers (<= 7 integer/pointer args, <= 8 FP args) works.
 // Arguments passed on the stack are NOT supported. Host x18 is saved and restored around the call.
 template <typename R = void, typename... Args>
 R GuestCall(const void* fn, Args... args) {
+#if defined(DSR_X64_GUEST_BACKEND)
+    x64::Frame frame;
+    std::string error;
+    if constexpr (!x64::ReturnScalar<R>() || !(x64::Scalar<Args> && ...)) {
+        FATAL("arch.x64", "unsupported guest call signature");
+    } else {
+        if (!x64::PackCall<R>(frame, fn, args...) || !x64::Execute(frame, error))
+            FATAL("arch.x64", "guest call failed: %s", error.empty() ? "unsupported signature" : error.c_str());
+        if constexpr (!std::is_void_v<R>) {
+            if constexpr (x64::Floating<R>) return x64::Decode<R>(frame.v[0][0]);
+            else return x64::Decode<R>(frame.x[0]);
+        }
+    }
+#else
     static_assert(sizeof...(Args) <= 7, "GuestCall supports at most 7 register arguments");
     using Shim = R (*)(const void*, Args...);
     return reinterpret_cast<Shim>(&dsr_guest_call)(fn, args...);
+#endif
 }
 
 }  // namespace dsr::arch
