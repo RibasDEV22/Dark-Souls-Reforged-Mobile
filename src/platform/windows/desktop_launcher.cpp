@@ -1,4 +1,5 @@
 #include "platform/windows/desktop_launcher.h"
+#include "platform/windows/desktop_lobby.h"
 #include "runtime/runtime.h"
 #include "hle/nvn/enhanced_rendering/live_settings.h"
 #include <shlobj.h>
@@ -71,6 +72,7 @@ LRESULT CALLBACK LauncherProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         case 103:st->settings->Graphics(w,false);return 0;
         case 104:st->settings->Controls(w);return 0;
         case 105:DestroyWindow(w);return 0;
+        case 106:ShowLobbyDirectory(w);return 0;
         }
     }
     if(m==WM_CLOSE){DestroyWindow(w);return 0;}
@@ -122,7 +124,7 @@ bool DesktopSettings::Launch(){
     wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);RegisterClassW(&wc);
     LaunchState state{this};
     HWND w=CreateWindowExW(0,wc.lpszClassName,L"DSRM Desktop",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
-        CW_USEDEFAULT,CW_USEDEFAULT,530,250,nullptr,nullptr,wc.hInstance,&state);
+        CW_USEDEFAULT,CW_USEDEFAULT,530,292,nullptr,nullptr,wc.hInstance,&state);
     if(!w)return false;
     auto child=[&](const wchar_t* cls,const wchar_t* name,DWORD style,int x,int y,int width,int height,int id){
         HWND c=CreateWindowW(cls,name,WS_CHILD|WS_VISIBLE|style,x,y,width,height,w,reinterpret_cast<HMENU>(INT_PTR(id)),wc.hInstance,nullptr);
@@ -135,9 +137,11 @@ bool DesktopSettings::Launch(){
     child(L"BUTTON",L"Controls",WS_TABSTOP,348,78,150,34,104);
     child(L"BUTTON",L"Play",WS_TABSTOP|BS_DEFPUSHBUTTON,18,130,316,44,101);
     child(L"BUTTON",L"Exit",WS_TABSTOP,348,130,150,44,105);
+    child(L"BUTTON",L"Online worlds / F7",WS_TABSTOP,18,186,480,32,106);
     ShowWindow(w,SW_SHOW);UpdateWindow(w);
     MSG msg{};while(IsWindow(w)){
         int r=GetMessageW(&msg,nullptr,0,0);if(r<=0){if(IsWindow(w))DestroyWindow(w);return false;}
+        if(msg.message==WM_KEYDOWN&&msg.wParam==VK_F7&&!(msg.lParam&(1ll<<30))){ShowLobbyDirectory(w);continue;}
         if(!IsDialogMessageW(w,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}
     }
     return state.play;
@@ -171,7 +175,7 @@ void DesktopSettings::Controls(HWND owner){
     Add(m,101,L"Invert mouse Y",invert);Add(m,102,L"Swap confirm / dodge buttons",swap);
     UINT chosen=Popup(owner,m);
     if(chosen==100){
-        MessageBoxW(owner,L"WASD: move | Alt: walk\nMouse: camera | Q / middle click: lock on\nSpace: dodge / sprint (hold)\nLMB: attack | Shift+LMB: heavy attack\nRMB: guard | Shift/Ctrl+RMB: parry or left skill\nE: interact | R: use item | F: change grip\nArrows: equipment | G: gestures | C: left stick click\nEsc: game menu | Enter/E: confirm | Backspace/Space: back\n\nF1 launcher | F2 graphics | F3 FPS title | F4 controls\nF5 saves | F6 logs | F10 release/capture mouse | F11 fullscreen",
+        MessageBoxW(owner,L"WASD: move | Alt: walk\nMouse: camera | Q / middle click: lock on\nSpace: dodge / sprint (hold)\nLMB: attack | Shift+LMB: heavy attack\nRMB: guard | Shift/Ctrl+RMB: parry or left skill\nE: interact | R: use item | F: change grip\nArrows: equipment | G: gestures | C: left stick click\nEsc: game menu | Enter/E: confirm | Backspace/Space: back\n\nF1 launcher | F2 graphics | F3 FPS title | F4 controls\nF5 saves | F6 logs | F7 online worlds (directory only)\\nF10 release/capture mouse | F11 fullscreen",
             L"Desktop controls",MB_OK|MB_ICONINFORMATION);return;
     }
     if(chosen>=200&&chosen<=208)sensitivity=speeds[chosen-200];
@@ -183,8 +187,8 @@ QuickAction QuickMenu(HWND owner){
     Add(m,Resume+10,L"Resume");Add(m,Graphics+10,L"Graphics        F2");
     Add(m,Controls+10,L"Controls         F4");Add(m,Fps+10,L"Toggle FPS     F3");
     Add(m,Fullscreen+10,L"Fullscreen      F11");AppendMenuW(m,MF_SEPARATOR,0,nullptr);
-    Add(m,Saves+10,L"Local saves      F5");Add(m,Logs+10,L"Logs               F6");Add(m,Exit+10,L"Exit");
-    UINT id=Popup(owner,m);return id>=10&&id<=17?QuickAction(id-10):Resume;
+    Add(m,Saves+10,L"Local saves      F5");Add(m,Logs+10,L"Logs               F6");Add(m,Lobby+10,L"Online worlds    F7");Add(m,Exit+10,L"Exit");
+    UINT id=Popup(owner,m);return id>=10&&id<=18?QuickAction(id-10):Resume;
 }
 void OpenFolder(HWND owner,const std::filesystem::path& path){
     if(reinterpret_cast<INT_PTR>(ShellExecuteW(owner,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)

@@ -2,6 +2,7 @@
 #include "platform/windows/desktop_vulkan.h"
 #include "platform/windows/desktop_input.h"
 #include "platform/windows/desktop_launcher.h"
+#include "platform/windows/desktop_lobby.h"
 #include <objbase.h>
 #include "platform/windows/posix_files.h"
 #include "arch/arch.h"
@@ -158,6 +159,7 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
         case Fullscreen:settings.fullscreen=!settings.fullscreen;borderless.Set(hwnd,settings.fullscreen);save();break;
         case Saves:OpenFolder(hwnd,g_data/"saves");break;
         case Logs:OpenFolder(hwnd,g_data/"logs");break;
+        case Lobby:ShowLobbyDirectory(hwnd);break;
         case Fps:settings.show_fps=!settings.show_fps;save();updateTitle(measured_fps);break;
         case Exit:PostQuitMessage(0);break;
         default:break;
@@ -185,7 +187,7 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
                 bool down=msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN;
                 UINT key=UINT(msg.wParam);
                 // Function keys belong solely to the desktop front end.
-                bool shortcut=key==VK_F1||key==VK_F2||key==VK_F3||key==VK_F4||key==VK_F5||key==VK_F6||key==VK_F10||key==VK_F11;
+                bool shortcut=key==VK_F1||key==VK_F2||key==VK_F3||key==VK_F4||key==VK_F5||key==VK_F6||key==VK_F7||key==VK_F10||key==VK_F11;
                 // Alt+F4 must pass to DefWindowProc, not open Controls.
                 if(key==VK_F4&&msg.message==WM_SYSKEYDOWN&&(msg.lParam&(1ll<<29)))shortcut=false;
                 if(shortcut){
@@ -201,6 +203,7 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
                             case VK_F4:action(Controls);break;
                             case VK_F5:action(Saves);break;
                             case VK_F6:action(Logs);break;
+                            case VK_F7:action(Lobby);break;
                             case VK_F11:action(Fullscreen);break;
                             }
                             input.SetSuspended(g_text_window!=nullptr);

@@ -18,7 +18,7 @@ struct DesktopSettings {
     void Graphics(HWND owner,bool live);
     void Controls(HWND owner);
 };
-enum QuickAction { Resume=0, Graphics=1, Controls=2, Fullscreen=3, Saves=4, Logs=5, Fps=6, Exit=7 };
+enum QuickAction { Resume=0, Graphics=1, Controls=2, Fullscreen=3, Saves=4, Logs=5, Fps=6, Exit=7, Lobby=8 };
 QuickAction QuickMenu(HWND owner);
 void OpenFolder(HWND owner,const std::filesystem::path& path);
 class Borderless {

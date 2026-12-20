@@ -89,8 +89,15 @@ find_package(Threads REQUIRED)
 target_link_libraries(dsrm_desktop_core PUBLIC dynarmic Threads::Threads user32 dwmapi psapi winmm synchronization ws2_32 mfplat mfreadwrite mfuuid ole32)
 dsr_attach_shaders(dsrm_desktop_core)
 
-add_executable(dsrm_desktop desktop_main.cpp desktop_vulkan.cpp desktop_launcher.cpp)
-target_link_libraries(dsrm_desktop PRIVATE dsrm_desktop_core shell32 ole32 gdi32)
+add_executable(dsrm_desktop desktop_main.cpp desktop_vulkan.cpp desktop_launcher.cpp desktop_lobby.cpp)
+target_link_libraries(dsrm_desktop PRIVATE dsrm_desktop_core shell32 ole32 gdi32 winhttp)
+# Compatible builds are identified by their actual desktop revision, never
+# by a copied Android version string. Keep the ID within the lobby's limit.
+set(_desktop_build "desktop-${DSR_BUILD_ID}")
+if(DEFINED ENV{GITHUB_SHA} AND DEFINED ENV{GITHUB_RUN_ID} AND DEFINED ENV{GITHUB_RUN_ATTEMPT})
+    set(_desktop_build "desktop-$ENV{GITHUB_RUN_ID}.$ENV{GITHUB_RUN_ATTEMPT}.$ENV{GITHUB_SHA}")
+endif()
+target_compile_definitions(dsrm_desktop PRIVATE DSR_DESKTOP_BUILD_ID="${_desktop_build}")
 target_link_options(dsrm_desktop PRIVATE -static -municode)
 set_target_properties(dsrm_desktop PROPERTIES OUTPUT_NAME "DSRM-Desktop")
 install(TARGETS dsrm_desktop RUNTIME DESTINATION . COMPONENT DesktopRuntime)
