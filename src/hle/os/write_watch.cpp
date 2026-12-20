@@ -38,10 +38,19 @@ std::atomic<uint32_t> g_epoch{1};
 std::atomic<uint64_t> g_stat_faults{0}, g_stat_armed{0}, g_stat_busy{0};
 #if defined(_WIN32)
 PVOID g_handler=nullptr;
+SRWLOCK g_protection_lock=SRWLOCK_INIT;
+struct ProtectionGuard {
+    ProtectionGuard(){AcquireSRWLockExclusive(&g_protection_lock);}
+    ~ProtectionGuard(){ReleaseSRWLockExclusive(&g_protection_lock);}
+};
 #else
 struct sigaction g_old_segv;
 #endif
+#if defined(_WIN32)
+std::atomic<bool> g_enabled{false};
+#else
 bool g_enabled = false;
+#endif
 
 void* MapZeroed(size_t bytes) {
     return dsr::vm::MapReadWrite(bytes);
@@ -56,6 +65,28 @@ bool PageProtect(void* addr,size_t bytes,bool write) {
     return mprotect(addr,bytes,write?PROT_READ|PROT_WRITE:PROT_READ)==0;
 #endif
 }
+// Windows vectored faults run synchronously on the faulting thread. Serialize
+// page protection/state transitions with WatchArm, without acquiring the VM
+// registry lock (the JIT can fault while it already holds that lock).
+#if defined(_WIN32)
+bool ReleaseLocked(size_t i,bool count_fault){
+    g_wepoch[i].store(g_epoch.load(std::memory_order_acquire),std::memory_order_release);
+    if(g_state[i].load(std::memory_order_acquire)!=kWatched)return true;
+    if(!PageProtect(reinterpret_cast<void*>(g_base+(i<<g_shift)),g_page,true))return false;
+    g_state[i].store(kWritable,std::memory_order_release);
+    if(count_fault){
+        g_stat_faults.fetch_add(1,std::memory_order_relaxed);
+        uint8_t faults=g_faults[i].load(std::memory_order_relaxed);
+        if(faults<255)g_faults[i].store(uint8_t(faults+1),std::memory_order_relaxed);
+        if(faults+1>=kBusyFaults){
+            g_state[i].store(kBusy,std::memory_order_release);
+            g_stat_busy.fetch_add(1,std::memory_order_relaxed);
+        }
+    }
+    return true;
+}
+void Release(size_t i,bool count_fault){ProtectionGuard guard;ReleaseLocked(i,count_fault);}
+#else
 // Makes page i writable again after a write (fault, or announced). Async-signal-safe.
 void Release(size_t i, bool count_fault) {
     g_wepoch[i].store(g_epoch.load(std::memory_order_acquire), std::memory_order_release);
@@ -73,18 +104,29 @@ void Release(size_t i, bool count_fault) {
         }
     }
 }
+#endif
 
 #if defined(_WIN32)
 LONG CALLBACK GuestWriteFault(EXCEPTION_POINTERS* exception) {
+    if(!exception||!exception->ExceptionRecord||!g_enabled.load(std::memory_order_acquire))return EXCEPTION_CONTINUE_SEARCH;
     const auto* e=exception->ExceptionRecord;
     if(e->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION||e->NumberParameters<2||e->ExceptionInformation[0]!=1)
         return EXCEPTION_CONTINUE_SEARCH;
     const uintptr_t address=e->ExceptionInformation[1];
     if(address<g_base||address>=g_end)return EXCEPTION_CONTINUE_SEARCH;
     size_t i=(address-g_base)>>g_shift;
-    if(g_state[i].load(std::memory_order_acquire)!=kWatched)return EXCEPTION_CONTINUE_SEARCH;
-    Release(i,true);
-    return EXCEPTION_CONTINUE_EXECUTION;
+    ProtectionGuard guard;
+    if(g_state[i].load(std::memory_order_acquire)==kWatched)
+        return ReleaseLocked(i,true)?EXCEPTION_CONTINUE_EXECUTION:EXCEPTION_CONTINUE_SEARCH;
+    // A competing writer may already have restored permissions while this
+    // thread was entering the handler. Only retry a genuinely writable page,
+    // and only if the page had a previous tracked write.
+    if(g_wepoch[i].load(std::memory_order_acquire)){
+        MEMORY_BASIC_INFORMATION info{};
+        if(VirtualQuery(reinterpret_cast<const void*>(address),&info,sizeof(info))&&info.State==MEM_COMMIT&&
+            !(info.Protect&PAGE_GUARD)&&(info.Protect&0xff)==PAGE_READWRITE)return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 #else
 void SegvHandler(int sig, siginfo_t* info, void* ctx) {
@@ -184,6 +226,9 @@ bool WatchEnabled() { return g_enabled; }
 uint64_t WatchArm(const void* p, size_t size) {
     size_t lo, hi;
     if (!Interior(p, size, &lo, &hi)) return 0;
+#if defined(_WIN32)
+    ProtectionGuard guard;
+#endif
     for (size_t i = lo; i < hi; i++)
         if (g_state[i].load(std::memory_order_relaxed) == kBusy) return 0;
     const uint32_t epoch = g_epoch.fetch_add(1, std::memory_order_acq_rel) + 1;

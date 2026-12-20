@@ -68,9 +68,6 @@ bool InRanges(const std::map<uintptr_t,size_t>& ranges, uint64_t address, size_t
     }
     return false;
 }
-bool Contains(const Regions& r, uint64_t address, size_t size) {
-    return Owner(r.owned,address,size)!=r.owned.end() || InRanges(r.shared,address,size);
-}
 bool VerifyPages(uint64_t address, size_t size, bool write, bool executable) {
     uint64_t end = address + size;
     while (address < end) {
@@ -118,24 +115,30 @@ bool ReadGuest(uint64_t address, void* out, size_t size, bool executable) {
 bool GuestWritable(uint64_t address,size_t size) {
     auto& r=Memory();std::shared_lock lock(r.lock);
     auto it=Owner(r.owned,address,size);
-    if(it!=r.owned.end()&&!PageAccess(it,address,size,kCommitted|Write))return false;
-    // Write-watch may have temporarily protected geometry; OS permission is
-    // still checked on writes until its lock-free tracking is integrated.
-    return (it!=r.owned.end()||InRanges(r.shared,address,size))&&VerifyPages(address,size,true,false);
+    if(it!=r.owned.end())return PageAccess(it,address,size,kCommitted|Write);
+    return InRanges(r.shared,address,size)&&VerifyPages(address,size,true,false);
 }
 bool WriteGuest(uint64_t address, const void* in, size_t size) {
     auto& r=Memory();std::unique_lock lock(r.lock);
     if(!in)return false;
     auto it=Owner(r.owned,address,size);
-    if(it!=r.owned.end()&&!PageAccess(it,address,size,kCommitted|Write))return false;
-    if((it==r.owned.end()&&!InRanges(r.shared,address,size))||!VerifyPages(address,size,true,false))return false;
+    if(it!=r.owned.end()){
+        if(!PageAccess(it,address,size,kCommitted|Write))return false;
+        // Logical permissions are authoritative for VM-owned mappings.
+        // A concurrent geometry arm may make a logically writable page RO;
+        // the synchronized vectored handler releases it and retries the copy.
+        // Unmap/commit/protect still take this same registry lock.
+    }else if(!InRanges(r.shared,address,size)||!VerifyPages(address,size,true,false))return false;
     std::memcpy(reinterpret_cast<void*>(address),in,size);return true;
 }
 bool CompareWriteGuest(uint64_t address, const void* expected, const void* value, size_t size) {
     auto& r = Memory();
     std::unique_lock lock(r.lock);
-    if (!expected || !value || !Contains(r, address, size) || !VerifyPages(address, size, true, false) ||
-        (size != 1 && size != 2 && size != 4 && size != 8 && size != 16) || address % size) return false;
+    if (!expected || !value || (size != 1 && size != 2 && size != 4 && size != 8 && size != 16) || address % size) return false;
+    auto it=Owner(r.owned,address,size);
+    if(it!=r.owned.end()){
+        if(!PageAccess(it,address,size,kCommitted|Write))return false;
+    }else if(!InRanges(r.shared,address,size)||!VerifyPages(address,size,true,false))return false;
     auto* p = reinterpret_cast<void*>(address);
     // Interlocked CAS shares ordering with native host code for aligned scalar
     // atomics; 128-bit pairs use the x64 compare-exchange primitive.
