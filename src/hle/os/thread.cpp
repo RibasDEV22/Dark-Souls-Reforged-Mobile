@@ -47,6 +47,9 @@ struct HostThread {
     const void* entry = nullptr;
     void* arg = nullptr;
     size_t stack_size = 0;
+#if defined(DSR_X64_GUEST_BACKEND)
+    void* guest_stack=nullptr;
+#endif
     int priority = 16;
     int ideal_core = 0;
     uint64_t id = 0;
@@ -70,13 +73,16 @@ std::atomic<uint64_t> g_next_id{1};
 
 thread_local HostThread* t_current = nullptr;
 thread_local uintptr_t t_tls_values[kTlsSlots];
+thread_local uint64_t t_tls_generations[kTlsSlots];
 
 struct TlsSlotInfo {
     bool used = false;
     const void* destructor = nullptr;  // guest function void(uintptr_t)
+    uint64_t generation=0;
 };
 std::mutex g_tls_mutex;
 TlsSlotInfo g_tls_slots[kTlsSlots];
+uint64_t g_tls_generation=0;
 
 HostThread* Lookup(GuestThread* t) {
     std::lock_guard<std::mutex> lk(g_threads_mutex);
@@ -102,20 +108,25 @@ void QueryStack(HostThread* ht) {
 }
 
 void RunTlsDestructors() {
-    for (int i = 0; i < kTlsSlots; i++) {
-        const void* dtor;
-        {
-            std::lock_guard<std::mutex> lk(g_tls_mutex);
-            dtor = g_tls_slots[i].used ? g_tls_slots[i].destructor : nullptr;
+    // A destructor may repopulate a slot; bound passes and never apply a
+    // reused slot's destructor to the old allocation's thread-local value.
+    for(int pass=0;pass<4;++pass){
+        bool called=false;
+        for(int i=0;i<kTlsSlots;++i){
+            const void* dtor=nullptr;uintptr_t value=0;
+            {
+                std::lock_guard<std::mutex> lk(g_tls_mutex);
+                const auto& slot=g_tls_slots[i];
+                if(slot.used&&slot.generation==t_tls_generations[i]){
+                    dtor=slot.destructor;value=t_tls_values[i];
+                }
+                t_tls_values[i]=0;t_tls_generations[i]=0;
+            }
+            if(dtor&&value){called=true;arch::GuestCall<void>(dtor,value);}
         }
-        if (dtor && t_tls_values[i]) {
-            uintptr_t v = t_tls_values[i];
-            t_tls_values[i] = 0;
-            arch::GuestCall<void>(dtor, v);
-        }
+        if(!called)break;
     }
 }
-
 // The online-services scheduler thread ("NexusRevolution") polls its job list in a loop of very short sleeps: about a
 // third of a core all the time (Helio G80), for services that are never reached here. Its sleeps are stretched to
 // kPollerSleepNs and it runs at a low priority, so it stays off the cores and power the game needs.
@@ -159,6 +170,10 @@ int64_t AppletPollSleep(int64_t ns) {
 void* ThreadTrampoline(void* p) {
     auto* ht = static_cast<HostThread*>(p);
     t_current = ht;
+#if defined(DSR_X64_GUEST_BACKEND)
+    if(!arch::x64::ConfigureGuestStack(ht->guest_stack,ht->stack_size))
+        FATAL(kTag,"Invalid supplied guest thread stack (%p, %zu)",ht->guest_stack,ht->stack_size);
+#endif
     QueryStack(ht);
     dsr::platform::graphics::ThreadName(ht->name.empty() ? "guest" : ht->name.c_str());
     MarkPoller(ht);
@@ -176,12 +191,21 @@ void* ThreadTrampoline(void* p) {
 
 uint32_t CreateThreadImpl(GuestThread* t, const void* entry, void* arg, void* stack, size_t stack_size, int prio,
                           int core) {
-    (void)stack;  // the guest stack is not used: bionic needs its own guard/TLS layout
+    // Android requires its bionic host stack; the translated desktop guest
+    // can use its actual supplied ARM64 stack independently of pthreads.
+#if !defined(DSR_X64_GUEST_BACKEND)
+    (void)stack;
+#else
+    if(stack&&(uintptr_t(stack)%16||stack_size<256||!dsr::vm::GuestWritable(uintptr_t(stack),stack_size)))return kResultOutOfResource;
+#endif
     auto ht = std::make_unique<HostThread>();
     ht->guest = t;
     ht->entry = entry;
     ht->arg = arg;
     ht->stack_size = stack_size;
+#if defined(DSR_X64_GUEST_BACKEND)
+    ht->guest_stack=stack;
+#endif
     ht->priority = prio;
     ht->ideal_core = core;
     ht->id = g_next_id.fetch_add(1);
@@ -586,7 +610,7 @@ static uint32_t AllocTls(uint32_t* out, const void* dtor) {
     std::lock_guard<std::mutex> lk(g_tls_mutex);
     for (int i = 0; i < kTlsSlots; i++) {
         if (!g_tls_slots[i].used) {
-            g_tls_slots[i] = {true, dtor};
+            g_tls_slots[i] = {true, dtor,++g_tls_generation};
             *out = uint32_t(i);
             return kResultSuccess;
         }
@@ -607,10 +631,12 @@ HLE_FUNC(_ZN2nn2os11FreeTlsSlotENS0_7TlsSlotE, void, nn_os_FreeTlsSlot, (uint32_
     if (slot < kTlsSlots) g_tls_slots[slot] = {};
 }
 HLE_FUNC(_ZN2nn2os11GetTlsValueENS0_7TlsSlotE, uintptr_t, nn_os_GetTlsValue, (uint32_t slot)) {
-    return slot < kTlsSlots ? t_tls_values[slot] : 0;
+    std::lock_guard<std::mutex> lk(g_tls_mutex);
+    return slot<kTlsSlots&&g_tls_slots[slot].used&&t_tls_generations[slot]==g_tls_slots[slot].generation?t_tls_values[slot]:0;
 }
 HLE_FUNC(_ZN2nn2os11SetTlsValueENS0_7TlsSlotEm, void, nn_os_SetTlsValue, (uint32_t slot, uintptr_t v)) {
-    if (slot < kTlsSlots) t_tls_values[slot] = v;
+    std::lock_guard<std::mutex> lk(g_tls_mutex);
+    if(slot<kTlsSlots&&g_tls_slots[slot].used){t_tls_values[slot]=v;t_tls_generations[slot]=g_tls_slots[slot].generation;}
 }
 
 // ---- host process arguments ---------------------------------------------------------------------

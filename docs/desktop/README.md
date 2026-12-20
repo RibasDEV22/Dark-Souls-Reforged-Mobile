@@ -218,3 +218,33 @@ Windows gameplay validation. The remaining interpreter/ABI, movie, Nexus
 multiplayer/voice, cooperative shutdown and performance limitations from
 Foundation III have not been removed by this input and launcher patch.
 No builds, tests or workflow dispatches were run.
+
+
+## Foundation V — guest execution and ABI
+
+The Windows VM registry now records owned mapping permissions per page,
+including commit, discard and protect transitions. Reads of known guest
+mappings use bounded direct copies under the mapping lifetime lock rather
+than VirtualQuery + ReadProcessMemory on every JIT load. Shared host data
+and writes retain OS protection checks (geometry write watch can temporarily
+protect those pages). This is a source-level optimization, not a measured
+performance result.
+
+The translated thread service now honors supplied guest ARM64 stacks
+independently of native Win64 pthread stacks; foreign threads obtain a
+guarded fallback stack. Scalar host-to-guest arguments beyond x0–x7/v0–v7
+use aligned AAPCS64 stack slots. Reused HLE TLS slots are generation-tagged,
+with bounded destructor passes. Instruction-cache changes notify all active
+translation contexts and request a halt before owner-thread cache clearing.
+This does not provide a global stop-the-world patch protocol.
+
+The fallback interpreter handles a narrow set of user-mode system/cache
+instructions, and reports opcode + guest PC for anything else instead of
+pretending unknown instructions executed. The Win64 format adapters now
+cover narrow scanf/fscanf conversions, UTF-32 wide-string printf conversions
+and the registered SDK printf/log/abort entry points. Other variadic cases
+(e.g. wide scanf, swprintf, long double), arbitrary unsupported instructions,
+C++ stream/locale ABI and guest TLS template layout remain unverified or
+incomplete. The SDK data-copy cache no longer reassigns an existing
+import's backing storage. No build, boot, tests, or workflow dispatches
+were run.

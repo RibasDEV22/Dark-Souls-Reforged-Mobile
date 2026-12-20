@@ -358,11 +358,11 @@ HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE6setbufEPcl, void*, sb
          (void* s, char* b, int64_t n)) {
     return SB::Setbuf(s, b, n);
 }
-HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE6xsgetnEPcl, int64_t, sb_xsgetn, (void* s, char* b, long n)) {
+HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE6xsgetnEPcl, int64_t, sb_xsgetn, (void* s, char* b, int64_t n)) {
     return SB::Xsgetn(s, b, n);
 }
 HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE6xsputnEPKcl, int64_t, sb_xsputn,
-         (void* s, const char* b, long n)) {
+         (void* s, const char* b, int64_t n)) {
     return SB::Xsputn(s, b, n);
 }
 HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE9showmanycEv, int64_t, sb_showmanyc, (void* s)) {
@@ -410,7 +410,7 @@ HLE_FUNC(_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE5flushEv, void*, os_flus
     return &os->flush();
 }
 HLE_FUNC(_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE5writeEPKcl, void*, os_write,
-         (std::ostream * os, const char* s, long n)) {
+         (std::ostream * os, const char* s, int64_t n)) {
     return &os->write(s, n);
 }
 HLE_FUNC(_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE3putEc, void*, os_put, (std::ostream * os, char c)) {
@@ -423,7 +423,7 @@ HLE_FUNC(_ZNSt3__113basic_ostreamIwNS_11char_traitsIwEEE5flushEv, void*, wos_flu
     return &os->flush();
 }
 HLE_FUNC(_ZNSt3__113basic_ostreamIwNS_11char_traitsIwEEE5writeEPKwl, void*, wos_write,
-         (std::wostream * os, const wchar_t* s, long n)) {
+         (std::wostream * os, const wchar_t* s, int64_t n)) {
     return &os->write(s, n);
 }
 HLE_FUNC(_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_, void, os_sentry_ctor,
@@ -469,10 +469,10 @@ extern char _ZTVN10__cxxabiv120__si_class_type_infoE[];
 extern char _ZTVN10__cxxabiv121__vmi_class_type_infoE[];
 extern char _ZTVSt12length_error[];
 }
-HLE_DATA(_ZTVN10__cxxabiv117__class_type_infoE, _ZTVN10__cxxabiv117__class_type_infoE);
-HLE_DATA(_ZTVN10__cxxabiv120__si_class_type_infoE, _ZTVN10__cxxabiv120__si_class_type_infoE);
-HLE_DATA(_ZTVN10__cxxabiv121__vmi_class_type_infoE, _ZTVN10__cxxabiv121__vmi_class_type_infoE);
-HLE_DATA(_ZTVSt12length_error, _ZTVSt12length_error);
+static dsr::hle::AutoRegister rtti__ZTVN10__cxxabiv117__class_type_infoE("_ZTVN10__cxxabiv117__class_type_infoE",_ZTVN10__cxxabiv117__class_type_infoE,true,4*sizeof(void*));
+static dsr::hle::AutoRegister rtti__ZTVN10__cxxabiv120__si_class_type_infoE("_ZTVN10__cxxabiv120__si_class_type_infoE",_ZTVN10__cxxabiv120__si_class_type_infoE,true,4*sizeof(void*));
+static dsr::hle::AutoRegister rtti__ZTVN10__cxxabiv121__vmi_class_type_infoE("_ZTVN10__cxxabiv121__vmi_class_type_infoE",_ZTVN10__cxxabiv121__vmi_class_type_infoE,true,4*sizeof(void*));
+static dsr::hle::AutoRegister rtti__ZTVSt12length_error("_ZTVSt12length_error",_ZTVSt12length_error,true,4*sizeof(void*));
 
 HLE_FUNC(_ZNSt11logic_errorC2EPKc, void, cxx_logic_error_ctor, (void* self, const char* msg)) {
     new (self) std::logic_error(msg);

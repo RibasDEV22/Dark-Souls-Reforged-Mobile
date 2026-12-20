@@ -202,7 +202,13 @@ HLE_DATA(stderr, g_stderr);
 HLE_FUNC(__errno_location, int*, libc_errno_location, ()) { return __errno(); }
 #elif defined(_WIN32)
 HLE_FUNC(__errno_location, int*, libc_errno_location, ()) {
-    int* ptr=&errno; if(!dsr::vm::ExposeShared(ptr,sizeof(int)))return nullptr;return ptr;
+    struct ErrnoExposure {
+        int* ptr=&errno;
+        bool exposed=dsr::vm::ExposeShared(ptr,sizeof(int));
+        ~ErrnoExposure(){if(exposed)dsr::vm::ForgetShared(ptr);}
+    };
+    thread_local ErrnoExposure exposure;
+    return exposure.exposed?exposure.ptr:nullptr;
 }
 #else
 HLE_FUNC(__errno_location, int*, libc_errno_location, ()) { return &errno; }

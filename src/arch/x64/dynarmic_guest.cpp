@@ -14,6 +14,9 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <algorithm>
+#include <cstdio>
+#include <unordered_set>
 
 namespace dsr::arch::x64 {
 namespace {
@@ -22,9 +25,14 @@ using Dynarmic::A64::VAddr;
 constexpr uint64_t kReturnPC = 0x1000; // outside Windows guest VM mappings
 constexpr uint32_t kReturnSVC = 0xff01, kThunkSVC = 0xff02;
 constexpr size_t kStackSize = 2 * 1024 * 1024;
-constexpr size_t kProcessors = 64;
+constexpr size_t kProcessors = 128;
 constexpr uint64_t kSlice = 250000;
 std::atomic<uint64_t> g_code_epoch{1};
+struct ActiveJits{
+    std::mutex mutex;
+    std::unordered_set<Dynarmic::A64::Jit*> jits;
+};
+ActiveJits& Jits(){static auto* p=new ActiveJits;return *p;}
 
 struct MonitorPool {
     std::mutex mutex;
@@ -36,6 +44,8 @@ MonitorPool& Monitor() { static auto* p = new MonitorPool; return *p; }
 struct Context final : Dynarmic::A64::UserCallbacks {
     std::unique_ptr<Dynarmic::A64::Jit> jit;
     void* stack = nullptr;
+    uintptr_t stack_low=0,stack_high=0;
+    size_t stack_mapping=0;
     size_t cpu = kProcessors;
     uint64_t tls = 0, tls_ro = 0, ticks = kSlice;
     uint64_t cached_epoch = 0, active_sp = 0, active_return = 0, active_fp = 0;
@@ -55,10 +65,8 @@ struct Context final : Dynarmic::A64::UserCallbacks {
         tls_page = vm::MapReadWrite(vm::PageSize());
         if(!tls_page) return;
         tls = tls_ro = uintptr_t(tls_page);
-        stack = vm::MapReadWrite(kStackSize);
-        if (!stack) return;
-        // Low guard page: guest stack exhaustion becomes a reported VM fault.
-        if (vm::Protect(stack, vm::PageSize(), vm::None) != 0) return;
+        // Stack allocation is deferred until the thread service supplies its
+        // guest stack, or the first host-to-guest call needs the default.
         Dynarmic::A64::UserConfig config{};
         config.callbacks = this;
         config.processor_id = cpu;
@@ -72,10 +80,12 @@ struct Context final : Dynarmic::A64::UserCallbacks {
         // Do not use an identity fastmem mapping: host-private Win32 memory
         // must not silently become guest-visible. Registered memory only.
         jit = std::make_unique<Dynarmic::A64::Jit>(config);
+        {auto& all=Jits();std::lock_guard lock(all.mutex);all.jits.insert(jit.get());}
     }
     ~Context() override {
+        if(jit){auto& all=Jits();std::lock_guard lock(all.mutex);all.jits.erase(jit.get());}
         jit.reset();
-        if (stack) vm::Unmap(stack, kStackSize);
+        if (stack) vm::Unmap(stack, stack_mapping);
         if(tls_page) vm::Unmap(tls_page,vm::PageSize());
         if (cpu != kProcessors) {
             auto& p = Monitor();
@@ -84,8 +94,34 @@ struct Context final : Dynarmic::A64::UserCallbacks {
         }
     }
 
+    bool ConfigureStack(void* supplied,size_t size){
+        if(active_sp||!jit||jit->IsExecuting())return false;
+        if(stack_low)return !supplied||(uintptr_t(supplied)==stack_low&&size==stack_high-stack_low);
+        if(supplied){
+            const uintptr_t lo=uintptr_t(supplied);
+            if(lo%16||size<256||size>UINTPTR_MAX-lo||!vm::GuestWritable(lo,size))return false;
+            stack_low=lo;stack_high=(lo+size)&~uintptr_t(15);
+            return stack_high>stack_low;
+        }
+        size=std::max<size_t>(size,kStackSize);
+        const size_t page=vm::PageSize();
+        if(size>64*1024*1024)return false;
+        size=(size+page-1)&~(page-1);
+        stack_mapping=size+page;
+        stack=vm::MapReadWrite(stack_mapping);
+        if(!stack)return false;
+        if(vm::Protect(stack,page,vm::None)!=0){
+            vm::Unmap(stack,stack_mapping);stack=nullptr;stack_mapping=0;return false;
+        }
+        stack_low=uintptr_t(stack)+page;stack_high=stack_low+size;return true;
+    }
+    bool EnsureStack(){return stack_low||ConfigureStack(nullptr,kStackSize);}
     void Fail(const char* message, uint64_t address) {
-        if (fault.empty()) fault = std::string(message) + " at guest address " + std::to_string(address);
+        if(fault.empty()){
+            char detail[128]{};
+            std::snprintf(detail,sizeof(detail),"%s at guest address 0x%llx",message,(unsigned long long)address);
+            fault=detail;
+        }
         if (jit) jit->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
     }
 
@@ -125,10 +161,52 @@ struct Context final : Dynarmic::A64::UserCallbacks {
     bool MemoryWriteExclusive32(VAddr a, uint32_t v, uint32_t e) override { return Exclusive(a,v,e); }
     bool MemoryWriteExclusive64(VAddr a, uint64_t v, uint64_t e) override { return Exclusive(a,v,e); }
     bool MemoryWriteExclusive128(VAddr a, Vector v, Vector e) override { return Exclusive(a,v,e); }
-    void InterpreterFallback(VAddr a, size_t) override {
-        Fail("Instruction requires interpreter fallback (not integrated)", a);
+    void InterpreterFallback(VAddr a,size_t count) override {
+        // Narrow, real fallback for user-mode system/cache instructions.
+        // Dynarmic handles the ordinary integer, SIMD and floating-point ISA.
+        // Do not advance PC over unrecognized opcodes.
+        for(size_t i=0;i<count;++i,a+=4){
+            uint32_t ins=0;
+            if(!vm::ReadGuest(a,&ins,sizeof(ins),true)){Fail("Cannot fetch interpreter instruction",a);return;}
+            const uint32_t op=ins&~31u;const unsigned rt=ins&31u;
+            const uint64_t value=rt==31?0:jit->GetRegister(rt);
+            auto set=[&](uint64_t v){if(rt!=31)jit->SetRegister(rt,v);};
+            switch(op){
+            case 0xd50b7420u: { // DC ZVA: cache block zero (64 bytes)
+                std::array<uint8_t,64> zeros{};
+                const uint64_t addr=value&~uint64_t(63);
+                hle::os::WatchBeforeWrite(reinterpret_cast<void*>(addr),zeros.size());
+                if(!vm::WriteGuest(addr,zeros.data(),zeros.size())){Fail("DC ZVA invalid memory",addr);return;}
+                break;
+            }
+            case 0xd50b7a20u: // DC CVAC
+            case 0xd50b7b20u: // DC CVAU
+            case 0xd50b7e20u: // DC CIVAC
+                std::atomic_thread_fence(std::memory_order_seq_cst);break;
+            case 0xd50b7520u: // IC IVAU
+                NotifyCodeChanged();break;
+            case 0xd53b0020u:set(0x8444c004);break; // CTR_EL0
+            case 0xd53b00e0u:set(4);break; // DCZID_EL0
+            case 0xd53be000u:set(19200000);break; // CNTFRQ_EL0
+            case 0xd53be020u:case 0xd53be040u:set(GetCNTPCT());break;
+            case 0xd53bd040u:set(tls);break;
+            case 0xd53bd060u:set(tls_ro);break;
+            case 0xd51bd040u:tls=value;break;
+            default:
+                if(ins==0xd503201fu)break; // NOP
+                if((ins&0xfffff0ffu)==0xd503305fu){jit->ClearExclusiveState();break;} // CLREX
+                if((ins&0xffc00000u)==0xf9800000u)break; // PRFM unsigned immediate (hint)
+                char detail[96]{};
+                std::snprintf(detail,sizeof(detail),"Unsupported interpreter opcode 0x%08x",ins);
+                Fail(detail,a);return;
+            }
+            jit->SetPC(a+4);
+        }
     }
-    void ExceptionRaised(VAddr a, Dynarmic::A64::Exception) override { Fail("AArch64 exception", a); }
+    void InstructionCacheOperationRaised(Dynarmic::A64::InstructionCacheOperation,VAddr) override{NotifyCodeChanged();}
+    void ExceptionRaised(VAddr a, Dynarmic::A64::Exception e) override {
+        char detail[80]{};std::snprintf(detail,sizeof(detail),"AArch64 exception %u",unsigned(e));Fail(detail,a);
+    }
     void CallSVC(uint32_t id) override {
         svc = id;
         // Dynarmic advances PC by four before calling the supervisor.
@@ -160,13 +238,20 @@ Context& CurrentContext() { thread_local Context context; return context; }
 
 bool CurrentGuestStack(uintptr_t* base,size_t* size) {
     auto& c=CurrentContext();
-    if(!c.jit) return false;
-    *base=uintptr_t(c.stack)+vm::PageSize(); *size=kStackSize-vm::PageSize(); return true;
+    if(!c.jit||!c.EnsureStack())return false;
+    *base=c.stack_low;*size=c.stack_high-c.stack_low;return true;
 }
+bool ConfigureGuestStack(void* supplied,size_t size){return CurrentContext().ConfigureStack(supplied,size);}
 uintptr_t CurrentGuestReturnAddress() { return CurrentContext().active_return; }
 uintptr_t CurrentGuestFrameAddress() { return CurrentContext().active_fp; }
 
-void NotifyCodeChanged() { g_code_epoch.fetch_add(1, std::memory_order_release); }
+void NotifyCodeChanged() {
+    g_code_epoch.fetch_add(1,std::memory_order_acq_rel);
+    auto& all=Jits();std::lock_guard lock(all.mutex);
+    // Halt requests are thread-safe; translations are cleared on each owner
+    // thread after Run returns. Never mutate another running JIT's code cache.
+    for(auto* jit:all.jits)jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
+}
 bool ReadMemory(uint64_t address, void* out, size_t size) { return vm::ReadGuest(address, out, size); }
 bool WriteMemory(uint64_t address,const void* in,size_t size){
     hle::os::WatchBeforeWrite(reinterpret_cast<void*>(address),size);return vm::WriteGuest(address,in,size);
@@ -177,12 +262,19 @@ bool CheckWritableMemory(uint64_t address,size_t size){
 
 bool Execute(Frame& frame, std::string& error) {
     auto& c = CurrentContext();
-    if (!c.jit || c.jit->IsExecuting()) { error = "Cannot enter AArch64 translator"; return false; }
+    if (!c.jit || c.jit->IsExecuting()||!c.EnsureStack()) { error = "Cannot enter AArch64 translator or allocate guest stack"; return false; }
     if (!frame.pc || frame.pc == kReturnPC) { error = "Invalid guest entry"; return false; }
-    const uint64_t low = reinterpret_cast<uintptr_t>(c.stack) + vm::PageSize();
-    const uint64_t high = reinterpret_cast<uintptr_t>(c.stack) + kStackSize;
-    if (!frame.sp) frame.sp = c.active_sp ? c.active_sp : high;
-    if (frame.sp < low || frame.sp > high || frame.sp % 16) { error = "Invalid guest stack"; return false; }
+    const uint64_t low=c.stack_low,high=c.stack_high;
+    if(!frame.sp)frame.sp=c.active_sp?c.active_sp:high;
+    if(frame.sp<low||frame.sp>high||frame.sp%16){error="Invalid guest stack";return false;}
+    if(!frame.stack_args.empty()){
+        const auto bytes=frame.stack_args.size()*sizeof(uint64_t);
+        const auto aligned=(bytes+15)&~size_t(15);
+        if(aligned>frame.sp-low){error="Guest argument stack overflow";return false;}
+        frame.sp-=aligned;
+        if(!WriteMemory(frame.sp,frame.stack_args.data(),bytes)){error="Cannot initialize guest stack arguments";return false;}
+        frame.stack_args.clear();
+    }
     frame.x[30] = kReturnPC;
     c.Load(frame);
 
@@ -192,13 +284,13 @@ bool Execute(Frame& frame, std::string& error) {
         c.fault.clear(); c.svc = 0; c.svc_pc = 0; c.ticks = kSlice;
         const auto stop = c.jit->Run();
         c.Save(frame);
-        if (!c.fault.empty()) { error = c.fault; return false; }
+        if(!c.fault.empty()){char pc[40]{};std::snprintf(pc,sizeof(pc)," (PC=0x%llx)",(unsigned long long)frame.pc);error=c.fault+pc;return false;}
         if (Dynarmic::Has(stop, Dynarmic::HaltReason::MemoryAbort)) { error = "Guest memory abort"; return false; }
         if (!Dynarmic::Has(stop, Dynarmic::HaltReason::UserDefined1)) continue;
         if (c.svc == kReturnSVC && c.svc_pc == kReturnPC) return true;
         loader::GuestThunk thunk{};
         if (c.svc != kThunkSVC || !loader::FindGuestThunk(c.svc_pc, &thunk)) {
-            error = "Unimplemented guest supervisor call"; return false;
+            error="Unimplemented guest supervisor call "+std::to_string(c.svc)+" at "+std::to_string(c.svc_pc);return false;
         }
 
         // Dispatch only after Run has returned. A host HLE function can reenter
@@ -212,7 +304,7 @@ bool Execute(Frame& frame, std::string& error) {
             for (size_t i=0;i<12;++i) buf[i]=frame.x[19+i];
             buf[13]=frame.sp;
             for (size_t i=0;i<8;++i) buf[14+i]=frame.v[8+i][0];
-            if(!vm::WriteGuest(frame.x[0],buf.data(),sizeof(buf))) {error="Invalid guest setjmp buffer";return false;}
+            if(!WriteMemory(frame.x[0],buf.data(),sizeof(buf))) {error="Invalid guest setjmp buffer";return false;}
             frame.x[0]=0;
         } else if(thunk.target == reinterpret_cast<uintptr_t>(&dsr_longjmp)) {
             std::array<uint64_t,22> buf{};

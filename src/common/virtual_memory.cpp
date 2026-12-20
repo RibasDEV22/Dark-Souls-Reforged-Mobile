@@ -13,6 +13,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <cstring>
+#include <vector>
 #else
 #include <sys/mman.h>
 #include <unistd.h>
@@ -21,21 +22,54 @@
 namespace dsr::vm {
 #if defined(_WIN32)
 namespace {
+// VM-owned ranges use a compact per-page permission table. The table and
+// mapping lifetime share the same lock; no per-load VirtualQuery or kernel
+// copy is needed for known, committed pages. Shared host objects stay on
+// the conservative OS-validated path.
+constexpr uint8_t kCommitted=8;
+size_t HostPage(){static const size_t p=[](){SYSTEM_INFO i{};GetSystemInfo(&i);return size_t(i.dwPageSize);}();return p;}
+struct Owned {
+    size_t size;
+    std::vector<uint8_t> pages;
+    Owned(size_t n,uint8_t access):size(n),pages((n-1)/HostPage()+1,access){}
+};
 struct Regions {
     std::shared_mutex lock;
-    std::map<uintptr_t, size_t> owned, shared;
+    std::map<uintptr_t, Owned> owned;
+    std::map<uintptr_t,size_t> shared;
 };
+using OwnedMap=std::map<uintptr_t,Owned>;
+template<class M> auto Owner(M& ranges,uint64_t address,size_t size){
+    auto found=ranges.end();
+    if(!size||address>UINT64_MAX-size)return found;
+    auto it=ranges.upper_bound(uintptr_t(address));
+    if(it==ranges.begin())return found;
+    --it;const uint64_t offset=address-it->first;
+    if(offset<=it->second.size&&size<=it->second.size-offset)return it;
+    return found;
+}
+template<class It> bool PageAccess(It it,uint64_t addr,size_t n,uint8_t bits){
+    size_t lo=(addr-it->first)/HostPage(),hi=(addr-it->first+n-1)/HostPage();
+    for(size_t i=lo;i<=hi;++i)if((it->second.pages[i]&bits)!=bits)return false;
+    return true;
+}
+void MarkPages(OwnedMap::iterator it,uint64_t addr,size_t n,uint8_t bits){
+    size_t lo=(addr-it->first)/HostPage(),hi=(addr-it->first+n-1)/HostPage();
+    std::fill(it->second.pages.begin()+lo,it->second.pages.begin()+hi+1,bits);
+}
 Regions& Memory() { static auto* r = new Regions; return *r; }
 bool InRanges(const std::map<uintptr_t,size_t>& ranges, uint64_t address, size_t size) {
     if (!size || address > UINT64_MAX - size) return false;
-    auto it = ranges.upper_bound(uintptr_t(address));
-    if (it == ranges.begin()) return false;
-    --it;
-    const uint64_t offset = address - it->first;
-    return offset <= it->second && size <= it->second - offset;
+    // Host data registrations may overlap (an exported field within a
+    // larger object). Do not let the closest smaller entry hide its parent.
+    auto it=ranges.upper_bound(uintptr_t(address));
+    while(it!=ranges.begin()){--it;const uint64_t offset=address-it->first;
+        if(offset<=it->second&&size<=it->second-offset)return true;
+    }
+    return false;
 }
 bool Contains(const Regions& r, uint64_t address, size_t size) {
-    return InRanges(r.owned,address,size) || InRanges(r.shared,address,size);
+    return Owner(r.owned,address,size)!=r.owned.end() || InRanges(r.shared,address,size);
 }
 bool VerifyPages(uint64_t address, size_t size, bool write, bool executable) {
     uint64_t end = address + size;
@@ -66,23 +100,36 @@ void ForgetShared(void* address) {
     auto& r=Memory(); std::unique_lock lock(r.lock); r.shared.erase(uintptr_t(address));
 }
 bool ReadGuest(uint64_t address, void* out, size_t size, bool executable) {
-    auto& r = Memory();
-    std::shared_lock lock(r.lock);
-    if (!out || !(executable ? InRanges(r.owned,address,size) : Contains(r,address,size)) || !VerifyPages(address, size, false, executable)) return false;
-    // OS validates the actual access too; no unsafe dereference of guest PCs.
-    SIZE_T read = 0;
-    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), out, size, &read) && read == size;
+    auto& r=Memory();std::shared_lock lock(r.lock);
+    if(!out||!size||address>UINT64_MAX-size)return false;
+    auto it=Owner(r.owned,address,size);
+    if(it!=r.owned.end()){
+        uint8_t required=kCommitted|Read|(executable?Execute:0);
+        if(!PageAccess(it,address,size,required))return false;
+        // Geometry watch changes RW to RO only; reads remain valid. Other
+        // protection changes are serialized with the registry lock.
+        std::memcpy(out,reinterpret_cast<const void*>(address),size);
+        return true;
+    }
+    if(executable||!InRanges(r.shared,address,size)||!VerifyPages(address,size,false,false))return false;
+    SIZE_T read=0;
+    return ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(address),out,size,&read)&&read==size;
 }
 bool GuestWritable(uint64_t address,size_t size) {
     auto& r=Memory();std::shared_lock lock(r.lock);
-    return Contains(r,address,size)&&VerifyPages(address,size,true,false);
+    auto it=Owner(r.owned,address,size);
+    if(it!=r.owned.end()&&!PageAccess(it,address,size,kCommitted|Write))return false;
+    // Write-watch may have temporarily protected geometry; OS permission is
+    // still checked on writes until its lock-free tracking is integrated.
+    return (it!=r.owned.end()||InRanges(r.shared,address,size))&&VerifyPages(address,size,true,false);
 }
 bool WriteGuest(uint64_t address, const void* in, size_t size) {
-    auto& r = Memory();
-    std::unique_lock lock(r.lock);
-    if (!in || !Contains(r, address, size) || !VerifyPages(address, size, true, false)) return false;
-    std::memcpy(reinterpret_cast<void*>(address), in, size);
-    return true;
+    auto& r=Memory();std::unique_lock lock(r.lock);
+    if(!in)return false;
+    auto it=Owner(r.owned,address,size);
+    if(it!=r.owned.end()&&!PageAccess(it,address,size,kCommitted|Write))return false;
+    if((it==r.owned.end()&&!InRanges(r.shared,address,size))||!VerifyPages(address,size,true,false))return false;
+    std::memcpy(reinterpret_cast<void*>(address),in,size);return true;
 }
 bool CompareWriteGuest(uint64_t address, const void* expected, const void* value, size_t size) {
     auto& r = Memory();
@@ -109,9 +156,7 @@ bool CompareWriteGuest(uint64_t address, const void* expected, const void* value
 #endif
 size_t PageSize() {
 #if defined(_WIN32)
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    return info.dwPageSize;
+    return HostPage();
 #else
     const long p = sysconf(_SC_PAGESIZE);
     return p > 0 ? static_cast<size_t>(p) : 4096;
@@ -122,7 +167,7 @@ void* Reserve(size_t size) {
     if (!size) return nullptr;
 #if defined(_WIN32)
     void* p = VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
-    if (p) { auto& r = Memory(); std::unique_lock lock(r.lock); r.owned.emplace(reinterpret_cast<uintptr_t>(p), size); }
+    if (p) { auto& r = Memory(); std::unique_lock lock(r.lock); r.owned.try_emplace(reinterpret_cast<uintptr_t>(p),size,0); }
     return p;
 #else
     auto* p = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -133,8 +178,10 @@ bool CommitReadWrite(void* address, size_t size) {
     if (!address || !size) return false;
 #if defined(_WIN32)
     auto& r = Memory(); std::unique_lock lock(r.lock);
-    return InRanges(r.owned, reinterpret_cast<uintptr_t>(address), size) &&
-           VirtualAlloc(address, size, MEM_COMMIT, PAGE_READWRITE) == address;
+    auto it=Owner(r.owned,uintptr_t(address),size);
+    if(it==r.owned.end()||uintptr_t(address)%HostPage()||
+       VirtualAlloc(address,size,MEM_COMMIT,PAGE_READWRITE)!=address)return false;
+    MarkPages(it,uintptr_t(address),size,kCommitted|Read|Write);return true;
 #else
     return mprotect(address, size, PROT_READ | PROT_WRITE) == 0;
 #endif
@@ -143,10 +190,13 @@ bool DiscardReadWrite(void* address, size_t size) {
     if (!address || !size) return false;
 #if defined(_WIN32)
     auto& r = Memory(); std::unique_lock lock(r.lock);
-    if (!InRanges(r.owned, reinterpret_cast<uintptr_t>(address), size)) return false;
-    // Unlike MEM_RESET, decommit+commit guarantees zero contents on reuse.
-    return VirtualFree(address, size, MEM_DECOMMIT) &&
-           VirtualAlloc(address, size, MEM_COMMIT, PAGE_READWRITE) == address;
+    auto it=Owner(r.owned,uintptr_t(address),size);
+    if(it==r.owned.end()||uintptr_t(address)%HostPage()||size%HostPage())return false;
+    // Record decommit even if subsequent recommit fails.
+    if(!VirtualFree(address,size,MEM_DECOMMIT))return false;
+    MarkPages(it,uintptr_t(address),size,0);
+    if(VirtualAlloc(address,size,MEM_COMMIT,PAGE_READWRITE)!=address)return false;
+    MarkPages(it,uintptr_t(address),size,kCommitted|Read|Write);return true;
 #else
     return madvise(address, size, MADV_DONTNEED) == 0;
 #endif
@@ -156,7 +206,7 @@ void* MapReadWrite(size_t size) {
     if (!size) return nullptr;
 #if defined(_WIN32)
     void* p = VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (p) { auto& r = Memory(); std::unique_lock lock(r.lock); r.owned.emplace(reinterpret_cast<uintptr_t>(p), size); }
+    if (p) { auto& r = Memory(); std::unique_lock lock(r.lock); r.owned.try_emplace(reinterpret_cast<uintptr_t>(p),size,kCommitted|Read|Write); }
     return p;
 #else
     void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -175,7 +225,10 @@ int Protect(void* address, size_t size, int protection) {
     else if (protection & Read) mode = PAGE_READONLY;
     auto& r = Memory(); std::unique_lock lock(r.lock);
     DWORD previous = 0;
-    return VirtualProtect(address, size, mode, &previous) ? 0 : -1;
+    auto it=Owner(r.owned,uintptr_t(address),size);
+    if(!VirtualProtect(address,size,mode,&previous))return -1;
+    if(it!=r.owned.end())MarkPages(it,uintptr_t(address),size,kCommitted|uint8_t(protection)|((protection&Write)?Read:0));
+    return 0;
 #else
     int mode = PROT_NONE;
     if (protection & Read) mode |= PROT_READ;

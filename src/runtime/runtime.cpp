@@ -54,8 +54,11 @@ void* FindSdkData(const std::string& name, uint64_t size_hint) {
     for (const auto& s : rt.sdk_nso.symbols) {
         if (!s.defined() || s.name != name || s.type != loader::STT_OBJECT) continue;
         uint64_t size = s.size ? s.size : size_hint;
-        if (s.value + size > rt.sdk_nso.image.size()) return nullptr;
-        auto& copy = SdkDataCopies()[name];
+        if(s.value>rt.sdk_nso.image.size()||size>rt.sdk_nso.image.size()-s.value)return nullptr;
+        auto& copies=SdkDataCopies();
+        auto found=copies.find(name);
+        if(found!=copies.end())return found->second.data(); // pointer must survive every import relocation
+        auto& copy=copies[name];
         copy.assign(rt.sdk_nso.image.begin() + s.value, rt.sdk_nso.image.begin() + s.value + size);
         copy.resize(std::max<size_t>(copy.size(), 16));
         LOGD(kTag, "data import %s copied from sdk (%llu bytes)", name.c_str(), (unsigned long long)size);

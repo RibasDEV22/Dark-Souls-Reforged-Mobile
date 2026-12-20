@@ -11,6 +11,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace dsr::arch::x64 {
 struct Frame {
@@ -18,6 +19,7 @@ struct Frame {
     std::array<std::array<uint64_t, 2>, 32> v{};
     uint64_t sp = 0, pc = 0;
     uint32_t pstate = 0, fpcr = 0, fpsr = 0;
+    std::vector<uint64_t> stack_args; // initial host-to-guest arguments beyond registers
 };
 using Bridge = bool (*)(uintptr_t, Frame&, std::string&);
 void RegisterBridge(uintptr_t target, Bridge bridge);
@@ -28,6 +30,7 @@ bool CheckWritableMemory(uint64_t address, size_t size);
 bool Execute(Frame& frame, std::string& error);
 void NotifyCodeChanged();
 bool CurrentGuestStack(uintptr_t* base, size_t* size);
+bool ConfigureGuestStack(void* supplied,size_t size);
 uintptr_t CurrentGuestReturnAddress();
 uintptr_t CurrentGuestFrameAddress();
 
@@ -69,9 +72,9 @@ struct Cursor {
     }
     template<class T> void Pack(Frame& frame, T value) {
         if constexpr (Floating<T>) {
-            if (fp < 8) frame.v[fp++][0] = Encode(value); else valid = false;
+            if (fp < 8) frame.v[fp++][0] = Encode(value); else frame.stack_args.push_back(Encode(value));
         } else {
-            if (gp < 8) frame.x[gp++] = Encode(value); else valid = false;
+            if (gp < 8) frame.x[gp++] = Encode(value); else frame.stack_args.push_back(Encode(value));
         }
     }
 };
