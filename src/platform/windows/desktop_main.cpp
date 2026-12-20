@@ -29,16 +29,27 @@ namespace {
 using namespace dsr;
 constexpr UINT kTextRequest=WM_APP+12;
 constexpr UINT kRuntimeFinished=WM_APP+13;
+constexpr UINT kNotice=WM_APP+14;
+std::mutex g_notice_lock;
+std::wstring g_notice;
+void Notice(const char* message);
 HWND g_window=nullptr,g_text_window=nullptr;
 std::filesystem::path g_data;
 std::mutex g_text_lock;
 struct TextRequest {std::wstring title,initial;int limit;};
 std::unique_ptr<TextRequest> g_text_request;
+bool g_text_creating=false;
 
 std::string Utf8(const std::filesystem::path& path){
     auto utf=path.generic_u8string();return {reinterpret_cast<const char*>(utf.data()),utf.size()};
 }
 std::wstring Utf16(const char* text){return desktop::files::Wide(text);}
+void Notice(const char* message){
+    std::lock_guard lock(g_notice_lock);
+    g_notice=Utf16(message?message:"");
+    if(g_notice.size()>512)g_notice.resize(512);
+    if(g_window)PostMessageW(g_window,kNotice,0,0);
+}
 int CreateUserFile(const char* name,const char*){
     if(!name||!*name)return -1;
     const auto local=std::filesystem::u8path(name);
@@ -47,7 +58,7 @@ int CreateUserFile(const char* name,const char*){
 }
 bool RequestText(const char* title,const std::u16string& initial,int max_length){
     std::lock_guard lock(g_text_lock);
-    if(!g_window||g_text_request||g_text_window)return false;
+    if(!g_window||g_text_request||g_text_window||g_text_creating)return false;
     auto req=std::make_unique<TextRequest>();
     req->title=Utf16(title?title:"Enter text");
     req->initial.assign(initial.begin(),initial.end());
@@ -68,15 +79,16 @@ LRESULT CALLBACK TextProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
 }
 void ShowTextRequest(){
     std::unique_ptr<TextRequest> req;
-    {std::lock_guard lock(g_text_lock);req=std::move(g_text_request);}
+    // Hold the request reservation until its native window has been created.
+    {std::lock_guard guard(g_text_lock);req=std::move(g_text_request);g_text_creating=bool(req);}
     if(!req)return;
     WNDCLASSW wc{};wc.lpfnWndProc=TextProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"DSRMTextInput";
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
     RegisterClassW(&wc);
     HWND dialog=CreateWindowExW(WS_EX_DLGMODALFRAME,wc.lpszClassName,req->title.c_str(),
         WS_CAPTION|WS_SYSMENU|WS_POPUP,CW_USEDEFAULT,CW_USEDEFAULT,460,150,g_window,nullptr,wc.hInstance,nullptr);
+    {std::lock_guard guard(g_text_lock);g_text_creating=false;g_text_window=dialog;}
     if(!dialog){platform::DeliverText(false,{});return;}
-    {std::lock_guard lock(g_text_lock);g_text_window=dialog;}
     HWND edit=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",req->initial.c_str(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,
         12,12,420,28,dialog,reinterpret_cast<HMENU>(100),wc.hInstance,nullptr);
     SendMessageW(edit,EM_SETLIMITTEXT,req->limit,0);
@@ -111,7 +123,7 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
     auto hwnd=host.Window();g_window=hwnd;
     host.ReleaseProbe(); // the actual renderer owns instance/surface/device
     video::SetNativeWindow(hwnd);
-    platform::SetCreateUserFile(CreateUserFile);platform::SetRequestText(RequestText);
+    platform::SetCreateUserFile(CreateUserFile);platform::SetRequestText(RequestText);platform::SetShowNotice(Notice);
     platform::SetOutputSize(1280,720);
     desktop::DesktopInput input;
     if(!input.Attach(hwnd))LOGW("desktop","Raw Input unavailable; keyboard and XInput remain available if foreground.");
@@ -127,6 +139,15 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
         PostMessageW(hwnd,kRuntimeFinished,0,0);
     });
     bool closing=false;
+    std::wstring notice;
+    ULONGLONG notice_until=0;
+    auto updateTitle=[&](double fps){
+        std::wstring title=L"DSRM Desktop";
+        if(settings.show_fps){wchar_t value[40]{};std::swprintf(value,40,L" | %.1f FPS",fps);title+=value;}
+        if(GetTickCount64()<notice_until&&!notice.empty())title+=L" | "+notice;
+        SetWindowTextW(hwnd,title.c_str());
+    };
+    double measured_fps=0;
     uint64_t last_frames=platform::FramesPresented(),last_tick=GetTickCount64();
     auto save=[&]{if(!settings.Save())LOGW("desktop","Could not persist desktop settings");};
     auto action=[&](desktop::QuickAction choice){
@@ -137,7 +158,7 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
         case Fullscreen:settings.fullscreen=!settings.fullscreen;borderless.Set(hwnd,settings.fullscreen);save();break;
         case Saves:OpenFolder(hwnd,g_data/"saves");break;
         case Logs:OpenFolder(hwnd,g_data/"logs");break;
-        case Fps:settings.show_fps=!settings.show_fps;save();if(!settings.show_fps)SetWindowTextW(hwnd,L"DSRM Desktop");break;
+        case Fps:settings.show_fps=!settings.show_fps;save();updateTitle(measured_fps);break;
         case Exit:PostQuitMessage(0);break;
         default:break;
         }
@@ -154,6 +175,10 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
             }
             if(msg.message==kTextRequest){input.SetSuspended(true);ShowTextRequest();if(!g_text_window)input.SetSuspended(false);continue;}
             if(msg.message==kRuntimeFinished)continue;
+            if(msg.message==kNotice){
+                {std::lock_guard lock(g_notice_lock);notice=g_notice;}
+                notice_until=GetTickCount64()+5000;updateTitle(measured_fps);continue;
+            }
             if(msg.hwnd==hwnd&&(msg.message==WM_KILLFOCUS||(msg.message==WM_ACTIVATEAPP&&!msg.wParam)))input.SetSuspended(true);
             if(msg.hwnd==hwnd&&(msg.message==WM_SETFOCUS||(msg.message==WM_ACTIVATEAPP&&msg.wParam))&&!g_text_window)input.SetSuspended(false);
             if(msg.hwnd==hwnd&&(msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN||msg.message==WM_KEYUP||msg.message==WM_SYSKEYUP)){
@@ -161,6 +186,8 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
                 UINT key=UINT(msg.wParam);
                 // Function keys belong solely to the desktop front end.
                 bool shortcut=key==VK_F1||key==VK_F2||key==VK_F3||key==VK_F4||key==VK_F5||key==VK_F6||key==VK_F10||key==VK_F11;
+                // Alt+F4 must pass to DefWindowProc, not open Controls.
+                if(key==VK_F4&&msg.message==WM_SYSKEYDOWN&&(msg.lParam&(1ll<<29)))shortcut=false;
                 if(shortcut){
                     if(down&&!(msg.lParam&(1ll<<30))&&!g_text_window){
                         using namespace desktop;
@@ -202,10 +229,10 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
         const auto now=GetTickCount64();
         if(now-last_tick>=1000){
             const auto frames=platform::FramesPresented();
-            if(settings.show_fps){
-                wchar_t title[100]{};
-                std::swprintf(title,100,L"DSRM Desktop | %.1f FPS",double(frames-last_frames)*1000.0/double(now-last_tick));
-                SetWindowTextW(hwnd,title);
+            measured_fps=double(frames-last_frames)*1000.0/double(now-last_tick);
+            if(settings.show_fps||notice_until){
+                if(now>=notice_until){notice_until=0;notice.clear();}
+                updateTitle(measured_fps);
             }
             last_frames=frames;last_tick=now;
         }
@@ -241,8 +268,13 @@ int wmain(int argc,wchar_t** argv){
         if(launcher||run)MessageBoxW(nullptr,Utf16(msg.c_str()).c_str(),L"DSRM Desktop",MB_OK|MB_ICONERROR);
         return 1;
     };
+    struct StorageLock {HANDLE h=INVALID_HANDLE_VALUE;~StorageLock(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}} storage;
     if(!gpu){
         if(!PrepareStorage(error))return failure(error);
+        // The shared save implementation is process-local. Two desktop
+        // instances must never write the same save directory concurrently.
+        storage.h=CreateFileW((g_data/L"runtime.lock").c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(storage.h==INVALID_HANDLE_VALUE)return failure("Desktop data is already in use or could not be locked.");
         settings.Load(g_data);
         if(launcher&&!settings.Launch())return 0;
         const auto path=launcher?settings.directory:std::filesystem::path(argv[2]);
@@ -253,6 +285,7 @@ int wmain(int argc,wchar_t** argv){
         cfg.dry_run=inspect;
         dsr::InstallCrashHandler();
         if(!dsr::LoadGame(cfg,&error))return failure("Load failed: "+error);
+        if(!inspect&&!dsr::arch::CanExecuteGuest())return failure("Guest execution backend is unavailable.");
         dsr::LogImportReport(true);
         if(inspect)return 0;
     }

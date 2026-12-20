@@ -73,11 +73,11 @@ bool DesktopInput::Held(int key) const {
     return Key(key)||(key>=0&&key<int(until_.size())&&until_[key]>GetTickCount64());
 }
 void DesktopInput::OnKey(WPARAM key,bool down) {
-    if(!down||key>=until_.size()||suspended_||!window_||GetForegroundWindow()!=window_)return;
+    if(!down||key>=until_.size()||suspended_||wait_release_||!window_||GetForegroundWindow()!=window_)return;
     until_[key]=GetTickCount64()+42;mouse_mode_=true;
 }
 void DesktopInput::OnRawInput(HRAWINPUT handle) {
-    if(!window_||suspended_||GetForegroundWindow()!=window_||IsIconic(window_))return;
+    if(!window_||suspended_||wait_release_||GetForegroundWindow()!=window_||IsIconic(window_))return;
     RAWINPUT raw{};UINT bytes=sizeof(raw);
     if(GetRawInputData(handle,RID_INPUT,&raw,&bytes,sizeof(RAWINPUTHEADER))==UINT(-1)||raw.header.dwType!=RIM_TYPEMOUSE)return;
     const auto& m=raw.data.mouse;
@@ -89,7 +89,7 @@ void DesktopInput::OnRawInput(HRAWINPUT handle) {
     if(!capture_enabled_||input_context::Menu(input_context::Current()))return;
     mouse_mode_=true;last_mouse_=GetTickCount64();
     float x=float(m.lLastX)*sensitivity_, y=float(m.lLastY)*sensitivity_*(invert_?1.f:-1.f);
-    if(dsr::input::DesktopMouseHookReady()){
+    if(captured_&&dsr::input::DesktopMouseHookReady()){
         dsr::input::SetDesktopMouseActive(true);direct_=true;
         dsr::input::AddDesktopMouseCounts(x*.045f,y*.045f);
     }else{
@@ -103,12 +103,7 @@ dsr::input::PadState DesktopInput::Poll() {
     if(!focused||suspended_){if(foreground_||captured_)ReleaseCapture();foreground_=false;wait_release_=true;return out;}
     foreground_=true;
     bool menu=input_context::Menu(input_context::Current());
-    if(wait_release_){
-        bool pressed=false;
-        for(int k=1;k<256;++k)if(Key(k)){pressed=true;break;}
-        if(pressed){Clear();return out;}wait_release_=false;
-    }
-    if (auto get = InputAPI()) {
+     if (auto get = InputAPI()) {
         for (DWORD i=0; i<XUSER_MAX_COUNT; ++i) {
             XINPUT_STATE state{};
             if (get(i, &state) != ERROR_SUCCESS) continue;
@@ -129,13 +124,19 @@ dsr::input::PadState DesktopInput::Poll() {
             break;
         }
     }
+    if(wait_release_){
+        bool pressed=out.buttons||out.lx||out.ly||out.rx||out.ry;
+        for(int k=1;k<256&&!pressed;++k)if(Key(k))pressed=true;
+        if(pressed){Clear();return {};}
+        wait_release_=false;
+    }
     if(out.rx||out.ry){mouse_mode_=false;}
     // Keyboard input and motion select mouse mode; physical controller is still available.
     if(Held('W')||Held('A')||Held('S')||Held('D')||Held(VK_LBUTTON)||Held(VK_RBUTTON))mouse_mode_=true;
     RefreshCapture(menu);
     bool use_direct=registered_&&captured_&&!menu&&mouse_mode_&&DesktopMouseHookReady();
     if(use_direct!=direct_){SetDesktopMouseActive(use_direct);direct_=use_direct;}
-    if(!menu&&capture_enabled_&&mouse_mode_&&!use_direct){
+    if(captured_&&!menu&&capture_enabled_&&mouse_mode_&&!use_direct){
         if(GetTickCount64()-last_mouse_<=30){
             out.rx=int(std::clamp(dx_*1100.f,-32767.f,32767.f));
             out.ry=int(std::clamp(dy_*1100.f,-32767.f,32767.f));
@@ -155,10 +156,13 @@ dsr::input::PadState DesktopInput::Poll() {
         }
     }
     button(VK_ESCAPE,kPlus);
+    // Native menus on an unrecognized build may not publish a context.
+    // These dedicated keyboard bindings still provide a confirm/back path.
+    button(VK_RETURN,confirm);button(VK_BACK,cancel);
     button(VK_LEFT,kLeft);button(VK_RIGHT,kRight);button(VK_UP,kUp);button(VK_DOWN,kDown);
     button('G',kMinus);
     if(menu){
-        button('E',confirm);button(VK_RETURN,confirm);button(VK_BACK,cancel);button(VK_SPACE,cancel);
+        button('E',confirm);button(VK_SPACE,cancel);
         button('R',kY);button('F',kX);
     }else{
         button('E',confirm);button(VK_SPACE,cancel);button('R',kY);button('F',kX);

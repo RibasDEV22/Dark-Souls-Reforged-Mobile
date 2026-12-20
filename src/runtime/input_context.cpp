@@ -3,6 +3,9 @@
 #include "runtime/player_reader.h"
 #include "hle/os/heap.h"
 #include "common/log.h"
+#if defined(_WIN32)
+#include "common/virtual_memory.h"
+#endif
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -32,8 +35,12 @@ bool InRange(uintptr_t base,size_t size,uintptr_t p,size_t n){
 }
 template<class T> bool Read(uintptr_t base,size_t size,uintptr_t p,T& v) {
     if(!InRange(base,size,p,sizeof(T)) || p%alignof(T))return false;
+    #if defined(_WIN32)
+    return vm::ReadGuest(p,&v,sizeof(T));
+    #else
     std::memcpy(&v,reinterpret_cast<const void*>(p),sizeof(T));
     return true;
+    #endif
 }
 void Publish(Kind kind,uint32_t sig,unsigned reason,uint32_t now,Navigation nav=Navigation::Adaptive){
     if(kind!=priorKind || sig!=priorSignature || nav!=priorNav){
@@ -79,7 +86,11 @@ void Observe(){
     menu_swipe::State state{};
     // Guest heap is already committed. No /proc reads or guest calls from Android.
     // Only the relevant contiguous native table is copied, at most once per 16 ms.
+    #if defined(_WIN32)
+    if(!vm::ReadGuest(manager+0x30,state.words.data(),sizeof(state.words))){Publish(Kind::Unknown,0,3,now);return;}
+    #else
     std::memcpy(state.words.data(),reinterpret_cast<const void*>(manager+0x30),sizeof(state.words));
+    #endif
     uint8_t dialog=0;
     if(!Read(moduleBase,moduleSize,moduleBase+0x230656a,state.extra) ||
        !Read(moduleBase,moduleSize,moduleBase+0x23050f8,dialog)){

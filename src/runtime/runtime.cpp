@@ -191,10 +191,21 @@ void* GameThread(void*) {
 
 int RunGame() {
     Runtime& rt = GetRuntime();
-    if (rt.config.dry_run || !arch::CanExecuteGuest()) {
+    if (rt.config.dry_run) {
         LOGW(kTag, "dry run: guest code is not executed");
         return 0;
     }
+#if defined(DSR_X64_GAME_RUNTIME)
+    if (!arch::CanExecuteGuest()) {
+        LOGE(kTag, "desktop guest execution backend unavailable");
+        return 1;
+    }
+#else
+    if (!arch::CanExecuteGuest()) {
+        LOGW(kTag, "dry run: guest code is not executed");
+        return 0;
+    }
+#endif
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, kMainThreadStack + kHostStackExtra);
