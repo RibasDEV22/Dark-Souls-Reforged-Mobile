@@ -182,10 +182,14 @@ void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState
             const auto& t=tracks[layer];
             const int resolved=t.id>=0?t.id:ids[1-layer];
             if(resolved<0||resolved>0xffffff)continue;
-            v[idWord]=resolved;v[idWord+1]=slot;
-            // A queued request may still point at the previous track until
-            // the native consumer advances. Do not publish that combination.
-            if(t.id!=resolved||(!t.loop&&t.id!=request&&heap.Read<uint8_t>(ss+size_t(slot)*0xa8+0xa1)))continue;
+            const bool pending=heap.Read<uint8_t>(ss+size_t(slot)*0xa8+0xa1)!=0;
+            const bool requestedLoop=SlotLoops(heap,ss,slot);
+            const bool coherent=network_animation::ConsistentPendingTrack(pending,request,requestedLoop,t.id,t.loop);
+            // A queued bool is affirmative raw state, but its previous
+            // resolved clip/clock (including an old grip variant) is not.
+            v[idWord]=!coherent&&requestedLoop&&request>=0&&request<=0xffffff?request:resolved;
+            v[idWord+1]=slot;
+            if(t.id!=resolved||!coherent)continue;
             // Keep raw identity available, but never publish an invalid clock.
             if(!std::isfinite(t.time)||!std::isfinite(t.duration)||t.time<0.f||
                t.duration<=0.f||t.duration>120.f||t.time>t.duration+.25f||t.state<0||t.state>0x3fffffff)continue;

@@ -8,7 +8,7 @@ namespace dsr::player_mimic::animation {
 template<class SubmitClip>
 inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const NetState& v,
     uintptr_t entity,uintptr_t dc,uintptr_t ds,Clock::time_point now,int l,int id,int slot,int base,
-    bool ending,bool sourceBodyPair,bool sharedTrigger,bool splitUpperTrigger,bool independentUpper,
+    bool ending,int64_t sampleAge,bool sourceBodyPair,bool sharedTrigger,bool splitUpperTrigger,bool independentUpper,
     network_animation::TriggerLedger& ledger,network_animation::TriggerIds& triggerIds,
     std::array<bool,29>& reserved,unsigned& budget,SubmitClip&& submitClip){
 
@@ -16,9 +16,13 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                 const int token=v[base+4];
                 // Missing tokens cannot be deduplicated. Leave the native
                 // track alone until the sender provides a real instance.
-                if(token<0){reserved[slot]=true;return true;}
                 const int duration=v[base+1],elapsed=v[base];
-                const bool expired=ending||duration<=35||duration>120000||elapsed<0||elapsed>=duration-35;
+                const bool expired=ending||!network_animation::SourceActionOpen(
+                    elapsed,duration,v[base+3]/2,v[base+2],sampleAge);
+                if(token<0){
+                    if(expired)return false;
+                    reserved[slot]=true;return true;
+                }
                 const bool duplicate=ledger.Seen(token)||(l==1&&sharedTrigger);
                 if(expired||duplicate){
                     // A paired upper action is represented by the lower
@@ -34,7 +38,7 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                     const bool slotAvailable=l==0||(slot!=n.layerSlot[0]&&(!reserved[slot]||upperOnFreePairSlot));
                     if(slotAvailable&&budget&&(n.failedTrigger[l]!=token||now>=n.triggerRetry[l])){
                         // Lease only the remaining source lifetime, with bounded native grace.
-                        const auto deadline=now+std::chrono::milliseconds(duration-elapsed+250);
+                        const auto deadline=now+std::chrono::milliseconds(duration-network_animation::SourceElapsedAt(elapsed,v[base+2],sampleAge)+250);
                         const auto record=ds+size_t(slot)*0xa8;
                         const int requested=heap.Read<int32_t>(record);
                         const auto current=ReadTimeline(heap,dc,slot);
@@ -52,6 +56,7 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                         if(adopt||submitClip(id,slot,l,pair,false,deadline)){
                             if(adopt){
                                 n.playingTriggers[slot]={id,requested,deadline};
+                                n.playingTriggers[slot].sourceLayer=l;
                                 n.clipLoop[slot]=false;
                                 remoteWanted[index][slot]=requested;
                                 const auto ctl=Controller(heap,entity);

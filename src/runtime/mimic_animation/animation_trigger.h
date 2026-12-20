@@ -8,7 +8,7 @@ namespace dsr::network_animation {
 struct TriggerLedger {
     int consumed=-1;
     bool Seen(int token) const {
-        if(consumed<0)return false;
+        if(token<0||consumed<0)return false;
         if(token==consumed)return true;
         constexpr int halfRange=0x3fffffff;
         return token<consumed ? consumed-token<=halfRange : token-consumed>halfRange;

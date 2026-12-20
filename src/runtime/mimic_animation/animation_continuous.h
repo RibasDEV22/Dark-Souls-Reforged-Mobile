@@ -44,6 +44,11 @@ struct LoopWatch {
     }
     void Reset(){key=-1;since=-1;}
 };
+// Do not combine the previous resolved timeline with an incompatible queued
+// request. Resolved variants are accepted after the native consumer settles.
+constexpr bool ConsistentPendingTrack(bool pending,int request,bool requestLoop,int resolved,bool trackLoop){
+    return !pending||(request>=0&&request==resolved&&requestLoop==trackLoop);
+}
 // A different resolved clip is acceptable only when its identity is
 // corroborated by the source layer and the destination request.
 constexpr bool ConfirmedRepeatTrack(int expected,int resolved,int actual,bool requestMatches,bool repeating,bool active){
@@ -125,6 +130,16 @@ inline float SlowLoopAdvance(float time,float duration,float error,float remoteR
        remoteRate<0.f||remoteRate>=sourceRate*.8f||error<.09f||
        error>.35f||time>=duration-.03f)return time;
     return std::min(time+std::min(error*.15f,.018f),duration-.02f);
+}
+// Small corrections compensate only measured missing native advancement.
+// Never push a looping clock into its wrap boundary; let native consume it.
+inline float MissingLoopProgress(float time,float duration,float sourceRate,float measured,float dt){
+    if(!std::isfinite(time)||!std::isfinite(duration)||!std::isfinite(sourceRate)||
+       !std::isfinite(measured)||!std::isfinite(dt)||time<0.f||duration<=.035f||
+       sourceRate<=.05f||sourceRate>4.f||measured<0.f||measured>=sourceRate*.8f||
+       dt<.008f||dt>.12f||time>=duration-.035f)return time;
+    const float next=time+std::min((sourceRate-measured)*dt,.018f);
+    return std::max(time,std::min(next,duration-.035f));
 }
 // A stale track index is not proof of an allocated native track.
 constexpr bool UnresolvedTrackMayBeLive(bool loop,bool keyInRange,bool verifiedTrack){

@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <cstdint>
 namespace dsr::network_animation {
 enum class TriggerReleaseDecision { Keep, Forget, Stop };
 // Source completion is independent of the destination's live ownership.
@@ -11,6 +12,34 @@ static_assert(SourceTriggerEnded(995,1000,2));
 static_assert(SourceTriggerEnded(100,1000,3));
 static_assert(!SourceTriggerEnded(500,1000,2));
 static_assert(!SourceTriggerEnded(0,0,2));
+// Late snapshots (including retrying the exact same packet) must not
+// start a one-shot whose source window has already elapsed. Use the
+// measured source rate when available; never extrapolate faster than 1x.
+constexpr int64_t SourceElapsedAt(int elapsed,int rate,int64_t ageMs){
+    const int boundedRate=rate>=0&&rate<=4000?(rate>1000?1000:rate):1000;
+    return int64_t(elapsed)+(ageMs>=0&&ageMs<=300?ageMs*boundedRate/1000:0);
+}
+constexpr bool SourceActionOpen(int elapsed,int duration,int state,int rate,int64_t ageMs){
+    return ageMs>=0&&ageMs<=300&&elapsed>=0&&duration>35&&duration<=120000&&
+        state>=0&&state<3&&SourceElapsedAt(elapsed,rate,ageMs)<duration-35;
+}
+// Observe a real, same-allocation clock after the source has relinquished
+// the action. A lease deadline alone cannot prove a stranded pose.
+struct TriggerProgress {
+    int token=-1;
+    float time=-1.f;
+    int64_t since=-1,last=-1;
+    void Reset(){*this={};}
+    bool Observe(int observed,float at,int64_t now){
+        if(observed<0||now<0||!std::isfinite(at)||at<0.f){Reset();return false;}
+        if(token!=observed||since<0||now<last||now-last>150||
+           std::fabs(at-time)>=.002f){
+            token=observed;time=at;since=last=now;return false;
+        }
+        last=now;
+        return now-since>=200;
+    }
+};
 // Destination clocks can reach their terminal frame without changing state.
 // Keep the tolerance tight: never treat a running loop or an invalid clock
 // as elapsed, and do not retire an action merely because its lease expired.
@@ -21,12 +50,12 @@ inline bool NativeTriggerEnded(float time,float duration,int state,bool loop,boo
 // A completed matching one-shot may retain its final blend pose until an
 // explicit native stop. Never infer completion from a missing/pending track.
 constexpr TriggerReleaseDecision TriggerRelease(bool owned,bool sameRequest,bool pending,
-                                               bool resolved,int state,bool loop,bool expired,bool terminalClock=false){
+                                               bool resolved,int state,bool loop,bool expired,bool terminalClock=false,bool abandonedClock=false){
     using D=TriggerReleaseDecision;
     if(!owned||!sameRequest)return D::Forget;
     if(pending)return D::Keep;
     if(resolved&&(state>=3||(!loop&&terminalClock)))return D::Stop;
-    if(resolved&&loop&&expired)return D::Stop;
+    if(resolved&&expired&&(loop||(abandonedClock&&state>=1&&state<3)))return D::Stop;
     // Preserve the prior bounded ledger lifetime for unresolved tracks,
     // but never stop a native clip on timeout alone.
     if(!resolved&&expired)return D::Forget;

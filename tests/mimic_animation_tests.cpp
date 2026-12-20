@@ -248,6 +248,37 @@ int main(){
     CHECK(PlaybackSampleUsable(0)&&PlaybackSampleUsable(500)&&PlaybackSampleUsable(1200));
     CHECK(!PlaybackSampleUsable(-1)&&!PlaybackSampleUsable(1201));
     CHECK(ActionSampleUsable(300)&&!ActionSampleUsable(301)&&!ActionSampleUsable(500));
+    CHECK(SourceActionOpen(100,500,2,1000,100));
+    CHECK(!SourceActionOpen(100,400,2,1000,280)); // same packet has aged out
+    CHECK(SourceActionOpen(100,400,2,0,280)); // verified paused clock
+    CHECK(!SourceActionOpen(100,400,2,-1,280));
+    CHECK(!SourceActionOpen(100,400,2,1000,301));
+    CHECK(!SourceActionOpen(100,400,3,0,0));
+    CHECK(!SourceActionOpen(-1,400,2,1000,0));
+    CHECK(SourceElapsedAt(100,4000,100)==200); // conservative rate cap
+    CHECK(ConsistentPendingTrack(false,100,true,200,false));
+    CHECK(ConsistentPendingTrack(true,100,true,100,true));
+    CHECK(!ConsistentPendingTrack(true,100,true,200,true));
+    CHECK(!ConsistentPendingTrack(true,100,true,100,false));
+    CHECK(!ConsistentPendingTrack(true,100,false,100,true));
+    TriggerProgress stranded;
+    CHECK(!stranded.Observe(9,.3f,1000));
+    CHECK(!stranded.Observe(9,.3f,1100));
+    CHECK(stranded.Observe(9,.3f,1200));
+    CHECK(!stranded.Observe(9,.31f,1210)); // clock resumes
+    CHECK(!stranded.Observe(10,.31f,1310)); // allocation recycled
+    CHECK(!stranded.Observe(10,.31f,1600)); // observation gap
+    CHECK(!stranded.Observe(10,-1.f,1700)); // invalid clock
+    CHECK(TriggerRelease(true,true,false,true,2,false,true,false,true)==TriggerReleaseDecision::Stop);
+    CHECK(TriggerRelease(true,true,false,true,2,false,false,false,true)==TriggerReleaseDecision::Keep);
+    CHECK(TriggerRelease(true,true,true,true,2,false,true,false,true)==TriggerReleaseDecision::Keep);
+    CHECK(TriggerRelease(true,false,false,true,2,false,true,false,true)==TriggerReleaseDecision::Forget);
+    CHECK(MissingLoopProgress(.5f,1.f,1.f,.1f,.04f)>.5f);
+    CHECK(MissingLoopProgress(.5f,1.f,1.f,.1f,.04f)<.519f);
+    CHECK(MissingLoopProgress(.97f,1.f,1.f,.1f,.04f)==.97f);
+    CHECK(MissingLoopProgress(.5f,1.f,1.f,.9f,.04f)==.5f);
+    CHECK(MissingLoopProgress(.5f,1.f,1.f,.1f,.2f)==.5f);
+
     CHECK(ExplicitSlotRepeat(1<<14,14)&&!ExplicitSlotRepeat(1<<14,0));
     CHECK(!ExplicitSlotRepeat(-1,14)&&!ExplicitSlotRepeat(1,-1)&&!ExplicitSlotRepeat(1,29));
     CHECK(LocomotionRepeat(20000,0,20000));
@@ -356,6 +387,13 @@ int main(){
     CHECK(!RetireOldLoop(0,2,0,true));
     CHECK(!RetireOldLoop(0,2,14,false));
     InstanceId ids;
+    TriggerLedger wrap;
+    wrap.Consume(0x7ffffffe);
+    CHECK(!wrap.Seen(-1));
+    CHECK(!wrap.Seen(1));
+    wrap.Consume(1);
+    CHECK(wrap.Seen(0x7ffffffe));
+    CHECK(wrap.Seen(1)&&!wrap.Seen(2));
     TriggerLedger triggers;
     const int loop=ids.Observe(100,0,10,2,.8f,true);
     CHECK(ids.Observe(100,0,11,2,.04f,true)==loop);

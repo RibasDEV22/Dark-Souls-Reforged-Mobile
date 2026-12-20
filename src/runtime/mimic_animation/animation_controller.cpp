@@ -6,6 +6,7 @@
 #include "runtime/hybrid_animation/critical_capture.h"
 #include "runtime/mimic_animation/animation_continuous_playback.h"
 #include "runtime/mimic_animation/pair_clip_runtime.h"
+#include <utility>
 
 namespace dsr::player_mimic::animation {
 namespace {
@@ -264,13 +265,15 @@ void ReconcileTimeline(const Heap& heap,uintptr_t local,uintptr_t dc,uintptr_t d
     const int slot=v[idWord+1];
     auto& prev=n.phase[layer];
     // Never change a trigger clock or a track whose controller is not owned.
-    if(hasInstance.load()||v[base]<0||v[idWord]<0||v[base+2]<=0||
+    if(hasInstance.load()||v[base]<0||v[idWord]<0||v[base+2]<=0||v[base+4]<=0||
        !(v[base+3]&1)||v[base+3]/2>=3||slot<0||slot>28||
        !n.layerLoop[layer]||n.layerSlot[layer]!=slot||
        n.clips[slot]<0||remoteWanted[index][slot].load()!=n.clips[slot]||
        heap.Read<int32_t>(ds+size_t(slot)*0xa8)!=n.clips[slot]){prev={};return;}
     const auto t=ReadTimeline(heap,dc,slot);
-    if(t.id!=v[idWord]||!t.clock||t.state>=3||!t.loop||
+    if(t.id!=v[idWord]||!t.clock||t.token<0||t.state<0||t.state>=3||!t.loop||
+       !std::isfinite(t.time)||!std::isfinite(t.duration)||t.time<0.f||t.duration<=0.f||
+       heap.Read<uint8_t>(ds+size_t(slot)*0xa8+0xa1)||
        std::abs(v[base+1]/1000.f-t.duration)>.025f){prev={};return;}
     const float elapsed=std::chrono::duration<float>(now-sampled).count();
     // Drive rate recovery from the render/game frame, not packet arrivals.
@@ -295,8 +298,7 @@ void ReconcileTimeline(const Heap& heap,uintptr_t local,uintptr_t dc,uintptr_t d
     // Replace only the measured missing progression. Do not chase absolute
     // network phase (ambiguous after wrap), restart clips or rewind clocks.
     // Bound the correction to a single frame of source playback.
-    const float missing=std::max(0.f,(sourceRate-measured)*dt);
-    const float next=std::min(t.time+std::min(missing,.05f),t.duration-.001f);
+    const float next=network_animation::MissingLoopProgress(t.time,t.duration,sourceRate,measured,dt);
     if(next<=t.time)return;
     // Paired body tracks may refer to a single native clock.
     if(layer==1&&n.layerLoop[0]&&n.layerSlot[0]>=0&&
@@ -312,6 +314,14 @@ void ReconcileTimeline(const Heap& heap,uintptr_t local,uintptr_t dc,uintptr_t d
     if(aliases(Component(heap,local)))return;
     for(size_t other=0;other<kNetPeers;++other)
         if(other!=index&&aliases(remoteComponents[other].load()))return;
+    // Re-check after the alias scan: a native tick may recycle the track
+    // or advance the clock between observations. Never overwrite that tick.
+    if(Slots(heap,dc)!=ds||heap.Read<uint8_t>(ds+size_t(slot)*0xa8+0xa1))return;
+    const auto current=ReadTimeline(heap,dc,slot);
+    if(current.id!=t.id||current.token!=t.token||current.clock!=t.clock||current.entry!=t.entry||
+       !current.loop||current.state<0||current.state>=3||
+       !std::isfinite(current.time)||std::abs(current.time-t.time)>.001f||next<=current.time||
+       !heap.Contains(t.clock,0x18))return;
     Write(t.clock+0x14,next);prev.time=next;++netPhaseCorrections;
 }
 } // namespace
@@ -339,6 +349,16 @@ void StartRemote(size_t index,RemoteState& state,bool generationChanged){
     state.clips.fill(-1);state.failedClip.fill(-1);state.clipRetry={};
 }
 namespace {
+// Only network-writer bookkeeping is discarded; source token watermarks
+// survive lease gaps and passive/native ownership, so old rolls cannot replay.
+void ResetRemotePlayback(size_t index,RemoteState& n,bool sameGraph){
+    SuspendRemote(index);
+    for(auto& wanted:remoteWanted[index])wanted=-1;
+    auto clean=PreserveOnRetirement(n);
+    clean.clips.fill(-1);clean.failedClip.fill(-1);
+    if(sameGraph)clean.lastManualSourceTick=n.lastManualSourceTick;
+    n=std::move(clean);
+}
 struct RemoteGraph {uintptr_t sc=0,dc=0,ss=0,ds=0,dp=0;explicit operator bool()const{return ds!=0;}};
 RemoteGraph BindRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,size_t index,RemoteState& n){
     if(!IsolatedAnimation(rt,heap,local,entity)){SuspendRemote(index);++netAnimUnavailable;return {};}
@@ -348,17 +368,10 @@ RemoteGraph BindRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,u
     if(ds==updateMimicSlots.load()){SuspendRemote(index);++netAnimUnavailable;return {};}
     for(size_t other=0;other<kNetPeers;++other)if(other!=index&&ds==remoteSlots[other].load()){SuspendRemote(index);++netAnimUnavailable;return {};}
     if(remoteSlots[index].load()!=ds||remoteComponents[index].load()!=dc){
-        remoteNativeLoopGrant[index]=0;n.nativeLoop.Cancel();remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;
-        for(auto& wanted:remoteWanted[index])wanted=-1;
+        ResetRemotePlayback(index,n,false);
+        remoteTicks[index]=0;remoteLastTick[index]=0;
         remoteComponents[index]=dc;
         remoteSlots[index]=ds;
-        n.clips.fill(-1);n.clipLoop={};n.loopWatch={};n.failedClip.fill(-1);n.clipRetry={};
-        n.layerId.fill(-1);n.layerSlot.fill(-1);n.layerMissing={};n.layerLoop={};
-        n.continuousRaw.fill(-1);n.continuousGrip.fill(-1);
-        n.clockToken.fill(-1);n.tokenRetry={};n.phase={};
-        n.failedTrigger.fill(-1);n.triggerRetry={};n.playingTriggers={};n.suspendedLoops={};n.pairRepair={};
-        n.stableSlots={};n.layerCandidate={};n.lastAnimSample={};n.nextAnim={};n.lastManualSourceTick=0;
-        n.nativeVisual={};n.passiveOwnership=false;
     }
     return {sc,dc,ss,ds,dp};
 }
@@ -388,6 +401,7 @@ bool AdvanceRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintp
 }
 std::atomic<unsigned> passiveGraphTicks{0},nativeVisualMissing{0},nativeVisualSubmitted{0},nativeVisualRecovered{0},nativeVisualRejected{0};
 std::atomic<unsigned> richPlayed{0},richRecovered{0},bodyPairRepairs{0},bodyPairRepairFailed{0};
+std::atomic<unsigned> strandedPoseReleases{0},leaseReclaims{0};
 }
 void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,
                        Clock::time_point spawned,size_t index,RemoteState& n,Clock::time_point now){
@@ -399,11 +413,8 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     if(!n.passiveOwnership){
         // Native paired playback may replace a request with the same ID.
         // Discard stale writer ownership, but never reset source token ledgers.
-        n.passiveOwnership=true;n.nativeLoop.Cancel();
-        for(auto& wanted:remoteWanted[index])wanted=-1;
-        n.clips.fill(-1);n.clipLoop={};n.playingTriggers={};n.suspendedLoops={};n.pairRepair={};
-        n.layerId.fill(-1);n.layerSlot.fill(-1);n.layerLoop={};
-        n.layerCandidate={};n.layerMissing={};n.loopWatch={};n.phase={};
+        ResetRemotePlayback(index,n,true);
+        n.passiveOwnership=true;
     }
     n.nextAnim={};n.lastAnimSample={};
     if(AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now))++passiveGraphTicks;
@@ -441,7 +452,9 @@ std::string PassiveGraphStatus(){
         " · requests accepted "+std::to_string(nativeVisualSubmitted.load())+
         " · observed recovery "+std::to_string(nativeVisualRecovered.load())+
         " · rejected "+std::to_string(nativeVisualRejected.load())+
-        "\nMimic actions · parâmetros "+std::to_string(richPlayed.load())+" · relógios recuperados "+std::to_string(richRecovered.load())+" · pares reparados "+std::to_string(bodyPairRepairs.load())+" · pares recusados "+std::to_string(bodyPairRepairFailed.load());
+        "\nMimic actions · parâmetros "+std::to_string(richPlayed.load())+" · relógios recuperados "+std::to_string(richRecovered.load())+" · pares reparados "+std::to_string(bodyPairRepairs.load())+" · pares recusados "+std::to_string(bodyPairRepairFailed.load())+
+        "\nMimic handoff · poses órfãs "+std::to_string(strandedPoseReleases.load())+
+        " · leases recuperadas "+std::to_string(leaseReclaims.load());
 }
 void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& rawSnapshot,const NetHints& hints,const network_animation::ActionBatch& actions,Clock::time_point sampled,Clock::time_point now){
     // A native interaction can begin after the frame-level ownership check.
@@ -455,7 +468,17 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     using namespace network_animation;
     NetState snapshot=rawSnapshot;
     const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-sampled).count();
-    if(!PlaybackSampleUsable(age)){n.nativeLoop.Cancel();SuspendRemote(index);return;}
+    // The native controller may have replaced any old request while our
+    // lease was suspended, even if the graph pointer/clip ID did not change.
+    // Drop only destination ownership once, not the received action ledger.
+    if(n.ordinaryLeaseHeld&&remoteLease[index].load()<=TickStamp()){
+        ResetRemotePlayback(index,n,true);++leaseReclaims;
+    }
+    if(PlaybackLeaseRemaining(age)<=0){
+        if(n.ordinaryLeaseHeld){ResetRemotePlayback(index,n,true);++leaseReclaims;}
+        else {n.nativeLoop.Cancel();SuspendRemote(index);}
+        return;
+    }
     const auto equip=heap.Read<uintptr_t>(entity+0x7d8);
     const int currentGrip=heap.Contains(equip,0x80)?heap.Read<int32_t>(equip+8):-1;
     std::array<ActionEvent,2> evidence{};
@@ -511,8 +534,10 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
                 if(live||pending){
                     remoteWanted[index][slot]=id;
-                    if(deadline!=Clock::time_point{})n.playingTriggers[slot]={id,id,deadline};
-                    else n.playingTriggers[slot]={};
+                    if(deadline!=Clock::time_point{}){
+                        n.playingTriggers[slot]={id,id,deadline};
+                        n.playingTriggers[slot].sourceLayer=layer;
+                    }else n.playingTriggers[slot]={};
                     if(layer>=0){
                         const auto ctl=Controller(heap,entity);
                         if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc){
@@ -551,6 +576,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const auto recordSlot=[&](int s){
             n.clips[s]=id;n.clipLoop[s]=loop;n.loopWatch[s].Reset();remoteWanted[index][s]=id;
             n.playingTriggers[s]=deadline==Clock::time_point{}?RemoteState::PlayingTrigger{}:RemoteState::PlayingTrigger{id,id,deadline};
+            if(deadline!=Clock::time_point{})n.playingTriggers[s].sourceLayer=layer;
         };
         auto handle=command(slot);
         if(uint32_t(handle>>32)>28||(id>=0&&uint32_t(handle>>32)!=uint32_t(slot))||int32_t(handle)!=id){++netAnimRejected;return false;}
@@ -583,7 +609,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         for(int l=0;l<2;++l){
             const bool mirrored=l==0&&slot==14&&n.layerSlot[0]==0&&
                 n.playingTriggers[0].id==claim.id&&n.playingTriggers[0].deadline==claim.deadline;
-            if(n.layerSlot[l]!=slot&&!mirrored)continue;
+            if(claim.sourceLayer>=0?claim.sourceLayer!=l:(n.layerSlot[l]!=slot&&!mirrored))continue;
             const int iw=l==0?108:111,b=l==0?113:118,canonical=l==0?0:14;
             const bool timed=snapshot[b]>=0&&snapshot[b+3]>=0;
             if(timed&&!(snapshot[b+3]&1)&&snapshot[iw]>=0){
@@ -652,8 +678,11 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     auto& repair=n.pairRepair;
     if(repair.id>=0){
         const bool same=now<repair.until&&ActionSampleUsable(age)&&snapshot[108]==repair.id&&snapshot[117]==repair.token&&
-            snapshot[113]>=0&&snapshot[116]/2<3&&!(snapshot[116]&1)&&snapshot[8]==snapshot[22]&&
-            snapshot[111]==repair.id&&snapshot[112]==14&&snapshot[118]>=0&&snapshot[121]/2<3&&!(snapshot[121]&1)&&
+            snapshot[116]>=0&&!(snapshot[116]&1)&&
+            SourceActionOpen(snapshot[113],snapshot[114],snapshot[116]/2,snapshot[115],age)&&
+            snapshot[8]>=0&&snapshot[8]==snapshot[22]&&
+            snapshot[111]==repair.id&&snapshot[112]==14&&snapshot[121]>=0&&!(snapshot[121]&1)&&
+            SourceActionOpen(snapshot[118],snapshot[119],snapshot[121]/2,snapshot[120],age)&&
             actionActive(0)&&!actionActive(14)&&!ExplicitSlotRepeat(hints[0],14);
         if(!same)repair={};
         else if(now>=repair.retry){
@@ -666,9 +695,18 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             if(request==repair.id&&(pending||(live&&upper.id==repair.id))){
                 n.clips[14]=repair.id;n.clipLoop[14]=false;remoteWanted[index][14]=repair.id;
                 n.playingTriggers[14]={repair.id,repair.id,n.playingTriggers[0].deadline};
+                n.playingTriggers[14].sourceLayer=0;
+                const auto ctl=Controller(heap,entity);
+                if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc){
+                    const uint64_t handle=uint64_t(uint32_t(repair.id))|(uint64_t(14)<<32);
+                    if(heap.Read<uint64_t>(ctl+0x70)!=handle)Write(ctl+0x70,handle);
+                }
                 repair={};++bodyPairRepairs;refreshActions();
             }else if(!pending&&(!live||upper.id==repair.id)){
-                if(submitClip(repair.id,14,1,false,false,n.playingTriggers[0].deadline)){repair={};++bodyPairRepairs;refreshActions();}
+                if(submitClip(repair.id,14,1,false,false,n.playingTriggers[0].deadline)){
+                    n.playingTriggers[14].sourceLayer=0;
+                    repair={};++bodyPairRepairs;refreshActions();
+                }
                 else ++bodyPairRepairFailed;
             }
         }
@@ -680,8 +718,9 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     bool pendingAction=false;
     for(int l=0;l<2;++l){
         const int b=l==0?113:118,iw=l==0?108:111;
-        pendingAction|=freshAction&&snapshot[iw]>=0&&snapshot[b]>=0&&snapshot[b+3]>=0&&
-            !(snapshot[b+3]&1)&&snapshot[b+3]/2<3&&snapshot[b]<snapshot[b+1]-35&&
+        const auto triggerAge=hybrid_animation::CriticalClip(snapshot[iw])?0:age;
+        pendingAction|=freshAction&&snapshot[iw]>=0&&snapshot[b+3]>=0&&
+            !(snapshot[b+3]&1)&&SourceActionOpen(snapshot[b],snapshot[b+1],snapshot[b+3]/2,snapshot[b+2],triggerAge)&&
             snapshot[b+4]>=0&&!n.triggers[l].Seen(snapshot[b+4]);
     }
     // Retry persistent recovery even when the sender's snapshot is unchanged.
@@ -724,6 +763,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     // Restore the lease after a transient component suspension only while
     // the same accepted snapshot is still valid; expire on disconnect.
     remoteLease[index]=TickStamp()+network_animation::PlaybackLeaseRemaining(age);
+    n.ordinaryLeaseHeld=true;
     // Trigger finished: restore bools immediately, do not wait the 35 ms gate.
     if(released)n.nextAnim={};
     if((pendingAction||pendingRecovery||hadNativeWindow||n.nativeLoop.until||network_animation::ReprocessContinuous(newSnapshot,previousMask,actionMask))&&
@@ -820,7 +860,9 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const int previousId=n.layerId[l];
             const bool oldPair=l==0&&previousSlot==0&&previousLoop&&
                 n.clips[0]>=0&&n.clips[14]==n.clips[0]&&n.clipLoop[14];
-            const bool newAction=sourceTrigger&&!ending&&v[base+4]>=0&&v[base]<v[base+1]-35&&!ledger.Seen(v[base+4]);
+            const auto triggerAge=hybrid_animation::CriticalClip(id)?0:age;
+            const bool newAction=sourceTrigger&&!ending&&v[base+4]>=0&&
+                SourceActionOpen(v[base],v[base+1],v[base+3]/2,v[base+2],triggerAge)&&!ledger.Seen(v[base+4]);
             // Same-layer bools wait for actual destination completion. A
             // new genuine trigger token may still replace the previous action.
             const bool ownAction=actionActive(previousSlot)||(l==0&&previousSlot==0&&
@@ -831,7 +873,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 continue;
             }
             const bool actionOwns=sourceTrigger&&ReplayTrigger(heap,index,n,v,entity,dc,ds,now,l,id,slot,base,
-                ending,sourceBodyPair,sharedTrigger,splitUpperTrigger,independentUpper,
+                ending,triggerAge,sourceBodyPair,sharedTrigger,splitUpperTrigger,independentUpper,
                 ledger,triggerIds,reserved,budget,submitClip);
             if(newAction&&ledger.Seen(v[base+4])&&n.layerSlot[l]==slot&&!n.layerLoop[l]&&actionActive(slot)){
                 // A changed layer can leave its old bool running on a
@@ -965,8 +1007,17 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const bool owned=cached&&(wanted==trigger.requested||wanted<0);
         const auto track=ReadTimeline(heap,dc,slot);
         const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
+        const bool corroborated=sourceHandoff(slot,trigger);
+        const bool expired=now>=trigger.deadline;
+        auto& progress=n.playingTriggers[slot].progress;
+        bool abandoned=false;
+        if(owned&&request==trigger.requested&&!pending&&track.id==trigger.id&&track.state>=1&&
+           track.state<3&&!track.loop&&!hybrid_animation::CriticalClip(trigger.id)&&expired&&corroborated&&
+           std::isfinite(track.duration)&&track.duration>.035f&&track.duration<=120.f&&track.time<=track.duration+.25f){
+            abandoned=progress.Observe(track.token,track.time,TickStamp());
+        }else progress.Reset();
         const auto decision=network_animation::TriggerRelease(owned,request==trigger.requested,
-            pending,track.id==trigger.id,track.state,track.loop,now>=trigger.deadline,TimelineEnded(track,sourceHandoff(slot,trigger)));
+            pending,track.id==trigger.id,track.state,track.loop,expired,TimelineEnded(track,corroborated),abandoned);
         if(decision==network_animation::TriggerReleaseDecision::Keep)continue;
         if(decision==network_animation::TriggerReleaseDecision::Stop){
             if(!releaseBudget||now<trigger.nextRelease)continue;
@@ -981,6 +1032,15 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 const auto next=ReadTimeline(heap,dc,int(lower[1]));
                 replacementLive=next.id>=0&&next.state>=0&&!TimelineEnded(next)&&
                     !heap.Read<uint8_t>(ds+size_t(lower[1])*0xa8+0xa1);
+                // A stranded mid-clip, unlike a completed pose, can only be
+                // removed after the confirmed network-owned repeat has taken over.
+                if(abandoned&&!TimelineEnded(track,corroborated)){
+                    const int resolved=snapshot[109]==int(lower[1])&&snapshot[8+lower[1]]==int32_t(lower[0])?snapshot[108]:-1;
+                    const bool ownedRepeat=n.clipLoop[lower[1]]&&SlotLoops(heap,ds,int(lower[1]))&&
+                        n.clips[lower[1]]==int32_t(lower[0])&&remoteWanted[index][lower[1]].load()==int32_t(lower[0]);
+                    replacementLive=replacementLive&&ConfirmedRepeatTrack(int32_t(lower[0]),resolved,next.id,
+                        ownedRepeat,next.loop,next.state>=0&&next.state<3);
+                }
             }
             const int partner=slot==0?14:slot==14?0:-1;
             const bool partnerActive=partner>=0&&n.playingTriggers[partner].id==trigger.id&&
@@ -1008,6 +1068,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 ++netTriggerReleaseRetries;continue;
             }
             if(track.loop)++netTriggerLoopsStopped;else ++netTriggerPosesReleased;
+            if(abandoned&&!TimelineEnded(track,corroborated))++strandedPoseReleases;
             if(obsoleteUpper&&n.layerSlot[1]==slot&&!n.layerLoop[1]){
                 n.layerId[1]=n.layerSlot[1]=-1;n.layerCandidate[1]={};n.layerMissing[1]={};n.tokenRetry[1]={};
             }

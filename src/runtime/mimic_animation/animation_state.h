@@ -14,6 +14,7 @@
 #include "runtime/network_animation.h"
 #include "runtime/hybrid_animation/action_handoff.h"
 #include "runtime/mimic_animation/action_events.h"
+#include "runtime/mimic_animation/animation_trigger_release.h"
 #include "runtime/mimic_animation/pair_clip_policy.h"
 namespace dsr::player_mimic::animation {
 using Clock = std::chrono::steady_clock;
@@ -54,6 +55,8 @@ struct RemoteState {
         int id=-1,requested=-1;
         Clock::time_point deadline{},nextRelease{};
         bool sourceHandoffConfirmed=false;
+        int sourceLayer=-1;
+        network_animation::TriggerProgress progress{};
     };
     Clock::time_point nextAnim{},nextManual{};
     std::array<Clock::time_point,29> clipRetry{};
@@ -77,7 +80,7 @@ struct RemoteState {
     PairRepair pairRepair{};
     hybrid_animation::NativeLoopWindow nativeLoop{};
     pair_clip::VisualRepair nativeVisual{};
-    bool passiveOwnership=false;
+    bool passiveOwnership=false,ordinaryLeaseHeld=false;
     struct PhaseObservation {
         int sourceToken=-1, trackToken=-1;
         float time=-1.f;
