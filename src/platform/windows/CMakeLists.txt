@@ -21,6 +21,21 @@ FetchContent_Declare(dynarmic
     GIT_REPOSITORY https://github.com/lioncash/dynarmic.git
     GIT_TAG a41c380246d3d9f9874f0f792d234dc0cc17c180)
 FetchContent_MakeAvailable(dynarmic)
+# Clang 23 rejects subtracting pointers from separate evaluations of an
+# FMT_STRING literal. Use the stored view for both the parser and checker.
+# Keep fmt's compile-time format validation and all Android targets unchanged.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 23)
+    set(_dsr_fmt_core "${dynarmic_SOURCE_DIR}/externals/fmt/include/fmt/core.h")
+    if(EXISTS "${_dsr_fmt_core}")
+        file(READ "${_dsr_fmt_core}" _dsr_fmt_original)
+        string(REPLACE "detail::parse_format_string<true>(str_, checker(s));"
+                       "detail::parse_format_string<true>(str_, checker(str_));"
+                       _dsr_fmt_fixed "${_dsr_fmt_original}")
+        if(NOT _dsr_fmt_fixed STREQUAL _dsr_fmt_original)
+            file(WRITE "${_dsr_fmt_core}" "${_dsr_fmt_fixed}")
+        endif()
+    endif()
+endif()
 find_path(DSR_VULKAN_HEADERS vulkan/vulkan.h REQUIRED)
 set(DSR_SRC "${CMAKE_SOURCE_DIR}/src")
 # Use precisely the same HLE/runtime source list as the Android core. Native
