@@ -21,6 +21,20 @@ FetchContent_Declare(dynarmic
     GIT_REPOSITORY https://github.com/lioncash/dynarmic.git
     GIT_TAG a41c380246d3d9f9874f0f792d234dc0cc17c180)
 FetchContent_MakeAvailable(dynarmic)
+# The pinned Dynarmic IR header uses std::vector without including <vector>.
+# CLANG64/libc++ does not provide it transitively. Patch the downloaded
+# header before compilation, including on cached/reused dependency checkouts.
+set(_dsr_dynarmic_ir_header "${dynarmic_SOURCE_DIR}/src/dynarmic/ir/ir_emitter.h")
+file(READ "${_dsr_dynarmic_ir_header}" _dsr_dynarmic_ir_original)
+if(NOT _dsr_dynarmic_ir_original MATCHES "#include[ \t]*<vector>")
+    string(REPLACE "#include <mcl/stdint.hpp>"
+                   "#include <vector>\n\n#include <mcl/stdint.hpp>"
+                   _dsr_dynarmic_ir_fixed "${_dsr_dynarmic_ir_original}")
+    if(_dsr_dynarmic_ir_fixed STREQUAL _dsr_dynarmic_ir_original)
+        message(FATAL_ERROR "Dynarmic IR compatibility patch: include anchor not found")
+    endif()
+    file(WRITE "${_dsr_dynarmic_ir_header}" "${_dsr_dynarmic_ir_fixed}")
+endif()
 # Clang 23 rejects subtracting pointers from separate evaluations of an
 # FMT_STRING literal. Use the stored view for both the parser and checker.
 # Keep fmt's compile-time format validation and all Android targets unchanged.
