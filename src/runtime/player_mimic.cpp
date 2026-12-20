@@ -199,7 +199,7 @@ struct NetActor {
     Clock::time_point nextPairProbe{};
     int32_t pairFallbackToken=-1,pairFallbackParam=-1,pairFallbackInstance=0;
     int32_t pairFallbackSourceId=-1,pairFallbackReplicaToken=-1;
-    int64_t lastNativePairAt=-1;
+    int64_t lastNativePairAt=-1,lastVisualOnlyPairAt=-1;
     struct ReactionLookup {
         int32_t sequence=0,attempts=0,reaction=-1,reactionSlot=-1;
         Clock::time_point next{};
@@ -234,7 +234,7 @@ void ResetLocalEntityRepair(){
 }
 std::atomic<unsigned> pairClipCandidates{0},pairClipSubmitted{0},pairClipPartial{0},pairClipRejected{0};
 std::atomic<int> pairClipLastId{-1};
-std::atomic<unsigned> pairClipStarted{0},pairClipFinished{0},pairClipUnconfirmed{0};
+std::atomic<unsigned> pairClipStarted{0},pairClipFinished{0},pairClipUnconfirmed{0},pairVisualOnlyProof{0};
 std::atomic<int> pairClipPhaseDifferenceMs{-1};
 std::atomic<unsigned> reactionOnlyLookups{0},reactionOnlyMatches{0},reactionOnlySubmissions{0};
 enum class PairProbeReject : unsigned { Busy, Age, Role, Plan, Source, Track, Phase, Repeat, Evidence, Pose, Distance, Graph, Binding, Contact, Preflight, Count };
@@ -3387,7 +3387,7 @@ void TickNetwork(const Runtime& rt){
             n.nativePairParam=0xffffffffu;
             n.pairInbox={};n.pairReceiptEpoch=0;n.nextPairProbe={};
             n.pairFallbackToken=n.pairFallbackParam=n.pairFallbackSourceId=n.pairFallbackReplicaToken=-1;
-            n.pairFallbackInstance=0;n.lastNativePairAt=-1;n.reactionLookup={};n.pairWatch={};
+            n.pairFallbackInstance=0;n.lastNativePairAt=-1;n.lastVisualOnlyPairAt=-1;n.reactionLookup={};n.pairWatch={};
             n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;
             n.pairFallbackPhase=-1;n.pairFallbackExplicit=false;n.pairFallbackConfirmed=false;
             LOGI("PlayerMimic","P2P spawn index=%zu generation=%d",index,n.generation);
@@ -3556,8 +3556,8 @@ void TickNetwork(const Runtime& rt){
                 if(!graph.component)return RejectPairProbe(PairProbeReject::Graph);
                 if(Component(heap,w.local)!=graph.component||Component(heap,a.entity)==graph.component||
                    !combat::authority::FreshBinding(bound))return RejectPairProbe(PairProbeReject::Binding);
-                // Consume the contact at the last preflight boundary, after
-                // rechecking the graph. A rejected native dispatch itself
+                // Resolve the presentation proof at the last preflight boundary,
+                // after rechecking the graph. A rejected native dispatch itself
                 // may have side effects and is never retried.
                 bool attempted=false;
                 const auto result=animation::pair_clip::SubmitLocal(rt,heap,w.local,a.entity,plan.recipient,graph,remoteTrack,[&](){
@@ -3572,13 +3572,34 @@ void TickNetwork(const Runtime& rt){
                     // The next phase is visual continuation of the same
                     // already-authorized, actually observed interaction.
                     // Do not consume another contact or damage witness.
-                    const bool proof=continuationProof?
+                    bool proof=continuationProof?
                         (inbox.instance==occurrence&&!inbox.closed&&!inbox.matched&&
                          n.pairFallbackExplicit&&n.pairFallbackConfirmed&&n.pairFallbackPhase==0&&
                          inbox.continuationAt>=0&&Fresh(dispatchStamp-inbox.continuationAt,1200)&&Fresh(dispatchStamp-inbox.entryAt,3500)):
                         explicitPair?combat::ConsumeIncomingPairProof(bound,w.local,dispatchNow,occurrence,evidenceAt,plan.recipient,
                             selectedPhase==1?base.recipient:-1):
                         combat::ConsumeAppliedReaction(bound,w.local,dispatchNow,witness.sequence,plan.recipient);
+                    // The independent pair presentation must not depend on the
+                    // damage-producing collider: a replayed initiator can have
+                    // its exact special clip but no reciprocal ThrowNode.
+                    // A strong addressed entry may authorize the visual only.
+                    if(!proof&&explicitPair&&!continuationProof&&selectedPhase==0&&
+                       inbox.instance==occurrence&&inbox.entry.param==pairParam){
+                        Pose currentLocal{},currentRemote{};
+                        if(ReadPose(heap,w.local,currentLocal)&&ReadPose(heap,a.entity,currentRemote)){
+                            float actualDistance=0.f,snapshotDistance=0.f;
+                            for(int k=0;k<3;++k){
+                                const float aDelta=currentLocal.position[k]-currentRemote.position[k];
+                                const float sDelta=currentLocal.position[k]-v[4+k]/1000.f;
+                                actualDistance+=aDelta*aDelta;snapshotDistance+=sDelta*sDelta;
+                            }
+                            int64_t lastVisual=-1;
+                            for(const auto& peer:remote)lastVisual=std::max(lastVisual,peer.lastVisualOnlyPairAt);
+                            proof=VisualEntryProof(inbox,base,dispatchStamp,sampledAt,source.elapsed,lastVisual,
+                                actualDistance,snapshotDistance);
+                            if(proof){n.lastVisualOnlyPairAt=dispatchStamp;++pairVisualOnlyProof;}
+                        }
+                    }
                     if(!proof){RejectPairProbe(PairProbeReject::Contact);return false;}
                     attempted=true;n.pairFallbackInstance=occurrence;
                     n.pairFallbackPhase=selectedPhase;n.pairFallbackExplicit=explicitPair;n.pairFallbackConfirmed=false;
@@ -3798,7 +3819,7 @@ void TickNetwork(const Runtime& rt){
             animation::CriticalObservation reaction{};
             if(authorized&&animation::pair_clip::ActiveFromInitiator(currentPair)){
                 const auto plan=animation::pair_clip::ReadPlan(rt,heap,currentPair.param);
-                if(plan.Valid()&&hybrid_animation::CriticalClip(plan.recipient)){
+                if(plan.Valid()){
                     for(int slot:{28,12}){
                         const auto t=animation::pair_clip::ExactTrack(heap,a.entity,plan.recipient,slot);
                         if(t.token>=0){reaction={t.id,slot,t.token};break;}
@@ -5340,6 +5361,7 @@ std::string NetworkStatus(){
         " · local track released "+std::to_string(pairClipFinished.load())+
         " · unconfirmed/interrupted "+std::to_string(pairClipUnconfirmed.load())+
         " · native contact proof "+std::to_string(combat::pairProofNative.load())+
+        " · visual-only entry proof "+std::to_string(pairVisualOnlyProof.load())+
         " · applied damage proof "+std::to_string(combat::pairProofDamage.load())+
         " · visual requeue "+std::to_string(combat::pairDeferred.load())+
         " · separate reaction evidence "+std::to_string(combat::detachedReactionSeen.load())+

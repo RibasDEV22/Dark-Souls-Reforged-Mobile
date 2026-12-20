@@ -5,6 +5,9 @@ namespace dsr::player_mimic::animation {
 struct CriticalObservation {
     int id=-1,slot=-1,token=-1;
     constexpr bool Valid()const{return hybrid_animation::CriticalClip(id)&&slot>=0&&slot<29&&token!=-1;}
+    // Explicit pair evidence is validated against ThrowParam, not the
+    // heuristic critical clip catalogue used for ordinary hit receipts.
+    constexpr bool PairValid()const{return id>=0&&id<=0xffffff&&(slot==12||slot==28)&&token>=0;}
 };
 constexpr bool SameCritical(CriticalObservation a,CriticalObservation b){
     return a.Valid()&&b.Valid()&&a.id==b.id&&a.slot==b.slot&&a.token==b.token;
@@ -51,7 +54,7 @@ constexpr bool PairFields(int damage,int id,int slot,PairEvidence pair){
     // receipt remains independently validated and authoritative.
     return pair.Empty()?ValidPvpReaction(damage,id,slot):
         pair.Valid()&&damage==0&&((id==-1&&slot==-1)||
-            (pair.Local()==1&&pair.Remote()==2&&hybrid_animation::CriticalClip(id)&&(slot==12||slot==28)));
+            (pair.Local()==1&&pair.Remote()==2&&id>=0&&id<=0xffffff&&(slot==12||slot==28)));
 }
 constexpr bool MirroredPair(PairEvidence sender,PairEvidence receiver){
     return sender.Valid()&&receiver.Valid()&&sender.param==receiver.param&&

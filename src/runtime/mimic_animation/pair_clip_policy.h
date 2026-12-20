@@ -51,7 +51,7 @@ constexpr int ActualPhase(ClipPlan base,unsigned state,int id){
 }
 constexpr bool SourceFrame(ClipPlan plan,int id,int slot,int elapsed,int duration,int state,int token){
     return plan.Valid()&&SpecialSlot(slot)&&InitiatorVariant(id,plan.initiator)&&
-           token>=0&&elapsed>=0&&elapsed<=900&&duration>0&&duration<=120000&&
+           token>0&&elapsed>=0&&elapsed<=900&&duration>0&&duration<=120000&&
            elapsed<=duration-100&&(state==2||state==4);
 }
 constexpr bool Corroborates(ClipPlan plan,PairEvidence pair,int reaction,int slot){
@@ -149,6 +149,31 @@ struct PairInbox {
         matched=true;return true;
     }
 };
+// A paired visual can exist without a contact collider on the replicated
+// initiator. Only an authenticated, addressed entry AND its independently
+// observed recipient clip qualify for the contact-free visual fallback.
+// The caller must also validate actual local source playback, graph,
+// roles, map, generation and distance; this never authorizes damage.
+constexpr bool VisualEntryProof(const PairInbox& inbox,ClipPlan plan,int64_t now,
+                                int64_t sampled,int elapsed,int64_t lastVisual,
+                                float localDistanceSquared,float sampledDistanceSquared){
+    return !inbox.closed&&!inbox.matched&&inbox.instance>0&&
+        EntryFromInitiator(inbox.entry)&&inbox.reactionSequence>=inbox.instance&&
+        Corroborates(plan,inbox.entry,inbox.reaction,inbox.reactionSlot)&&
+        Fresh(now-inbox.entryAt,900)&&Fresh(now-inbox.reactionAt,650)&&
+        inbox.reactionAt-inbox.entryAt>=-100&&inbox.reactionAt-inbox.entryAt<=700&&
+        Fresh(now-sampled,250)&&elapsed>=0&&elapsed<=650&&
+        ReactionFitsSource(inbox.entryAt,sampled,elapsed)&&
+        (lastVisual<0||now-lastVisual>=1200)&&
+        localDistanceSquared>=0.f&&localDistanceSquared<=6.25f&&
+        sampledDistanceSquared>=0.f&&sampledDistanceSquared<=6.25f;
+}
+// Local contact must belong to the same recent event, not just the same
+// character. The sender time is reconstructed, so allow bounded skew.
+constexpr bool ContactFitsEntry(int64_t now,int64_t entry,int64_t contact){
+    return entry>=0&&contact>=0&&Fresh(now-entry,1200)&&Fresh(now-contact,1200)&&
+        contact-entry>=-400&&contact-entry<=1000;
+}
 // A replica can legitimately advance between the capture and arrival of
 // the latest sample. Keep the existing phase tolerance around that bounded
 // interval, without allowing an already completed entry to be replayed.
@@ -218,6 +243,12 @@ struct PlaybackWatch {
         last=now;return WatchResult::Playing;
     }
 };
+// A matching actor handle may be published before both asynchronous
+// component requests resolve. An inactive foreign slot isn't a conflict;
+// a pending or live foreign request still immediately releases ownership.
+constexpr bool ForeignRecipientSlot(bool matches,bool pending,bool active){
+    return !matches&&(pending||active);
+}
 // The existing watch also governs the actor-update cleanup guard. It is
 // independent of actor class: callers must validate identity, ownership,
 // controller and exact tracks before supplying these observations.

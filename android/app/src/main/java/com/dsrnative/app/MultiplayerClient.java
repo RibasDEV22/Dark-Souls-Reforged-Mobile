@@ -578,7 +578,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         // The 24 Hz state tick already provides a low-latency wakeup.
         // Only new rows (or rows whose individual retry deadline elapsed)
         // are serialized; the old 150 ms gate delayed even first delivery.
-        nextPvpPoll=now+50;
+        // At 24 Hz a 50 ms gate accidentally skipped every other tick.
+        // Keep the per-receipt retry budget, but expose new evidence promptly.
+        nextPvpPoll=now+40;
         int[] raw=SettingsMenu.nativePvpReceipts();
         if(raw==null||raw.length==0||raw.length%12!=0||raw.length>384)return;
         Map<String,PvpSendBatch> batches=new HashMap<>();
@@ -638,7 +640,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(pairParam<0||states<=0||states>0xffff||damage!=0)return false;
         int a=states&255,b=(states>>>8)&255;
         boolean phases=(a==1&&b==2)||(a==2&&b==1)||(a==3&&b==4)||(a==4&&b==3)||(a==5&&b==6)||(a==6&&b==5);
-        return phases&&((reaction==-1&&slot==-1)||(a==1&&b==2&&(slot==12||slot==28)&&validPvpReaction(0,reaction,slot)));
+        return phases&&((reaction==-1&&slot==-1)||(a==1&&b==2&&(slot==12||slot==28)&&reaction>=0&&reaction<=0xffffff));
     }
     private void receivePvp(Member sender,JSONObject msg,long now)throws JSONException{
         enterPvp();

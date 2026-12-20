@@ -578,7 +578,8 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
     const int before=heap.Read<int32_t>(victim+0x388);
     const auto hp=heap.Read<int32_t>(victim+0x38c);
     if(before<=0||before>hp||hp>10000000)return rejected();
-    if(incoming)++pairContactIncoming;else ++pairContactOutgoing;
+    if(incoming){++pairContactIncoming;RecordIncomingContact(b,victim);}
+    else ++pairContactOutgoing;
     IncomingPairScope visual(victim,attacker,incoming);
     PairDamageScope damage(victim,attacker);
     // Pass the original ABI/flag unchanged. Known nested Process/Apply

@@ -113,8 +113,8 @@ struct PvpPending {
 inline std::vector<PvpPending> pvpPending;
 // Local native contact is independent of network claims. Never serialize it.
 struct IncomingContact {
-    uintptr_t victim=0,attacker=0,profile=0;
-    int32_t generation=0,map=0;
+    uintptr_t victim=0,attacker=0,profile=0,manager=0;
+    int32_t generation=0,map=0,key=0;
     uint64_t epoch=0;
     Clock::time_point at{};
 };
@@ -179,7 +179,8 @@ inline AppliedPairDamage PeekAppliedReaction(const Binding& b,uintptr_t victim,C
     const auto index=size_t(b.logicalSlot);
     const auto& contact=incomingContacts[index];
     if(contact.epoch!=b.receiptEpoch||contact.victim!=victim||contact.attacker!=b.actor||
-       contact.profile!=b.profile||contact.generation!=b.generation||contact.map!=b.map||
+       contact.profile!=b.profile||contact.manager!=b.manager||contact.key!=b.key||
+       contact.generation!=b.generation||contact.map!=b.map||
        contact.at==Clock::time_point{}||now<contact.at||now-contact.at>std::chrono::milliseconds(900))return {};
     const auto& reaction=detachedReactions[index];
     return ExactAppliedWitness(reaction,b,victim,now)?reaction:AppliedPairDamage{};
@@ -191,7 +192,8 @@ inline bool ConsumeAppliedReaction(const Binding& b,uintptr_t victim,Clock::time
     auto& d=appliedPairDamage[index];auto& r=detachedReactions[index];
     auto& contact=incomingContacts[index];
     if(contact.epoch!=b.receiptEpoch||contact.victim!=victim||contact.attacker!=b.actor||
-       contact.profile!=b.profile||contact.generation!=b.generation||contact.map!=b.map||
+       contact.profile!=b.profile||contact.manager!=b.manager||contact.key!=b.key||
+       contact.generation!=b.generation||contact.map!=b.map||
        contact.at==Clock::time_point{}||now<contact.at||now-contact.at>std::chrono::milliseconds(900))return false;
     const auto joined=ExactAppliedWitness(r,b,victim,now)?r:AppliedPairDamage{};
     if(joined.sequence!=seq||joined.reaction!=reaction)return false;
@@ -203,10 +205,10 @@ inline void RecordIncomingContact(const Binding& b,uintptr_t victim){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return;
-    incomingContacts[size_t(b.logicalSlot)]={victim,b.actor,b.profile,b.generation,b.map,b.receiptEpoch,Clock::now()};
+    incomingContacts[size_t(b.logicalSlot)]={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,b.receiptEpoch,Clock::now()};
 }
-// Pair admission requires a one-shot local native contact witness.
-// Preserve the registered binding and reject receipt-only authorization.
+// Contact-backed presentation proof requires a one-shot local witness.
+// Explicit visual-only entry proof is a separate policy, never combat authority.
 inline bool ConsumeIncomingPairProof(const Binding& b,uintptr_t victim,Clock::time_point now,
                                     int occurrence,int64_t entryAt,int recipient,int alternate=-1){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return false;
@@ -216,12 +218,11 @@ inline bool ConsumeIncomingPairProof(const Binding& b,uintptr_t victim,Clock::ti
     auto& c=incomingContacts[size_t(b.logicalSlot)];
     auto& d=appliedPairDamage[size_t(b.logicalSlot)];
     const bool native=c.epoch==epoch&&c.victim==victim&&c.attacker==b.actor&&c.profile==b.profile&&
-        c.generation==b.generation&&c.map==b.map&&c.at!=Clock::time_point{}&&
-        now>=c.at&&now-c.at<=std::chrono::milliseconds(1200);
-    // Only local native contact can authorize a paired reaction.
-    // Network receipts cannot independently establish contact.
-    (void)occurrence;(void)entryAt;(void)recipient;(void)alternate;
-    if(!native)return false;
+        c.manager==b.manager&&c.key==b.key&&c.generation==b.generation&&c.map==b.map&&c.at!=Clock::time_point{}&&
+        animation::pair_clip::ContactFitsEntry(GuardStamp(now),entryAt,GuardStamp(c.at));
+    // Network receipts cannot independently establish native contact.
+    (void)alternate;
+    if(!native||occurrence<=0||recipient<0||recipient>0xffffff)return false;
     ++pairProofNative;c={};d={};detachedReactions[size_t(b.logicalSlot)]={};
     return true;
 }
@@ -236,7 +237,8 @@ inline uint32_t RecordPvpLocked(const Binding& b,int32_t before,int32_t after,an
                       animation::PairEvidence pair={},int32_t pairInstance=0){
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||pvpSequence>=0x7fffffffu)return false;
     HitReceipt row{int32_t(pvpSequence+1),b.map,b.logicalSlot,b.generation,before,after,0};
-    const int id=reaction.Valid()?reaction.id:-1,slot=reaction.Valid()?reaction.slot:-1;
+    const bool validReaction=pair.Valid()?reaction.PairValid():reaction.Valid();
+    const int id=validReaction?reaction.id:-1,slot=validReaction?reaction.slot:-1;
     if(before<=0||before>10000000||after<0||after>before||b.map<=0||
        b.logicalSlot<0||b.logicalSlot>=5||b.generation<=0||
        !animation::PairFields(before-after,id,slot,pair))return false;
@@ -287,7 +289,7 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
     if(entry)state.entryEvidence=evidence;
     const bool newPhase=!(state.phase==evidence)||state.instance==0;
     const bool newReaction=animation::pair_clip::ActiveFromInitiator(evidence)&&state.entryEvidence.Valid()&&
-        reaction.Valid()&&(reaction.slot==12||reaction.slot==28)&&state.reactionToken<0;
+        reaction.PairValid()&&state.reactionToken<0;
     bool published=false;
     if(newPhase){
         const auto seq=RecordPvpLocked(b,hp,hp,{},evidence,state.instance);

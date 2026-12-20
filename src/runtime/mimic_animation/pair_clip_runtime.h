@@ -396,12 +396,11 @@ inline LocalGraph ReadyIndependentGraph(const Runtime& rt,const Heap& heap,uintp
        !TextTarget(rt,rt.main.Addr(kAnimationKeyValid)))return {};
     uintptr_t wrapper=0;std::memcpy(&wrapper,reinterpret_cast<const void*>(vt+0x40),8);
     if(wrapper!=rt.main.Addr(kComponentPlay))return {};
-    for(int slot:{28,12}){
-        const auto record=slots+size_t(slot)*0xa8;
-        if(heap.Read<uint8_t>(record+0xa1))return {};
-        const auto t=ReadTimeline(heap,component,slot);
-        if(t.id>=0&&t.state>=1&&t.state<3&&!t.loop)return {};
-    }
+    // The previous one-shot may retain a nonterminal state even after its
+    // real clock ends. Use the shared slot inspection rather than treating
+    // a residual resolved ID as permanent ownership.
+    const auto entrySlots=InspectEntrySlots(heap,component,id);
+    if(entrySlots.pending||entrySlots.occupied||entrySlots.matching)return {};
     if(!(Call<int>(rt,kAnimationKeyValid,pool,id)&1))return {};
     return {component,slots,pool};
 }
@@ -627,7 +626,14 @@ inline bool ObservePlaybackLocked(const Runtime& rt,const Heap& heap,PlaybackSlo
         const auto timeline=ExactTrack(heap,actor,lease.id,slot);
         pending|=queued&&request==lease.id;
         (slot==28?token28:token12)=timeline.token;
-        conflicting|=request!=lease.id;
+        if(request!=lease.id){
+            const auto foreign=ReadTimeline(heap,lease.graph.component,slot);
+            const bool active=foreign.id>=0&&foreign.id!=lease.id&&foreign.state>=0&&foreign.state<3&&
+                (foreign.loop||!std::isfinite(foreign.time)||!std::isfinite(foreign.duration)||foreign.duration<=0.f||
+                 foreign.time<0.f||foreign.time<foreign.duration-.035f);
+            // Retained terminal IDs are not competing requests.
+            conflicting|=ForeignRecipientSlot(false,queued,active);
+        }
     }
     const auto protection=ProtectOwnedPlayback(lease.watch,age,token28,token12,
                                                source.token,pending,conflicting);

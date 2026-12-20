@@ -37,6 +37,37 @@ constexpr bool PairInboxTests(){
     return !inbox.Accept(30,30,{42,0x0201},-1,-1,3900);
 }
 static_assert(PairInboxTests());
+constexpr bool VisualEntryProofTests(){
+    pc::PairInbox inbox;
+    const pc::ClipPlan plan{3201,9000};
+    // A sender's actual addressed entry and exact recipient reaction,
+    // corroborated by an early source timeline, can play a visual only.
+    if(!inbox.Accept(10,10,{42,0x0201},-1,-1,1000))return false;
+    if(pc::VisualEntryProof(inbox,plan,1150,1100,100,-1,1.f,1.f))return false;
+    if(!inbox.Accept(10,11,{42,0x0201},9000,28,1080))return false;
+    if(!pc::VisualEntryProof(inbox,plan,1150,1100,100,-1,1.f,1.f))return false;
+    if(pc::VisualEntryProof(inbox,{3201,9001},1150,1100,100,-1,1.f,1.f))return false;
+    if(pc::VisualEntryProof(inbox,plan,1150,1100,100,-1,6.26f,1.f))return false;
+    if(pc::VisualEntryProof(inbox,plan,1150,1100,100,-1,1.f,6.26f))return false;
+    if(pc::VisualEntryProof(inbox,plan,1150,1100,100,1100,1.f,1.f))return false;
+    if(pc::VisualEntryProof(inbox,plan,1800,1750,100,-1,1.f,1.f))return false;
+    if(pc::VisualEntryProof(inbox,plan,1400,1100,100,-1,1.f,1.f))return false;
+    if(pc::VisualEntryProof(inbox,plan,1150,1100,700,-1,1.f,1.f))return false;
+    if(!inbox.Match({42,0x0102}))return false;
+    if(pc::VisualEntryProof(inbox,plan,1150,1100,100,-1,1.f,1.f))return false;
+    inbox={};
+    if(!inbox.Accept(15,15,{42,0x0403},-1,-1,1200))return false;
+    if(pc::VisualEntryProof(inbox,plan,1250,1210,20,-1,1.f,1.f))return false;
+    return true;
+}
+static_assert(VisualEntryProofTests());
+static_assert(pc::ContactFitsEntry(1250,1000,1100));
+static_assert(!pc::ContactFitsEntry(1250,1000,599));
+static_assert(!pc::ContactFitsEntry(2300,1000,1100));
+static_assert(!pc::ForeignRecipientSlot(false,false,false));
+static_assert(pc::ForeignRecipientSlot(false,true,false));
+static_assert(pc::ForeignRecipientSlot(false,false,true));
+static_assert(!pc::ForeignRecipientSlot(true,true,true));
 constexpr bool PairContinuationTests(){
     pc::PairInbox inbox;
     return inbox.Accept(1,1,{42,0x0201},-1,-1,100)&&
@@ -210,6 +241,12 @@ using dsr::player_mimic::animation::PairFields;
 using dsr::player_mimic::animation::MirroredPair;
 static_assert(PairFields(0,-1,-1,{10,0x0201}));
 static_assert(PairFields(0,9000,28,{10,0x0201}));
+// Generic receipt validation remains strict; a locally resolved ThrowParam
+// can identify a non-catalogue recipient only in explicit evidence.
+static_assert(PairFields(0,123,28,{10,0x0201}));
+static_assert(!PairFields(0,123,28,{}));
+static_assert(!PairFields(1,123,28,{10,0x0201}));
+static_assert(!PairFields(0,0x1000000,28,{10,0x0201}));
 static_assert(PairFields(0,9000,12,{10,0x0201}));
 static_assert(!PairFields(1,9000,28,{10,0x0201}));
 static_assert(!PairFields(0,9000,0,{10,0x0201}));
