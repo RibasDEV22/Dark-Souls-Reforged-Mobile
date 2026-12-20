@@ -392,7 +392,7 @@ final class MultiplayerTab {
         final TextView ally = button(actions, Strings.t("mp_join"), () -> joinDialog(room));
         final TextView invader = button(actions, Strings.t("mp_invade"), () -> {
             MultiplayerClient.Room target = room;
-            if(!client.checkBuild(target))return;
+            if(client.isOwnWorld(target)||!client.checkBuild(target))return;
             show(new EnhancedDialog.Builder(activity).setTitle(Strings.t("mp_confirm_invade"))
                     .setMessage(target.name + "\n\n" + Strings.t("mp_share_identity"))
                     .setPositiveButton(Strings.t("mp_invade"), (d, which) -> { if (selected != null && client.ready() && client.room == null) client.join(selected, target, null); })
@@ -406,7 +406,7 @@ final class MultiplayerTab {
             ally.setVisibility(room.worldInvasion?View.GONE:View.VISIBLE);
             enabled(ally, !room.worldInvasion && ready && room.count < room.limit);
             invader.setVisibility(room.allowInvasion ? View.VISIBLE : View.GONE);
-            enabled(invader, ready && room.invasionOpen);
+            enabled(invader, ready && room.invasionOpen && !client.isOwnWorld(room));
         }
     }
 

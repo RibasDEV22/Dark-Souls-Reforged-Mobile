@@ -91,6 +91,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     private static final int VERSION = 1;
     private final Context context;
+    private final String installationId;
+    private final java.util.Set<String> ownGlobalIds = new java.util.HashSet<>();
     private final GameActivity activity;
     final MultiplayerHistory history;
     final MultiplayerCommunication communication;
@@ -1652,12 +1654,15 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(closed||enabled==lanMode||room!=null||request!=0||lanConnecting)return;
         invalidateWorldProfile();worldInvasionSupported=false;worldIdentityOptional=false;
         main.removeCallbacks(reconnect);main.removeCallbacks(handshakeTimeout);main.removeCallbacks(requestTimeout);main.removeCallbacks(heartbeat);main.removeCallbacks(networkTick);
-        WebSocket old=socket;socket=null;if(old!=null)old.cancel();
+        WebSocket old=socket;socket=null;
+        // Flush the queued world withdrawal before closing the global socket.
+        if(old!=null&&!old.close(1000,null))old.cancel();
         nexusGameEnabled=false;
         // Keep the global resume token across LAN switches. Reclaiming a still-live
         // global connection prevents its world offer from appearing as another player.
         self=null;lastDirectory="";failures=0;clearPresence();developer.lockRemote();
         communication.resetRoom();clearLinks();rooms=Collections.emptyList();error=null;
+        roomDirectory.reset();nextDirectoryResync=0;compatibleWorlds=0;incompatibleWorlds=0;
         relayDirectory.reset(null);
         lanMode=enabled;
         if(enabled){
@@ -1727,6 +1732,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
 
     MultiplayerClient(Context context) {
         this.context = context.getApplicationContext();
+        installationId = loadInstallationId(this.context);
         this.activity=context instanceof GameActivity?(GameActivity)context:null;
         gameplayNotices = context instanceof GameActivity ? new UiResearchLab((GameActivity)context,true) : null;
         developer = new DeveloperModeManager(this.context);
@@ -1735,6 +1741,22 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         nexusControl=NexusGameControl.create(this.context, main, frame ->
                 !lanMode && status==Status.ONLINE && socket!=null && socket.send(frame.toString()));
 
+    }
+
+    // Random private identity, independent of sockets and LAN sessions.
+    private static synchronized String loadInstallationId(Context context) {
+        android.content.SharedPreferences prefs = context.getSharedPreferences("multiplayer_identity", Context.MODE_PRIVATE);
+        String id = prefs.getString("installation_id", "");
+        if (!id.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
+            id = java.util.UUID.randomUUID().toString();
+            prefs.edit().putString("installation_id", id).commit();
+        }
+        return id;
+    }
+
+    boolean isOwnWorld(Room target) {
+        return target != null && target.id.startsWith("world:") &&
+                (target.id.equals("world:"+self) || ownGlobalIds.contains(target.id.substring(6)));
     }
 
     void attach(Runnable listener) {
@@ -1824,8 +1846,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     }
 
     void join(SaveReader.Profile profile, Room target, String password) {
+        if(isOwnWorld(target)){report("invasion_unavailable");return;}
         if (!checkBuild(target) || !canJoin(profile)) return;
-        if(target.worldInvasion&&(password!=null||!worldInvasionSupported()||target.id.equals("world:"+self)))return;
+        if(target.worldInvasion&&(password!=null||!worldInvasionSupported())){report("invasion_unavailable");return;}
         if (password != null && !validPassword(password)) { report("password"); return; }
         if(lanMode&&lanWire==null){
             if(password==null||target.lanAddress.isEmpty()){report("invalid");return;}
@@ -1981,6 +2004,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     JSONObject hello = json("type", "hello", "v", VERSION, "build", BuildConfig.VERSION_NAME, "communication", communication.hello(),"trickleIce",true,"commTrickle",true,"adaptiveRelay",nexusExclusive()?0:1,"directoryDelta",1);
                     if(nexusControl!=null){put(hello,"nexusGame",1);put(hello,"nexusMultiPeer",1);put(hello,"nexusEpochOverlap",1);}
                     if (resume != null) put(hello, "resume", resume);
+                    put(hello,"installationId",installationId);
                     if (!ws.send(hello.toString())) disconnected(ws);
                 });
             }
@@ -2107,6 +2131,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 failures = 0;
                 if(lanMode)lanChallenge=value.optString("challenge");else resume = value.getString("resume");
                 self = value.getString("id");
+                if(!lanMode)ownGlobalIds.add(self);
                 nexusGameEnabled=!lanMode&&nexusControl!=null&&value.optInt("nexusGame")==1&&
                         nexusControl.configureNetwork(value.optString("nexusNetworkId",""));
                 nexusMultiPeerEnabled=nexusGameEnabled&&value.optInt("nexusMultiPeer")==1;
@@ -2252,10 +2277,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         List<Room> fresh=new ArrayList<>();
         int compatible=0,incompatible=0;
         for(Room candidate:values){
-            if(candidate.worldInvasion&&!candidate.id.equals("world:"+self)){
+            if(isOwnWorld(candidate))continue;
+            if(candidate.worldInvasion){
                 if(candidate.compatible())compatible++;else incompatible++;
             }
-            if(!candidate.worldInvasion||(worldInvasionSupported()&&candidate.compatible()&&!candidate.id.equals("world:"+self)))
+            if(!candidate.worldInvasion||(worldInvasionSupported()&&candidate.compatible()))
                 fresh.add(candidate);
         }
         compatibleWorlds=compatible;incompatibleWorlds=incompatible;
