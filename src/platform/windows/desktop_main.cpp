@@ -33,6 +33,7 @@ constexpr UINT kRuntimeFinished=WM_APP+13;
 constexpr UINT kNotice=WM_APP+14;
 std::mutex g_notice_lock;
 std::wstring g_notice;
+bool g_notice_pending=false;
 void Notice(const char* message);
 HWND g_window=nullptr,g_text_window=nullptr;
 std::filesystem::path g_data;
@@ -49,6 +50,7 @@ void Notice(const char* message){
     std::lock_guard lock(g_notice_lock);
     g_notice=Utf16(message?message:"");
     if(g_notice.size()>512)g_notice.resize(512);
+    g_notice_pending=true;
     if(g_window)PostMessageW(g_window,kNotice,0,0);
 }
 int CreateUserFile(const char* name,const char*){
@@ -64,38 +66,69 @@ bool RequestText(const char* title,const std::u16string& initial,int max_length)
     req->title=Utf16(title?title:"Enter text");
     req->initial.assign(initial.begin(),initial.end());
     req->limit=std::clamp(max_length,1,4096);
+    if(req->initial.size()>size_t(req->limit)){
+        req->initial.resize(size_t(req->limit));
+        // Do not split a UTF-16 surrogate pair when limiting initial text.
+        if(!req->initial.empty()&&req->initial.back()>=0xd800&&req->initial.back()<=0xdbff)req->initial.pop_back();
+    }
     g_text_request=std::move(req);
-    if(PostMessageW(g_window,kTextRequest,0,0))return true;
-    g_text_request.reset();return false;
+    // The outer UI loop also polls pending work; queue saturation must not
+    // discard a request once it has been accepted.
+    PostMessageW(g_window,kTextRequest,0,0);
+    return true;
+}
+bool TextRequestPending(){
+    std::lock_guard lock(g_text_lock);
+    return bool(g_text_request);
+}
+void CompleteText(HWND hwnd,bool ok){
+    std::u16string result;
+    if(ok){
+        wchar_t text[4097]{};
+        const int n=GetDlgItemTextW(hwnd,100,text,4097);
+        for(int i=0;i<n;++i)result.push_back(char16_t(text[i]));
+        // Avoid delivering an isolated high surrogate at the edit limit.
+        if(!result.empty()&&result.back()>=0xd800&&result.back()<=0xdbff)result.pop_back();
+    }
+    // Clear the native window reservation before publishing the result:
+    // the guest may immediately ask for another line of text.
+    DestroyWindow(hwnd);
+    platform::DeliverText(ok,result);
 }
 LRESULT CALLBACK TextProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
+    if(msg==DM_GETDEFID)return MAKELRESULT(IDOK,DC_HASDEFID);
     if(msg==WM_COMMAND&&(LOWORD(w)==IDOK||LOWORD(w)==IDCANCEL)){
-        bool ok=LOWORD(w)==IDOK;std::u16string result;
-        if(ok){wchar_t text[4097]{};GetDlgItemTextW(hwnd,100,text,4097);for(auto c:text){if(!c)break;result.push_back(char16_t(c));}}
-        platform::DeliverText(ok,result);DestroyWindow(hwnd);return 0;
+        CompleteText(hwnd,LOWORD(w)==IDOK);return 0;
     }
-    if(msg==WM_CLOSE){platform::DeliverText(false,{});DestroyWindow(hwnd);return 0;}
-    if(msg==WM_DESTROY){std::lock_guard lock(g_text_lock);g_text_window=nullptr;EnableWindow(g_window,TRUE);SetForegroundWindow(g_window);return 0;}
+    if(msg==WM_CLOSE){CompleteText(hwnd,false);return 0;}
+    if(msg==WM_DESTROY){
+        {std::lock_guard lock(g_text_lock);g_text_window=nullptr;}
+        EnableWindow(g_window,TRUE);SetForegroundWindow(g_window);return 0;
+    }
     return DefWindowProcW(hwnd,msg,w,l);
 }
 void ShowTextRequest(){
     std::unique_ptr<TextRequest> req;
-    // Hold the request reservation until its native window has been created.
-    {std::lock_guard guard(g_text_lock);req=std::move(g_text_request);g_text_creating=bool(req);}
-    if(!req)return;
+    {
+        std::lock_guard guard(g_text_lock);
+        if(g_text_creating||g_text_window||!g_text_request)return;
+        req=std::move(g_text_request);g_text_creating=true;
+    }
     WNDCLASSW wc{};wc.lpfnWndProc=TextProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"DSRMTextInput";
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
     RegisterClassW(&wc);
-    HWND dialog=CreateWindowExW(WS_EX_DLGMODALFRAME,wc.lpszClassName,req->title.c_str(),
+    HWND dialog=CreateWindowExW(WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT,wc.lpszClassName,req->title.c_str(),
         WS_CAPTION|WS_SYSMENU|WS_POPUP,CW_USEDEFAULT,CW_USEDEFAULT,460,150,g_window,nullptr,wc.hInstance,nullptr);
     {std::lock_guard guard(g_text_lock);g_text_creating=false;g_text_window=dialog;}
     if(!dialog){platform::DeliverText(false,{});return;}
     HWND edit=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",req->initial.c_str(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,
         12,12,420,28,dialog,reinterpret_cast<HMENU>(100),wc.hInstance,nullptr);
+    HWND ok=CreateWindowW(L"BUTTON",L"OK",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_DEFPUSHBUTTON,238,55,90,28,dialog,reinterpret_cast<HMENU>(IDOK),wc.hInstance,nullptr);
+    HWND cancel=CreateWindowW(L"BUTTON",L"Cancel",WS_CHILD|WS_VISIBLE|WS_TABSTOP,342,55,90,28,dialog,reinterpret_cast<HMENU>(IDCANCEL),wc.hInstance,nullptr);
+    if(!edit||!ok||!cancel){CompleteText(dialog,false);return;}
+    for(auto control:{edit,ok,cancel})SendMessageW(control,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);
     SendMessageW(edit,EM_SETLIMITTEXT,req->limit,0);
-    CreateWindowW(L"BUTTON",L"OK",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_DEFPUSHBUTTON,238,55,90,28,dialog,reinterpret_cast<HMENU>(IDOK),wc.hInstance,nullptr);
-    CreateWindowW(L"BUTTON",L"Cancel",WS_CHILD|WS_VISIBLE|WS_TABSTOP,342,55,90,28,dialog,reinterpret_cast<HMENU>(IDCANCEL),wc.hInstance,nullptr);
-    EnableWindow(g_window,FALSE);ShowWindow(dialog,SW_SHOW);SetFocus(edit);
+    EnableWindow(g_window,FALSE);ShowWindow(dialog,SW_SHOW);SetFocus(edit);SendMessageW(edit,EM_SETSEL,0,-1);
 }
 bool PrepareStorage(std::string& error){
     namespace fs=std::filesystem;std::error_code ec;
@@ -184,20 +217,18 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
     };
     while(!finished.load(std::memory_order_acquire)){
         MSG msg{};
-        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+        for(unsigned batch=0;batch<256&&PeekMessageW(&msg,nullptr,0,0,PM_REMOVE);++batch){
             if(msg.message==WM_QUIT){
                 input.SetSuspended(true);
                 if(MessageBoxW(hwnd,L"Close the running game? Save progress in-game first; an immediate close may lose unsaved changes.",
                               L"DSRM Desktop",MB_ICONWARNING|MB_YESNO)==IDYES)closing=true;
                 input.SetSuspended(g_text_window!=nullptr);
+                if(closing)break;
                 continue;
             }
-            if(msg.message==kTextRequest){input.SetSuspended(true);ShowTextRequest();if(!g_text_window)input.SetSuspended(false);continue;}
-            if(msg.message==kRuntimeFinished)continue;
-            if(msg.message==kNotice){
-                {std::lock_guard lock(g_notice_lock);notice=g_notice;}
-                notice_until=GetTickCount64()+5000;updateTitle(measured_fps);continue;
-            }
+            // Posted messages are only wakeups. Nested Win32 modal loops may
+            // consume them; pending requests and notices live independently.
+            if(msg.message==kTextRequest||msg.message==kRuntimeFinished||msg.message==kNotice)continue;
             if(msg.hwnd==hwnd&&(msg.message==WM_KILLFOCUS||(msg.message==WM_ACTIVATEAPP&&!msg.wParam)))input.SetSuspended(true);
             if(msg.hwnd==hwnd&&(msg.message==WM_SETFOCUS||(msg.message==WM_ACTIVATEAPP&&msg.wParam))&&!g_text_window)input.SetSuspended(false);
             if(msg.hwnd==hwnd&&(msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN||msg.message==WM_KEYUP||msg.message==WM_SYSKEYUP)){
@@ -250,6 +281,18 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
             LOGW("desktop","User requested immediate close; process termination.");
             ExitProcess(0);
         }
+        if(finished.load(std::memory_order_acquire))break;
+        // Service requests only after returning from launcher/menu/lobby
+        // modal loops; never create a second modal child over an active one.
+        if(!g_text_window&&TextRequestPending()){
+            input.SetSuspended(true);ShowTextRequest();
+        }
+        bool show_notice=false;
+        {
+            std::lock_guard lock(g_notice_lock);
+            if(g_notice_pending){notice=g_notice;g_notice_pending=false;show_notice=true;}
+        }
+        if(show_notice){notice_until=GetTickCount64()+5000;updateTitle(measured_fps);}
         input.SetSuspended(g_text_window!=nullptr);
         input.Publish();
         const auto now=GetTickCount64();

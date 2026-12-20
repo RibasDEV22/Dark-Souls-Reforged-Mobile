@@ -64,7 +64,10 @@ XInput is supported, and Windows creates no mobile touch buttons. Raw Input
 uses the shared relative-camera path when available; a confined cursor
 fallback is available if Raw Input registration fails. Loss of focus or
 native dialogs clears inputs and releases capture. Clicking while F10 has
-freed the cursor does not trigger attacks. In-game button remapping and
+freed the cursor does not trigger attacks. Native text requests and title
+notices remain pending across launcher/lobby modal loops; the text field
+honors the guest UTF-16 length and the native dialogs support default
+buttons and keyboard navigation. In-game button remapping and
 native menu detection must still be validated.
 
 ### Graphics and audio

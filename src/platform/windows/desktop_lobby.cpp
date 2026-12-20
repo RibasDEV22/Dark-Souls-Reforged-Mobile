@@ -192,6 +192,7 @@ LRESULT CALLBACK Proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         SetWindowLongPtrW(w,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(create->lpCreateParams));
     }
     auto* state=reinterpret_cast<Dialog*>(GetWindowLongPtrW(w,GWLP_USERDATA));
+    if(msg==DM_GETDEFID)return MAKELRESULT(IDCANCEL,DC_HASDEFID);
     if(state){
         if(msg==WM_TIMER&&wp==kPollTimer){state->Poll();return 0;}
         if(msg==WM_COMMAND&&LOWORD(wp)==kRefresh){state->Start();return 0;}
@@ -208,7 +209,7 @@ void ShowLobbyDirectory(HWND owner){
     wc.hInstance=GetModuleHandleW(nullptr);wc.lpfnWndProc=Proc;
     wc.lpszClassName=L"DSRMDesktopLobbyDirectory";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);RegisterClassW(&wc);
-    HWND window=CreateWindowExW(WS_EX_DLGMODALFRAME,wc.lpszClassName,L"Online worlds — DSRM Desktop",
+    HWND window=CreateWindowExW(WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT,wc.lpszClassName,L"Online worlds — DSRM Desktop",
         WS_POPUP|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,620,440,owner,nullptr,wc.hInstance,&state);
     if(!window)return;
     auto child=[&](const wchar_t* cls,const wchar_t* name,DWORD style,int x,int y,int width,int height,int id){

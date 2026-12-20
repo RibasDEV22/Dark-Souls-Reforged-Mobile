@@ -90,6 +90,7 @@ LRESULT CALLBACK LauncherProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
         SetWindowLongPtrW(w,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(c->lpCreateParams));
     }
     auto* st=reinterpret_cast<LaunchState*>(GetWindowLongPtrW(w,GWLP_USERDATA));
+    if(m==DM_GETDEFID)return MAKELRESULT(101,DC_HASDEFID);
     if(m==WM_COMMAND&&st){
         switch(LOWORD(wp)){
         case 101:
@@ -101,7 +102,7 @@ LRESULT CALLBACK LauncherProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             }return 0;
         case 103:st->settings->Graphics(w,false);return 0;
         case 104:st->settings->Controls(w);return 0;
-        case 105:DestroyWindow(w);return 0;
+        case IDCANCEL:case 105:DestroyWindow(w);return 0;
         case 106:ShowLobbyDirectory(w);return 0;
         }
     }
@@ -160,12 +161,14 @@ bool DesktopSettings::Launch(){
     wc.lpszClassName=L"DSRMLauncher";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);RegisterClassW(&wc);
     LaunchState state{this};
-    HWND w=CreateWindowExW(0,wc.lpszClassName,L"DSRM Desktop",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
+    HWND w=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,L"DSRM Desktop",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,
         CW_USEDEFAULT,CW_USEDEFAULT,530,292,nullptr,nullptr,wc.hInstance,&state);
     if(!w)return false;
+    bool controls_ok=true;
     auto child=[&](const wchar_t* cls,const wchar_t* name,DWORD style,int x,int y,int width,int height,int id){
         HWND c=CreateWindowW(cls,name,WS_CHILD|WS_VISIBLE|style,x,y,width,height,w,reinterpret_cast<HMENU>(INT_PTR(id)),wc.hInstance,nullptr);
-        SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);
+        if(c)SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);
+        else controls_ok=false;
     };
     child(L"STATIC",L"Local game folder",0,18,14,480,22,0);
     child(L"EDIT",directory.c_str(),ES_READONLY|WS_BORDER|ES_AUTOHSCROLL,18,38,480,26,100);
@@ -175,7 +178,8 @@ bool DesktopSettings::Launch(){
     child(L"BUTTON",L"Play",WS_TABSTOP|BS_DEFPUSHBUTTON,18,130,316,44,101);
     child(L"BUTTON",L"Exit",WS_TABSTOP,348,130,150,44,105);
     child(L"BUTTON",L"Online worlds / F7",WS_TABSTOP,18,186,480,32,106);
-    ShowWindow(w,SW_SHOW);UpdateWindow(w);
+    if(!controls_ok){DestroyWindow(w);return false;}
+    ShowWindow(w,SW_SHOW);UpdateWindow(w);SetFocus(GetDlgItem(w,101));
     MSG msg{};while(IsWindow(w)){
         int r=GetMessageW(&msg,nullptr,0,0);if(r<=0){if(IsWindow(w))DestroyWindow(w);return false;}
         if(msg.message==WM_KEYDOWN&&msg.wParam==VK_F7&&!(msg.lParam&(1ll<<30))){ShowLobbyDirectory(w);continue;}
