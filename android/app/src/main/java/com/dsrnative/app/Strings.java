@@ -202,6 +202,8 @@ final class Strings {
         put("comm_voice_active", "Voice on", null, null, null, null, "Voz ativa");
         put("comm_voice_join", "Join voice", null, null, null, null, "Entrar na voz");
         put("comm_voice_leave", "Leave voice", null, null, null, null, "Sair da voz");
+        put("comm_mic_mute", "Mute microphone", "Couper le microphone", "Mikrofon stummschalten", "Disattiva microfono", "Silenciar micrófono", "Mutar microfone");
+        put("comm_mic_unmute", "Unmute microphone", "Réactiver le microphone", "Mikrofon aktivieren", "Riattiva microfono", "Activar micrófono", "Desmutar microfone");
         put("comm_settings", "Chat settings", null, null, null, null, "Configurações do chat");
         put("comm_coop_option", "Host and allies: switch to co-op when an invader joins", null, null, null, null, "Anfitrião e aliados: mudar para o cooperativo quando um invasor entrar");
         put("comm_invader_option", "As invader: use the invader channel", null, null, null, null, "Como invasor: usar o canal de invasores");

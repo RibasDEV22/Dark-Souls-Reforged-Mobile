@@ -88,5 +88,11 @@ final class TouchEmberShader {
         int save=c.save();c.rotate((float)Math.toDegrees(Math.atan2(dy,dx)),x,y);
         draw(c,layer(1),x,y,radius,Math.round(alpha*amount));c.restoreToCount(save);
     }
+    private final ColorFilter speechTint = new PorterDuffColorFilter(0xFF78F5A0, PorterDuff.Mode.SRC_IN);
+    void speechRing(Canvas c,float x,float y,float radius,int alpha){
+        paint.setColorFilter(speechTint);
+        draw(c,layer(0),x,y,radius,alpha);
+        paint.setColorFilter(null);
+    }
     void knob(Canvas c,float x,float y,float radius,int alpha){draw(c,layer(2),x,y,radius,alpha);}
 }

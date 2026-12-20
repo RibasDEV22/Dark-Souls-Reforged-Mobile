@@ -47,7 +47,7 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
     private MultiplayerPeers transport;
     private Runnable listener;
     private Consumer<Message> incomingListener;
-    private boolean supported, voice;
+    private boolean supported, voice, microphoneMuted;
     private int voiceVolume;
     private static native void nativeSetGameVoiceGain(int percent);
     private int appliedGameGain=100;
@@ -183,6 +183,7 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
         roomId = null;
         channel = null;
         voice = false;
+        microphoneMuted = false;
         notice = null;
         nextSend = 0;
         transcripts.clear();
@@ -201,6 +202,17 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
     String channel() { return channel; }
     String notice() { return notice; }
     boolean voiceOn() { return voice; }
+    boolean microphoneMuted() { return microphoneMuted; }
+    boolean microphoneActive() { return voice && !microphoneMuted && ready() && hasRecordPermission(); }
+    boolean microphoneSpeaking() { return microphoneActive() && transport != null && transport.isSpeaking(); }
+
+    void toggleMicrophoneMute() {
+        if (!voice) return;
+        if (microphoneMuted && (!ready() || !hasRecordPermission())) return;
+        microphoneMuted = !microphoneMuted;
+        applyVoice();
+        publish();
+    }
     int voiceVolume() { return voiceVolume; }
     // At activation, retain half the game's original mix; extra voice gain ducks it further.
     static int duckedGameVolume(int volume) { return 50 - Math.max(0, Math.min(200, volume) - 100) / 4; }
@@ -231,6 +243,7 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
 
     void setVoice(boolean enabled) {
         if (enabled && (!ready() || !hasRecordPermission())) return;
+        if (voice != enabled) microphoneMuted = false;
         voice = enabled;
         notice = null;
         applyVoice();
@@ -246,7 +259,10 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
         applyGameGain(active ? duckedGameVolume(voiceVolume) : 100);
         if (transport != null) {
             transport.setVoiceVolume(voiceVolume / 100.0);
-            transport.setVoice(active);
+            // Never unmute the old sender while leaving the voice channel.
+            if (!active) transport.setVoice(false);
+            transport.setMicrophoneMuted(microphoneMuted);
+            if (active) transport.setVoice(true);
         }
     }
 
@@ -350,6 +366,7 @@ final class MultiplayerCommunication implements MultiplayerPeers.Events {
         main.post(() -> {
             if (transport == source && voice) {
                 voice = false;
+                microphoneMuted = false;
                 notice = "comm_voice_error";
                 applyVoice();
                 publish();

@@ -58,7 +58,9 @@ final class MultiplayerPeers {
     private PeerConnectionFactory factory;
     private AudioSource audioSource;
     private AudioTrack voiceTrack;
-    private boolean voice;
+    private volatile boolean voice, microphoneMuted;
+    private volatile long lastSpeechMs;
+    private static final long SPEECH_HOLD_MS = 260;
     private double voiceVolume = 1.0;
     private static boolean initialized;
     private static final okhttp3.OkHttpClient RELAY_HTTP=new okhttp3.OkHttpClient.Builder().connectTimeout(12,java.util.concurrent.TimeUnit.SECONDS).pingInterval(20,java.util.concurrent.TimeUnit.SECONDS).build();
@@ -358,11 +360,45 @@ final class MultiplayerPeers {
         worker.post(() -> {
             if (voice == enabled) return;
             voice = enabled;
+            lastSpeechMs = 0;
             for (Peer peer : peers.values()) {
                 peer.sendVoiceState();
                 peer.updateVoice();
             }
         });
+    }
+
+    /** Local mute never changes VOICE_ON or the receive/playout state. */
+    void setMicrophoneMuted(boolean muted) {
+        if (!communication || worker == null) return;
+        worker.post(() -> {
+            if (microphoneMuted == muted) return;
+            microphoneMuted = muted;
+            lastSpeechMs = 0;
+            for (Peer peer : peers.values()) peer.updateVoice();
+        });
+    }
+
+    boolean isSpeaking() {
+        long last = lastSpeechMs;
+        return voice && !microphoneMuted && last != 0
+                && android.os.SystemClock.elapsedRealtime() - last < SPEECH_HOLD_MS;
+    }
+
+    private void onMicrophoneSamples(JavaAudioDeviceModule.AudioSamples samples) {
+        if (!voice || microphoneMuted
+                || samples.getAudioFormat() != android.media.AudioFormat.ENCODING_PCM_16BIT) return;
+        byte[] pcm = samples.getData();
+        long energy = 0;
+        int count = 0;
+        for (int i = 0; i + 1 < pcm.length; i += 4) {
+            int sample = (short) ((pcm[i] & 0xFF) | (pcm[i + 1] << 8));
+            energy += (long) sample * sample;
+            count++;
+        }
+        // Approximately -35 dBFS RMS; a short hold prevents flicker between syllables.
+        if (count > 0 && energy >= (long) count * 600 * 600 && voice && !microphoneMuted)
+            lastSpeechMs = android.os.SystemClock.elapsedRealtime();
     }
 
     void setVoiceVolume(double gain) {
@@ -381,6 +417,7 @@ final class MultiplayerPeers {
         JavaAudioDeviceModule audio = JavaAudioDeviceModule.builder(context)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setSamplesReadyCallback(this::onMicrophoneSamples)
                 .setAudioRecordErrorCallback(new JavaAudioDeviceModule.AudioRecordErrorCallback() {
                     @Override public void onWebRtcAudioRecordInitError(String error) { events.voiceError(MultiplayerPeers.this); }
                     @Override public void onWebRtcAudioRecordStartError(
@@ -417,6 +454,8 @@ final class MultiplayerPeers {
         if (worker == null) return;
         HandlerThread owner = thread;
         worker.post(() -> {
+            voice = false;
+            lastSpeechMs = 0;
             for (Peer peer : peers.values()) peer.dispose();
             peers.clear();
             if (voiceTrack != null) voiceTrack.dispose();
@@ -449,7 +488,7 @@ final class MultiplayerPeers {
         PeerConnection pc;
         DataChannel channel;
         RtpSender audioSender;
-        boolean remoteVoice, audioEnabled;
+        boolean remoteVoice, audioEnabled, microphoneEnabled;
         private final AtomicBoolean helloQueued = new AtomicBoolean();
         private final AtomicBoolean voiceQueued = new AtomicBoolean();
         private volatile boolean requestedVoice;
@@ -709,17 +748,32 @@ final class MultiplayerPeers {
         void updateVoice() {
             if (closed || audioSender == null) return;
             boolean enabled = voice && remoteVoice && state == State.CONNECTED;
-            if (enabled == audioEnabled) return;
+            boolean transmit = enabled && !microphoneMuted;
+            if (enabled == audioEnabled && transmit == microphoneEnabled) return;
             try {
-                if (enabled && !audioSender.setTrack(microphone(), false)) {
-                    events.voiceError(MultiplayerPeers.this);
-                    return;
+                if (transmit != microphoneEnabled) {
+                    if (transmit) {
+                        if (!audioSender.setTrack(microphone(), false)) {
+                            events.voiceError(MultiplayerPeers.this);
+                            fail();
+                            return;
+                        }
+                        pc.setAudioRecording(true);
+                    } else {
+                        pc.setAudioRecording(false);
+                        if (!audioSender.setTrack(null, false)) {
+                            events.voiceError(MultiplayerPeers.this);
+                            fail();
+                            return;
+                        }
+                    }
+                    microphoneEnabled = transmit;
                 }
-                if (enabled) applyRemoteVolume();
-                pc.setAudioRecording(enabled);
-                pc.setAudioPlayout(enabled);
-                if (!enabled) audioSender.setTrack(null, false);
-                audioEnabled = enabled;
+                if (enabled != audioEnabled) {
+                    if (enabled) applyRemoteVolume();
+                    pc.setAudioPlayout(enabled);
+                    audioEnabled = enabled;
+                }
             } catch (RuntimeException | LinkageError failure) {
                 // Close the pair if it can no longer reliably start or stop audio.
                 events.voiceError(MultiplayerPeers.this);

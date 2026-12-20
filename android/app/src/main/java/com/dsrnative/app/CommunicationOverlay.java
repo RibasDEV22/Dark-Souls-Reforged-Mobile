@@ -1,7 +1,10 @@
 package com.dsrnative.app;
 
 import android.app.Dialog;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.PixelFormat;
 import android.widget.ImageView;
 import android.graphics.drawable.ColorDrawable;
@@ -32,6 +35,15 @@ final class CommunicationOverlay {
     private final MultiplayerCommunication chat;
     private LinearLayout dock;
     private ImageView launcher;
+    private MicrophoneButton microphone;
+    private boolean dockVoice;
+    private final Runnable speechTick = new Runnable() {
+        @Override public void run() {
+            if (microphone == null || !chat.microphoneActive()) return;
+            microphone.setSpeaking(chat.microphoneSpeaking());
+            microphone.postDelayed(this, 65);
+        }
+    };
     private final WindowManager.LayoutParams position = new WindowManager.LayoutParams(
             -2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_SUB_PANEL,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
@@ -68,11 +80,23 @@ final class CommunicationOverlay {
         }
         if (preview != null && (!previewRoom.equals(chat.roomId()) || !previewChannel.equals(chat.channel())))
             hidePreview();
+        if (dockVoice != chat.voiceOn()) {
+            hideDock();
+            dockBlocked = false;
+            dockVoice = chat.voiceOn();
+        }
         if (dock == null && !dockBlocked) showDock();
         if (dock == null) return;
-        dock.setBackground(EnhancedDialog.shape(activity,
-                chat.voiceOn() ? 0xDD263322 : 0xC9181716, 14, chat.voiceOn() ? 0xFF92B66F : 0xFF816039));
         launcher.setAlpha(chat.ready() ? 1f : .7f);
+        if (microphone != null) {
+            boolean active = chat.microphoneActive();
+            microphone.setMicrophoneActive(active);
+            microphone.setContentDescription(Strings.t(chat.microphoneMuted() ? "comm_mic_unmute" : "comm_mic_mute"));
+            microphone.setEnabled(!chat.microphoneMuted() || chat.ready());
+            microphone.removeCallbacks(speechTick);
+            if (active) speechTick.run();
+            else microphone.setSpeaking(false);
+        }
     }
 
     private void showDock() {
@@ -84,6 +108,7 @@ final class CommunicationOverlay {
         position.x = dp(12) + (cutout == null ? 0 : cutout.getSafeInsetLeft());
         position.y = dp(10) + (cutout == null ? 0 : cutout.getSafeInsetTop());
         dock = new LinearLayout(activity);
+        dock.setGravity(Gravity.CENTER_VERTICAL);
         dock.setPadding(dp(3), dp(3), dp(3), dp(3));
         dock.setBackground(EnhancedDialog.shape(activity, 0xC9181716, 14, 0xFF816039));
         launcher = new ImageView(activity);
@@ -97,11 +122,19 @@ final class CommunicationOverlay {
             return true;
         });
         dock.addView(launcher, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        if (dockVoice) {
+            microphone = new MicrophoneButton();
+            LinearLayout.LayoutParams micLayout = new LinearLayout.LayoutParams(dp(38), dp(38));
+            micLayout.leftMargin = dp(5);
+            dock.addView(microphone, micLayout);
+        }
         int measure = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
         dock.measure(measure, measure);
-        position.y = TouchControls.chatDockY(position.x, position.y, dock.getMeasuredWidth(), dock.getMeasuredHeight(), dp(5));
+        position.y = TouchControls.chatDockY(position.x, position.y, dock.getMeasuredWidth(), dock.getMeasuredHeight(), dp(10));
         if (position.y < 0) {
             dock = null;
+            launcher = null;
+            microphone = null;
             dockBlocked = true;
             return;
         }
@@ -109,6 +142,56 @@ final class CommunicationOverlay {
             activity.getWindowManager().addView(dock, position);
         } catch (WindowManager.BadTokenException closing) {
             dock = null;
+            launcher = null;
+            microphone = null;
+        }
+    }
+
+    /** Uses the supplied emblem and the same cached Ember ring as the touch HUD. */
+    private final class MicrophoneButton extends ImageView {
+        private final TouchEmberShader ember = new TouchEmberShader();
+        private final ColorMatrixColorFilter onTint = tint(.58f, 1f, .67f);
+        private final ColorMatrixColorFilter offTint = tint(1f, .38f, .40f);
+        private boolean speaking;
+        private Boolean active;
+
+        MicrophoneButton() {
+            super(CommunicationOverlay.this.activity);
+            setScaleType(ScaleType.FIT_CENTER);
+            setImageResource(R.drawable.comm_mic);
+            setPadding(dp(5), dp(5), dp(5), dp(5));
+            setFocusable(false);
+            setOnClickListener(v -> chat.toggleMicrophoneMute());
+        }
+
+        private ColorMatrixColorFilter tint(float r, float g, float b) {
+            ColorMatrix matrix = new ColorMatrix();
+            matrix.setSaturation(0f);
+            ColorMatrix color = new ColorMatrix();
+            color.setScale(r, g, b, 1f);
+            matrix.postConcat(color);
+            return new ColorMatrixColorFilter(matrix);
+        }
+
+        void setMicrophoneActive(boolean enabled) {
+            if (active != null && active == enabled) return;
+            active = enabled;
+            setColorFilter(enabled ? onTint : offTint);
+            if (!enabled) setSpeaking(false);
+        }
+
+        void setSpeaking(boolean value) {
+            if (speaking == value) return;
+            speaking = value;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (speaking) {
+                float radius = Math.min(getWidth(), getHeight()) * .5f;
+                ember.speechRing(canvas, getWidth() * .5f, getHeight() * .5f, radius, 255);
+            }
+            super.onDraw(canvas);
         }
     }
 
@@ -171,6 +254,8 @@ final class CommunicationOverlay {
 
     private void hideDock() {
         if (dock == null) return;
+        if (microphone != null) microphone.removeCallbacks(speechTick);
+        microphone = null;
         activity.getWindowManager().removeViewImmediate(dock);
         dock = null;
         launcher = null;

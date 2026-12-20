@@ -141,6 +141,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
     static int chatDockY(int x, int top, int width, int height, int gap) {
         TouchControls controls = sView;
         if (controls == null || !controls.mShown || controls.mH <= 0) return top;
+        // The session menu belongs to the overlay, not mButtons.
+        float menuStart = SESSION_MENU_INSET_DP * controls.mDensity;
+        float menuEnd = menuStart + 48f * controls.mDensity;
+        if (x < menuEnd + gap && x + width > menuStart - gap && top < menuEnd + gap)
+            top = Math.max(top, (int) Math.ceil(menuEnd + gap));
         for (int y = top; y + height <= controls.mH / 2f; y += height + gap) {
             boolean overlap = false;
             for (Button button : controls.mButtons) {
