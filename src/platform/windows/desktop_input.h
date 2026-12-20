@@ -18,6 +18,8 @@ public:
 private:
     void ReleaseCapture();
     void RefreshCapture(bool menu);
+    void HandleMouseMotion(LONG x,LONG y);
+    void PollCursorFallback();
     void Clear();
     bool Held(int key) const;
     HWND window_=nullptr;

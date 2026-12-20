@@ -127,7 +127,7 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
     platform::SetCreateUserFile(CreateUserFile);platform::SetRequestText(RequestText);platform::SetShowNotice(Notice);
     platform::SetOutputSize(1280,720);
     desktop::DesktopInput input;
-    if(!input.Attach(hwnd))LOGW("desktop","Raw Input unavailable; keyboard and XInput remain available if foreground.");
+    if(!input.Attach(hwnd))LOGW("desktop","Raw Input unavailable; using confined cursor fallback with keyboard and XInput.");
     input.SetOptions(settings.sensitivity/100.f,settings.invert,settings.swap);
     desktop::Borderless borderless;
     desktop::ResizeWindowClient(hwnd,settings.window_height);
@@ -232,6 +232,14 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
                 input.OnKey(msg.wParam,down);
             }
             if(msg.hwnd==hwnd&&msg.message==WM_INPUT)input.OnRawInput(reinterpret_cast<HRAWINPUT>(msg.lParam));
+            if(msg.hwnd==hwnd){
+                switch(msg.message){
+                case WM_LBUTTONDOWN:input.OnKey(VK_LBUTTON,true);break;
+                case WM_RBUTTONDOWN:input.OnKey(VK_RBUTTON,true);break;
+                case WM_MBUTTONDOWN:input.OnKey(VK_MBUTTON,true);break;
+                default:break;
+                }
+            }
             if(g_text_window&&IsDialogMessageW(g_text_window,&msg))continue;
             TranslateMessage(&msg);DispatchMessageW(&msg);
         }

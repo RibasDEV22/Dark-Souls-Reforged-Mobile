@@ -51,21 +51,25 @@ void DesktopInput::SetSuspended(bool suspended) {
     suspended_=suspended;wait_release_=true;ReleaseCapture();
 }
 void DesktopInput::SetCaptureEnabled(bool enabled) {
-    capture_enabled_=enabled;
-    if(!enabled)ReleaseCapture();
+    if(capture_enabled_==enabled)return;
+    capture_enabled_=enabled;wait_release_=true;
+    ReleaseCapture();
 }
 void DesktopInput::SetOptions(float sensitivity,bool invert,bool swap) {
     sensitivity_=std::clamp(sensitivity,.25f,4.f);invert_=invert;swap_=swap;Clear();
 }
 void DesktopInput::RefreshCapture(bool menu) {
-    bool desired=window_&&registered_&&foreground_&&!suspended_&&capture_enabled_&&!menu&&mouse_mode_;
+    bool desired=window_&&foreground_&&!suspended_&&capture_enabled_&&!menu&&mouse_mode_;
     if(!desired){if(captured_)ReleaseCapture();return;}
     RECT r{};if(!GetClientRect(window_,&r)||r.right<=0||r.bottom<=0){ReleaseCapture();return;}
     POINT tl{r.left,r.top},br{r.right,r.bottom};
     if(!ClientToScreen(window_,&tl)||!ClientToScreen(window_,&br)){ReleaseCapture();return;}
     RECT screen{tl.x,tl.y,br.x,br.y};
     if(ClipCursor(&screen)){
-        if(!captured_){SetPropW(window_,L"DSRMCaptured",reinterpret_cast<HANDLE>(1));SetCursor(nullptr);}
+        if(!captured_){
+            if(!registered_)SetCursorPos(screen.left+(screen.right-screen.left)/2,screen.top+(screen.bottom-screen.top)/2);
+            SetPropW(window_,L"DSRMCaptured",reinterpret_cast<HANDLE>(1));SetCursor(nullptr);
+        }
         captured_=true;
     }else ReleaseCapture();
 }
@@ -85,16 +89,31 @@ void DesktopInput::OnRawInput(HRAWINPUT handle) {
     if(m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN)OnKey(VK_RBUTTON,true);
     if(m.usButtonFlags&RI_MOUSE_MIDDLE_BUTTON_DOWN)OnKey(VK_MBUTTON,true);
     if(m.usFlags&MOUSE_MOVE_ABSOLUTE)return;
-    if(!m.lLastX&&!m.lLastY)return;
+    HandleMouseMotion(m.lLastX,m.lLastY);
+}
+void DesktopInput::HandleMouseMotion(LONG mx,LONG my){
+    if(!mx&&!my)return;
     if(!capture_enabled_||input_context::Menu(input_context::Current()))return;
     mouse_mode_=true;last_mouse_=GetTickCount64();
-    float x=float(m.lLastX)*sensitivity_, y=float(m.lLastY)*sensitivity_*(invert_?1.f:-1.f);
+    float x=float(mx)*sensitivity_, y=float(my)*sensitivity_*(invert_?1.f:-1.f);
     if(captured_&&dsr::input::DesktopMouseHookReady()){
         dsr::input::SetDesktopMouseActive(true);direct_=true;
         dsr::input::AddDesktopMouseCounts(x*.045f,y*.045f);
     }else{
         dx_=std::clamp(dx_+x,-4096.f,4096.f);dy_=std::clamp(dy_+y,-4096.f,4096.f);
     }
+}
+// Raw Input can be unavailable (e.g. some remote desktop sessions).
+// In that case sample the confined cursor relative to the client center.
+// Recenter only while this game owns capture, never on the free desktop.
+void DesktopInput::PollCursorFallback(){
+    if(registered_||!captured_||!window_||GetForegroundWindow()!=window_)return;
+    RECT r{};POINT pos{};
+    if(!GetClientRect(window_,&r)||!GetCursorPos(&pos))return;
+    POINT center{r.left+(r.right-r.left)/2,r.top+(r.bottom-r.top)/2};
+    if(!ClientToScreen(window_,&center))return;
+    const LONG dx=pos.x-center.x,dy=pos.y-center.y;
+    if((dx||dy)&&SetCursorPos(center.x,center.y))HandleMouseMotion(dx,dy);
 }
 dsr::input::PadState DesktopInput::Poll() {
     using namespace dsr::input;
@@ -103,7 +122,7 @@ dsr::input::PadState DesktopInput::Poll() {
     if(!focused||suspended_){if(foreground_||captured_)ReleaseCapture();foreground_=false;wait_release_=true;return out;}
     foreground_=true;
     bool menu=input_context::Menu(input_context::Current());
-     if (auto get = InputAPI()) {
+    if (auto get = InputAPI()) {
         for (DWORD i=0; i<XUSER_MAX_COUNT; ++i) {
             XINPUT_STATE state{};
             if (get(i, &state) != ERROR_SUCCESS) continue;
@@ -134,7 +153,8 @@ dsr::input::PadState DesktopInput::Poll() {
     // Keyboard input and motion select mouse mode; physical controller is still available.
     if(Held('W')||Held('A')||Held('S')||Held('D')||Held(VK_LBUTTON)||Held(VK_RBUTTON))mouse_mode_=true;
     RefreshCapture(menu);
-    bool use_direct=registered_&&captured_&&!menu&&mouse_mode_&&DesktopMouseHookReady();
+    PollCursorFallback();
+    bool use_direct=captured_&&!menu&&mouse_mode_&&DesktopMouseHookReady();
     if(use_direct!=direct_){SetDesktopMouseActive(use_direct);direct_=use_direct;}
     if(captured_&&!menu&&capture_enabled_&&mouse_mode_&&!use_direct){
         if(GetTickCount64()-last_mouse_<=30){
@@ -166,10 +186,14 @@ dsr::input::PadState DesktopInput::Poll() {
         button('R',kY);button('F',kX);
     }else{
         button('E',confirm);button(VK_SPACE,cancel);button('R',kY);button('F',kX);
-        button('Q',kStickR);button(VK_MBUTTON,kStickR);button('C',kStickL);
-        bool shift=Held(VK_SHIFT);
-        if(Held(VK_LBUTTON))out.buttons|=shift?kZR:kR;
-        if(Held(VK_RBUTTON))out.buttons|=(shift||Held(VK_CONTROL))?kZL:kL;
+        button('Q',kStickR);button('C',kStickL);
+        // F10 frees the cursor for desktop UI; clicks must not attack.
+        if(captured_){
+            button(VK_MBUTTON,kStickR);
+            bool shift=Held(VK_SHIFT);
+            if(Held(VK_LBUTTON))out.buttons|=shift?kZR:kR;
+            if(Held(VK_RBUTTON))out.buttons|=(shift||Held(VK_CONTROL))?kZL:kL;
+        }
     }
     return out;
 }
