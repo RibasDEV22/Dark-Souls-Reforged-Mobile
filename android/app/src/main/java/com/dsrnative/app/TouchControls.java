@@ -138,15 +138,15 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     /** Find space for the room chat without taking over a control in a saved layout. */
-    static int chatDockY(int x, int top, int width, int height, int gap) {
+    static int chatDockX(int left, int y, int width, int height, int gap) {
         TouchControls controls = sView;
-        if (controls == null || !controls.mShown || controls.mH <= 0) return top;
+        if (controls == null || !controls.mShown || controls.mH <= 0) return left;
         // The session menu belongs to the overlay, not mButtons.
         float menuStart = SESSION_MENU_INSET_DP * controls.mDensity;
         float menuEnd = menuStart + 48f * controls.mDensity;
-        if (x < menuEnd + gap && x + width > menuStart - gap && top < menuEnd + gap)
-            top = Math.max(top, (int) Math.ceil(menuEnd + gap));
-        for (int y = top; y + height <= controls.mH / 2f; y += height + gap) {
+        if (left < menuEnd + gap && left + width > menuStart - gap && y < menuEnd + gap)
+            left = Math.max(left, (int) Math.ceil(menuEnd + gap));
+        for (int x = left; x + width <= controls.mW; x += Math.max(1, gap)) {
             boolean overlap = false;
             for (Button button : controls.mButtons) {
                 float halfW = button.w / 2 + gap;
@@ -161,7 +161,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             if (x < controls.mStickBaseX + stickReach && x + width > controls.mStickBaseX - stickReach
                     && y < controls.mStickBaseY + stickReach && y + height > controls.mStickBaseY - stickReach)
                 overlap = true;
-            if (!overlap) return y;
+            if (!overlap) return x;
         }
         return -1;
     }
