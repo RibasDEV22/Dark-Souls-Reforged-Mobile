@@ -82,6 +82,61 @@ bool ReadWide(uint64_t address,std::string& out,size_t max=kMaxString){
     }
     return max<kMaxString;
 }
+// Guest wchar_t is UTF-32, while Win64 wchar_t is UTF-16. Keep wide
+// characters as uint32_t until the final guest write; never use host
+// swprintf or reinterpret a guest character pointer as wchar_t*.
+bool ValidCodepoint(uint32_t c){return c<=0x10ffff&&(c<0xd800||c>0xdfff);}
+bool NextUtf8(std::string_view text,size_t& i,uint32_t& c){
+    if(i>=text.size())return false;
+    const uint8_t first=uint8_t(text[i++]);
+    if(first<0x80){c=first;return true;}
+    unsigned n=0;uint32_t min=0;
+    if(first>=0xc2&&first<=0xdf){n=1;c=first&31;min=0x80;}
+    else if(first>=0xe0&&first<=0xef){n=2;c=first&15;min=0x800;}
+    else if(first>=0xf0&&first<=0xf4){n=3;c=first&7;min=0x10000;}
+    else return false;
+    if(n>text.size()-i)return false;
+    while(n--){const uint8_t b=uint8_t(text[i++]);if((b&0xc0)!=0x80)return false;c=(c<<6)|(b&63);}
+    return c>=min&&ValidCodepoint(c);
+}
+bool ReadWideChars(uint64_t address,std::string& out,size_t max,bool limited,size_t& count){
+    count=0;out.clear();
+    if(!address){out="(null)";if(limited&&out.size()>max)out.resize(max);count=out.size();return true;}
+    for(;count<max;++count){
+        uint32_t value=0;
+        if(address>UINT64_MAX-count*4||!vm::ReadGuest(address+count*4,&value,4))return false;
+        if(!value)return true;
+        if(!AppendUtf8(out,value))return false;
+    }
+    return limited;
+}
+bool ReadNarrowChars(uint64_t address,std::string& out,size_t max,bool limited,size_t& count){
+    count=0;out.clear();
+    if(!address){out="(null)";if(limited&&out.size()>max)out.resize(max);count=out.size();return true;}
+    size_t offset=0;
+    for(;count<max;++count){
+        char bytes[4]{};uint8_t first=0;
+        if(offset>=kMaxString||address>UINT64_MAX-offset||!vm::ReadGuest(address+offset,&first,1))return false;
+        if(!first)return true;
+        const size_t n=first<0x80?1:first>=0xc2&&first<=0xdf?2:first>=0xe0&&first<=0xef?3:first>=0xf0&&first<=0xf4?4:0;
+        if(!n||n>kMaxString-offset||address>UINT64_MAX-offset-(n-1))return false;
+        bytes[0]=char(first);
+        if(n>1&&!vm::ReadGuest(address+offset+1,bytes+1,n-1))return false;
+        size_t i=0;uint32_t value=0;
+        if(!NextUtf8(std::string_view(bytes,n),i,value))return false;
+        if(n>kMaxString-out.size())return false;
+        out.append(bytes,n);offset+=n;
+    }
+    return limited;
+}
+bool AppendWideField(std::string& out,const std::string& value,size_t count,int width,bool left){
+    const size_t padding=width>0&&size_t(width)>count?size_t(width)-count:0;
+    if(value.size()>kMaxString-out.size()||padding>kMaxString-out.size()-value.size())return false;
+    if(!left)out.append(padding,' ');
+    out.append(value);
+    if(left)out.append(padding,' ');
+    return true;
+}
 template<class T> bool Append(std::string& out,const std::string& spec,T value) {
     const int count=std::snprintf(nullptr,0,spec.c_str(),value);
     if(count<0 || size_t(count)>kMaxString-out.size())return false;
@@ -89,15 +144,21 @@ template<class T> bool Append(std::string& out,const std::string& spec,T value) 
     if(std::snprintf(buf.data(),buf.size(),spec.c_str(),value)!=count)return false;
     out.append(buf.data(),size_t(count));return true;
 }
-bool Format(Arguments& args,uint64_t address,std::string& out,std::string& error) {
-    std::string fmt;
-    if(!address||!ReadText(address,fmt)){error="Unreadable guest printf format";return false;}
+bool Format(Arguments& args,uint64_t address,std::string& out,std::string& error,bool wide_output=false) {
+    std::string fmt;size_t format_count=0;
+    if(!address||!(wide_output?ReadWideChars(address,fmt,kMaxString/4,false,format_count):ReadText(address,fmt))){
+        error="Unreadable guest printf format";return false;
+    }
     for(size_t i=0;i<fmt.size();) {
         char c=fmt[i++];
         if(c!='%') {if(out.size()==kMaxString)return false;out+=c;continue;}
         if(i<fmt.size()&&fmt[i]=='%'){++i;if(out.size()==kMaxString)return false;out+='%';continue;}
         std::string spec="%";
-        while(i<fmt.size()&&strchr("-+ #0",fmt[i]))spec+=fmt[i++];
+        bool left=false;
+        while(i<fmt.size()&&strchr("-+ #0",fmt[i])){
+            if(fmt[i]=='-')left=true;
+            spec+=fmt[i++];
+        }
         auto number=[&](int& n,bool& present)->bool{
             n=0;present=false;
             if(i<fmt.size()&&fmt[i]=='*'){++i;n=int32_t(args.Next());present=true;return n>=-int(kMaxString)&&n<=int(kMaxString);}
@@ -109,7 +170,7 @@ bool Format(Arguments& args,uint64_t address,std::string& out,std::string& error
         };
         int width=0,precision=0;bool has_width=false,has_precision=false;
         if(!number(width,has_width))return false;
-        if(has_width){if(width<0){spec+='-';width=-width;}spec+=std::to_string(width);}
+        if(has_width){if(width<0){if(!left)spec+='-';left=true;width=-width;}spec+=std::to_string(width);}
         if(i<fmt.size()&&fmt[i]=='.') {
             ++i;if(!number(precision,has_precision))return false;
             has_precision=precision>=0; if(has_precision){spec+='.';spec+=std::to_string(precision);}
@@ -121,7 +182,23 @@ bool Format(Arguments& args,uint64_t address,std::string& out,std::string& error
         }
         if(i>=fmt.size())return false; c=fmt[i++];
         bool ok=false;
-        if(strchr("diuoxX",c)&&length!="L"){
+        if(wide_output&&(c=='s'||c=='c')&&(length.empty()||length=="l")){
+            std::string value;size_t count=0;
+            if(c=='c'){
+                const uint32_t cp=uint32_t(args.Next());
+                // In the UTF-8 locale a narrow %c is a single multibyte
+                // character; only ASCII (including NUL) fits one byte.
+                if(length.empty()&&cp>0x7f)return false;
+                if(!AppendUtf8(value,cp))return false;
+                count=1;
+            }else{
+                const size_t limit=has_precision?size_t(precision):kMaxString/4;
+                const uint64_t ptr=args.Next();
+                if(!(length=="l"?ReadWideChars(ptr,value,limit,has_precision,count):
+                    ReadNarrowChars(ptr,value,limit,has_precision,count)))return false;
+            }
+            ok=AppendWideField(out,value,count,width,left);
+        }else if(strchr("diuoxX",c)&&length!="L"){
             const uint64_t raw=args.Next();
             const bool wide=length=="l"||length=="ll"||length=="j"||length=="z"||length=="t";
             spec+="ll";spec+=c;
@@ -178,6 +255,35 @@ bool Print(uintptr_t,Frame& f,std::string& error) {
         }
     }
     f.x[0]=uint32_t(formatted_size); return true;
+}
+// swprintf takes a capacity measured in guest wide characters, not
+// bytes. On insufficient space return a negative value, keeping a valid
+// terminated prefix; never write outside the requested capacity.
+bool PrintWideBuffer(uintptr_t,Frame& f,std::string& error){
+    Arguments args{f};
+    const uint64_t output=args.Next(),capacity=args.Next(),format=args.Next();
+    std::string utf8;
+    if(!Format(args,format,utf8,error,true)||!args.Good()){
+        if(error.empty())error="Invalid or unsupported guest swprintf format";return false;
+    }
+    std::vector<uint32_t> result;result.reserve(utf8.size()+1);
+    for(size_t i=0;i<utf8.size();){
+        uint32_t cp=0;
+        if(!NextUtf8(utf8,i,cp)){error="Invalid UTF-8 from guest swprintf";return false;}
+        result.push_back(cp);
+    }
+    const size_t count=result.size();
+    const bool fits=capacity>count;
+    if(capacity){
+        if(!output){error="Invalid guest swprintf destination";return false;}
+        result.resize(size_t(std::min<uint64_t>(count,capacity-1)));
+        result.push_back(0);
+        if(!WriteMemory(output,result.data(),result.size()*sizeof(uint32_t))){
+            error="Invalid guest swprintf destination";return false;
+        }
+    }
+    f.x[0]=fits?uint32_t(count):uint32_t(-1);
+    return true;
 }
 // scanf is an AAPCS64 variadic call. Parse into host values and copy the
 // correctly sized LP64 results to guest storage, not Win64 long* or wchar_t*.
@@ -335,6 +441,7 @@ void RegisterGuestPrintfBridges(){
     Bind<Output::Console,false>("printf"); Bind<Output::File,false>("fprintf");
     Bind<Output::Buffer,false>("sprintf"); Bind<Output::SizedBuffer,false>("snprintf");
     Bind<Output::Buffer,true>("vsprintf"); Bind<Output::SizedBuffer,true>("vsnprintf");
+    if(void* fn=hle::FindFunction("swprintf"))RegisterBridge(uintptr_t(fn),&PrintWideBuffer);
     Bind<Output::SizedBuffer,false>("_ZN2nn4util8SNPrintfEPcmPKcz");
     Bind<Output::SizedBuffer,true>("_ZN2nn4util9VSNPrintfEPcmPKcSt9__va_list");
     Bind<Output::Diagnostic,false>("_ZN2nn4diag6detail7LogImplERKNS0_11LogMetaDataEPKcz");

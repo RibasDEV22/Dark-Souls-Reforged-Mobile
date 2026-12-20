@@ -104,7 +104,11 @@ existing networking remain in place.
 - Verify boot, real gameplay, unsupported imports/instructions and integrity
   of C++ stream/locale and guest TLS/aggregate/variadic ABI cases. Binary128
   add/multiply/compare/conversion and nested guest FP state now have explicit
-  adapters; this is not full emulation/ABI verification.
+  adapters. The registered swprintf import now writes bounded UTF-32 guest
+  strings, with UTF-8 narrow input, character-counted width/precision and
+  LP64 numeric arguments. Unsupported format conversions (including
+  binary128 printf, positional arguments and printf %n) still report an
+  explicit error; this is not full emulation/ABI verification.
 - Validate AMD/other Windows Vulkan drivers, resizing, controls and performance,
   media formats, audio device changes, input contexts and save/load.
 - Validate Android regressions once the shared changes can be checked.
