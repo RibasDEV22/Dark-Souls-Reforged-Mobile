@@ -504,12 +504,23 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const auto record=ds+size_t(slot)*0xa8;
             if(heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot)==loop){
                 const auto track=ReadTimeline(heap,dc,slot);
-                const bool live=track.id>=0&&track.state>=0&&track.state<3&&track.loop==loop;
+                const int iw=slot==0?108:slot==14?111:-1;
+                const bool identity=track.id==id||(iw>=0&&snapshot[iw+1]==slot&&
+                    snapshot[8+slot]==id&&track.id==snapshot[iw]);
+                const bool live=identity&&track.id>=0&&track.state>=0&&!TimelineEnded(track)&&track.loop==loop;
                 const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
                 if(live||pending){
                     remoteWanted[index][slot]=id;
                     if(deadline!=Clock::time_point{})n.playingTriggers[slot]={id,id,deadline};
-                    else if(!loop)n.playingTriggers[slot]={};
+                    else n.playingTriggers[slot]={};
+                    if(layer>=0){
+                        const auto ctl=Controller(heap,entity);
+                        if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc){
+                            const uint64_t handle=uint64_t(uint32_t(id))|(uint64_t(uint32_t(slot))<<32);
+                            if(heap.Read<uint64_t>(ctl+(layer==0?0x78:0x70))!=handle)
+                                Write(ctl+(layer==0?0x78:0x70),handle);
+                        }
+                    }
                     return true;
                 }
             }
@@ -563,20 +574,48 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         }
         return true;
     };
+    // A clip sampled at 30 Hz can hold its last discrete pose one frame
+    // before duration. Widen the terminal tolerance only with a fresh
+    // matching source ending or affirmative continuous handoff on its layer.
+    const auto sourceHandoff=[&](int slot,const RemoteState::PlayingTrigger& claim){
+        if(claim.sourceHandoffConfirmed)return true;
+        if(!ActionSampleUsable(age)||claim.id<0)return false;
+        for(int l=0;l<2;++l){
+            const bool mirrored=l==0&&slot==14&&n.layerSlot[0]==0&&
+                n.playingTriggers[0].id==claim.id&&n.playingTriggers[0].deadline==claim.deadline;
+            if(n.layerSlot[l]!=slot&&!mirrored)continue;
+            const int iw=l==0?108:111,b=l==0?113:118,canonical=l==0?0:14;
+            const bool timed=snapshot[b]>=0&&snapshot[b+3]>=0;
+            if(timed&&!(snapshot[b+3]&1)&&snapshot[iw]>=0){
+                if(snapshot[iw]==claim.id&&SourceTriggerEnded(snapshot[b],snapshot[b+1],snapshot[b+3]/2))return true;
+                continue; // another active action is not evidence of a bool
+            }
+            const int selected=snapshot[iw+1];
+            const auto repeatAt=[&](int s){
+                return s>=0&&s<=28&&snapshot[8+s]>=0&&ExplicitSlotRepeat(hints[0],s);
+            };
+            if((timed&&(snapshot[b+3]&1)&&snapshot[iw]>=0&&repeatAt(selected))||
+               (!timed&&repeatAt(canonical)&&snapshot[8+canonical]!=claim.requested))return true;
+        }
+        return false;
+    };
     const auto actionActive=[&](int slot){
         if(slot<0||slot>28)return false;
-        const auto& action=n.playingTriggers[slot];
+        auto& action=n.playingTriggers[slot];
         if(action.id<0)return false;
         const auto record=ds+size_t(slot)*0xa8;
         const auto track=ReadTimeline(heap,dc,slot);
+        const bool matches=heap.Read<int32_t>(record)==action.requested;
+        const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
+        if(matches&&!pending&&track.id==action.id&&sourceHandoff(slot,action))
+            action.sourceHandoffConfirmed=true;
         // The native clock may resolve late; do not mistake an absent
         // timeline for an ended action. Limit stalled/looping actions.
         const bool resolved=track.id==action.id;
         const bool overdue=now>=action.deadline+std::chrono::milliseconds(500);
         return !overdue&&network_animation::ActionOwnsSlot(true,
-            heap.Read<int32_t>(record)==action.requested,
-            heap.Read<uint8_t>(record+0xa1)!=0,resolved,
-            resolved&&track.state>=3,resolved&&track.loop,now<action.deadline);
+            matches,pending,resolved,
+            resolved&&TimelineEnded(track,action.sourceHandoffConfirmed),resolved&&track.loop,now<action.deadline);
     };
     uint32_t actionMask=0;
     const auto refreshActions=[&](){
@@ -622,7 +661,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const auto upper=ReadTimeline(heap,dc,14);
             const auto record=ds+14*0xa8;
             const auto pending=heap.Read<uint8_t>(record+0xa1)!=0;
-            const bool live=upper.id>=0&&upper.state>=0&&upper.state<3&&!upper.loop;
+            const bool live=upper.id>=0&&upper.state>=0&&!TimelineEnded(upper)&&!upper.loop;
             const int request=heap.Read<int32_t>(record);
             if(request==repair.id&&(pending||(live&&upper.id==repair.id))){
                 n.clips[14]=repair.id;n.clipLoop[14]=false;remoteWanted[index][14]=repair.id;
@@ -668,7 +707,19 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const auto track=ReadTimeline(heap,dc,slot);
         const bool live=track.id>=0&&track.loop&&track.state>=0&&track.state<3&&
             SlotLoops(heap,ds,slot)&&heap.Read<int32_t>(ds+size_t(slot)*0xa8)==raw;
-        pendingRecovery|=!live;
+        const bool oldActionBinding=n.layerSlot[l]>=0&&!n.layerLoop[l]&&
+            !actionActive(n.layerSlot[l]);
+        pendingRecovery|=!live||oldActionBinding;
+        // Native can retain a live repeat in its slot while the body handle
+        // still points at the previous one-shot. Re-evaluate that binding
+        // without waiting for (or fabricating) another source state change.
+        if(live&&n.layerLoop[l]&&n.layerSlot[l]==slot&&n.layerId[l]==raw){
+            const auto ctl=Controller(heap,entity);
+            if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc){
+                const uint64_t expected=uint64_t(uint32_t(raw))|(uint64_t(uint32_t(slot))<<32);
+                pendingRecovery|=heap.Read<uint64_t>(ctl+(l==0?0x78:0x70))!=expected;
+            }
+        }
     }
     // Restore the lease after a transient component suspension only while
     // the same accepted snapshot is still valid; expire on disconnect.
@@ -730,8 +781,8 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const bool sourceBodyPair=v[8]>=0&&v[8]==v[22]&&
             (hints[0]<0||((hints[0]^(hints[0]>>14))&1)==0);
         const bool sharedTrigger=sourceBodyPair&&isTrigger(113)&&isTrigger(118)&&v[109]==0&&v[112]==14&&v[108]==v[111];
-        const bool splitUpperTrigger=!sharedTrigger&&isTrigger(118)&&v[112]==14&&v[121]/2<3;
-        const bool upperEnded=isTrigger(118)&&v[121]/2>=3;
+        const bool upperEnded=isTrigger(118)&&SourceTriggerEnded(v[118],v[119],v[121]/2);
+        const bool splitUpperTrigger=!sharedTrigger&&isTrigger(118)&&v[112]==14&&!upperEnded;
         const bool independentUpper=v[112]==14&&v[111]>=0&&!sharedTrigger&&!upperEnded&&
             (!sourceBodyPair||v[111]!=v[108]||isTrigger(118)!=isTrigger(113));
         // Additional raw-slot evidence is used ONLY by continuous playback.
@@ -903,6 +954,9 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     for(int slot=0;slot<29;++slot){
         const auto trigger=n.playingTriggers[slot];
         if(trigger.id<0)continue;
+        if(Component(heap,entity)!=dc||Slots(heap,dc)!=ds){
+            SuspendRemote(index);return;
+        }
         const auto record=ds+size_t(slot)*0xa8;
         const int request=heap.Read<int32_t>(record);
         const bool cached=n.clips[slot]==trigger.requested&&!n.clipLoop[slot];
@@ -912,7 +966,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const auto track=ReadTimeline(heap,dc,slot);
         const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
         const auto decision=network_animation::TriggerRelease(owned,request==trigger.requested,
-            pending,track.id==trigger.id,track.state,track.loop,now>=trigger.deadline);
+            pending,track.id==trigger.id,track.state,track.loop,now>=trigger.deadline,TimelineEnded(track,sourceHandoff(slot,trigger)));
         if(decision==network_animation::TriggerReleaseDecision::Keep)continue;
         if(decision==network_animation::TriggerReleaseDecision::Stop){
             if(!releaseBudget||now<trigger.nextRelease)continue;
@@ -925,7 +979,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             bool replacementLive=false;
             if(lower[1]<=28&&!boundLower&&heap.Read<uint32_t>(ds+size_t(lower[1])*0xa8)==lower[0]){
                 const auto next=ReadTimeline(heap,dc,int(lower[1]));
-                replacementLive=next.id>=0&&next.state>=0&&next.state<3&&
+                replacementLive=next.id>=0&&next.state>=0&&!TimelineEnded(next)&&
                     !heap.Read<uint8_t>(ds+size_t(lower[1])*0xa8+0xa1);
             }
             const int partner=slot==0?14:slot==14?0:-1;
@@ -940,7 +994,8 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const bool sourceIndependentRepeat=network_animation::IndependentUpperRepeat(snapshot[8],snapshot[22],hints[0]);
             const bool sourceUpperReplaced=freshAction&&snapshot[111]>=0&&
                 snapshot[111]!=trigger.id&&snapshot[112]!=slot&&snapshot[118]>=0&&
-                snapshot[121]/2<3;
+                ((snapshot[121]&1)?snapshot[121]/2<3:
+                    !SourceTriggerEnded(snapshot[118],snapshot[119],snapshot[121]/2));
             const bool obsoleteUpper=freshAction&&!sourceIndependentRepeat&&
                 (sourceUpperEnded||sourceUpperAbsent||sourceUpperReplaced);
             const bool upperOwned=n.layerSlot[1]==slot&&!obsoleteUpper;
@@ -972,7 +1027,13 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         }
         n.playingTriggers[slot]={};++netTriggerClaimsReleased;
     }
+    const auto maskBeforeCleanup=actionMask;
     refreshActions();
+    if((maskBeforeCleanup&~actionMask)!=0){
+        // A release in the final cleanup must not lose its falling edge
+        // before the next arbitration pass reads remoteActionMask.
+        n.lastAnimSample={};n.nextAnim={};
+    }
     // Evaluate the owned repeating clocks each frame, independently of the
     // network arbitration gate. Triggers keep their native timeline untouched.
     for(int l=0;l<2;++l){

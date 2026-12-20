@@ -61,7 +61,7 @@ Timeline ReadTimeline(const Heap& heap,uintptr_t component,int slot){
 bool FinishedRemoteTrigger(const Heap& heap,uintptr_t component,uintptr_t slots,int slot){
     if(Slots(heap,component)!=slots)return false;
     const auto clip=ReadTimeline(heap,component,slot);
-    return clip.id>=0&&clip.state>=3;
+    return TimelineEnded(clip);
 }
 int32_t Locomotion(const Runtime& rt,const Heap& heap,uintptr_t component) {
     if(!component || !heap.Contains(component,0x1a0))return -1;

@@ -1,3 +1,4 @@
+#include "runtime/mimic_animation/animation_trigger_release.h"
 #include "runtime/mimic_animation/action_events.h"
 #include "runtime/mimic_animation/pair_clip_policy.h"
 namespace pc=dsr::player_mimic::animation::pair_clip;
@@ -276,6 +277,19 @@ int main(){
     CHECK(!ConfirmedRepeatTrack(100,200,200,false,true,true));
     CHECK(!ConfirmedRepeatTrack(100,200,200,true,false,true));
     CHECK(!ConfirmedRepeatTrack(100,200,200,true,true,false));
+    CHECK(NativeTriggerEnded(.999f,1.f,2,false)); // retained final roll pose
+    CHECK(!NativeTriggerEnded(.5f,1.f,2,false));
+    CHECK(!NativeTriggerEnded(.97f,1.f,2,false));
+    CHECK(NativeTriggerEnded(.97f,1.f,2,false,true));
+    CHECK(!NativeTriggerEnded(.95f,1.f,2,false,true));
+    CHECK(!NativeTriggerEnded(.97f,1.f,2,true,true));
+    CHECK(!NativeTriggerEnded(.999f,1.f,2,true));
+    CHECK(!NativeTriggerEnded(.999f,1.f,-1,false));
+    CHECK(!NativeTriggerEnded(0.f,0.f,2,false));
+    CHECK(NativeTriggerEnded(.5f,1.f,3,false));
+    CHECK(TriggerRelease(true,true,false,true,2,false,false,true)==TriggerReleaseDecision::Stop);
+    CHECK(TriggerRelease(true,true,true,true,2,false,false,true)==TriggerReleaseDecision::Keep);
+    CHECK(!ActionOwnsSlot(true,true,false,true,NativeTriggerEnded(.999f,1.f,2,false),false,true));
     CHECK(ReprocessContinuous(false,1,0)&&ReprocessContinuous(true,0,0));
     CHECK(!ReprocessContinuous(false,1,1)&&!ReprocessContinuous(false,0,1));
     CHECK(PersistentKey(804300,20000,true)==20000);

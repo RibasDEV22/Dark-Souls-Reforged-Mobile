@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/mimic_animation/animation_controller.h"
 #include "runtime/native_clip_timeline.h"
+#include "runtime/mimic_animation/animation_trigger_release.h"
 #include "common/log.h"
 namespace dsr::player_mimic::animation {
 using namespace runtime_access;
@@ -53,6 +54,9 @@ int32_t RequestedId(const Heap&,uintptr_t,int which=0);
 int64_t TickStamp();
 TrackProbe ProbeTrack(const Heap&,uintptr_t);
 Timeline ReadTimeline(const Heap&,uintptr_t,int);
+inline bool TimelineEnded(const Timeline& t,bool sourceHandoff=false){
+    return t.id>=0&&network_animation::NativeTriggerEnded(t.time,t.duration,t.state,t.loop,sourceHandoff);
+}
 bool FinishedRemoteTrigger(const Heap&,uintptr_t,uintptr_t,int);
 int32_t Locomotion(const Runtime&,const Heap&,uintptr_t);
 } // namespace dsr::player_mimic::animation

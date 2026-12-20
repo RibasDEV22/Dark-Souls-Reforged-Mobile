@@ -46,7 +46,7 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                         // Do not adopt just its lower track and leave a bool on 14.
                         const bool adopt=!pair&&hybrid_animation::CanAdoptAction(ledger.consumed>=0,n.layerId[l]==id)&&
                             n.playingTriggers[slot].id<0&&requested>=0&&n.clips[slot]==requested&&matches&&
-                            ((current.id==id&&current.state>=0&&current.state<3&&!current.loop)||
+                            ((current.id==id&&current.state>=0&&!TimelineEnded(current)&&!current.loop)||
                              (heap.Read<uint8_t>(record+0xa1)&&!SlotLoops(heap,ds,slot)));
                         if(!adopt)--budget;
                         if(adopt||submitClip(id,slot,l,pair,false,deadline)){
@@ -77,13 +77,15 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                         }
                     }
                 }
-                reserved[slot]=true;
-                if(l==0&&slot==0&&sourceBodyPair&&!independentUpper&&!splitUpperTrigger)reserved[14]=true;
-                if(n.layerSlot[l]>=0&&n.layerSlot[l]<=28)reserved[n.layerSlot[l]]=true;
+                const auto reserveAction=[&](){
+                    reserved[slot]=true;
+                    if(l==0&&slot==0&&sourceBodyPair&&!independentUpper&&!splitUpperTrigger)reserved[14]=true;
+                    if(n.layerSlot[l]>=0&&n.layerSlot[l]<=28)reserved[n.layerSlot[l]]=true;
+                };
                 // Both layers use the same ownership rule after a consumed
                 // or expired event. Shared upper actions still defer to a
                 // live lower claim when the native body pair owns both.
-                if(!ending&&!expired&&!duplicate)return true;
+                if(!ending&&!expired&&!duplicate){reserveAction();return true;}
                 const auto owns=[&](int s){
                     if(s<0||s>28)return false;
                     const auto& claim=n.playingTriggers[s];
@@ -92,11 +94,12 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                     const auto track=ReadTimeline(heap,dc,s);
                     const bool resolved=track.id==claim.id&&track.state>=0;
                     return network_animation::ActionOwnsSlot(true,heap.Read<int32_t>(record)==claim.requested,
-                        heap.Read<uint8_t>(record+0xa1)!=0,resolved,resolved&&track.state>=3,
+                        heap.Read<uint8_t>(record+0xa1)!=0,resolved,resolved&&TimelineEnded(track,ending||claim.sourceHandoffConfirmed),
                         resolved&&track.loop,now<claim.deadline);
                 };
-                if(owns(slot))return true;
-                if(l==1&&sharedTrigger&&n.layerId[0]==id&&owns(n.layerSlot[0]))return true;
+                if(owns(slot)||(l==1&&sharedTrigger&&n.layerId[0]==id&&owns(n.layerSlot[0]))){
+                    reserveAction();return true;
+                }
             
     return false;
 }

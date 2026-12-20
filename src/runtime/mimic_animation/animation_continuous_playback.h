@@ -82,7 +82,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 if(key==id||(n.layerLoop[l]&&n.layerId[l]==key&&n.layerSlot[l]==slot)||
                    Call<int>(rt,kAnimationKeyValid,dp,key))id=key;
             }
-            const bool upperEnded=v[118]>=0&&!(v[121]&1)&&v[121]/2>=3;
+            const bool upperEnded=v[118]>=0&&!(v[121]&1)&&network_animation::SourceTriggerEnded(v[118],v[119],v[121]/2);
             const bool upperObsolete=v[22]<0||upperEnded||
                 (v[111]<0&&!network_animation::ExplicitSlotRepeat(hints[0],14)&&triggerIds.Contains(v[22]));
             const bool pair=l==0&&slot==0&&hybrid_animation::UpperAvailableForPair(
@@ -96,17 +96,17 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
             const bool ownedRepeat=loop&&heap.Read<int32_t>(record)==id&&SlotLoops(heap,ds,slot);
             const bool live=loop?network_animation::ConfirmedRepeatTrack(id,v[iw],actual.id,
                 ownedRepeat,actual.loop,actual.state>=0&&actual.state<3):
-                actual.id==id&&actual.state>=0&&actual.state<3&&!actual.loop;
+                actual.id==id&&actual.state>=0&&!TimelineEnded(actual)&&!actual.loop;
             const auto retired=n.playingTriggers[slot];
             const bool retiredFinished=retired.id>=0&&retired.id!=id&&
-                actual.id==retired.id&&actual.state>=3&&!actual.loop&&
+                actual.id==retired.id&&TimelineEnded(actual,repeatRequested||retired.sourceHandoffConfirmed)&&!actual.loop&&
                 heap.Read<int32_t>(record)==retired.requested&&
                 !heap.Read<uint8_t>(record+0xa1);
             // A finished one-shot may have lost its journal claim already.
             // Require explicit source repeat and a resolved finished native
             // track before bypassing the ordinary stability wait.
             const bool finishedForeign=repeatRequested&&actual.id>=0&&actual.id!=id&&
-                actual.state>=3&&!actual.loop&&!heap.Read<uint8_t>(record+0xa1)&&
+                TimelineEnded(actual,true)&&!actual.loop&&!heap.Read<uint8_t>(record+0xa1)&&
                 (heap.Read<int32_t>(record)==actual.id||retiredFinished);
             const bool finishedResolvedRepeat=repeatRequested&&ownedRepeat&&actual.id>=0&&
                 actual.state>=3&&!heap.Read<uint8_t>(record+0xa1)&&
@@ -124,7 +124,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 const bool resolved=upper.id==old.id;
                 if(hybrid_animation::UpperActionBlocksPair(old.id>=0,oldMatches,
                     heap.Read<uint8_t>(otherRecord+0xa1)!=0,resolved,
-                    resolved&&upper.state>=3,resolved&&upper.loop,now<old.deadline))return;
+                    resolved&&TimelineEnded(upper,old.sourceHandoffConfirmed||upperEnded||(sourceBodyPair&&repeatRequested)),resolved&&upper.loop,now<old.deadline))return;
                 const auto clearRetiredUpper=[&](){
                     if(n.layerSlot[1]==14&&!n.layerLoop[1]){
                         n.layerId[1]=n.layerSlot[1]=-1;n.layerCandidate[1]={};n.layerMissing[1]={};n.tokenRetry[1]={};
@@ -150,7 +150,8 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     }
                     // Pending tracks get a grace period, not an indefinite
                     // exemption. The paired layer can recover independently.
-                    if(!n.loopWatch[14].Observe(id,false,
+                    const bool terminal=TimelineEnded(other)&&!heap.Read<uint8_t>(otherRecord+0xa1);
+                    if(!terminal&&!n.loopWatch[14].Observe(id,false,
                         heap.Read<uint8_t>(otherRecord+0xa1)||other.id<0,TickStamp()))return;
                 }else n.loopWatch[14].Reset();
                 if(old.id<0&&now<n.clipRetry[14])return;
@@ -179,6 +180,17 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 if(live){
                     // Confirmed live bool: never re-submit. Native owns playback
                     // advancement, blending and loop wrap from this point.
+                    // A matching live bool is not necessarily still bound
+                    // to the body controller after a one-shot on another
+                    // slot. Repair only its handle; do not restart the clip.
+                    const auto ctl=Controller(heap,entity);
+                    if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc){
+                        const auto address=ctl+(l==0?0x78:0x70);
+                        const uint64_t handle=uint64_t(uint32_t(id))|(uint64_t(uint32_t(slot))<<32);
+                        if(heap.Read<uint64_t>(address)!=handle)Write(address,handle);
+                    }
+                    n.clips[slot]=id;n.clipLoop[slot]=true;remoteWanted[index][slot]=id;
+                    if(n.playingTriggers[slot].id>=0)n.playingTriggers[slot]={};
                     n.layerMissing[l]={};++netAnimSuppressed;ensurePair();
                     return;
                 }
@@ -186,7 +198,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     // Do not recover a bool while any one-shot still owns the
                     // layer or the same slot (actionMask was already checked
                     // by the caller, but re-check the playingTriggers edge).
-                    if(n.playingTriggers[slot].id>=0&&now<n.playingTriggers[slot].deadline&&!retiredFinished){
+                    if(n.playingTriggers[slot].id>=0&&now<n.playingTriggers[slot].deadline&&!recovery){
                         ++netAnimSuppressed;return;
                     }
                     if(n.layerMissing[l]==Clock::time_point{})n.layerMissing[l]=now;
