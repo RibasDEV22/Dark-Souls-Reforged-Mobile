@@ -28,6 +28,8 @@ constexpr bool PairInboxTests(){
     if(!inbox.Accept(20,20,{42,0x0201},-1,-1,2000)||inbox.matched||inbox.closed)return false;
     if(inbox.Accept(10,12,{42,0x0201},-1,-1,2100))return false;
     inbox.Expire(3501);
+    if(inbox.closed||inbox.PhaseFresh(0,3501))return false;
+    inbox.Expire(5501);
     if(!inbox.closed||inbox.Accept(20,21,{42,0x0201},9000,28,2200))return false;
     // Continuation can arrive before entry (or be the first observation).
     if(!inbox.Accept(30,31,{42,0x0403},-1,-1,4000)||inbox.closed)return false;
@@ -61,6 +63,35 @@ constexpr bool VisualEntryProofTests(){
     return true;
 }
 static_assert(VisualEntryProofTests());
+constexpr bool IndependentPhaseEvidenceTests(){
+    pc::PairInbox inbox;
+    const pc::ClipPlan base{3201,9000},continued{3203,9003};
+    // Continuation may be the first observation and need its own reaction.
+    if(!inbox.Accept(10,12,{42,0x0403},9003,12,2200))return false;
+    if(inbox.entryAt!=-1||inbox.continuationAt!=2200||inbox.reaction!=-1)return false;
+    if(!pc::VisualPhaseProof(inbox,continued,1,2300,2250,50,-1,1.f,1.f))return false;
+    if(pc::VisualPhaseProof(inbox,base,1,2300,2250,50,-1,1.f,1.f))return false;
+    // An entry that arrives before a delayed continuation receipt may not
+    // overwrite the actual continuation or restart the obsolete first phase.
+    if(!inbox.Accept(10,10,{42,0x0201},9000,28,1000))return false;
+    if(inbox.Reaction(0)!=9000||inbox.Reaction(1)!=9003||inbox.PhaseFresh(0,2300))return false;
+    if(!inbox.Accept(10,11,{42,0x0403},-1,-1,2100)||inbox.continuationAt!=2100)return false;
+    if(!pc::VisualPhaseProof(inbox,continued,1,2300,2250,100,-1,1.f,1.f))return false;
+    if(!inbox.Accept(10,13,{42,0x0506},-1,-1,2350))return false;
+    if(pc::VisualPhaseProof(inbox,continued,1,2350,2250,100,-1,1.f,1.f))return false;
+    if(inbox.Accept(10,14,{42,0x0403},9003,28,2350))return false;
+    inbox={};
+    if(!inbox.Accept(20,20,{42,0x0201},9000,28,1000))return false;
+    inbox.Expire(2700);
+    if(inbox.closed||inbox.PhaseFresh(0,2700))return false;
+    // A first-phase timeout is not an escape. A later fresh phase with
+    // explicit reaction may qualify inside the bounded occurrence.
+    if(!inbox.Accept(20,21,{42,0x0403},9003,28,2800))return false;
+    if(!pc::VisualPhaseProof(inbox,continued,1,2900,2850,50,-1,1.f,1.f))return false;
+    inbox.Expire(4501);
+    return inbox.closed&&!inbox.Accept(20,22,{42,0x0403},9003,28,4501);
+}
+static_assert(IndependentPhaseEvidenceTests());
 static_assert(pc::ContactFitsEntry(1250,1000,1100));
 static_assert(!pc::ContactFitsEntry(1250,1000,599));
 static_assert(!pc::ContactFitsEntry(2300,1000,1100));
@@ -162,6 +193,26 @@ constexpr bool OwnedPairPlaybackTests(){
     return pc::ProtectOwnedPlayback(w,301,8,-1,4,false,false)==P::Release;
 }
 static_assert(OwnedPairPlaybackTests());
+constexpr bool MirroredPairWatchTests(){
+    using W=pc::WatchResult;
+    pc::PlaybackWatch watch;watch.Begin(7,1000);
+    if(watch.UpdateMirrored(8,-1,7,1060)!=W::Started)return false;
+    if(watch.UpdateMirrored(8,9,7,1110)!=W::Playing||watch.mirroredToken!=9)return false;
+    if(watch.UpdateMirrored(-1,9,7,1300)!=W::Playing||watch.localToken!=9)return false;
+    if(watch.UpdateMirrored(12,9,7,1320)!=W::Playing||watch.mirroredToken>=0)return false;
+    if(watch.UpdateMirrored(12,-1,7,1330)!=W::Finished)return false;
+    watch.Begin(7,2000);
+    if(watch.UpdateMirrored(8,-1,7,2050)!=W::Started)return false;
+    if(watch.UpdateMirrored(8,9,7,2300)!=W::Playing||watch.mirroredToken>=0)return false;
+    if(watch.UpdateMirrored(-1,9,7,2310)!=W::Finished)return false;
+    watch.Begin(7,3000);
+    if(watch.UpdateMirrored(8,9,7,3050)!=W::Started)return false;
+    if(watch.UpdateMirrored(-1,9,8,3060)!=W::Failed)return false;
+    watch.Begin(7,4000);
+    if(watch.UpdateMirrored(8,9,7,4050)!=W::Started)return false;
+    return watch.UpdateMirrored(-1,9,7,7501)==W::Failed;
+}
+static_assert(MirroredPairWatchTests());
 constexpr bool VisualRepairTests(){
     pc::VisualRepair r;
     r.Observe(10,1000);
@@ -248,6 +299,10 @@ static_assert(!PairFields(0,123,28,{}));
 static_assert(!PairFields(1,123,28,{10,0x0201}));
 static_assert(!PairFields(0,0x1000000,28,{10,0x0201}));
 static_assert(PairFields(0,9000,12,{10,0x0201}));
+static_assert(PairFields(0,9003,12,{10,0x0403}));
+static_assert(!PairFields(1,9003,12,{10,0x0403}));
+static_assert(!PairFields(0,9003,12,{10,0x0304}));
+static_assert(!PairFields(0,9003,12,{10,0x0605}));
 static_assert(!PairFields(1,9000,28,{10,0x0201}));
 static_assert(!PairFields(0,9000,0,{10,0x0201}));
 static_assert(!PairFields(0,9000,28,{10,0x0102}));

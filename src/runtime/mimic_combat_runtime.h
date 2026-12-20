@@ -258,20 +258,22 @@ inline uint32_t RecordPvp(const Binding& b,int32_t before,int32_t after,animatio
 }
 struct PairPublication {
     uintptr_t local=0,actor=0,profile=0,manager=0;
-    int32_t generation=0,map=0,key=0,instance=0,reactionToken=-1;
+    int32_t generation=0,map=0,key=0,instance=0;
     uint64_t epoch=0;
-    animation::PairEvidence phase{},entryEvidence{};
+    animation::PairEvidence phase{};
+    std::array<animation::PairEvidence,2> phaseEvidence{};
+    std::array<int,2> reactionTokens{-1,-1};
     bool Matches(const Binding& b,uintptr_t owner)const{
         return local==owner&&actor==b.actor&&profile==b.profile&&manager==b.manager&&
             generation==b.generation&&map==b.map&&key==b.key&&epoch==b.receiptEpoch;
     }
 };
 inline std::array<PairPublication,5> pairPublications{};
-inline std::atomic<unsigned> pairHookEvidence{0},pairFrameEvidence{0},pairReactionEvidence{0};
+inline std::atomic<unsigned> pairHookEvidence{0},pairFrameEvidence{0},pairReactionEvidence{0},pairContinuationEvidence{0};
 // The entry may occur and transition inside one native frame. This single
 // publisher preserves its sequence across both observation paths.
 inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::PairEvidence evidence,
-                        animation::CriticalObservation reaction={},bool fromHook=false,bool newOccurrence=false){
+                        animation::CriticalObservation reaction={},bool fromHook=false,bool newOccurrence=false,int reactionPhase=-1){
     if(!local||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return false;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return false;
@@ -280,16 +282,18 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
         state={};state.local=local;state.actor=b.actor;state.profile=b.profile;state.manager=b.manager;
         state.generation=b.generation;state.map=b.map;state.key=b.key;state.epoch=b.receiptEpoch;
     }
-    if(!evidence.Valid()){state.phase={};state.entryEvidence={};state.instance=0;state.reactionToken=-1;return false;}
+    const auto clearOccurrence=[&](){state.phase={};state.phaseEvidence={};state.instance=0;state.reactionTokens.fill(-1);};
+    if(!evidence.Valid()){clearOccurrence();return false;}
     const bool entry=evidence.Local()==1&&evidence.Remote()==2;
     const bool priorEntry=state.phase.Local()==1&&state.phase.Remote()==2;
     if(newOccurrence||evidence.param!=state.phase.param||(entry&&!priorEntry)){
-        state.phase={};state.entryEvidence={};state.instance=0;state.reactionToken=-1;
+        clearOccurrence();
     }
-    if(entry)state.entryEvidence=evidence;
+    if(animation::pair_clip::ActiveFromInitiator(evidence))state.phaseEvidence[entry?0:1]=evidence;
     const bool newPhase=!(state.phase==evidence)||state.instance==0;
-    const bool newReaction=animation::pair_clip::ActiveFromInitiator(evidence)&&state.entryEvidence.Valid()&&
-        reaction.PairValid()&&state.reactionToken<0;
+    const bool newReaction=animation::pair_clip::ActiveFromInitiator(evidence)&&
+        reactionPhase>=0&&reactionPhase<=1&&state.phaseEvidence[size_t(reactionPhase)].Valid()&&
+        reaction.PairValid()&&state.reactionTokens[size_t(reactionPhase)]<0;
     bool published=false;
     if(newPhase){
         const auto seq=RecordPvpLocked(b,hp,hp,{},evidence,state.instance);
@@ -298,11 +302,12 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
         state.phase=evidence;published=true;
         if(fromHook)++pairHookEvidence;else ++pairFrameEvidence;
     }
-    // The recipient may resolve only after the controller transitions to
-    // 3/4. Reuse the actually captured entry (not an invented pair), so
-    // that late reaction evidence retains this occurrence's identity.
-    if(newReaction&&RecordPvpLocked(b,hp,hp,reaction,state.entryEvidence,state.instance)){
-        state.reactionToken=reaction.token;++pairReactionEvidence;published=true;
+    // Keep the actual phase observation associated with its recipient
+    // track, even if a delayed phase-0 track resolves during native 3/4.
+    // Phase-only receipts stay separate for older clients and packet loss.
+    if(newReaction&&RecordPvpLocked(b,hp,hp,reaction,state.phaseEvidence[size_t(reactionPhase)],state.instance)){
+        state.reactionTokens[size_t(reactionPhase)]=reaction.token;++pairReactionEvidence;published=true;
+        if(reactionPhase==1)++pairContinuationEvidence;
     }
     return published;
 }

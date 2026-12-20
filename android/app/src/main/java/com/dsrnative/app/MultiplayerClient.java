@@ -640,7 +640,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         if(pairParam<0||states<=0||states>0xffff||damage!=0)return false;
         int a=states&255,b=(states>>>8)&255;
         boolean phases=(a==1&&b==2)||(a==2&&b==1)||(a==3&&b==4)||(a==4&&b==3)||(a==5&&b==6)||(a==6&&b==5);
-        return phases&&((reaction==-1&&slot==-1)||(a==1&&b==2&&(slot==12||slot==28)&&reaction>=0&&reaction<=0xffffff));
+        return phases&&((reaction==-1&&slot==-1)||(((a==1&&b==2)||(a==3&&b==4))&&(slot==12||slot==28)&&reaction>=0&&reaction<=0xffffff));
     }
     private void receivePvp(Member sender,JSONObject msg,long now)throws JSONException{
         enterPvp();

@@ -235,6 +235,7 @@ void ResetLocalEntityRepair(){
 std::atomic<unsigned> pairClipCandidates{0},pairClipSubmitted{0},pairClipPartial{0},pairClipRejected{0};
 std::atomic<int> pairClipLastId{-1};
 std::atomic<unsigned> pairClipStarted{0},pairClipFinished{0},pairClipUnconfirmed{0},pairVisualOnlyProof{0};
+std::atomic<unsigned> pairContinuationReceived{0},pairContinuationSubmitted{0},pairContinuationStarted{0};
 std::atomic<int> pairClipPhaseDifferenceMs{-1};
 std::atomic<unsigned> reactionOnlyLookups{0},reactionOnlyMatches{0},reactionOnlySubmissions{0};
 enum class PairProbeReject : unsigned { Busy, Age, Role, Plan, Source, Track, Phase, Repeat, Evidence, Pose, Distance, Graph, Binding, Contact, Preflight, Count };
@@ -3227,11 +3228,14 @@ void TickNetwork(const Runtime& rt){
                     peer.pairFallbackToken=peer.pairFallbackParam=peer.pairFallbackSourceId=peer.pairFallbackReplicaToken=-1;
                 }
                 const auto captured=std::chrono::duration_cast<std::chrono::milliseconds>(hit.evidenceAt.time_since_epoch()).count();
-                const int previousReactionSequence=inbox.reactionSequence;
+                const int reactionPhase=hit.pair.Local()==3?1:0;
+                const int previousReactionSequence=inbox.ReactionSequence(reactionPhase);
                 const int previousInstance=inbox.instance;
                 if(!inbox.Accept(hit.pairInstance,hit.sequence,hit.pair,hit.reaction,hit.reactionSlot,captured))continue;
-                if(inbox.reactionSequence>0&&(inbox.instance!=previousInstance||inbox.reactionSequence!=previousReactionSequence)){
-                    ++combat::pvpReactionsSeen;combat::pvpLastReaction=inbox.reaction;
+                if(inbox.ReactionSequence(reactionPhase)>0&&
+                   (inbox.instance!=previousInstance||inbox.ReactionSequence(reactionPhase)!=previousReactionSequence)){
+                    ++combat::pvpReactionsSeen;combat::pvpLastReaction=inbox.Reaction(reactionPhase);
+                    if(reactionPhase==1)++pairContinuationReceived;
                 }
                 // Evidence is visual only. A reciprocal native pair remains
                 // the authority and cannot be replayed by late receipts.
@@ -3415,21 +3419,25 @@ void TickNetwork(const Runtime& rt){
                n.watchRemoteComponent!=Component(heap,a.entity)){
                 ReleasePairWatch(index,n,true);++pairClipUnconfirmed;
             }else{
-                const auto localTrack=animation::pair_clip::ExactTrackForToken(heap,w.local,n.watchLocalId,n.watchLocalSlot,
-                    n.pairWatch.confirmed?n.pairWatch.localToken:-1);
+                const auto local28=animation::pair_clip::ExactTrack(heap,w.local,n.watchLocalId,28);
+                const auto local12=animation::pair_clip::ExactTrack(heap,w.local,n.watchLocalId,12);
                 const auto remoteTrack=animation::pair_clip::ExactTrackForToken(heap,a.entity,n.watchRemoteId,n.watchRemoteSlot,n.pairWatch.remoteToken);
-                const auto result=n.pairWatch.Update(localTrack.token,remoteTrack.token,pairNow);
+                const auto result=n.pairWatch.UpdateMirrored(local28.token,local12.token,remoteTrack.token,pairNow);
+                const auto& localTrack=local28.token==n.pairWatch.localToken?local28:local12;
                 using Watch=animation::pair_clip::WatchResult;
-                if(result==Watch::Started){++pairClipStarted;n.pairFallbackConfirmed=true;}
+                if(result==Watch::Started){
+                    ++pairClipStarted;n.pairFallbackConfirmed=true;
+                    if(n.pairFallbackPhase==1)++pairContinuationStarted;
+                }
                 if(result==Watch::Finished||result==Watch::Failed){
                     if(result==Watch::Finished)++pairClipFinished;else ++pairClipUnconfirmed;
-                    // Keep a confirmed phase-0 occurrence eligible for its
-                    // separately verified phase-1 track. A failed start,
-                    // escape or a newer occurrence cannot inherit that proof.
-                    const bool allowContinuation=n.pairFallbackExplicit&&n.pairFallbackConfirmed&&
+                    // Preserve the occurrence for a separately corroborated
+                    // phase-1 track even if phase 0 failed to resolve. Only
+                    // confirmed phase 0 can inherit an existing proof.
+                    const bool keepContinuation=n.pairFallbackExplicit&&
                         n.pairFallbackPhase==0&&n.pairInbox.instance==n.pairFallbackInstance&&
                         n.pairInbox.entry.Valid()&&!n.pairInbox.closed;
-                    ReleasePairWatch(index,n,n.pairInbox.instance==n.pairFallbackInstance&&!allowContinuation);
+                    ReleasePairWatch(index,n,n.pairInbox.instance==n.pairFallbackInstance&&!keepContinuation);
                 }
                 if(result==Watch::Started||result==Watch::Playing)
                     pairClipPhaseDifferenceMs=int(std::round((remoteTrack.time-localTrack.time)*1000.f));
@@ -3467,7 +3475,7 @@ void TickNetwork(const Runtime& rt){
         auto& inbox=n.pairInbox;
         const bool awaitContinuation=n.pairFallbackExplicit&&n.pairFallbackConfirmed&&n.pairFallbackPhase==0&&
             n.pairFallbackInstance==inbox.instance&&n.pairFallbackParam==inbox.entry.param;
-        inbox.Expire(pairNow,awaitContinuation);
+        inbox.Expire(pairNow);
         if(inbox.Match(pairEvidence))++combat::pairEvidenceMatched;
         else if(pairEvidence.Valid()&&inbox.entry.Valid()&&pairEvidence.param==inbox.entry.param)inbox.Close();
         if(pair)n.lastNativePairAt=pairNow;
@@ -3476,7 +3484,8 @@ void TickNetwork(const Runtime& rt){
         // by a bounded local ThrowParam lookup instead.
         const bool explicitPair=inbox.entry.Valid()&&!inbox.closed&&!inbox.matched;
         const bool possibleReaction=!nativePairOwned&&!localEntityOwned&&!explicitPair&&animation::pair_clip::HasSpecialSource(v);
-        if((explicitPair||possibleReaction)&&now>=n.nextPairProbe){
+        const bool freshPairPhase=explicitPair&&(inbox.PhaseFresh(0,pairNow)||inbox.PhaseFresh(1,pairNow));
+        if((freshPairPhase||possibleReaction)&&now>=n.nextPairProbe){
             n.nextPairProbe=now+std::chrono::milliseconds(50);
             const auto tryPair=[&](){
                 using namespace animation::pair_clip;
@@ -3504,22 +3513,28 @@ void TickNetwork(const Runtime& rt){
                 int64_t evidenceAt=-1;
                 combat::AppliedPairDamage witness{};
                 if(explicitPair){
-                    if(!Fresh(pairNow-inbox.entryAt,awaitContinuation?3500:1200))return RejectPairProbe(PairProbeReject::Age);
-                    pairParam=inbox.entry.param;occurrence=inbox.instance;evidenceAt=inbox.entryAt;
+                    pairParam=inbox.entry.param;occurrence=inbox.instance;
                     base=ReadPlan(rt,heap,pairParam);
                     if(!base.Valid())return RejectPairProbe(PairProbeReject::Plan);
-                    plan=base;source=Source(v,base);
+                    plan=base;
+                    if(inbox.PhaseFresh(0,pairNow))source=Source(v,base);
                     const auto continuation=PhasePlan(base,1);
-                    if(inbox.continuationAt>=0&&Fresh(pairNow-inbox.continuationAt,1200)&&continuation.Valid()){
+                    if(inbox.PhaseFresh(1,pairNow)&&continuation.Valid()){
                         const auto continued=Source(v,continuation);
                         if(continued.token>=0){source=continued;plan=continuation;selectedPhase=1;}
                     }
+                    evidenceAt=inbox.PhaseAt(selectedPhase);
+                    if(!inbox.PhaseFresh(selectedPhase,pairNow))return RejectPairProbe(PairProbeReject::Age);
+                    // One attempt per actual phase. A failed entry is not
+                    // playback proof, but a fresh, independent continuation
+                    // reaction may still authorize its own visual.
                     if(n.pairFallbackInstance==occurrence){
-                        continuationProof=awaitContinuation&&selectedPhase==1&&n.pairFallbackParam==pairParam;
-                        if(!continuationProof)return RejectPairProbe(PairProbeReject::Repeat);
-                        evidenceAt=inbox.continuationAt;
-                    }else if(!EntryEvidence(base,inbox.entry,inbox.reaction,inbox.reactionSlot,
-                       inbox.reactionAt>=0&&Fresh(pairNow-inbox.reactionAt,1200)))return RejectPairProbe(PairProbeReject::Evidence);
+                        if(!n.pairFallbackExplicit||n.pairFallbackParam!=pairParam||
+                           n.pairFallbackPhase!=0||selectedPhase!=1)return RejectPairProbe(PairProbeReject::Repeat);
+                        continuationProof=awaitContinuation;
+                        if(!continuationProof&&inbox.ReactionSequence(1)<=0)return RejectPairProbe(PairProbeReject::Evidence);
+                    }
+                    if(!inbox.PhaseEligible(plan,selectedPhase,pairNow))return RejectPairProbe(PairProbeReject::Evidence);
                 }else{
                     witness=combat::PeekAppliedReaction(bound,w.local,Clock::now());
                     if(witness.sequence<=0)return; // ordinary special-slot playback has no qualified hit
@@ -3545,7 +3560,7 @@ void TickNetwork(const Runtime& rt){
                 }
                 if(source.token<0)return RejectPairProbe(PairProbeReject::Source);
                 const auto sampledAt=std::chrono::duration_cast<std::chrono::milliseconds>(in.at.time_since_epoch()).count();
-                if(!explicitPair&&!ReactionFitsSource(evidenceAt,sampledAt,source.elapsed))return RejectPairProbe(PairProbeReject::Phase);
+                if(!ReactionFitsSource(evidenceAt,sampledAt,source.elapsed))return RejectPairProbe(PairProbeReject::Phase);
                 auto remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot);
                 if(remoteTrack.token<0)remoteTrack=ExactTrack(heap,a.entity,source.id,source.slot==28?12:28);
                 if(remoteTrack.token<0)return RejectPairProbe(PairProbeReject::Track);
@@ -3566,7 +3581,8 @@ void TickNetwork(const Runtime& rt){
                     const auto dispatchAge=std::chrono::duration_cast<std::chrono::milliseconds>(dispatchNow-in.at).count();
                     const auto currentTrack=ExactTrack(heap,a.entity,source.id,remoteTrack.slot);
                     if(!Fresh(dispatchStamp-evidenceAt,explicitPair?1200:900)||!combat::authority::FreshBinding(bound)||
-                       currentTrack.token!=remoteTrack.token||!PhaseCompatible(currentTrack.time,source.elapsed,dispatchAge))return false;
+                       currentTrack.token!=remoteTrack.token||!PhaseCompatible(currentTrack.time,source.elapsed,dispatchAge)||
+                       (explicitPair&&(inbox.instance!=occurrence||!inbox.PhaseEligible(plan,selectedPhase,dispatchStamp))))return false;
                     const auto checked=ReadPlan(rt,heap,pairParam);
                     if(checked.initiator!=base.initiator||checked.recipient!=base.recipient)return false;
                     // The next phase is visual continuation of the same
@@ -3575,7 +3591,7 @@ void TickNetwork(const Runtime& rt){
                     bool proof=continuationProof?
                         (inbox.instance==occurrence&&!inbox.closed&&!inbox.matched&&
                          n.pairFallbackExplicit&&n.pairFallbackConfirmed&&n.pairFallbackPhase==0&&
-                         inbox.continuationAt>=0&&Fresh(dispatchStamp-inbox.continuationAt,1200)&&Fresh(dispatchStamp-inbox.entryAt,3500)):
+                         inbox.PhaseFresh(1,dispatchStamp)):
                         explicitPair?combat::ConsumeIncomingPairProof(bound,w.local,dispatchNow,occurrence,evidenceAt,plan.recipient,
                             selectedPhase==1?base.recipient:-1):
                         combat::ConsumeAppliedReaction(bound,w.local,dispatchNow,witness.sequence,plan.recipient);
@@ -3583,7 +3599,7 @@ void TickNetwork(const Runtime& rt){
                     // damage-producing collider: a replayed initiator can have
                     // its exact special clip but no reciprocal ThrowNode.
                     // A strong addressed entry may authorize the visual only.
-                    if(!proof&&explicitPair&&!continuationProof&&selectedPhase==0&&
+                    if(!proof&&explicitPair&&!continuationProof&&
                        inbox.instance==occurrence&&inbox.entry.param==pairParam){
                         Pose currentLocal{},currentRemote{};
                         if(ReadPose(heap,w.local,currentLocal)&&ReadPose(heap,a.entity,currentRemote)){
@@ -3595,7 +3611,7 @@ void TickNetwork(const Runtime& rt){
                             }
                             int64_t lastVisual=-1;
                             for(const auto& peer:remote)lastVisual=std::max(lastVisual,peer.lastVisualOnlyPairAt);
-                            proof=VisualEntryProof(inbox,base,dispatchStamp,sampledAt,source.elapsed,lastVisual,
+                            proof=VisualPhaseProof(inbox,plan,selectedPhase,dispatchStamp,sampledAt,source.elapsed,lastVisual,
                                 actualDistance,snapshotDistance);
                             if(proof){n.lastVisualOnlyPairAt=dispatchStamp;++pairVisualOnlyProof;}
                         }
@@ -3611,6 +3627,7 @@ void TickNetwork(const Runtime& rt){
                 if(!attempted){RejectPairProbe(PairProbeReject::Preflight);return;}
                 if(result==PlayResult::Submitted||result==PlayResult::Partial){
                     if(!explicitPair)++reactionOnlySubmissions;
+                    if(selectedPhase==1)++pairContinuationSubmitted;
                     if(result==PlayResult::Submitted){
                         ++pairClipSubmitted;
                     }else ++pairClipPartial;
@@ -3817,16 +3834,19 @@ void TickNetwork(const Runtime& rt){
             const bool authorized=invasion::DecideHit(netLocalRole.load(),a.role,invasion::Target::Player,true,false)==invasion::HitDecision::Authorize;
             const auto currentPair=animation::native_pair::Read(rt,heap,w.local,a.entity).Evidence();
             animation::CriticalObservation reaction{};
+            int reactionPhase=-1;
             if(authorized&&animation::pair_clip::ActiveFromInitiator(currentPair)){
-                const auto plan=animation::pair_clip::ReadPlan(rt,heap,currentPair.param);
-                if(plan.Valid()){
-                    for(int slot:{28,12}){
-                        const auto t=animation::pair_clip::ExactTrack(heap,a.entity,plan.recipient,slot);
-                        if(t.token>=0){reaction={t.id,slot,t.token};break;}
+                const auto node=animation::native_pair::ReadNode(heap,a.entity);
+                if(node.address&&node.param==uint32_t(currentPair.param)&&node.state==currentPair.Remote()){
+                    const auto plan=animation::pair_clip::ReadPlan(rt,heap,currentPair.param,node.parameter);
+                    const auto observed=animation::pair_clip::CapturePairedTrack(heap,a.entity,plan,currentPair.Remote(),28);
+                    if(observed.phase>=0&&observed.track.token>=0){
+                        reaction={observed.track.id,observed.track.slot,observed.track.token};
+                        reactionPhase=observed.phase;
                     }
                 }
             }
-            combat::PublishPair(bound,w.local,v[1],authorized?currentPair:animation::PairEvidence{},reaction);
+            combat::PublishPair(bound,w.local,v[1],authorized?currentPair:animation::PairEvidence{},reaction,false,false,reactionPhase);
         }
         a.death.priorId=v[108]>=0?v[108]:death::CurrentBaseClip(heap,a.entity);
         // Preserve a locally observed native critical reaction rather than
@@ -5361,7 +5381,11 @@ std::string NetworkStatus(){
         " · local track released "+std::to_string(pairClipFinished.load())+
         " · unconfirmed/interrupted "+std::to_string(pairClipUnconfirmed.load())+
         " · native contact proof "+std::to_string(combat::pairProofNative.load())+
-        " · visual-only entry proof "+std::to_string(pairVisualOnlyProof.load())+
+        " · visual-only phase proof "+std::to_string(pairVisualOnlyProof.load())+
+        "\nPair continuation · evidence TX "+std::to_string(combat::pairContinuationEvidence.load())+
+        " · RX "+std::to_string(pairContinuationReceived.load())+
+        " · submitted "+std::to_string(pairContinuationSubmitted.load())+
+        " · confirmed "+std::to_string(pairContinuationStarted.load())+
         " · applied damage proof "+std::to_string(combat::pairProofDamage.load())+
         " · visual requeue "+std::to_string(combat::pairDeferred.load())+
         " · separate reaction evidence "+std::to_string(combat::detachedReactionSeen.load())+

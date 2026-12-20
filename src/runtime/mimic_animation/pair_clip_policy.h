@@ -113,8 +113,33 @@ constexpr bool PairDamageCorroborates(int occurrence,int sequence,int64_t entryA
 struct PairInbox {
     int32_t instance=0, reaction=-1, reactionSlot=-1, reactionSequence=0;
     int64_t entryAt=-1,reactionAt=-1,continuationAt=-1,lastEvidenceAt=-1;
-    PairEvidence entry{};
+    PairEvidence entry{},continuation{};
+    int32_t continuationReaction=-1,continuationReactionSlot=-1,continuationReactionSequence=0;
+    int64_t continuationReactionAt=-1;
     bool closed=false,matched=false;
+    constexpr int64_t FirstAt()const{
+        return entryAt<0?continuationAt:continuationAt<0?entryAt:
+            (entryAt<continuationAt?entryAt:continuationAt);
+    }
+    constexpr int64_t PhaseAt(int phase)const{return phase==0?entryAt:phase==1?continuationAt:-1;}
+    constexpr PairEvidence Evidence(int phase)const{
+        return phase==0&&EntryFromInitiator(entry)?entry:phase==1?continuation:PairEvidence{};
+    }
+    constexpr int Reaction(int phase)const{return phase==0?reaction:continuationReaction;}
+    constexpr int ReactionSlot(int phase)const{return phase==0?reactionSlot:continuationReactionSlot;}
+    constexpr int ReactionSequence(int phase)const{return phase==0?reactionSequence:continuationReactionSequence;}
+    constexpr int64_t ReactionAt(int phase)const{return phase==0?reactionAt:continuationReactionAt;}
+    constexpr bool PhaseFresh(int phase,int64_t now,int64_t limit=1200)const{
+        return !closed&&!matched&&Evidence(phase).Valid()&&PhaseAt(phase)>=0&&
+            FirstAt()>=0&&Fresh(now-FirstAt(),3500)&&Fresh(now-PhaseAt(phase),limit)&&
+            // Actual continuation playback retires the entry, even when
+            // its earlier receipt or snapshot arrives later.
+            (phase!=0||continuationReactionSequence==0);
+    }
+    constexpr bool PhaseEligible(ClipPlan plan,int phase,int64_t now)const{
+        return PhaseFresh(phase,now)&&EntryEvidence(plan,Evidence(phase),Reaction(phase),ReactionSlot(phase),
+            ReactionAt(phase)>=0&&Fresh(now-ReactionAt(phase),1200));
+    }
     constexpr bool Accept(int32_t occurrence,int32_t sequence,PairEvidence evidence,
                           int id,int slot,int64_t captured){
         if(occurrence<=0||sequence<occurrence||captured<0||
@@ -130,16 +155,27 @@ struct PairInbox {
         // The entry and continuation can arrive in one JNI batch or out
         // of order. Keep the actual entry when it exists; never renew age.
         if(!entry.Valid()||EntryFromInitiator(evidence))entry=evidence;
-        if(!EntryFromInitiator(evidence)&&(continuationAt<0||captured<continuationAt))continuationAt=captured;
-        if(entryAt<0||captured<entryAt)entryAt=captured;
-        if(id>=0&&sequence>reactionSequence){
-            reaction=id;reactionSlot=slot;reactionSequence=sequence;reactionAt=captured;
+        if(EntryFromInitiator(evidence)){
+            if(entryAt<0||captured<entryAt)entryAt=captured;
+            if(id>=0&&sequence>reactionSequence){
+                reaction=id;reactionSlot=slot;reactionSequence=sequence;reactionAt=captured;
+            }
+        }else{
+            continuation=evidence;
+            if(continuationAt<0||captured<continuationAt)continuationAt=captured;
+            if(id>=0&&sequence>continuationReactionSequence){
+                continuationReaction=id;continuationReactionSlot=slot;
+                continuationReactionSequence=sequence;continuationReactionAt=captured;
+            }
         }
         return true;
     }
-    constexpr void Close(){closed=true;entry={};}
-    constexpr void Expire(int64_t now,bool awaitingVerifiedContinuation=false){
-        if(entry.Valid()&&!Fresh(now-entryAt,awaitingVerifiedContinuation?3500:1500))Close();
+    constexpr void Close(){closed=true;entry={};continuation={};}
+    // Entry cannot be played after its own phase deadline, but keep a
+    // bounded occurrence so a later independently observed continuation
+    // can qualify. A closed escape/expired occurrence never reopens.
+    constexpr void Expire(int64_t now){
+        if(entry.Valid()&&(FirstAt()<0||!Fresh(now-FirstAt(),3500)))Close();
     }
     constexpr bool Match(PairEvidence observed){
         // The receiver may already be in continuation or escape when an
@@ -154,19 +190,25 @@ struct PairInbox {
 // observed recipient clip qualify for the contact-free visual fallback.
 // The caller must also validate actual local source playback, graph,
 // roles, map, generation and distance; this never authorizes damage.
-constexpr bool VisualEntryProof(const PairInbox& inbox,ClipPlan plan,int64_t now,
+constexpr bool VisualPhaseProof(const PairInbox& inbox,ClipPlan plan,int phase,int64_t now,
                                 int64_t sampled,int elapsed,int64_t lastVisual,
                                 float localDistanceSquared,float sampledDistanceSquared){
-    return !inbox.closed&&!inbox.matched&&inbox.instance>0&&
-        EntryFromInitiator(inbox.entry)&&inbox.reactionSequence>=inbox.instance&&
-        Corroborates(plan,inbox.entry,inbox.reaction,inbox.reactionSlot)&&
-        Fresh(now-inbox.entryAt,900)&&Fresh(now-inbox.reactionAt,650)&&
-        inbox.reactionAt-inbox.entryAt>=-100&&inbox.reactionAt-inbox.entryAt<=700&&
+    const auto at=inbox.PhaseAt(phase),reactionAt=inbox.ReactionAt(phase);
+    return inbox.instance>0&&inbox.PhaseFresh(phase,now,900)&&
+        inbox.ReactionSequence(phase)>=inbox.instance&&
+        Corroborates(plan,inbox.Evidence(phase),inbox.Reaction(phase),inbox.ReactionSlot(phase))&&
+        reactionAt>=0&&Fresh(now-reactionAt,650)&&
+        reactionAt-at>=-100&&reactionAt-at<=700&&
         Fresh(now-sampled,250)&&elapsed>=0&&elapsed<=650&&
-        ReactionFitsSource(inbox.entryAt,sampled,elapsed)&&
+        ReactionFitsSource(at,sampled,elapsed)&&
         (lastVisual<0||now-lastVisual>=1200)&&
         localDistanceSquared>=0.f&&localDistanceSquared<=6.25f&&
         sampledDistanceSquared>=0.f&&sampledDistanceSquared<=6.25f;
+}
+constexpr bool VisualEntryProof(const PairInbox& inbox,ClipPlan plan,int64_t now,
+                                int64_t sampled,int elapsed,int64_t lastVisual,
+                                float localDistanceSquared,float sampledDistanceSquared){
+    return VisualPhaseProof(inbox,plan,0,now,sampled,elapsed,lastVisual,localDistanceSquared,sampledDistanceSquared);
 }
 // Local contact must belong to the same recent event, not just the same
 // character. The sender time is reconstructed, so allow bounded skew.
@@ -226,6 +268,8 @@ struct PlaybackWatch {
     int localToken=-1,remoteToken=-1;
     int64_t start=-1,last=-1;
     bool confirmed=false;
+    int mirroredToken=-1;
+    bool mirrorLatched=false;
     constexpr bool Busy(int64_t now)const{return start>=0&&Fresh(now-start,3500);}
     constexpr bool Holds(int64_t now)const{return confirmed&&Busy(now)&&Fresh(now-last,120);}
     constexpr bool Owns(int64_t now)const{
@@ -241,6 +285,31 @@ struct PlaybackWatch {
         }
         if(local!=localToken){*this={};return WatchResult::Finished;}
         last=now;return WatchResult::Playing;
+    }
+    // The engine can resolve both recipient slots as distinct allocations.
+    // Corroborate the second only while the first is live during startup;
+    // never adopt a later arbitrary token or renew the original deadline.
+    constexpr WatchResult UpdateMirrored(int slot28,int slot12,int remote,int64_t now){
+        if(!confirmed){
+            const int selected=slot28>=0?slot28:slot12;
+            const auto result=Update(selected,remote,now);
+            if(result==WatchResult::Started&&slot28>=0&&slot12>=0&&slot28!=slot12){
+                mirroredToken=slot12;mirrorLatched=true;
+            }
+            return result;
+        }
+        if(localToken==slot28||localToken==slot12){
+            const int other=localToken==slot28?slot12:slot28;
+            if(!mirrorLatched&&other>=0&&other!=localToken&&Fresh(now-start,kRecipientStartupMs)){
+                mirroredToken=other;mirrorLatched=true;
+            }
+            return Update(localToken,remote,now);
+        }
+        if(mirroredToken>=0&&(mirroredToken==slot28||mirroredToken==slot12)){
+            localToken=mirroredToken;mirroredToken=-1;mirrorLatched=true;
+            return Update(localToken,remote,now);
+        }
+        return Update(-1,remote,now);
     }
 };
 // A matching actor handle may be published before both asynchronous
@@ -259,17 +328,11 @@ constexpr PlaybackProtection ProtectOwnedPlayback(PlaybackWatch& watch,int64_t n
                                                   bool pending,bool conflicting){
     if(conflicting||!watch.Busy(now)||source<0||source!=watch.remoteToken)
         return PlaybackProtection::Release;
-    int local=slot28>=0?slot28:slot12;
-    if(watch.confirmed){
-        if(slot28!=watch.localToken&&slot12!=watch.localToken)
-            return PlaybackProtection::Release;
-        local=watch.localToken;
-    }
-    if(local<0){
-        return RecipientStartupGrace(now-watch.start,true,true,pending,false,false)
+    if(slot28<0&&slot12<0){
+        return !watch.confirmed&&RecipientStartupGrace(now-watch.start,true,true,pending,false,false)
             ?PlaybackProtection::Pending:PlaybackProtection::Release;
     }
-    const auto result=watch.Update(local,source,now);
+    const auto result=watch.UpdateMirrored(slot28,slot12,source,now);
     return result==WatchResult::Started||result==WatchResult::Playing
         ?PlaybackProtection::Active:PlaybackProtection::Release;
 }

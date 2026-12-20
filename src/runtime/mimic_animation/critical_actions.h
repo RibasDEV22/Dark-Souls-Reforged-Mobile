@@ -54,7 +54,8 @@ constexpr bool PairFields(int damage,int id,int slot,PairEvidence pair){
     // receipt remains independently validated and authoritative.
     return pair.Empty()?ValidPvpReaction(damage,id,slot):
         pair.Valid()&&damage==0&&((id==-1&&slot==-1)||
-            (pair.Local()==1&&pair.Remote()==2&&id>=0&&id<=0xffffff&&(slot==12||slot==28)));
+            (((pair.Local()==1&&pair.Remote()==2)||(pair.Local()==3&&pair.Remote()==4))&&
+             id>=0&&id<=0xffffff&&(slot==12||slot==28)));
 }
 constexpr bool MirroredPair(PairEvidence sender,PairEvidence receiver){
     return sender.Valid()&&receiver.Valid()&&sender.param==receiver.param&&
