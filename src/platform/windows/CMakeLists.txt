@@ -68,6 +68,34 @@ if(NOT _dsr_mcl_lift_original MATCHES "lift_sequence_impl<std::integer_sequence"
     file(WRITE "${_dsr_mcl_lift}" "${_dsr_mcl_lift_fixed}")
 endif()
 
+# The pinned fmt uses a private libc++ header and __stdoutbuf internals to
+# write Unicode directly to Windows consoles. Modern libc++ no longer ships
+# <__std_stream> at that path (CI: fatal error in reg_alloc.cpp). Use fmt's
+# public ostream fallback instead; keep the MSVC/libstdc++ paths and the
+# normal formatting implementation unchanged.
+set(_dsr_fmt_ostream "${dynarmic_SOURCE_DIR}/externals/fmt/include/fmt/ostream.h")
+file(READ "${_dsr_fmt_ostream}" _dsr_fmt_ostream_original)
+# Windows Git checkouts can use CRLF; normalize before matching pinned blocks.
+string(REPLACE "\r\n" "\n" _dsr_fmt_ostream_original "${_dsr_fmt_ostream_original}")
+if(_dsr_fmt_ostream_original MATCHES "__std_stream|__stdoutbuf")
+    string(REPLACE [=[#elif defined(_WIN32) && defined(_LIBCPP_VERSION)
+#  include <__std_stream>
+]=] "" _dsr_fmt_ostream_fixed "${_dsr_fmt_ostream_original}")
+    string(REPLACE [=[#elif defined(_WIN32) && defined(_LIBCPP_VERSION)
+template class file_access<file_access_tag, std::__stdoutbuf<char>,
+                           &std::__stdoutbuf<char>::__file_>;
+auto get_file(std::__stdoutbuf<char>&) -> FILE*;
+]=] "" _dsr_fmt_ostream_fixed "${_dsr_fmt_ostream_fixed}")
+    string(REPLACE [=[#elif defined(_WIN32) && defined(_LIBCPP_VERSION)
+  if (auto* buf = dynamic_cast<std::__stdoutbuf<char>*>(os.rdbuf()))
+    if (FILE* f = get_file(*buf)) return write_console(f, data);
+]=] "" _dsr_fmt_ostream_fixed "${_dsr_fmt_ostream_fixed}")
+    if(_dsr_fmt_ostream_fixed MATCHES "__std_stream|__stdoutbuf")
+        message(FATAL_ERROR "Dynarmic fmt ostream compatibility patch: private libc++ references remain")
+    endif()
+    file(WRITE "${_dsr_fmt_ostream}" "${_dsr_fmt_ostream_fixed}")
+endif()
+
 find_path(DSR_VULKAN_HEADERS vulkan/vulkan.h REQUIRED)
 set(DSR_SRC "${CMAKE_SOURCE_DIR}/src")
 # Use precisely the same HLE/runtime source list as the Android core. Native

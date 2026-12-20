@@ -4,11 +4,12 @@
 
 The Windows target now has a development boot path and native launcher linked
 to the same core, Vulkan backend, generated shaders and public HLE modules as
-Android. It is **not a verified playable release**. The last existing desktop
-CI failure observed during this session was in the pinned Dynarmic/mcl
-`lift_sequence.hpp` dependent template specialization under CLANG64 Clang
-23; a source compatibility fix is committed. No new compilation, gameplay
-run, test suite or desktop workflow dispatch was performed.
+Android. It is **not a verified playable release**. The desktop CI run 50650514978 advanced past the previous Dynarmic/mcl
+integer-sequence failure but stopped compiling reg_alloc.cpp because the
+pinned fmt ostream header depended on private libc++ header __std_stream.
+The Windows CMake configuration now removes that optional private console
+path in favor of public ostream writes. This fix has not been compiled yet;
+no new test suite or desktop workflow dispatch was performed.
 
 ### Build and start
 
