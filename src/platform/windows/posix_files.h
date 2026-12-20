@@ -3,6 +3,8 @@
 // Keep positioned I/O 64-bit even though Windows long/off_t can be 32-bit.
 #include <windows.h>
 #include <io.h>
+#include <objbase.h>
+#include <vector>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <direct.h>
@@ -12,6 +14,9 @@
 #include <cerrno>
 #include <climits>
 #include <cstdint>
+#include <cstring>
+#include <cwchar>
+#include <utility>
 #include <mutex>
 #include <filesystem>
 #include <string>
@@ -26,6 +31,60 @@ inline std::wstring Wide(const char* s) {
     std::wstring result(size_t(count),L'\0');
     if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s,-1,result.data(),count))return {};
     result.pop_back();return result;
+}
+inline std::string Narrow(const wchar_t* s) {
+    if(!s)return {};
+    int count=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,s,-1,nullptr,0,nullptr,nullptr);
+    if(!count)return {};
+    std::string result(size_t(count),'\0');
+    if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,s,-1,result.data(),count,nullptr,nullptr))return {};
+    result.pop_back();return result;
+}
+// The CRT's narrow directory enumeration uses the current ANSI code page,
+// not the UTF-8 contract of the shared filesystem.
+inline bool ListDirectory(const char* path,std::vector<std::string>& names){
+    names.clear();
+    auto w=Wide(path);
+    if(w.empty()){errno=EINVAL;return false;}
+    DWORD attrs=GetFileAttributesW(w.c_str());
+    if(attrs==INVALID_FILE_ATTRIBUTES){errno=ENOENT;return false;}
+    if(!(attrs&FILE_ATTRIBUTE_DIRECTORY)){errno=ENOTDIR;return false;}
+    if(attrs&FILE_ATTRIBUTE_REPARSE_POINT){errno=EACCES;return false;}
+    WIN32_FIND_DATAW entry{};
+    HANDLE find=FindFirstFileW((std::filesystem::path(w)/L"*").c_str(),&entry);
+    if(find==INVALID_HANDLE_VALUE){
+        if(GetLastError()==ERROR_FILE_NOT_FOUND)return true;
+        errno=EACCES;return false;
+    }
+    bool ok=true;
+    do{
+        if(wcscmp(entry.cFileName,L".")==0||wcscmp(entry.cFileName,L"..")==0)continue;
+        auto name=Narrow(entry.cFileName);
+        if(name.empty()){ok=false;errno=EINVAL;break;}
+        names.emplace_back(std::move(name));
+    }while(FindNextFileW(find,&entry));
+    if(ok&&GetLastError()!=ERROR_NO_MORE_FILES){ok=false;errno=EIO;}
+    FindClose(find);
+    if(!ok)names.clear();
+    return ok;
+}
+inline char* MakeTempDirectory(char* pattern){
+    if(!pattern){errno=EINVAL;return nullptr;}
+    size_t n=std::strlen(pattern);
+    if(n<6||std::strcmp(pattern+n-6,"XXXXXX")!=0){errno=EINVAL;return nullptr;}
+    constexpr char hex[]="0123456789abcdef";
+    for(unsigned attempt=0;attempt<128;++attempt){
+        GUID id{};
+        if(FAILED(CoCreateGuid(&id))){errno=EIO;break;}
+        for(size_t i=0;i<6;++i)pattern[n-6+i]=hex[(id.Data1>>(i*4))&15];
+        const auto wide=Wide(pattern);
+        if(wide.empty()){errno=EINVAL;break;}
+        if(CreateDirectoryW(wide.c_str(),nullptr))return pattern;
+        const DWORD error=GetLastError();
+        if(error!=ERROR_ALREADY_EXISTS&&error!=ERROR_FILE_EXISTS){errno=EACCES;break;}
+        errno=EEXIST;
+    }
+    std::memcpy(pattern+n-6,"XXXXXX",6);return nullptr;
 }
 inline std::mutex& Lock(int fd){
     static std::array<std::mutex,128> locks;

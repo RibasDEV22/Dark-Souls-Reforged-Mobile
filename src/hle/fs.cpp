@@ -209,13 +209,13 @@ bool Resolve(const char* guest, std::string* out) {
     if(it->second==PersonalRoot()){
         std::string relative;
         if(!save_session::Relative(rest,relative))return false;
-        if(!save_session::SafeRelativePath(ActiveRoot(),relative))return false;
+        if(!save_session::SafeRelativePath(save_session::HostPath(ActiveRoot()),relative))return false;
         *out=ActiveRoot();if(!relative.empty())*out+="/"+relative;
         return true;
     }
 #if defined(_WIN32)
     std::string relative;
-    if(!save_session::Relative(rest,relative)||!save_session::SafeRelativePath(it->second,relative))return false;
+    if(!save_session::Relative(rest,relative)||!save_session::SafeRelativePath(save_session::HostPath(it->second),relative))return false;
     *out=it->second;if(!relative.empty())*out+="/"+relative;
 #else
     *out = it->second + "/" + rest;
@@ -242,6 +242,19 @@ uint32_t Mount(const char* name, const std::string& dir) {
 }
 
 int RemoveTree(const std::string& path) {
+#if defined(_WIN32)
+    // Do not follow junctions or symlinks through a recursively removed tree.
+    std::vector<std::string> names;
+    if(!dsr::desktop::files::ListDirectory(path.c_str(),names))return -1;
+    for(const auto& name:names){
+        std::string child=path+"/"+name;
+        HostStat st{};
+        if(lstat(child.c_str(),&st)!=0)return -1;
+        if(S_ISDIR(st.st_mode)){if(RemoveTree(child)!=0)return -1;}
+        else if(unlink(child.c_str())!=0)return -1;
+    }
+    return rmdir(path.c_str());
+#else
     DIR* d = opendir(path.c_str());
     if (!d) return -1;
     while (dirent* e = readdir(d)) {
@@ -255,6 +268,7 @@ int RemoveTree(const std::string& path) {
     }
     closedir(d);
     return rmdir(path.c_str());
+#endif
 }
 
 // ---- stutter diagnostics: time spent in file system calls -------------------------------------------
@@ -545,22 +559,32 @@ bool BeginTemporarySave(){
     if(parent.empty()||save_session::Under(personal,parent)||save_session::Under(parent,personal)){
         LOGW(kTag,"save preparation: independent private snapshot directory unavailable");return false;
     }
-    disk::create_directories(parent,ec);
-    if(ec||!disk::is_directory(disk::symlink_status(parent,ec))||ec){
+    const auto parent_path=save_session::HostPath(parent);
+    disk::create_directories(parent_path,ec);
+    if(ec||!disk::is_directory(disk::symlink_status(parent_path,ec))||ec){
         LOGW(kTag,"save preparation: temporary directory unavailable: %s",ec.message().c_str());return false;
     }
+    #if defined(_WIN32)
+    const DWORD parent_attrs=GetFileAttributesW(parent_path.c_str());
+    if(parent_attrs==INVALID_FILE_ATTRIBUTES||(parent_attrs&FILE_ATTRIBUTE_REPARSE_POINT))return false;
+    #endif
     // Never delete a previous session automatically: it may contain
     // unsynchronized progress. Only a validated finalizer may retire it.
     std::string pattern=parent+"/session-XXXXXX";
-    if(!mkdtemp(pattern.data())){LOGW(kTag,"save preparation: cannot create session: %s",strerror(errno));return false;}
+    #if defined(_WIN32)
+    auto* created=dsr::desktop::files::MakeTempDirectory(pattern.data());
+    #else
+    auto* created=mkdtemp(pattern.data());
+    #endif
+    if(!created){LOGW(kTag,"save preparation: cannot create session: %s",strerror(errno));return false;}
     const std::string staged=pattern;
-    if(!save_session::CopySnapshot(personal,staged,ec)){
+    if(!save_session::CopySnapshot(save_session::HostPath(personal),save_session::HostPath(staged),ec)){
         LOGW(kTag,"save preparation: snapshot copy failed: %s",ec.message().c_str());
-        disk::remove_all(staged,ec);return false;
+        disk::remove_all(save_session::HostPath(staged),ec);return false;
     }
     if(!RebindSaveHandles(personal,staged)){
         LOGW(kTag,"save preparation: could not rebind open save handles");
-        disk::remove_all(staged,ec);return false;
+        disk::remove_all(save_session::HostPath(staged),ec);return false;
     }
     g_temporary_root=staged;
     LOGI(kTag,"temporary save active: %s",g_temporary_root.c_str());
@@ -854,6 +878,18 @@ HLE_FUNC(_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc, uint32_t, fs_Get
 HLE_FUNC(_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci, uint32_t, fs_OpenDirectory,
          (void** out, const char* path, int mode)) {
     RESOLVE_OR_FAIL(path, host);
+    #if defined(_WIN32)
+    std::vector<std::string> names;
+    if(!dsr::desktop::files::ListDirectory(host.c_str(),names))return FromErrno(errno);
+    auto* hd=new HostDir;
+    for(const auto& name:names){
+        if(SaveRootPath(host)&&save_session::Reserved(name))continue;
+        HostStat st{};
+        if(lstat((host+"/"+name).c_str(),&st)!=0)continue;
+        bool is_dir=S_ISDIR(st.st_mode);
+        if((is_dir&&(mode&1))||(!is_dir&&(mode&2)))hd->entries.emplace_back(name,st);
+    }
+    #else
     DIR* d = opendir(host.c_str());
     if (!d) return FromErrno(errno);
     auto* hd = new HostDir;
@@ -866,6 +902,7 @@ HLE_FUNC(_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci, uint32_t, fs_Open
         if ((is_dir && (mode & 1)) || (!is_dir && (mode & 2))) hd->entries.emplace_back(e->d_name, st);
     }
     closedir(d);
+    #endif
     *out = hd;
     return kOk;
 }

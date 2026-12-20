@@ -118,14 +118,24 @@ const LibcEntry kDirect[] = {
     // formatted I/O (variadic: identical AAPCS64 convention on both sides)
     P(sprintf), P(snprintf), P(vsnprintf), P(vsprintf), P(sscanf), P(swprintf), P(fscanf),
     // stdio on host FILE* handles (opaque to the guest)
-    P(fopen), P(fclose), P(fflush), {"fread", DSR_HLE_TARGET(TrackedFread)}, P(fwrite), P(fgets),
+    #if defined(_WIN32)
+    {"fopen",DSR_HLE_TARGET(dsr::desktop::guest_libc::OpenFile)},
+    #else
+    P(fopen),
+    #endif
+    P(fclose), P(fflush), {"fread", DSR_HLE_TARGET(TrackedFread)}, P(fwrite), P(fgets),
 #if defined(_WIN32)
     {"fseek",DSR_HLE_TARGET(dsr::desktop::guest_libc::Seek)}, {"fseeko",DSR_HLE_TARGET(dsr::desktop::guest_libc::Seek)},
     {"ftell",DSR_HLE_TARGET(dsr::desktop::guest_libc::SeekTell)}, {"ftello",DSR_HLE_TARGET(dsr::desktop::guest_libc::SeekTell)},
 #else
     P(fseek), P(ftell), P(fseeko), P(ftello), P(fgetws),
 #endif
-    P(getc), P(ungetc), P(feof), P(ferror), P(fputc), P(remove), P(rename),
+    P(getc), P(ungetc), P(feof), P(ferror), P(fputc),
+#if defined(_WIN32)
+    {"remove",DSR_HLE_TARGET(dsr::desktop::guest_libc::RemoveFile)}, {"rename",DSR_HLE_TARGET(dsr::desktop::guest_libc::RenameFile)},
+#else
+    P(remove), P(rename),
+#endif
     // time
     P(time), P(difftime), P(rand), P(srand),
 #if defined(_WIN32)

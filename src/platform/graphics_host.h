@@ -14,6 +14,7 @@
 #include <io.h>
 #include <psapi.h>
 #include <dwmapi.h>
+#include <filesystem>
 #else
 #include <pthread.h>
 #include <sys/resource.h>
@@ -77,7 +78,8 @@ inline bool SyncFile(FILE* f) {
 }
 inline bool ReplaceFile(const std::string& temporary, const std::string& path) {
 #if defined(_WIN32)
-    return MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+    return MoveFileExW(std::filesystem::u8path(temporary).c_str(), std::filesystem::u8path(path).c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
 #else
     return rename(temporary.c_str(), path.c_str()) == 0;
 #endif

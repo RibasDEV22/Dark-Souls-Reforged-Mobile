@@ -2,6 +2,7 @@
 // Guest libc values differ from Windows LLP64: ARM64 long is 64-bit,
 // wchar_t is 32-bit and musl tm includes timezone fields.
 #include "common/virtual_memory.h"
+#include "platform/windows/posix_files.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -48,6 +49,13 @@ inline uint32_t* Wset(uint32_t* s,uint32_t c,size_t n){std::fill_n(s,n,c);return
 inline int64_t Atol(const char* s){return std::strtoll(s,nullptr,10);}
 inline int64_t Strtol(const char* s,char** end,int base){return std::strtoll(s,end,base);}
 inline uint64_t Strtoul(const char* s,char** end,int base){return std::strtoull(s,end,base);}
+inline FILE* OpenFile(const char* path,const char* mode){
+    const auto p=files::Wide(path),m=files::Wide(mode);
+    if(p.empty()||m.empty()){errno=EINVAL;return nullptr;}
+    return _wfopen(p.c_str(),m.c_str());
+}
+inline int RemoveFile(const char* path){return _wremove(files::Wide(path).c_str());}
+inline int RenameFile(const char* a,const char* b){return files::Rename(a,b);}
 inline int64_t SeekTell(FILE* f){return _ftelli64(f);}
 inline int Seek(FILE* f,int64_t off,int whence){return _fseeki64(f,off,whence);}
 inline int64_t Clock(){return int64_t(std::clock())*1000000/CLOCKS_PER_SEC;}
