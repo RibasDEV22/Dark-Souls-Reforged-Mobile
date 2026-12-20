@@ -22,6 +22,7 @@ struct Apartment {
     ~Apartment(){if(SUCCEEDED(result))CoUninitialize();}
     bool Good()const{return SUCCEEDED(result)||result==RPC_E_CHANGED_MODE;}
 };
+bool EnsureApartment(){thread_local Apartment apartment;return apartment.Good();}
 template<class T> class Com {
     T* ptr_=nullptr;
 public:
@@ -106,17 +107,17 @@ bool CopySample(IMFSample* sample,const Track& t,std::vector<uint8_t>& out){
 }
 }
 struct Reader::Impl {
+    mutable std::mutex lock;
     Com<IMFSourceReader> reader;
     std::vector<Track> tracks;
     std::vector<bool> selected,ended;
 };
 Reader::Reader():impl_(std::make_unique<Impl>()){}
-Reader::~Reader(){Apartment com;impl_.reset();}
-const std::vector<Track>& Reader::Tracks()const{return impl_->tracks;}
+Reader::~Reader(){EnsureApartment();impl_.reset();}
+std::vector<Track> Reader::Tracks()const{std::lock_guard guard(impl_->lock);return impl_->tracks;}
 bool Reader::Open(const std::wstring& path){
-    Apartment com;
-    if(!com.Good()||!Ready())return false;
-    auto& p=*impl_;p.reader.Reset();p.tracks.clear();p.selected.clear();p.ended.clear();
+    if(!EnsureApartment()||!Ready()||path.empty())return false;
+    auto& p=*impl_;std::lock_guard guard(p.lock);p.reader.Reset();p.tracks.clear();p.selected.clear();p.ended.clear();
     Com<IMFAttributes> attributes;
     if(Failed(MFCreateAttributes(attributes.Put(),2),"MFCreateAttributes"))return false;
     attributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,TRUE);
@@ -152,6 +153,10 @@ bool Reader::Open(const std::wstring& path){
         if(FAILED(p.reader->GetCurrentMediaType(stream,actual.Put())))continue;
         Track track;track.stream=stream;track.duration_us=duration;
         if(!Describe(actual.Get(),track))continue;
+        GUID decoded_subtype{};
+        if(FAILED(actual->GetGUID(MF_MT_SUBTYPE,&decoded_subtype))||
+           (track.kind==1&&decoded_subtype!=MFVideoFormat_RGB32)||
+           (track.kind==2&&decoded_subtype!=MFAudioFormat_PCM))continue;
         if(track.kind==2){
             UINT32 bits=0;if(FAILED(actual->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE,&bits))||bits!=16)continue;
         }
@@ -164,16 +169,16 @@ bool Reader::Open(const std::wstring& path){
     return !p.tracks.empty();
 }
 bool Reader::Select(unsigned index,bool selected){
-    Apartment com;auto& p=*impl_;
-    if(!com.Good()||!p.reader||index>=p.tracks.size())return false;
+    auto& p=*impl_;std::lock_guard guard(p.lock);
+    if(!EnsureApartment()||!p.reader||index>=p.tracks.size())return false;
     if(Failed(p.reader->SetStreamSelection(p.tracks[index].stream,selected?TRUE:FALSE),"Stream selection"))return false;
     p.selected[index]=selected;p.ended[index]=false;return true;
 }
 bool Reader::Seek(int64_t time_us){
-    Apartment com;auto& p=*impl_;
-    if(!com.Good()||!p.reader||time_us<0||time_us>INT64_MAX/10)return false;
+    auto& p=*impl_;std::lock_guard guard(p.lock);
+    if(!EnsureApartment()||!p.reader||time_us<0||time_us>INT64_MAX/10)return false;
     PROPVARIANT pos{};PropVariantInit(&pos);pos.vt=VT_I8;pos.hVal.QuadPart=time_us*10;
-    p.reader->Flush(MF_SOURCE_READER_ALL_STREAMS);
+    if(Failed(p.reader->Flush(MF_SOURCE_READER_ALL_STREAMS),"Flush before seek"))return false;
     for(unsigned i=0;i<p.tracks.size();++i){
         p.ended[i]=false;
         if(FAILED(p.reader->SetStreamSelection(p.tracks[i].stream,p.selected[i]?TRUE:FALSE)))return false;
@@ -181,7 +186,7 @@ bool Reader::Seek(int64_t time_us){
     return !Failed(p.reader->SetCurrentPosition(GUID_NULL,pos),"Movie seek");
 }
 Reader::Result Reader::Next(Sample& result){
-    Apartment com;auto& p=*impl_;if(!com.Good()||!p.reader)return Result::Error;
+    auto& p=*impl_;std::lock_guard guard(p.lock);if(!EnsureApartment()||!p.reader)return Result::Error;
     for(unsigned tries=0;tries<128;++tries){
         bool any=false;for(unsigned i=0;i<p.tracks.size();++i)if(p.selected[i]&&!p.ended[i])any=true;
         if(!any)return Result::End;
@@ -199,12 +204,18 @@ Reader::Result Reader::Next(Sample& result){
                next.channels!=found->channels||next.rate!=found->rate){
                 LOGW(kTag,"midstream media geometry changed; refusing mismatched guest decoder buffers");return Result::Error;
             }
+            // The guest's PCM and texture contracts must remain unchanged.
+            GUID subtype{};
+            if(FAILED(actual->GetGUID(MF_MT_SUBTYPE,&subtype))||
+                (next.kind==1&&subtype!=MFVideoFormat_RGB32)||(next.kind==2&&subtype!=MFAudioFormat_PCM))return Result::Error;
+            if(next.kind==2){UINT32 bits=0;if(FAILED(actual->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE,&bits))||bits!=16)return Result::Error;}
             *found=next;
         }
         if(flags&MF_SOURCE_READERF_ENDOFSTREAM){p.ended[index]=true;p.reader->SetStreamSelection(stream,FALSE);}
         if(!sample)continue;
         result.track=index;result.time_us=std::max<int64_t>(0,time/10);result.flags=1;
         if(!CopySample(sample.Get(),*found,result.bytes)){LOGW(kTag,"Could not copy decoded source-reader sample");return Result::Error;}
+        if(result.bytes.empty())continue;
         return Result::Sample;
     }
     LOGW(kTag,"SourceReader produced no sample after bounded polling");return Result::Error;

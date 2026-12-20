@@ -26,7 +26,7 @@ public:
     Reader(const Reader&)=delete;
     Reader& operator=(const Reader&)=delete;
     bool Open(const std::wstring& path);
-    const std::vector<Track>& Tracks() const;
+    std::vector<Track> Tracks() const;
     bool Select(unsigned index,bool selected);
     bool Seek(int64_t time_us);
     enum class Result{Sample,End,Error};

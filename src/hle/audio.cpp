@@ -107,6 +107,10 @@ public:
         running_ = true;
 #if defined(__ANDROID__)
         if (stream_) AAudioStream_requestStart(stream_);
+#elif defined(_WIN32)
+        // Stop can be followed by another Start on the same HLE AudioOut.
+        // Re-enable the native sink and its bounded reopen path.
+        desktop_sink_.Open(dsr::GetRuntime().config.low_latency);
 #endif
         worker_ = std::thread([this] { Run(); });
 #if defined(__ANDROID__)

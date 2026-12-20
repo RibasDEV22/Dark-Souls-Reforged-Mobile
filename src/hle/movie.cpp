@@ -286,7 +286,11 @@ int ExSetDataSourcePath(void* self, const char* path) {
     return r == AMEDIA_OK ? kOk : kFail;
 #elif defined(_WIN32)
     e->reader=std::make_unique<dsr::desktop::media::Reader>();
-    if(!e->reader->Open(dsr::desktop::files::Wide(host.c_str()))){e->reader.reset();return kFail;}
+    if(!e->reader->Open(dsr::desktop::files::Wide(host.c_str()))){
+        e->reader.reset();dsr::desktop::files::Close(e->fd);e->fd=-1;return kFail;
+    }
+    // SourceReader already owns the local file. Do not keep a second handle.
+    dsr::desktop::files::Close(e->fd);e->fd=-1;
     for(const auto& t:e->reader->Tracks())e->track_kind.push_back(t.kind);
     return kOk;
 #else
@@ -321,8 +325,10 @@ int ExGetTrackConfiguration(void* self, int index, void* md) {
     return kOk;
 #elif defined(_WIN32)
     const auto* e=Ex(self);
-    if(!e->reader||index<0||size_t(index)>=e->reader->Tracks().size())return kFail;
-    FillDesktopData(MD(md),e->reader->Tracks()[size_t(index)]);
+    if(!e->reader||index<0)return kFail;
+    const auto tracks=e->reader->Tracks();
+    if(size_t(index)>=tracks.size())return kFail;
+    FillDesktopData(MD(md),tracks[size_t(index)]);
     return kOk;
 #else
     return kFail;
@@ -404,7 +410,11 @@ int ExRead(void* self, void* buffer) {
 #elif defined(_WIN32)
     auto* e=Ex(self);int status=PrepareDesktopSample(e);if(status!=kOk)return status;
     auto& b=Buf(buffer);
-    if(!b.data||e->sample.bytes.size()>b.capacity){e->keep_sample=true;return kFail;}
+    if(!b.data||!b.capacity){e->keep_sample=true;return kFail;}
+    if(e->sample.bytes.size()>b.capacity){
+        LOGW(kTag,"Windows decoded media packet (%zu) exceeds guest buffer (%zu)",e->sample.bytes.size(),b.capacity);
+        e->failed=true;return kFail;
+    }
     if(!e->sample.bytes.empty())std::memcpy(b.data,e->sample.bytes.data(),e->sample.bytes.size());
     b.offset=0;b.size=int(e->sample.bytes.size());return kOk;
 #else

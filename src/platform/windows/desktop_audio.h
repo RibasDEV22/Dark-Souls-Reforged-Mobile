@@ -19,6 +19,12 @@ public:
     void Pause(bool paused);
     void Close();
 private:
+    bool OpenDevice();
+    void CloseDevice();
+    void RetryLater();
+    bool enabled_=false,low_latency_=false,paused_=false;
+    ULONGLONG next_retry_=0;
+    unsigned stalled_=0;
     static constexpr size_t kChunk = 960;
     static constexpr size_t kSlots = 4;
     struct Slot {
