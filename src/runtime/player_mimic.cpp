@@ -75,6 +75,8 @@ constexpr uint64_t kSetRotation = 0x2d33a8;
 constexpr uint64_t kEffectApply = 0x2db620, kEffectRemove = 0x33e2cc;
 constexpr auto kSampleInterval = std::chrono::milliseconds(50);
 constexpr auto kPoseInterval = std::chrono::nanoseconds(1000000000 / 18);
+constexpr auto kNetworkPoseInterval = std::chrono::nanoseconds(1000000000 / 24);
+constexpr auto kNetworkActionInterval = std::chrono::nanoseconds(1000000000 / 45);
 constexpr uint64_t kSetHp = 0x2cf8cc;
 std::atomic<uint64_t> localHealth{0}, mimicHealth{0};
 Clock::time_point nextHealth{};
@@ -3133,16 +3135,18 @@ void TickNetwork(const Runtime& rt){
             clearActions();sampledActor=w.local;sampledWorld=w.manager;sampledMap=*map;sampledEpoch=epoch;nextActionSample={};
         }
         if(now>=nextActionSample){
-            nextActionSample=now+std::chrono::milliseconds(25);
+            if(nextActionSample==Clock::time_point{}||now-nextActionSample>kNetworkActionInterval*3)nextActionSample=now;
+            nextActionSample+=kNetworkActionInterval;
+            if(nextActionSample<=now)nextActionSample=now+kNetworkActionInterval;
             sampledAnim.fill(-1);sampledAnimHints=kEmptyHints;
             animation::CaptureSnapshot(rt,heap,w.local,sampledAnim,sampledAnimHints,epoch,*map);
             animation::ObserveNetworkActions(heap,w.local,*map,epoch,sampledAnim,now);
         }
     }
     if(enabled&&now>=nextSample){
-        if(nextSample==Clock::time_point{}||now-nextSample>kPoseInterval*3)nextSample=now;
-        nextSample+=kPoseInterval;
-        if(nextSample<=now)nextSample=now+kPoseInterval;
+        if(nextSample==Clock::time_point{}||now-nextSample>kNetworkPoseInterval*3)nextSample=now;
+        nextSample+=kNetworkPoseInterval;
+        if(nextSample<=now)nextSample=now+kNetworkPoseInterval;
         NetState v{};NetHints hints=kEmptyHints;
         if(!map)netSampleStatus="mapa local indisponível";
         const bool ok=map&&BuildNet(rt,heap,w,*map,v,hints,actionReady?&sampledAnim:nullptr,actionReady?&sampledAnimHints:nullptr);
@@ -3634,19 +3638,29 @@ void TickNetwork(const Runtime& rt){
         const auto continuousMotion=[](const NetState& s){return s[113]>=0&&s[116]>=0&&(s[116]&1)&&s[116]/2<3&&
             (s[111]<0||(s[118]>=0&&s[121]>=0&&(s[121]&1)&&s[121]/2<3));};
         if(n.history.empty()||n.motionSequence!=in.sequence){
-            const auto raw=NetPose(v,in.at);
+            auto raw=NetPose(v,in.at);
             motion::Pose sample{};
             sample.t=millis(in.at);sample.seq=uint32_t(in.sequence);
+            const auto rawTime=sample.t;
+            const auto cadence=n.motionHistory.Size()?rawTime-n.motionHistory.Newest().t:0;
+            if(n.motionHistory.Size()&&in.receivedAt!=Clock::time_point{}){
+                const auto receiptGap=n.motionReceipt==Clock::time_point{}?0:millis(in.receivedAt)-millis(n.motionReceipt);
+                sample.t=motion::NormalizeSampleTime(rawTime,n.motionHistory.Newest().t,millis(in.receivedAt),receiptGap);
+                if(sample.t!=rawTime)raw.time=Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds(sample.t)));
+            }
             sample.pos={raw.position[0],raw.position[1],raw.position[2]};
             if(!n.history.empty()){
                 const auto& prev=n.history.back();
-                const auto gap=millis(in.at)-millis(prev.time);
-                if(gap>=5&&gap<=250){
+                const auto gap=sample.t-millis(prev.time);
+                if(gap>=15&&gap<=250&&sample.t==rawTime){
                     const motion::Vec3 old{prev.position[0],prev.position[1],prev.position[2]};
                     const auto delta=sample.pos-old;
                     if(motion::Len(delta)<=2.5f){
                         sample.vel=delta*(1000.f/float(gap));
-                        sample.moving=continuousMotion(v)&&motion::Len(sample.vel)>.15f;
+                        const float speed=motion::Len(sample.vel);
+                        // Bound only inferred velocity; preserve authoritative positions.
+                        if(speed>12.f)sample.vel=sample.vel*(12.f/speed);
+                        sample.moving=continuousMotion(v)&&speed>.15f;
                     }
 
                 }
@@ -3663,7 +3677,7 @@ void TickNetwork(const Runtime& rt){
                (n.motionReceipt==Clock::time_point{}||in.receivedAt>=n.motionReceipt)){
                 const auto ageMs=millis(in.receivedAt)-millis(in.at);
                 const bool skipped=n.motionSequence>0&&int64_t(in.sequence)-n.motionSequence>1;
-                n.motionDelay.OnArrival(ageMs,skipped);
+                n.motionDelay.OnArrival(ageMs,skipped,cadence);
                 n.motionReceipt=in.receivedAt;
             }
             n.motionHistory.Add(sample);
@@ -3671,7 +3685,7 @@ void TickNetwork(const Runtime& rt){
             n.history.push_back(raw);
         }
         if(!nativeOwns){
-        const auto presented=n.presentation.Advance(millis(now),std::clamp<int64_t>(n.motionDelay.DelayMs()+55,75,150));
+        const auto presented=n.presentation.Advance(millis(now),n.motionDelay.PresentationDelayMs());
         auto when=Clock::time_point(std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds(presented)));
         while(n.history.size()>1&&n.history[1].time<=when)n.history.pop_front();
         if(n.visualHistory.empty()||n.visualHistory.back().sequence!=in.sequence){n.visualHistory.push_back(in);}
@@ -3684,6 +3698,10 @@ void TickNetwork(const Runtime& rt){
         if(candidate.state[0]==v[0]&&candidate.state[1]>0&&v[1]>0&&candidate.at==n.history.front().time&&candidate.at>=n.animation.lastAnimSample&&
            now-candidate.at<=std::chrono::milliseconds(250)&&continuous(v)&&continuous(candidate.state)&&
            std::equal(v.begin()+37,v.begin()+60,candidate.state.begin()+37)&&
+           // A changed loop identity (e.g. run -> idle) is an immediate visual transition.
+           v[108]==candidate.state[108]&&v[109]==candidate.state[109]&&
+           v[111]==candidate.state[111]&&v[112]==candidate.state[112]&&
+           v[68]==candidate.state[68]&&
            !hybrid_animation::CriticalClip(v[108])&&!hybrid_animation::CriticalClip(v[111]))visualInput=&candidate;
         auto target=n.history.front();
         if(n.history.size()>1){
@@ -3700,7 +3718,7 @@ void TickNetwork(const Runtime& rt){
         Pose actual{};
         if(ReadPose(heap,a.entity,actual)){
             float dt=n.lastPose==Clock::time_point{}?1.f/60.f:std::clamp(std::chrono::duration<float>(now-n.lastPose).count(),0.f,.1f);
-            n.lastPose=now;float alpha=std::clamp(dt*18.f,0.f,1.f);
+            n.lastPose=now;const float alpha=motion::SmoothingAlpha(dt,.035f);
             if(predicted){
                 const motion::Vec3 desired{target.position[0],target.position[1],target.position[2]};
                 const motion::Vec3 current{actual.position[0],actual.position[1],actual.position[2]};
@@ -3716,28 +3734,33 @@ void TickNetwork(const Runtime& rt){
                     const auto residual=error-n.predictionOffset;
                     const float residualLength=motion::Len(residual);
                     if(std::isfinite(residualLength)&&residualLength>.15f){
-                        const float weight=std::min(.35f,.25f/residualLength);
+                        const float weight=std::min(.25f,.15f/residualLength);
                         n.predictionOffset=n.predictionOffset+residual*weight;
                     }
                 }
                 n.predictionReady=true;n.predictionSequence=in.sequence;
-                n.predictionOffset=n.predictionOffset*std::exp(-dt/.09f);
+                n.predictionOffset=n.predictionOffset*std::exp(-dt/.065f);
                 const auto corrected=desired+n.predictionOffset;
                 target.position[0]=corrected.x;target.position[1]=corrected.y;target.position[2]=corrected.z;
             }else{
                 n.predictionReady=false;n.predictionOffset={};
                 for(int k=0;k<3;++k)target.position[k]=actual.position[k]+(target.position[k]-actual.position[k])*alpha;
             }
-            target.rotation[1]=actual.rotation[1]+std::remainder(target.rotation[1]-actual.rotation[1],6.28318530718f)*alpha;
+            target.rotation[1]=actual.rotation[1]+std::remainder(target.rotation[1]-actual.rotation[1],6.28318530718f)*motion::SmoothingAlpha(dt,.032f);
             alignas(16) auto pos=target.position;alignas(16) auto rot=target.rotation;
-            if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
-                ++localIsolationBlocks;combat::Suspend(index);animation::SuspendRemote(index);continue;
+            const motion::Vec3 delta{pos[0]-actual.position[0],pos[1]-actual.position[1],pos[2]-actual.position[2]};
+            if(motion::Len(delta)>.0015f){
+                if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
+                    ++localIsolationBlocks;combat::Suspend(index);animation::SuspendRemote(index);continue;
+                }
+                Call(rt,kSetPosition,a.entity,pos.data());
             }
-            Call(rt,kSetPosition,a.entity,pos.data());
-            if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
-                ++localIsolationBlocks;combat::Suspend(index);animation::SuspendRemote(index);continue;
+            if(std::fabs(std::remainder(rot[1]-actual.rotation[1],6.28318530718f))>.001f){
+                if(!IsolatedMotion(rt,heap,a.entity,a.profile,a.key)){
+                    ++localIsolationBlocks;combat::Suspend(index);animation::SuspendRemote(index);continue;
+                }
+                Call(rt,kSetRotation,a.entity,rot.data());
             }
-            Call(rt,kSetRotation,a.entity,rot.data());
         }
         }
         }

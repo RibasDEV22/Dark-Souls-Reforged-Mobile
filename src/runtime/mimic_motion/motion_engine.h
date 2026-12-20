@@ -52,10 +52,13 @@ private:
 class AdaptiveDelay {
 public:
     explicit AdaptiveDelay(const Tuning& t=Tuning{}):t_(t),delay_(float(t.jitterMinMs)*2){}
-    void OnArrival(int64_t queueDelayMs,bool lostBefore){
+    void OnArrival(int64_t queueDelayMs,bool lostBefore,int64_t cadenceMs=0){
         if(queueDelayMs<0)return;
         const float sample=float(std::clamp<int64_t>(queueDelayMs,0,1000));
-        const float d=seen_?std::fabs(sample-last_):0.f;last_=sample;seen_=true;
+        const float d=seen_?std::fabs(sample-last_):0.f;
+        age_=seen_?age_+(std::min(sample,70.f)-age_)*.125f:std::min(sample,70.f);
+        if(cadenceMs>=15&&cadenceMs<=100)cadence_+=(float(cadenceMs)-cadence_)*.125f;
+        last_=sample;seen_=true;
         jitter_+= (d-jitter_)*(1.f/16.f);
         if(lostBefore)lossBoost_=std::min(40.f,lossBoost_+12.f);else lossBoost_*=.97f;
         const float target=std::clamp(jitter_*2.5f+10.f+lossBoost_,float(t_.jitterMinMs),float(t_.jitterMaxMs));
@@ -63,9 +66,14 @@ public:
         delay_+=target>delay_?std::min(target-delay_,8.f):-std::min(delay_-target,1.f);
     }
     int64_t DelayMs()const{return int64_t(delay_+.5f);}
+    // Budget only the observed queue age, half a capture period and jitter.
+    // Sparse idle heartbeats do not inflate the active motion budget.
+    int64_t PresentationDelayMs()const{
+        return std::clamp<int64_t>(int64_t(age_+cadence_*.5f+delay_+.5f),40,150);
+    }
     float Jitter()const{return jitter_;}
 private:
-    Tuning t_;float delay_,jitter_=0,last_=0,lossBoost_=0;bool seen_=false;
+    Tuning t_;float delay_,jitter_=0,last_=0,lossBoost_=0,age_=0,cadence_=1000.f/24.f;bool seen_=false;
 };
 
 // Presentation time advances monotonically within a session. Delay changes
@@ -79,7 +87,7 @@ public:
         if(now<=last_)return presented_;
         const int64_t dt=now-last_;last_=now;
         if(dt>1000){presented_=std::max(presented_,target);return presented_;}
-        const int64_t step=std::clamp<int64_t>(target-presented_,dt/2,dt+std::max<int64_t>(1,dt/4));
+        const int64_t step=std::clamp<int64_t>(target-presented_,0,dt+std::max<int64_t>(1,dt/2));
         presented_=std::min(now,presented_+step);
         return presented_;
     }
@@ -87,6 +95,16 @@ public:
 private:
     int64_t last_=0,presented_=0;bool ready_=false;
 };
+
+// Small clock reconstruction regressions are not world discontinuities.
+inline int64_t NormalizeSampleTime(int64_t raw,int64_t previous,int64_t receipt,int64_t receiptGap){
+    if(raw>previous||previous-raw>75)return raw;
+    const auto step=std::clamp<int64_t>(receiptGap,15,60);
+    return std::max(previous+1,std::min(receipt,previous+step));
+}
+inline float SmoothingAlpha(float dt,float tau){
+    return 1.f-std::exp(-std::clamp(dt,0.f,.1f)/tau);
+}
 
 struct Vec3{float x=0,y=0,z=0;};
 struct Quat{float x=0,y=0,z=0,w=1;};

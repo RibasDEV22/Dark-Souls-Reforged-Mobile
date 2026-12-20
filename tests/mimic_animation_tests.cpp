@@ -1,4 +1,5 @@
 #include "runtime/mimic_animation/animation_trigger_release.h"
+#include "runtime/mimic_motion/motion_engine.h"
 #include "runtime/mimic_animation/action_events.h"
 #include "runtime/mimic_animation/pair_clip_policy.h"
 namespace pc=dsr::player_mimic::animation::pair_clip;
@@ -244,6 +245,43 @@ static_assert(!ResolvedSpecialAction(123,123,1,false,true,.2f,1.f));
 #include <iostream>
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "failed at " << __LINE__ << ": " << #condition << '\n'; return EXIT_FAILURE; } } while(false)
 int main(){
+    {
+    namespace mot=dsr::player_mimic::motion;
+    mot::AdaptiveDelay stable;
+    for(int i=0;i<80;++i)stable.OnArrival(8,false,42);
+    CHECK(stable.PresentationDelayMs()>=40&&stable.PresentationDelayMs()<60);
+    mot::AdaptiveDelay jitter;
+    for(int i=0;i<80;++i)jitter.OnArrival(i%2?90:10,i%4==0,42);
+    CHECK(jitter.PresentationDelayMs()>stable.PresentationDelayMs());
+    CHECK(jitter.PresentationDelayMs()<=150);
+    const auto steadyDelay=stable.PresentationDelayMs();
+    for(int i=0;i<80;++i)stable.OnArrival(8,false,125);
+    CHECK(stable.PresentationDelayMs()==steadyDelay);
+    mot::PresentationClock clock;
+    auto last=clock.Advance(1000,75);
+    for(int i=1;i<=30;++i){
+        const int64_t now=1000+i*16;const auto next=clock.Advance(now,i<10?145:40);
+        CHECK(next>=last&&next<=now&&next-last<=24);
+        last=next;
+    }
+    CHECK(last==1480-40);
+    CHECK(mot::NormalizeSampleTime(1000,1040,1090,42)==1082);
+    CHECK(mot::NormalizeSampleTime(900,1040,1090,42)==900);
+    CHECK(mot::NormalizeSampleTime(1050,1040,1090,42)==1050);
+    CHECK(mot::NormalizeSampleTime(1040,1040,1040,0)==1041);
+    const float half=1.f-mot::SmoothingAlpha(1.f/120.f,.035f);
+    CHECK(std::fabs((1.f-mot::SmoothingAlpha(1.f/60.f,.035f))-half*half)<.0001f);
+    mot::SnapshotRing ring;
+    mot::Pose first{};first.t=1000;first.seq=1;first.vel={3,0,0};first.moving=true;
+    auto next=first;next.t=1042;next.seq=2;next.pos={.126f,0,0};
+    CHECK(ring.Add(first)==mot::SnapshotRing::Push::Accepted);
+    CHECK(ring.Add(next)==mot::SnapshotRing::Push::Accepted);
+    const auto predicted=mot::SampleAt(ring,1060,mot::Tuning{});
+    CHECK(predicted.valid&&predicted.extrapolated&&predicted.pose.pos.x>next.pos.x);
+    auto stopped=next;stopped.seq=3;stopped.t=1084;stopped.moving=false;stopped.vel={};
+    CHECK(ring.Add(stopped)==mot::SnapshotRing::Push::Accepted);
+    CHECK(mot::SampleAt(ring,1200,mot::Tuning{}).held&&!mot::SampleAt(ring,1200,mot::Tuning{}).extrapolated);
+    }
     using namespace dsr::network_animation;
     CHECK(PlaybackSampleUsable(0)&&PlaybackSampleUsable(500)&&PlaybackSampleUsable(1200));
     CHECK(!PlaybackSampleUsable(-1)&&!PlaybackSampleUsable(1201));

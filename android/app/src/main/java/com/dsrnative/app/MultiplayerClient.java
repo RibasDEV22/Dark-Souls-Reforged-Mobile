@@ -126,7 +126,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private final String[] nativeIds=new String[STATE_SLOTS];
     private final int[] nativeGenerations=new int[STATE_SLOTS];
     // JNI copies this synchronously before returning. Clear all slots on every tick
-    // to retain the fresh-array semantics without allocating ~4 KB at 18 Hz.
+    // to retain the fresh-array semantics without allocating ~4 KB at 24 Hz.
     private final int[] nativeFrame=new int[STATE_SLOTS*(STATE_WORDS_WITH_COMBAT+3)+3+STATE_SLOTS+1+STATE_SLOTS*ACTION_WORDS];
     private int nextNativeGeneration=1, stateSeq;
     private long stateSent,stateReceived,stateInvalid,bridgeFrames;
@@ -523,7 +523,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private long nextPvpPoll;
     private int pvpSent,pvpReceived,pvpFirstSent,pvpRetries;
     // New receipts are eligible on the next state tick. Retransmit each row
-    // independently; do not serialize the entire recent native ring at 18 Hz.
+    // independently; do not serialize the entire recent native ring at 24 Hz.
     private static final class PvpSendStamp {
         final int seq,map,generation;
         final String victim,dest,link;
@@ -575,7 +575,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private void sendPvp(Map<String,String> targets,int map,long now)throws JSONException{
         enterPvp();
         if(now<nextPvpPoll)return;
-        // The 18 Hz state tick already provides a low-latency wakeup.
+        // The 24 Hz state tick already provides a low-latency wakeup.
         // Only new rows (or rows whose individual retry deadline elapsed)
         // are serialized; the old 150 ms gate delayed even first delivery.
         nextPvpPoll=now+50;
@@ -724,7 +724,36 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
         return 100;
     }
+    private static final int STATE_HZ=24;
     private int stateFraction;
+    private static boolean markActionToken(int[] seen,int layer,int token){
+        if(layer<0||layer>1||token<=0)return false;
+        long delta=((long)token-seen[layer]+2147483647L)%2147483647L;
+        if(seen[layer]!=0&&(delta==0||delta>1073741823L))return false;
+        seen[layer]=token;
+        return true;
+    }
+    private static boolean observeFreshActionTokens(int[] data,int[] seen,long sampleAge){
+        boolean fresh=false;
+        for(int i=0;i<3;i++){
+            int b=ACTION_OFFSET+i*12,age=data[b+7];
+            if(age>=0&&age<=100-sampleAge)fresh|=markActionToken(seen,data[b],data[b+1]);
+        }
+        // Timed one-shots (including rolls) can be absent from the attack
+        // journal. Expedite their existing snapshot, never invent an event.
+        for(int layer=0;layer<2;layer++){
+            int b=113+layer*5,iw=108+layer*3,slot=data[iw+1];
+            int elapsed=data[b],duration=data[b+1],rate=data[b+2],flags=data[b+3];
+            if(data[iw]<0||slot<0||slot>28||flags<0||(flags&1)!=0||flags/2>=3||
+               elapsed<0||duration<=35||duration>120000)continue;
+            int mask=data[STATE_WORDS];
+            if(mask>=0&&(mask&(1<<slot))!=0)continue;
+            int boundedRate=rate>=0&&rate<=4000?Math.min(rate,1000):1000;
+            if((long)elapsed+sampleAge*boundedRate/1000>=duration-35)continue;
+            fresh|=markActionToken(seen,layer,data[b+4]);
+        }
+        return fresh;
+    }
     private final Runnable statePoll=this::pollPlayerState;
     private long lastPriorityPoll;
     private final java.util.HashMap<String,int[]> priorityTokens=new java.util.HashMap<>();
@@ -736,17 +765,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(priorityTokens.size()>=STATE_SLOTS+1)return;
             seen=new int[2];priorityTokens.put(id,seen);
         }
-        boolean fresh=false;
-        for(int i=0;i<3;i++){
-            int base=ACTION_OFFSET+i*12;
-            int layer=data[base],token=data[base+1],age=data[base+7];
-            if(layer<0||layer>1||token<=0||age<0||age>100-sampleAge)continue;
-            int previous=seen[layer];
-            long delta=((long)token-previous+2147483647L)%2147483647L;
-            if(previous!=0&&(delta==0||delta>1073741823L))continue;
-            seen[layer]=token;fresh=true;
-        }
-        if(!fresh)return;
+        if(!observeFreshActionTokens(data,seen,sampleAge))return;
         lastPriorityPoll=now;
         main.removeCallbacks(statePoll);
         nextStateAt=now;
@@ -762,15 +781,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(fastActionTokens.size()>=STATE_SLOTS+1)return false;
             seen=new int[2];fastActionTokens.put(id,seen);
         }
-        boolean fresh=false;
-        for(int i=0;i<3;i++){
-            int b=ACTION_OFFSET+i*12,layer=state.data[b],token=state.data[b+1],age=state.data[b+7];
-            if(layer<0||layer>1||token<=0||age<0||age>100-(now-state.at))continue;
-            long delta=((long)token-seen[layer]+2147483647L)%2147483647L;
-            if(seen[layer]!=0&&(delta==0||delta>1073741823L))continue;
-            seen[layer]=token;fresh=true;
-        }
-        return fresh;
+        return observeFreshActionTokens(state.data,seen,now-state.at);
     }
     private static final class PeerClock {
         long sent=-1,lastProbe=-1,rtt=-1,offset=0,bestRtt=Long.MAX_VALUE;
@@ -811,6 +822,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
     private final Map<String,java.util.LinkedHashMap<Integer,Long>> actionPending=new HashMap<>();
     private long actionPacketAcks;
     private void sendFastActionSnapshot(Map<String,String> targets,JSONObject packet,long now){
+        if(packet==null)return;
         lastFastActionSend=now;
         if(actionPacketSequence==Integer.MAX_VALUE){actionPacketSequence=0;actionPending.clear();}
         int sequence=++actionPacketSequence;
@@ -861,6 +873,11 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             return encodedActions;
         }
     }
+    private static boolean sameCapture(int[] a,int[] b){
+        for(int i=0;i<a.length;i++)
+            if(i!=STATE_WORDS_WITH_COMBAT+1&&a[i]!=b[i])return false;
+        return true;
+    }
     private static JSONObject encodeState(JSONObject envelope,PlayerState state,boolean hostLanding){
         int[] data=state.data;
         put(envelope,"s",state.statePayload());
@@ -884,11 +901,18 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         }
     }
     private static JSONObject encodeStatePacket(String room,PlayerState local,List<StateRow> rows){
-        if(rows==null)return encodeState(json("psv",3,"room",room,"seq",local.seq,"sampleAge",Math.max(0,Math.min(STATE_TTL,android.os.SystemClock.elapsedRealtime()-local.at))),local,false);
+        final long now=android.os.SystemClock.elapsedRealtime();
+        if(rows==null){
+            long age=Math.max(0,now-local.at);
+            return age>STATE_TTL?null:encodeState(json("psv",3,"room",room,"seq",local.seq,"sampleAge",age),local,false);
+        }
         JSONArray payload=new JSONArray();
-        for(StateRow row:rows)
-            payload.put(encodeState(json("id",row.id,"seq",row.state.seq,"age",row.age),
+        for(StateRow row:rows){
+            long age=Math.max(row.age,now-row.state.at);
+            if(age>STATE_TTL)continue;
+            payload.put(encodeState(json("id",row.id,"seq",row.state.seq,"age",age),
                 row.state,row.hostLanding));
+        }
         return json("psv",3,"room",room,"states",payload);
     }
     private static int[] decodeState(JSONObject envelope,boolean hostLanding){
@@ -1081,7 +1105,15 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             // While the host waits, enable only the empty native sampling bridge;
             // never submit peer frames, report combat or run Java world sync.
             if(host()&&!hostGameplayReady(own,now))return;
-            if(ownValid)playerStates.put(self,new PlayerState(++stateSeq,own,now-(own.length==STATE_EXTENDED?Math.max(0,Math.min(500,own[STATE_WORDS_WITH_COMBAT+1])):0)));else playerStates.remove(self);
+            if(ownValid){
+                long captureAt=now-(own.length==STATE_EXTENDED?Math.max(0,Math.min(500,own[STATE_WORDS_WITH_COMBAT+1])):0);
+                PlayerState previous=playerStates.get(self);
+                // Urgent polls can read the same JNI capture twice. Preserve
+                // its sequence and age despite millisecond rounding.
+                if(previous==null||own.length!=STATE_EXTENDED||previous.data.length!=STATE_EXTENDED||
+                   Math.abs(captureAt-previous.at)>2||!sameCapture(own,previous.data))
+                    playerStates.put(self,new PlayerState(++stateSeq,own,captureAt));
+            }else playerStates.remove(self);
             playerStates.entrySet().removeIf(e->{
                 if(now-e.getValue().at>STATE_TTL)return true;
                 Member m=member(e.getKey());
@@ -1331,11 +1363,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     if(!next.equals(lastGameplayLinkStatus)){lastGameplayLinkStatus=next;notifyMenu();}
                 }
                 if(nextStateAt==0){nextStateAt=t;stateFraction=0;}
-                // 1000 / 18 = 55 + 10/18 ms. Skip missed slots instead
-                // of scheduling 1 ms catch-up bursts on a saturated UI thread.
-                nextStateAt+=55;stateFraction+=10;
-                if(stateFraction>=18){++nextStateAt;stateFraction-=18;}
-                if(nextStateAt<=t){nextStateAt=t+55;stateFraction=10;}
+                // Fractional 24 Hz cadence with no catch-up bursts on a saturated UI thread.
+                nextStateAt+=1000/STATE_HZ;stateFraction+=1000%STATE_HZ;
+                if(stateFraction>=STATE_HZ){++nextStateAt;stateFraction-=STATE_HZ;}
+                if(nextStateAt<=t){nextStateAt=t+1000/STATE_HZ;stateFraction=1000%STATE_HZ;}
                 main.removeCallbacks(statePoll);
                 main.postDelayed(statePoll,nextStateAt-t);
             }

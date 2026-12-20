@@ -767,8 +767,8 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     // Trigger finished: restore bools immediately, do not wait the 35 ms gate.
     if(released)n.nextAnim={};
     if((pendingAction||pendingRecovery||hadNativeWindow||n.nativeLoop.until||network_animation::ReprocessContinuous(newSnapshot,previousMask,actionMask))&&
-       (released||now>=n.nextAnim)){
-        n.nextAnim=now+std::chrono::milliseconds(released?15:45);n.lastAnimSample=sampled;
+       (released||now>=n.nextAnim||(pendingAction&&newSnapshot))){
+        n.nextAnim=now+std::chrono::milliseconds(released?10:30);n.lastAnimSample=sampled;
         NetState v=snapshot;
         if(newSnapshot)++netAnimSamples;
         if(!freshAction){
