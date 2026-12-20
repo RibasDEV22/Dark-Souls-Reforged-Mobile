@@ -1,6 +1,12 @@
 #include "arch/arch.h"
 
 #include <cstdlib>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "common/log.h"
 
@@ -31,8 +37,12 @@ void* UnimplementedEntry() { return reinterpret_cast<void*>(&dsr_unimplemented_e
 void* UnimplementedNamedEntry() { return reinterpret_cast<void*>(&dsr_unimplemented_named_entry); }
 
 void FlushICache(void* start, size_t size) {
+#if defined(_WIN32)
+    FlushInstructionCache(GetCurrentProcess(), start, size);
+#else
     char* s = static_cast<char*>(start);
     __builtin___clear_cache(s, s + size);
+#endif
 }
 
 bool CanExecuteGuest() {

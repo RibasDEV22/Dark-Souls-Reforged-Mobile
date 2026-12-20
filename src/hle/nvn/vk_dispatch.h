@@ -23,7 +23,6 @@
     X(vkEnumerateDeviceExtensionProperties)       \
     X(vkCreateDevice)                             \
     X(vkGetDeviceProcAddr)                        \
-    X(vkCreateAndroidSurfaceKHR)                  \
     X(vkDestroySurfaceKHR)
 
 // Device level (vkGetDeviceProcAddr once the device exists; the instance-level lookup before that).

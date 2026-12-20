@@ -13,9 +13,7 @@
 // avoids render-pass objects entirely.
 #if defined(__ANDROID__)
 
-#define VK_USE_PLATFORM_ANDROID_KHR
-#define VK_NO_PROTOTYPES
-#include <android/native_window.h>
+#include "platform/vulkan_surface.h"
 #include <android/choreographer.h>
 #include <android/looper.h>
 #include <pthread.h>
@@ -129,12 +127,9 @@ bool LoadVulkanLibrary() {
             LOGW(kTag, "custom GPU driver %s (%s) could not be loaded: using the system driver", cfg.gpu_driver.c_str(),
                  cfg.gpu_driver_lib.c_str());
     }
-    if (!lib) lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) {
-        LOGE(kTag, "libvulkan.so could not be opened: %s", dlerror());
-        return false;
-    }
-    vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr"));
+    vkGetInstanceProcAddr = lib
+        ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr"))
+        : dsr::platform::vulkan::SystemGetInstanceProcAddr();
     if (!vkGetInstanceProcAddr) {
         LOGE(kTag, "the Vulkan driver has no vkGetInstanceProcAddr");
         return false;
@@ -2699,7 +2694,7 @@ private:
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName = "DSR Native";
         app.apiVersion = std::min<uint32_t>(inst_version, VK_API_VERSION_1_3);
-        const char* inst_ext[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
+        const char* inst_ext[] = {VK_KHR_SURFACE_EXTENSION_NAME, dsr::platform::vulkan::SurfaceExtension()};
         VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         ici.pApplicationInfo = &app;
         ici.enabledExtensionCount = 2;
@@ -3391,11 +3386,10 @@ private:
         }
         if (!window_) return false;
         if (!surface_) {
-            VkAndroidSurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
-            sci.window = static_cast<ANativeWindow*>(window_);
-            VkResult r = vkCreateAndroidSurfaceKHR(instance_, &sci, nullptr, &surface_);
+            VkResult r = dsr::platform::vulkan::CreateSurface(
+                vkGetInstanceProcAddr, instance_, window_, &surface_);
             if (r != VK_SUCCESS) {
-                LogOnce("surface", "vkCreateAndroidSurfaceKHR failed: %d", r);
+                LogOnce("surface", "native Vulkan surface creation failed: %d", r);
                 surface_ = VK_NULL_HANDLE;
                 return false;
             }
@@ -3421,9 +3415,9 @@ private:
             }
         VkExtent2D extent = caps.currentExtent;
         if (extent.width == UINT32_MAX) {
-            auto* aw = static_cast<ANativeWindow*>(window_);
-            extent = {uint32_t(ANativeWindow_getWidth(aw)), uint32_t(ANativeWindow_getHeight(aw))};
+            extent = dsr::platform::vulkan::DrawableExtent(window_);
         }
+        if (!extent.width || !extent.height) return false;
         // The swapchain is made at the size of the game's frame instead of the screen's (same aspect ratio as the
         // window, so that the frame fits it 1:1): the system compositor then scales it to the screen (in the
         // display hardware, as a rule) instead of the GPU clearing and filling a screen-sized image every frame

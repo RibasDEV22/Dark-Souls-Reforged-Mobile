@@ -164,6 +164,9 @@ If you encounter any issues, please submit an issue on the repo and attach log f
 
 ## Building
 
+**Windows x64 (Desktop Foundation I)** — separate manual workflow: `Desktop Build (Windows x64)`. Shares the NSO loader and shader sources with Android. This foundation does not execute guest ARM64 code on x64 yet. See [Desktop development status](docs/desktop/README.md).
+
+
 **GitHub Actions (no local tools needed)** — `.github/workflows/build.yml` builds the debug APK on pushes and pull requests. You can also start a build
 from *Actions* → *Build* → *Run workflow*. Under *Artifacts*, download `Dark-Souls-Reforged-Mobile.apk` directly (no ZIP).
 

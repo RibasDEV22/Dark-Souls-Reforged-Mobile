@@ -49,28 +49,20 @@ if(ANDROID)
   endforeach()
 endif()
 find_program(DSR_GLSLC glslc HINTS ${DSR_GLSLC_HINTS} ENV VULKAN_SDK PATH_SUFFIXES Bin bin NO_CMAKE_FIND_ROOT_PATH)
-if(ANDROID AND NOT DSR_GLSLC)
-  message(FATAL_ERROR "Android Enhanced Rendering requires glslc; install NDK shader-tools or set DSR_GLSLC")
+if((ANDROID OR WIN32) AND NOT DSR_GLSLC)
+  message(FATAL_ERROR "Enhanced Rendering requires glslc; install NDK shader-tools or Vulkan SDK / shaderc or set DSR_GLSLC")
+endif()
+include(cmake/DSRShaders.cmake)
+
+# Phase I: native Win64 loader/WSI foundation. Do not fall through to Linux
+# dry-run targets or try to execute AArch64 machine code directly on x64.
+if(WIN32 AND NOT ANDROID)
+    add_subdirectory(src/platform/windows)
+    return()
 endif()
 add_library(dsrcore OBJECT ${DSR_CORE_SOURCES})
 target_include_directories(dsrcore PUBLIC src third_party/spirv)
-if(DSR_GLSLC)
-  set(DSR_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
-  set(DSR_SHADERS_DIR "${CMAKE_SOURCE_DIR}/src/hle/nvn/shaders")
-  add_custom_command(OUTPUT "${DSR_GEN_DIR}/fsr1_spv.h"
-      COMMAND ${CMAKE_COMMAND} -DGLSLC=${DSR_GLSLC} -DSRC_DIR=${DSR_SHADERS_DIR} -DOUT=${DSR_GEN_DIR}/fsr1_spv.h
-              -DWORK=${DSR_GEN_DIR} -P "${CMAKE_SOURCE_DIR}/cmake/build_fsr1_spv.cmake"
-      DEPENDS "${DSR_SHADERS_DIR}/fsr1.vert" "${DSR_SHADERS_DIR}/fsr1_easu.frag" "${DSR_SHADERS_DIR}/fsr1_rcas.frag" "${DSR_SHADERS_DIR}/enhanced_composite.frag" "${DSR_SHADERS_DIR}/enhanced_bloom.frag" "${DSR_SHADERS_DIR}/enhanced_exposure.frag" "${DSR_SHADERS_DIR}/enhanced_depth_prepare.frag" "${DSR_SHADERS_DIR}/enhanced_depth_composite.frag" "${DSR_SHADERS_DIR}/enhanced_depth_common.glsl" "${DSR_SHADERS_DIR}/frame_flow.frag" "${DSR_SHADERS_DIR}/frame_interpolate.frag" "${DSR_SHADERS_DIR}/frame_hud.frag" "${DSR_SHADERS_DIR}/reforged_water.frag" "${DSR_SHADERS_DIR}/occlusion_reduce.frag" "${DSR_SHADERS_DIR}/efg_luma.frag" "${DSR_SHADERS_DIR}/efg_motion.frag" "${DSR_SHADERS_DIR}/efg_check.frag" "${DSR_SHADERS_DIR}/efg_scene.frag" "${DSR_SHADERS_DIR}/efg_reconstruct.frag" "${DSR_SHADERS_DIR}/esr_depth_capture.frag" "${DSR_SHADERS_DIR}/esr_spatial.glsl" "${DSR_SHADERS_DIR}/esr_temporal.frag" "${DSR_SHADERS_DIR}/esr_flow_validate.frag"
-              "${CMAKE_SOURCE_DIR}/cmake/build_fsr1_spv.cmake"
-      VERBATIM)
-  add_custom_target(dsr_fsr1_shaders DEPENDS "${DSR_GEN_DIR}/fsr1_spv.h")
-  add_dependencies(dsrcore dsr_fsr1_shaders)
-  target_include_directories(dsrcore PRIVATE "${DSR_GEN_DIR}")
-  target_compile_definitions(dsrcore PRIVATE DSR_HAVE_FSR1=1)
-  message(STATUS "dsr: FSR 1 shaders with ${DSR_GLSLC}")
-else()
-  message(WARNING "dsr: glslc not found: the FSR 1 upscaler is left out of this build")
-endif()
+dsr_attach_shaders(dsrcore)
 target_compile_options(dsrcore PRIVATE
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
