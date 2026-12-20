@@ -50,6 +50,24 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION
         endif()
     endif()
 endif()
+# CLANG64 23 + libc++ fails to match mcl's dependent template-template pack
+# against std::integer_sequence in the fixed-point emitter. Provide an exact
+# standard sequence specialization without changing the generic mcl adapter.
+set(_dsr_mcl_lift "${dynarmic_SOURCE_DIR}/externals/mcl/include/mcl/mp/typelist/lift_sequence.hpp")
+file(READ "${_dsr_mcl_lift}" _dsr_mcl_lift_original)
+if(NOT _dsr_mcl_lift_original MATCHES "lift_sequence_impl<std::integer_sequence")
+    string(REPLACE "#include <type_traits>" "#include <type_traits>\n#include <utility>"
+        _dsr_mcl_lift_fixed "${_dsr_mcl_lift_original}")
+    set(_dsr_mcl_lift_before "${_dsr_mcl_lift_fixed}")
+    string(REPLACE "template<class T, template<class, T...> class VLT, T... values>"
+        "template<class T, T... values>\nstruct lift_sequence_impl<std::integer_sequence<T, values...>> {\n    using type = list<std::integral_constant<T, values>...>;\n};\n\ntemplate<class T, template<class, T...> class VLT, T... values>"
+        _dsr_mcl_lift_fixed "${_dsr_mcl_lift_fixed}")
+    if(_dsr_mcl_lift_fixed STREQUAL _dsr_mcl_lift_before)
+        message(FATAL_ERROR "Dynarmic mcl compatibility patch: sequence anchor not found")
+    endif()
+    file(WRITE "${_dsr_mcl_lift}" "${_dsr_mcl_lift_fixed}")
+endif()
+
 find_path(DSR_VULKAN_HEADERS vulkan/vulkan.h REQUIRED)
 set(DSR_SRC "${CMAKE_SOURCE_DIR}/src")
 # Use precisely the same HLE/runtime source list as the Android core. Native
