@@ -3,6 +3,9 @@
 #include <string>
 #include <system_error>
 #include <cctype>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 namespace dsr::hle::fs::session {
 namespace disk=std::filesystem;
 inline constexpr const char* kFolder="temporary";
@@ -24,6 +27,16 @@ inline bool Relative(std::string input,std::string& out){
         auto part=input.substr(at,end-at);at=end+1;
         if(part.empty()||part==".")continue;
         if(part==".."||(out.empty()&&Reserved(part)))return false;
+#if defined(_WIN32)
+        // Reject absolute drive components, NTFS alternate streams, aliases
+        // created by trimming trailing dots/spaces, and DOS device names.
+        if(part.find_first_of(":<>\"|?*")!=std::string::npos||part.back()=='.'||part.back()==' ')return false;
+        for(unsigned char c:part)if(c<32)return false;
+        auto stem=part.substr(0,part.find('.'));
+        for(char& c:stem)c=char(std::toupper(static_cast<unsigned char>(c)));
+        if(stem=="CON"||stem=="PRN"||stem=="AUX"||stem=="NUL"||
+           (stem.size()==4&&(stem.rfind("COM",0)==0||stem.rfind("LPT",0)==0)&&stem[3]>='0'&&stem[3]<='9'))return false;
+#endif
         if(!out.empty())out+='/';
         out+=part;
     }
@@ -37,9 +50,16 @@ inline bool SafeRelativePath(const disk::path& root,const std::string& relative)
     std::error_code ec;
     if(!disk::is_directory(disk::symlink_status(root,ec))||ec)return false;
     auto path=root;
+#if defined(_WIN32)
+    if(auto attrs=GetFileAttributesW(path.c_str());attrs==INVALID_FILE_ATTRIBUTES||(attrs&FILE_ATTRIBUTE_REPARSE_POINT))return false;
+#endif
     for(const auto& part:disk::path(normalized)){
         if(part.empty())continue;
         path/=part;
+#if defined(_WIN32)
+        DWORD attrs=GetFileAttributesW(path.c_str());
+        if(attrs!=INVALID_FILE_ATTRIBUTES&&(attrs&FILE_ATTRIBUTE_REPARSE_POINT))return false;
+#endif
         const auto st=disk::symlink_status(path,ec);
         if(ec==std::errc::no_such_file_or_directory)return true;
         if(ec||disk::is_symlink(st))return false;
@@ -57,6 +77,12 @@ inline bool CopySnapshot(const disk::path& source,const disk::path& dest,std::er
         const auto name=it->path().filename();
         if(top&&Reserved(name.string()))continue;
         const auto target=dest/name;
+#if defined(_WIN32)
+        DWORD attrs=GetFileAttributesW(it->path().c_str());
+        if(attrs==INVALID_FILE_ATTRIBUTES||(attrs&FILE_ATTRIBUTE_REPARSE_POINT)){
+            ec=std::make_error_code(std::errc::operation_not_supported);return false;
+        }
+#endif
         const auto st=it->symlink_status(ec);
         if(ec)return false;
         if(disk::is_directory(st)){

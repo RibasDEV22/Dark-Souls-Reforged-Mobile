@@ -30,6 +30,7 @@ jobs:
             mingw-w64-clang-x86_64-vulkan-headers
             mingw-w64-clang-x86_64-shaderc
             mingw-w64-clang-x86_64-boost
+            mingw-w64-clang-x86_64-winpthreads
             git
       - name: Configure Windows Release
         shell: msys2 {0}
@@ -37,7 +38,7 @@ jobs:
           cmake -S . -B build-desktop -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-      - name: Compile native Windows foundation
+      - name: Compile native Windows runtime
         shell: msys2 {0}
         run: cmake --build build-desktop --target dsrm_desktop --parallel 4
       - name: Package shared shaders and executable
@@ -47,7 +48,7 @@ jobs:
           cp docs/desktop/README.md dist-desktop/README.md
       - uses: actions/upload-artifact@v4
         with:
-          name: DSRM-Desktop-Foundation-Windows-x64
+          name: DSRM-Desktop-Windows-x64
           path: dist-desktop/
           if-no-files-found: error
           retention-days: 14

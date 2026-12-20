@@ -1,7 +1,9 @@
 #pragma once
 // Renderer host services. Shared GPU pipeline below this boundary has no
 // platform-specific driver switching, CPU priority or file-descriptor calls.
-#include "platform/vulkan_surface.h"
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>

@@ -18,8 +18,14 @@
 #include <cwchar>
 #include <mutex>
 #include <vector>
+#include <strings.h>
 
 #include "arch/arch.h"
+#if defined(DSR_X64_GUEST_BACKEND)
+#include "arch/x64/guest_printf.h"
+#include "common/virtual_memory.h"
+#include "platform/windows/guest_libc.h"
+#endif
 #include "common/log.h"
 #include "hle/os/write_watch.h"
 #include "hle/registry.h"
@@ -29,6 +35,7 @@ extern "C" {
 // compiler-rt / libgcc soft-float quad helpers (long double is IEEE binary128 on AArch64). On arm64 they
 // always exist and must be strong references: a weak reference does not pull them out of the static
 // builtins archive, so they would silently resolve to null. Elsewhere (x86 dry runs) keep them weak.
+#if !defined(_WIN32)
 #if defined(__aarch64__)
 #define DSR_QUAD_ATTR
 #else
@@ -38,6 +45,7 @@ void __addtf3() DSR_QUAD_ATTR;
 void __floatditf() DSR_QUAD_ATTR;
 void __lttf2() DSR_QUAD_ATTR;
 void __multf3() DSR_QUAD_ATTR;
+#endif
 int __cxa_guard_acquire(uint64_t*);
 void __cxa_guard_release(uint64_t*);
 #if defined(__BIONIC__)
@@ -53,8 +61,8 @@ struct LibcEntry {
     void* fn;
 };
 
-#define C(name, type) {#name, reinterpret_cast<void*>(static_cast<type>(&::name))}
-#define P(name) {#name, reinterpret_cast<void*>(&::name)}
+#define C(name, type) {#name, DSR_HLE_TARGET((*static_cast<type>(&::name)))}
+#define P(name) {#name, DSR_HLE_TARGET(::name)}
 // fread can have the kernel read straight into the caller's buffer: a page the geometry write tracking made
 // read-only would fail it (EFAULT) instead of faulting, so the buffer's pages are released first.
 size_t TrackedFread(void* buf, size_t size, size_t n, FILE* f) {
@@ -80,14 +88,28 @@ const LibcEntry kDirect[] = {
     C(strrchr, const char* (*)(const char*, int)), C(strstr, const char* (*)(const char*, const char*)),
     C(strpbrk, const char* (*)(const char*, const char*)), C(strcspn, size_t(*)(const char*, const char*)),
     C(strcoll, int (*)(const char*, const char*)), C(strcasecmp, int (*)(const char*, const char*)),
-    C(strncasecmp, int (*)(const char*, const char*, size_t)), C(strerror, char* (*)(int)),
-    C(wcslen, size_t(*)(const wchar_t*)), C(wcscmp, int (*)(const wchar_t*, const wchar_t*)),
+    C(strncasecmp, int (*)(const char*, const char*, size_t)),
+#if defined(_WIN32)
+    {"strerror", DSR_HLE_TARGET(dsr::desktop::guest_libc::Error)},
+    {"wcslen", DSR_HLE_TARGET(dsr::desktop::guest_libc::Wlen)},
+    {"wcscmp", DSR_HLE_TARGET(dsr::desktop::guest_libc::Wcmp)},
+    {"wcsncmp", DSR_HLE_TARGET(dsr::desktop::guest_libc::Wncmp)},
+    {"wcsspn", DSR_HLE_TARGET(dsr::desktop::guest_libc::Wspn)},
+    {"wmemset", DSR_HLE_TARGET(dsr::desktop::guest_libc::Wset)},
+#else
+    C(strerror, char* (*)(int)), C(wcslen, size_t(*)(const wchar_t*)), C(wcscmp, int (*)(const wchar_t*, const wchar_t*)),
     C(wcsncmp, int (*)(const wchar_t*, const wchar_t*, size_t)),
     C(wcsspn, size_t(*)(const wchar_t*, const wchar_t*)), C(wmemset, wchar_t* (*)(wchar_t*, wchar_t, size_t)),
+#endif
     // conversions
-    C(atoi, int (*)(const char*)), C(atol, long (*)(const char*)), C(atoll, long long (*)(const char*)),
-    C(atof, double (*)(const char*)), C(strtol, long (*)(const char*, char**, int)),
-    C(strtoul, unsigned long (*)(const char*, char**, int)), C(strtoll, long long (*)(const char*, char**, int)),
+    C(atoi, int (*)(const char*)), C(atoll, long long (*)(const char*)), C(atof, double (*)(const char*)),
+#if defined(_WIN32)
+    {"atol",DSR_HLE_TARGET(dsr::desktop::guest_libc::Atol)},
+    {"strtol",DSR_HLE_TARGET(dsr::desktop::guest_libc::Strtol)}, {"strtoul",DSR_HLE_TARGET(dsr::desktop::guest_libc::Strtoul)},
+#else
+    C(atol, long (*)(const char*)), C(strtol, long (*)(const char*, char**, int)), C(strtoul, unsigned long (*)(const char*, char**, int)),
+#endif
+    C(strtoll, long long (*)(const char*, char**, int)),
     C(strtoull, unsigned long long (*)(const char*, char**, int)), C(strtod, double (*)(const char*, char**)),
     C(abs, i_i),
     // ctype
@@ -96,13 +118,33 @@ const LibcEntry kDirect[] = {
     // formatted I/O (variadic: identical AAPCS64 convention on both sides)
     P(sprintf), P(snprintf), P(vsnprintf), P(vsprintf), P(sscanf), P(swprintf), P(fscanf),
     // stdio on host FILE* handles (opaque to the guest)
-    P(fopen), P(fclose), P(fflush), {"fread", reinterpret_cast<void*>(&TrackedFread)}, P(fwrite), P(fseek), P(ftell), P(fseeko), P(ftello), P(fgets),
-    P(fgetws), P(getc), P(ungetc), P(feof), P(ferror), P(fputc), P(remove), P(rename),
+    P(fopen), P(fclose), P(fflush), {"fread", DSR_HLE_TARGET(TrackedFread)}, P(fwrite), P(fgets),
+#if defined(_WIN32)
+    {"fseek",DSR_HLE_TARGET(dsr::desktop::guest_libc::Seek)}, {"fseeko",DSR_HLE_TARGET(dsr::desktop::guest_libc::Seek)},
+    {"ftell",DSR_HLE_TARGET(dsr::desktop::guest_libc::SeekTell)}, {"ftello",DSR_HLE_TARGET(dsr::desktop::guest_libc::SeekTell)},
+#else
+    P(fseek), P(ftell), P(fseeko), P(ftello), P(fgetws),
+#endif
+    P(getc), P(ungetc), P(feof), P(ferror), P(fputc), P(remove), P(rename),
     // time
-    P(time), P(clock), P(difftime), P(mktime), P(gmtime), P(localtime), P(gmtime_r), P(localtime_r), P(timegm),
-    P(strftime),
-    // misc
-    P(getenv), P(setlocale), P(rand), P(srand), P(lrand48), P(srand48),
+    P(time), P(difftime), P(rand), P(srand),
+#if defined(_WIN32)
+    {"clock",DSR_HLE_TARGET(dsr::desktop::guest_libc::Clock)},
+    {"mktime",DSR_HLE_TARGET(dsr::desktop::guest_libc::Mktime)},
+    {"gmtime",DSR_HLE_TARGET(dsr::desktop::guest_libc::Gmtime)},
+    {"localtime",DSR_HLE_TARGET(dsr::desktop::guest_libc::Localtime)},
+    {"gmtime_r",DSR_HLE_TARGET(dsr::desktop::guest_libc::GmtimeR)},
+    {"localtime_r",DSR_HLE_TARGET(dsr::desktop::guest_libc::LocaltimeR)},
+    {"timegm",DSR_HLE_TARGET(dsr::desktop::guest_libc::Timegm)},
+    {"strftime",DSR_HLE_TARGET(dsr::desktop::guest_libc::Strftime)},
+    {"getenv",DSR_HLE_TARGET(dsr::desktop::guest_libc::Env)},
+    {"setlocale",DSR_HLE_TARGET(dsr::desktop::guest_libc::Locale)},
+    {"lrand48",DSR_HLE_TARGET(dsr::desktop::guest_libc::Rand48)},
+    {"srand48",DSR_HLE_TARGET(dsr::desktop::guest_libc::Seed48)},
+#else
+    P(clock), P(mktime), P(gmtime), P(localtime), P(gmtime_r), P(localtime_r), P(timegm),
+    P(strftime), P(getenv), P(setlocale), P(lrand48), P(srand48),
+#endif
     // math
     C(sqrt, d_d), C(sqrtf, f_f), C(pow, d_dd), C(powf, f_ff), C(sin, d_d), C(cos, d_d), C(tan, d_d),
     C(sinf, f_f), C(cosf, f_f), C(tanf, f_f), C(asin, d_d), C(acos, d_d), C(atan, d_d), C(asinf, f_f),
@@ -121,12 +163,14 @@ const LibcEntry kDirect[] = {
 struct Registrar {
     Registrar() {
         for (const auto& e : kDirect) dsr::hle::Register(e.name, e.fn, false);
+#if !defined(_WIN32)
         const LibcEntry quad[] = {{"__addtf3", reinterpret_cast<void*>(&__addtf3)},
                                   {"__floatditf", reinterpret_cast<void*>(&__floatditf)},
                                   {"__lttf2", reinterpret_cast<void*>(&__lttf2)},
                                   {"__multf3", reinterpret_cast<void*>(&__multf3)}};
         for (const auto& e : quad)
             if (e.fn) dsr::hle::Register(e.name, e.fn, false);
+#endif
     }
 } g_registrar;
 
@@ -156,6 +200,10 @@ HLE_DATA(stderr, g_stderr);
 
 #if defined(__BIONIC__)
 HLE_FUNC(__errno_location, int*, libc_errno_location, ()) { return __errno(); }
+#elif defined(_WIN32)
+HLE_FUNC(__errno_location, int*, libc_errno_location, ()) {
+    int* ptr=&errno; if(!dsr::vm::ExposeShared(ptr,sizeof(int)))return nullptr;return ptr;
+}
 #else
 HLE_FUNC(__errno_location, int*, libc_errno_location, ()) { return &errno; }
 #endif

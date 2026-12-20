@@ -4,6 +4,7 @@
 #include <unordered_map>
 
 #include "common/log.h"
+#include "common/virtual_memory.h"
 
 namespace dsr::hle {
 
@@ -18,7 +19,13 @@ Table& GetTable() {
 }
 }  // namespace
 
-void Register(const char* mangled, void* ptr, bool is_data) {
+void Register(const char* mangled, void* ptr, bool is_data, size_t data_size) {
+#if defined(_WIN32)
+    if(is_data && (!data_size || !vm::ExposeShared(ptr, data_size)))
+        FATAL("hle","Cannot expose guest data import %s",mangled);
+#else
+    (void)data_size;
+#endif
     Table& t = GetTable();
     auto [it, inserted] = t.by_name.emplace(mangled, t.entries.size());
     if (!inserted) {

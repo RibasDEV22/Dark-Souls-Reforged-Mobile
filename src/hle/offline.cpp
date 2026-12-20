@@ -1,8 +1,14 @@
 // Online / system-applet services, implemented as "offline": network never becomes available, sockets
 // fail with ENETDOWN, SSL/BCAT/friends/nsd fail, amiibo finds no reader, the software keyboard is
 // cancelled, and the profanity filter masks nothing. The game's own offline paths take over.
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include "common/virtual_memory.h"
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#endif
 
 #include <cerrno>
 #include <cstring>
@@ -110,14 +116,35 @@ HLE_ALIAS(nnsocketInetNtohs, socket_InetHtons);
 HLE_FUNC(_ZN2nn6socket9InetHtonlEj, uint32_t, socket_InetHtonl, (uint32_t v)) { return htonl(v); }
 HLE_ALIAS(_ZN2nn6socket9InetNtohlEj, socket_InetHtonl);
 HLE_FUNC(_ZN2nn6socket8InetAtonEPKcP7in_addr, int, socket_InetAton, (const char* s, in_addr* a)) {
+    #if defined(_WIN32)
+    return InetPtonA(AF_INET,s,a);
+#else
     return inet_aton(s, a);
+#endif
 }
-HLE_FUNC(_ZN2nn6socket8InetNtoaE7in_addr, char*, socket_InetNtoa, (in_addr a)) { return inet_ntoa(a); }
+HLE_FUNC(_ZN2nn6socket8InetNtoaE7in_addr, char*, socket_InetNtoa, (uint32_t addr)) {
+    in_addr a{}; memcpy(&a,&addr,sizeof(a));
+#if defined(_WIN32)
+    thread_local char* text=static_cast<char*>(dsr::vm::MapReadWrite(dsr::vm::PageSize()));
+    if(!text || !InetNtopA(AF_INET,&a,text,16))return nullptr;
+    return text;
+#else
+    return inet_ntoa(a);
+#endif
+}
 HLE_FUNC(_ZN2nn6socket8InetNtopEiPKvPcj, const char*, socket_InetNtop, (int af, const void* src, char* dst, uint32_t n)) {
-    return inet_ntop(af == 2 ? AF_INET : af, src, dst, n);  // Switch AF_INET = 2 like Linux
+    #if defined(_WIN32)
+    return InetNtopA(af==2?AF_INET:af==10?AF_INET6:af,const_cast<void*>(src),dst,n);
+#else
+    return inet_ntop(af == 2 ? AF_INET : af, src, dst, n);
+#endif  // Switch AF_INET = 2 like Linux
 }
 HLE_FUNC(_ZN2nn6socket8InetPtonEiPKcPv, int, socket_InetPton, (int af, const char* s, void* dst)) {
+      #if defined(_WIN32)
+    return InetPtonA(af==2?AF_INET:af==10?AF_INET6:af,s,dst);
+#else
     return inet_pton(af, s, dst);
+#endif
 }
 
 // ===== ssl ============================================================================================

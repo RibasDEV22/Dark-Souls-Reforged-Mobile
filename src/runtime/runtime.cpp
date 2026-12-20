@@ -16,6 +16,11 @@
 #include "common/crash.h"
 #include "common/log.h"
 #include "common/platform.h"
+#include "common/virtual_memory.h"
+#include "platform/graphics_host.h"
+#if defined(DSR_X64_GUEST_BACKEND)
+#include "arch/x64/guest_printf.h"
+#endif
 #include "hle/os/os.h"
 #include "hle/registry.h"
 
@@ -54,6 +59,9 @@ void* FindSdkData(const std::string& name, uint64_t size_hint) {
         copy.assign(rt.sdk_nso.image.begin() + s.value, rt.sdk_nso.image.begin() + s.value + size);
         copy.resize(std::max<size_t>(copy.size(), 16));
         LOGD(kTag, "data import %s copied from sdk (%llu bytes)", name.c_str(), (unsigned long long)size);
+        #if defined(_WIN32)
+        if(!vm::ExposeShared(copy.data(),copy.size())) return nullptr;
+#endif
         return copy.data();
     }
     return nullptr;
@@ -68,6 +76,9 @@ Runtime& GetRuntime() {
 bool LoadGame(const RuntimeConfig& cfg, std::string* err) {
     Runtime& rt = GetRuntime();
     rt.config = cfg;
+#if defined(DSR_X64_GUEST_BACKEND)
+    arch::x64::RegisterGuestPrintfBridges();
+#endif
     std::vector<uint8_t> file;
     const std::string exefs = cfg.game_dir + "/exefs/";
     if (!loader::ReadFile(exefs + "main", &file)) {
@@ -149,6 +160,7 @@ int g_exit_code = 0;
 
 void* GameThread(void*) {
     Runtime& rt = GetRuntime();
+    platform::graphics::ThreadName("MainThread");
     hle::os::AdoptMainThread("MainThread", kMainThreadStack, kMainThreadPriority);
     platform::PreferFastCores("game main thread", true);
 
@@ -186,7 +198,7 @@ int RunGame() {
     pthread_t t;
     if (pthread_create(&t, &attr, GameThread, nullptr) != 0) FATAL(kTag, "cannot create game thread");
     pthread_attr_destroy(&attr);
-    pthread_setname_np(t, "MainThread");
+
     pthread_join(t, nullptr);
     return g_exit_code;
 }

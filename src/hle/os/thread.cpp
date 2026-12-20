@@ -1,7 +1,11 @@
 // nn::os threads and thread-local storage.
 #include <pthread.h>
 #include <sched.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <sys/resource.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -17,6 +21,9 @@
 #include <unordered_map>
 
 #include "common/platform.h"
+#include "common/virtual_memory.h"
+#include "platform/graphics_host.h"
+#include <thread>
 #include "arch/arch.h"
 #include "common/log.h"
 #include "common/profiler.h"
@@ -78,6 +85,10 @@ HostThread* Lookup(GuestThread* t) {
 }
 
 void QueryStack(HostThread* ht) {
+#if defined(DSR_X64_GUEST_BACKEND)
+    size_t size=0;
+    if(arch::x64::CurrentGuestStack(&ht->stack_lo,&size)) ht->stack_hi=ht->stack_lo+size;
+#else
     pthread_attr_t attr;
     if (pthread_getattr_np(pthread_self(), &attr) == 0) {
         void* lo;
@@ -87,6 +98,7 @@ void QueryStack(HostThread* ht) {
         ht->stack_hi = ht->stack_lo + sz;
         pthread_attr_destroy(&attr);
     }
+#endif
 }
 
 void RunTlsDestructors() {
@@ -121,7 +133,7 @@ int64_t PollerSleep(int64_t ns) {
     thread_local bool lowered = false;
     if (!lowered) {
         lowered = true;
-        setpriority(PRIO_PROCESS, 0, 10);
+        platform::graphics::BackgroundPriority();
         LOGI(kTag, "'%s': low priority, sleeps of under %.0f ms stretched to %.0f ms (online-services polling)",
              t_current->name.c_str(), kPollerSleepNs / 1e6, kPollerSleepNs / 1e6);
     }
@@ -148,7 +160,7 @@ void* ThreadTrampoline(void* p) {
     auto* ht = static_cast<HostThread*>(p);
     t_current = ht;
     QueryStack(ht);
-    pthread_setname_np(pthread_self(), ht->name.empty() ? "guest" : ht->name.substr(0, 15).c_str());
+    dsr::platform::graphics::ThreadName(ht->name.empty() ? "guest" : ht->name.c_str());
     MarkPoller(ht);
     dsr::platform::ReleaseInheritedPin();  // created by the pinned main thread (few fast cores: not pinned)
     dsr::profiler::RegisterCurrentThread(ht->name.empty() ? "guest" : ht->name.c_str());
@@ -182,7 +194,12 @@ uint32_t CreateThreadImpl(GuestThread* t, const void* entry, void* arg, void* st
 GuestThread* CurrentThread() {
     if (!t_current) {
         // Adopt foreign threads lazily (e.g. host callback threads that call into guest code).
+#if defined(_WIN32)
+        auto* buf=vm::MapReadWrite(vm::PageSize());
+        if(!buf)FATAL(kTag,"Cannot allocate guest ThreadType");
+#else
         auto* buf = calloc(1, 0x200);
+#endif
         auto ht = std::make_unique<HostThread>();
         ht->guest = buf;
         ht->id = g_next_id.fetch_add(1);
@@ -281,7 +298,7 @@ HLE_FUNC(_ZN2nn2os13SetThreadNameEPNS0_10ThreadTypeEPKc, void, nn_os_SetThreadNa
         ht->name = name ? name : "";
         ht->name_ptr = nullptr;
         MarkPoller(ht);
-        if (ht == t_current) pthread_setname_np(pthread_self(), ht->name.substr(0, 15).c_str());
+        if (ht == t_current) dsr::platform::graphics::ThreadName(ht->name.c_str());
     }
 }
 
@@ -297,8 +314,16 @@ HLE_FUNC(nnosSetThreadNamePointer, void, nnosSetThreadNamePointer, (GuestThread 
 HLE_FUNC(_ZN2nn2os20GetThreadNamePointerEPKNS0_10ThreadTypeE, const char*, nn_os_GetThreadNamePointer,
          (GuestThread * t)) {
     HostThread* ht = Lookup(t);
-    if (!ht) return "";
+    if (!ht) return nullptr;
+#if defined(_WIN32)
+    if(ht->name_ptr)return ht->name_ptr;
+    thread_local char* guest_name=static_cast<char*>(dsr::vm::MapReadWrite(dsr::vm::PageSize()));
+    if(!guest_name)return nullptr;
+    std::snprintf(guest_name,dsr::vm::PageSize(),"%s",ht->name.c_str());
+    return guest_name;
+#else
     return ht->name_ptr ? ht->name_ptr : ht->name.c_str();
+#endif
 }
 
 HLE_FUNC(_ZN2nn2os17GetThreadPriorityEPKNS0_10ThreadTypeE, int, nn_os_GetThreadPriority, (GuestThread * t)) {
@@ -498,7 +523,7 @@ int64_t PollerClockRead(int64_t now) {
              "(offline network polling)", t_current->name.c_str());
     PollerSleep(0);  // lowers its priority once
     timespec ts{0, 5'000'000};
-    nanosleep(&ts, nullptr);
+    std::this_thread::sleep_for(std::chrono::seconds(ts.tv_sec)+std::chrono::nanoseconds(ts.tv_nsec));
     t_poller_run_start = NowTicks();
     return t_poller_run_start;
 }
@@ -508,8 +533,12 @@ HLE_FUNC(_ZN2nn2os11SleepThreadENS_8TimeSpanE, void, nn_os_SleepThread, (int64_t
     // Sleep-site aggregation takes a global lock and walks the guest frame.
     // It is diagnostic only; keep it off the normal scheduling path.
     if (dsr::profiler::Enabled()) {
+#if defined(DSR_X64_GUEST_BACKEND)
+        dsr::hle::os::RecordSleep(dsr::arch::x64::CurrentGuestReturnAddress(),dsr::arch::x64::CurrentGuestFrameAddress(),ns);
+#else
         dsr::hle::os::RecordSleep(reinterpret_cast<uintptr_t>(__builtin_return_address(0)),
                     *static_cast<const uintptr_t*>(__builtin_frame_address(0)), ns);
+#endif
     }
     // In the background the game's polling threads (network, streaming) are held at their next sleep, after a
     // grace period so a save being written finishes first.
@@ -517,15 +546,14 @@ HLE_FUNC(_ZN2nn2os11SleepThreadENS_8TimeSpanE, void, nn_os_SleepThread, (int64_t
     if (t_current && t_current->poller.load(std::memory_order_relaxed)) ns = PollerSleep(ns);
     else ns = dsr::hle::os::AppletPollSleep(ns);
     if (ns <= 0) {
-        sched_yield();
+        std::this_thread::yield();
         return;
     }
     DSR_NOTE_WAIT("SleepThread", reinterpret_cast<const void*>(ns));
     timespec ts{time_t(ns / 1'000'000'000), long(ns % 1'000'000'000)};
     {
         BlockedScope blocked;
-        while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
-        }
+        std::this_thread::sleep_for(std::chrono::seconds(ts.tv_sec)+std::chrono::nanoseconds(ts.tv_nsec));
     }
     t_poller_run_start = 0;
 }
@@ -535,15 +563,19 @@ HLE_FUNC(_ZN2nn2os11YieldThreadEv, void, nn_os_YieldThread, ()) {
     if (t_current && t_current->poller.load(std::memory_order_relaxed)) {
         const int64_t ns = PollerSleep(0);
         timespec ts{0, long(ns)};
-        nanosleep(&ts, nullptr);
+        std::this_thread::sleep_for(std::chrono::seconds(ts.tv_sec)+std::chrono::nanoseconds(ts.tv_nsec));
         t_poller_run_start = 0;
         return;
     }
-    sched_yield();
+    std::this_thread::yield();
 }
 
 HLE_FUNC(_ZN2nn2os20GetCurrentCoreNumberEv, int, nn_os_GetCurrentCoreNumber, ()) {
+    #if defined(_WIN32)
+    int c=int(GetCurrentProcessorNumber());
+    #else
     int c = sched_getcpu();
+    #endif
     return c < 0 ? 0 : c % 3;  // applications see cores 0-2
 }
 
@@ -582,6 +614,13 @@ HLE_FUNC(_ZN2nn2os11SetTlsValueENS0_7TlsSlotEm, void, nn_os_SetTlsValue, (uint32
 }
 
 // ---- host process arguments ---------------------------------------------------------------------
-static char* g_argv[] = {const_cast<char*>("DarkSoulsRemastered"), nullptr};
+static char g_program_name[]="DarkSoulsRemastered";
+static char* g_argv[] = {g_program_name, nullptr};
 HLE_FUNC(_ZN2nn2os11GetHostArgcEv, int, nn_os_GetHostArgc, ()) { return 1; }
-HLE_FUNC(_ZN2nn2os11GetHostArgvEv, char**, nn_os_GetHostArgv, ()) { return g_argv; }
+HLE_FUNC(_ZN2nn2os11GetHostArgvEv, char**, nn_os_GetHostArgv, ()) {
+#if defined(_WIN32)
+    dsr::vm::ExposeShared(g_program_name,sizeof(g_program_name));
+    dsr::vm::ExposeShared(g_argv,sizeof(g_argv));
+#endif
+    return g_argv;
+}

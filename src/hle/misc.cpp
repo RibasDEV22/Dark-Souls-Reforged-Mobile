@@ -1,5 +1,6 @@
 // Small nn:: services: oe, settings, time, diag, util, err, account (single local user), nv.
 #include <time.h>
+#include <chrono>
 
 #include <cstdarg>
 #include <cstdio>
@@ -104,8 +105,13 @@ long ZoneOffset() {
     static const long offset = [] {
         time_t now = ::time(nullptr);
         tm lt;
+#if defined(_WIN32)
+        localtime_s(&lt,&now);
+        return long(_mkgmtime(&lt)-now);
+#else
         localtime_r(&now, &lt);
         return long(lt.tm_gmtoff);
+#endif
     }();
     return offset;
 }
@@ -114,8 +120,12 @@ const char* ZoneName() {
     static bool once = [] {
         time_t now = ::time(nullptr);
         tm lt;
+#if defined(_WIN32)
+        localtime_s(&lt,&now); strftime(name,sizeof(name),"%Z",&lt);
+#else
         localtime_r(&now, &lt);
         if (lt.tm_zone) snprintf(name, sizeof(name), "%s", lt.tm_zone);
+#endif
         return true;
     }();
     (void)once;
@@ -140,18 +150,26 @@ HLE_FUNC(_ZN2nn4time26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTime
     *out = int64_t(::time(nullptr));
     return kOk;
 }
+#if defined(DSR_X64_GUEST_BACKEND)
+static SteadyClockTimePoint time_SteadyNow();
+static dsr::hle::AutoRegister steady_time_reg("_ZN2nn4time19StandardSteadyClock3nowEv",dsr::arch::x64::IndirectTarget(&time_SteadyNow),false);
+static SteadyClockTimePoint time_SteadyNow(){
+#else
 HLE_FUNC(_ZN2nn4time19StandardSteadyClock3nowEv, SteadyClockTimePoint, time_SteadyNow, ()) {
-    timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
     SteadyClockTimePoint p{};
-    p.value = ts.tv_sec;
+    p.value=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     return p;
 }
 HLE_FUNC(_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeE, uint32_t,
          time_ToCalendarTime, (CalendarTime * out, CalendarAdditionalInfo* info, const int64_t* posix)) {
     time_t t = time_t(*posix + ZoneOffset());
     tm lt;
+    #if defined(_WIN32)
+    gmtime_s(&lt,&t);
+#else
     gmtime_r(&t, &lt);
+#endif
     *out = FromTm(lt);
     if (info) {
         memset(info, 0, sizeof(*info));
@@ -163,12 +181,25 @@ HLE_FUNC(_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAddition
     }
     return kOk;
 }
-HLE_FUNC(_ZN2nn4time19ToCalendarTimeInUtcERKNS0_9PosixTimeE, CalendarTime, time_ToCalendarTimeInUtc,
+#if defined(DSR_X64_GUEST_BACKEND)
+using CalendarReturn=uint64_t;
+#else
+using CalendarReturn=CalendarTime;
+#endif
+HLE_FUNC(_ZN2nn4time19ToCalendarTimeInUtcERKNS0_9PosixTimeE, CalendarReturn, time_ToCalendarTimeInUtc,
          (const int64_t* posix)) {
     time_t t = time_t(*posix);
     tm g;
+    #if defined(_WIN32)
+    gmtime_s(&g,&t);
+#else
     gmtime_r(&t, &g);
+#endif
+    #if defined(DSR_X64_GUEST_BACKEND)
+    const auto ct=FromTm(g);uint64_t result=0;std::memcpy(&result,&ct,sizeof ct);return result;
+    #else
     return FromTm(g);
+    #endif
 }
 HLE_FUNC(_ZN2nn4time11ToPosixTimeEPiPNS0_9PosixTimeEiRKNS0_12CalendarTimeE, uint32_t, time_ToPosixTime,
          (int* out_count, int64_t* out, int count, const CalendarTime* c)) {
@@ -179,7 +210,11 @@ HLE_FUNC(_ZN2nn4time11ToPosixTimeEPiPNS0_9PosixTimeEiRKNS0_12CalendarTimeE, uint
     t.tm_hour = c->hour;
     t.tm_min = c->minute;
     t.tm_sec = c->second;
+    #if defined(_WIN32)
+    if(count>0)out[0]=int64_t(_mkgmtime(&t))-ZoneOffset();
+#else
     if (count > 0) out[0] = int64_t(timegm(&t)) - ZoneOffset();
+#endif
     if (out_count) *out_count = count > 0 ? 1 : 0;
     return kOk;
 }

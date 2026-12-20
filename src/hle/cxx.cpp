@@ -32,6 +32,9 @@
 #include "hle/os/heap.h"
 #include "hle/registry.h"
 #include "runtime/runtime.h"
+#if defined(DSR_X64_GUEST_BACKEND)
+#include "arch/x64/guest_string.h"
+#endif
 
 using dsr::hle::os::GuestHeapContains;
 
@@ -90,7 +93,11 @@ HLE_FUNC(_ZNKSt3__121__basic_string_commonILb1EE20__throw_out_of_rangeEv, void, 
 }
 
 // ---- std::string -----------------------------------------------------------------------------------
+#if defined(DSR_X64_GUEST_BACKEND)
+using Str=dsr::arch::x64::GuestString;
+#else
 using Str = std::string;
+#endif
 static Str* S(void* p) { return static_cast<Str*>(p); }
 
 HLE_FUNC(_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6__initEPKcm, void, str_init,
@@ -163,12 +170,17 @@ HLE_FUNC(_ZNSt3__14stoiERKNS_12basic_stringIcNS_11char_traitsIcEENS_9allocatorIc
          (const void* s, size_t* idx, int base)) {
     const Str& str = *static_cast<const Str*>(s);
     char* end = nullptr;
-    long v = strtol(str.c_str(), &end, base);
+    long long v = strtoll(str.c_str(), &end, base);
     if (idx) *idx = size_t(end - str.c_str());
     return int(v);
 }
 // Returns std::string by value: indirect result in x8 on both sides (non-trivial class).
+#if defined(DSR_X64_GUEST_BACKEND)
+static Str str_to_string(unsigned v){return Str(std::to_string(v));}
+static dsr::hle::AutoRegister str_to_string_registration("_ZNSt3__19to_stringEj",dsr::arch::x64::IndirectTarget(&str_to_string),false);
+#else
 HLE_FUNC(_ZNSt3__19to_stringEj, Str, str_to_string, (unsigned v)) { return std::to_string(v); }
+#endif
 
 // ---- misc algorithms / helpers ---------------------------------------------------------------------
 HLE_FUNC(_ZNSt3__16__sortIRNS_6__lessIiiEEPiEEvT0_S5_T_, void, cxx_sort_int, (int* first, int* last, void*)) {
@@ -214,21 +226,16 @@ HLE_FUNC(_ZNSt3__113random_deviceclEv, uint32_t, cxx_rd_call, (void*)) {
 
 // chrono: libc++ steady_clock ticks in ns, system_clock in µs.
 HLE_FUNC(_ZNSt3__16chrono12steady_clock3nowEv, int64_t, cxx_steady_now, ()) {
-    timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return int64_t(ts.tv_sec) * 1'000'000'000 + ts.tv_nsec;
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 HLE_FUNC(_ZNSt3__16chrono12system_clock3nowEv, int64_t, cxx_system_now, ()) {
-    timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return int64_t(ts.tv_sec) * 1'000'000 + ts.tv_nsec / 1000;
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 HLE_FUNC(_ZNSt3__111this_thread9sleep_forERKNS_6chrono8durationIxNS_5ratioILl1ELl1000000000EEEEE, void,
          cxx_sleep_for, (const int64_t* ns)) {
     if (*ns <= 0) return;
     timespec ts{time_t(*ns / 1'000'000'000), long(*ns % 1'000'000'000)};
-    while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
-    }
+    std::this_thread::sleep_for(std::chrono::seconds(ts.tv_sec)+std::chrono::nanoseconds(ts.tv_nsec));
 }
 
 // ---- std::mutex / recursive_mutex / condition_variable ---------------------------------------------
@@ -348,17 +355,17 @@ HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE5imbueERKNS_6localeE, 
 }
 HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE5uflowEv, int, sb_uflow, (void* s)) { return SB::Uflow(s); }
 HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE6setbufEPcl, void*, sb_setbuf,
-         (void* s, char* b, long n)) {
+         (void* s, char* b, int64_t n)) {
     return SB::Setbuf(s, b, n);
 }
-HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE6xsgetnEPcl, long, sb_xsgetn, (void* s, char* b, long n)) {
+HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE6xsgetnEPcl, int64_t, sb_xsgetn, (void* s, char* b, long n)) {
     return SB::Xsgetn(s, b, n);
 }
-HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE6xsputnEPKcl, long, sb_xsputn,
+HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE6xsputnEPKcl, int64_t, sb_xsputn,
          (void* s, const char* b, long n)) {
     return SB::Xsputn(s, b, n);
 }
-HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE9showmanycEv, long, sb_showmanyc, (void* s)) {
+HLE_FUNC(_ZNSt3__115basic_streambufIcNS_11char_traitsIcEEE9showmanycEv, int64_t, sb_showmanyc, (void* s)) {
     return SB::Showmanyc(s);
 }
 

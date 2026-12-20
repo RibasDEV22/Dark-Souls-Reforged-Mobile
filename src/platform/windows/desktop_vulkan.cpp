@@ -10,7 +10,7 @@ constexpr wchar_t kWindowClass[] = L"DSRMDesktopSurface";
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     // Lifetime belongs to VulkanHost. Keep the window alive until the Vulkan
     // surface has been destroyed; never close it from a background thread.
-    if (message == WM_CLOSE) { ShowWindow(hwnd, SW_HIDE); return 0; }
+    if (message == WM_CLOSE) { PostQuitMessage(0); return 0; }
     return DefWindowProcW(hwnd, message, w, l);
 }
 template<typename T>
@@ -19,10 +19,14 @@ T Resolve(PFN_vkGetInstanceProcAddr get, VkInstance instance, const char* name) 
 }
 }
 
-VulkanHost::~VulkanHost() {
+void VulkanHost::ReleaseProbe() {
     if (surface_ && destroy_surface_) destroy_surface_(instance_, surface_, nullptr);
     if (instance_ && destroy_instance_) destroy_instance_(instance_, nullptr);
-    if (window_) DestroyWindow(window_);
+    surface_=VK_NULL_HANDLE;instance_=VK_NULL_HANDLE;physical_=VK_NULL_HANDLE;
+}
+VulkanHost::~VulkanHost() {
+    ReleaseProbe();
+    if(window_)DestroyWindow(window_);
 }
 
 bool VulkanHost::Open(std::string& error) {

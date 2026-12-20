@@ -61,7 +61,13 @@ bool FutexWait(std::atomic<uint32_t>* addr, uint32_t expected, int64_t timeout_n
 }
 
 void FutexWake(std::atomic<uint32_t>* addr, int count) {
+#if defined(_WIN32)
+    if(count<=0)return;
+    if(count==1)WakeByAddressSingle(reinterpret_cast<void*>(addr));
+    else WakeByAddressAll(reinterpret_cast<void*>(addr));
+#else
     syscall(SYS_futex, reinterpret_cast<uint32_t*>(addr), FUTEX_WAKE_PRIVATE, count, nullptr, nullptr, 0);
+#endif
 }
 
 // Classic three-state futex mutex (0 = free, 1 = locked, 2 = locked with waiters).

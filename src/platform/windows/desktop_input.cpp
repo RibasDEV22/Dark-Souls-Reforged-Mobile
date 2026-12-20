@@ -25,9 +25,8 @@ void Stick(int32_t x, int32_t y, int dead, int32_t& outx, int32_t& outy) {
 bool DesktopInput::Attach(HWND window) {
     if (!window || !IsWindow(window)) return false;
     RAWINPUTDEVICE device{0x01, 0x02, 0, window};
-    if (!RegisterRawInputDevices(&device, 1, sizeof(device))) return false;
     window_ = window;
-    return true;
+    return RegisterRawInputDevices(&device, 1, sizeof(device)) != FALSE;
 }
 void DesktopInput::Detach() {
     RAWINPUTDEVICE device{0x01, 0x02, RIDEV_REMOVE, nullptr};

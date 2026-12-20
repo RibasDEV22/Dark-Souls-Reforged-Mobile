@@ -54,7 +54,7 @@ void FlushICache(void* start, size_t size) {
 }
 
 bool CanExecuteGuest() {
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(DSR_X64_GAME_RUNTIME)
     return true;
 #else
     return false;

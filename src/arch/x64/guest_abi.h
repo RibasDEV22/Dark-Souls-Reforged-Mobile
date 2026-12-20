@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <new>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -22,8 +23,13 @@ using Bridge = bool (*)(uintptr_t, Frame&, std::string&);
 void RegisterBridge(uintptr_t target, Bridge bridge);
 bool DispatchBridge(uintptr_t target, Frame& frame, std::string& error);
 bool ReadMemory(uint64_t address, void* out, size_t size);
+bool WriteMemory(uint64_t address, const void* in, size_t size);
+bool CheckWritableMemory(uint64_t address, size_t size);
 bool Execute(Frame& frame, std::string& error);
 void NotifyCodeChanged();
+bool CurrentGuestStack(uintptr_t* base, size_t* size);
+uintptr_t CurrentGuestReturnAddress();
+uintptr_t CurrentGuestFrameAddress();
 
 template<class T>
 inline constexpr bool Scalar = !std::is_reference_v<T> &&
@@ -92,6 +98,25 @@ bool CallTyped(uintptr_t target, Frame& f, std::string& error) {
         }
         return true;
     }
+}
+// Explicit adapters for known AAPCS64 indirect results. The caller supplies
+// writable result storage in x8; placement-new avoids a shallow copy of
+// nontrivial C++ objects. Do not infer homogeneous aggregates here.
+template<class R,class... Args>
+bool CallIndirect(uintptr_t target,Frame& f,std::string& error) {
+    static_assert((Scalar<Args>&&...));
+    Cursor cursor;
+    auto args=std::tuple<Args...>{cursor.Read<Args>(f)...};
+    if(!cursor.valid||f.x[8]%alignof(R)||!CheckWritableMemory(f.x[8],sizeof(R))){
+        error="Invalid indirect result storage";return false;
+    }
+    auto fn=reinterpret_cast<R(*)(Args...)>(target);
+    std::apply([&](auto... values){new(reinterpret_cast<void*>(uintptr_t(f.x[8]))) R(fn(values...));},args);
+    return true;
+}
+template<class R,class... Args>
+void* IndirectTarget(R(*fn)(Args...)) {
+    RegisterBridge(uintptr_t(fn),&CallIndirect<R,Args...>);return reinterpret_cast<void*>(fn);
 }
 template<class R, class... Args>
 void* TypedTarget(R (*fn)(Args...)) {

@@ -40,6 +40,10 @@
 #include "hle/registry.h"
 #include "loader/dynamic_thunks.h"
 #include "runtime/runtime.h"
+#include "common/virtual_memory.h"
+#if defined(_WIN32)
+#include "platform/windows/posix_files.h"
+#endif
 
 #if defined(__ANDROID__)
 #include <media/NdkMediaCodec.h>
@@ -186,14 +190,23 @@ int ExSetDataSourcePath(void* self, const char* path) {
         return kFail;
     }
     Extractor* e = Ex(self);
+#if defined(_WIN32)
+    e->fd=dsr::desktop::files::Open(host.c_str(),O_RDONLY|O_CLOEXEC);
+#else
     e->fd = open(host.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
     if (e->fd < 0) {
         LOGW(kTag, "Extractor::SetDataSource: cannot open %s", host.c_str());
         return kFail;
     }
 #if defined(__ANDROID__)
+#if defined(_WIN32)
+    dsr::desktop::files::Stat st{};
+    dsr::desktop::files::FdStat(e->fd,&st);
+#else
     struct stat st;
     fstat(e->fd, &st);
+#endif
     e->ex = AMediaExtractor_new();
     media_status_t r = AMediaExtractor_setDataSourceFd(e->ex, e->fd, 0, st.st_size);
     LOGI(kTag, "Extractor::SetDataSource(%s): %s, %zu tracks", path, r == AMEDIA_OK ? "ok" : "FAILED",
@@ -915,11 +928,16 @@ int DecGetOutputBufferFormat(void* self, int, void* md) { return DecGetOutputFor
 // ---- vtables ---------------------------------------------------------------------------------------
 template <size_t N>
 const void* BuildVtable(void* const (&fns)[N]) {
+#if defined(_WIN32)
+    auto* vt=static_cast<uint64_t*>(dsr::vm::MapReadWrite((N+2)*sizeof(uint64_t)));
+    if(!vt)FATAL(kTag,"Cannot allocate guest media vtable");
+#else
     auto* vt = new uint64_t[N + 2]();
+#endif
     for (size_t i = 0; i < N; i++) vt[i + 2] = reinterpret_cast<uint64_t>(dsr::loader::MakeDynamicThunk(fns[i], 0));
     return vt + 2;
 }
-#define F(f) reinterpret_cast<void*>(&f)
+#define F(f) DSR_HLE_TARGET(f)
 const void* ExtractorVptr() {
     static void* const fns[] = {F(ExDtor), F(ExDtorDelete), F(ExSetDataSourcePath), F(ExSetDataSourceMem),
                                 F(ExGetTrackCount), F(ExGetTrackConfiguration), F(ExSelectTrack),

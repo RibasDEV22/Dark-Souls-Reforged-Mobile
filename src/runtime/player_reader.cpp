@@ -14,6 +14,9 @@
 #include <mutex>
 #include <sstream>
 #include <unistd.h>
+#if defined(_WIN32)
+#include "common/virtual_memory.h"
+#endif
 
 namespace dsr::player_reader {
 namespace {
@@ -67,9 +70,13 @@ public:
     bool copyBytes(uint64_t address, void* dst, size_t bytes) {
         if (!address || !bytes || address > uint64_t(INT64_MAX) ||
             bytes - 1 > uint64_t(INT64_MAX) - address) return false;
+#if defined(_WIN32)
+        return vm::ReadGuest(address,dst,bytes);
+#else
         if (!file_) file_ = fopen("/proc/self/mem", "rb");
         return file_ && pread(fileno(file_), dst, bytes, static_cast<off_t>(address))
                             == static_cast<ssize_t>(bytes);
+#endif
     }
     ~ModuleView() { if (file_) fclose(file_); }
 private:

@@ -4,6 +4,7 @@
 #include "arch/arch.h"
 #include "common/virtual_memory.h"
 #include "loader/guest_thunk_registry.h"
+#include "hle/os/write_watch.h"
 
 #include <dynarmic/interface/A64/a64.h>
 #include <dynarmic/interface/exclusive_monitor.h>
@@ -37,7 +38,8 @@ struct Context final : Dynarmic::A64::UserCallbacks {
     void* stack = nullptr;
     size_t cpu = kProcessors;
     uint64_t tls = 0, tls_ro = 0, ticks = kSlice;
-    uint64_t cached_epoch = 0, active_sp = 0;
+    uint64_t cached_epoch = 0, active_sp = 0, active_return = 0, active_fp = 0;
+    void* tls_page = nullptr;
     uint32_t svc = 0;
     uint64_t svc_pc = 0;
     std::string fault;
@@ -50,6 +52,9 @@ struct Context final : Dynarmic::A64::UserCallbacks {
           }
         }
         if (cpu == kProcessors) return;
+        tls_page = vm::MapReadWrite(vm::PageSize());
+        if(!tls_page) return;
+        tls = tls_ro = uintptr_t(tls_page);
         stack = vm::MapReadWrite(kStackSize);
         if (!stack) return;
         // Low guard page: guest stack exhaustion becomes a reported VM fault.
@@ -71,6 +76,7 @@ struct Context final : Dynarmic::A64::UserCallbacks {
     ~Context() override {
         jit.reset();
         if (stack) vm::Unmap(stack, kStackSize);
+        if(tls_page) vm::Unmap(tls_page,vm::PageSize());
         if (cpu != kProcessors) {
             auto& p = Monitor();
             p.monitor.ClearProcessor(cpu);
@@ -97,9 +103,11 @@ struct Context final : Dynarmic::A64::UserCallbacks {
         return result;
     }
     template<class T> void Write(VAddr a, T value) {
+        hle::os::WatchBeforeWrite(reinterpret_cast<void*>(a),sizeof(value));
         if (!vm::WriteGuest(a, &value, sizeof(value))) Fail("Invalid guest write", a);
     }
     template<class T> bool Exclusive(VAddr a, T value, T expected) {
+        hle::os::WatchBeforeWrite(reinterpret_cast<void*>(a),sizeof(T));
         return vm::CompareWriteGuest(a, &expected, &value, sizeof(T));
     }
     uint8_t MemoryRead8(VAddr a) override { return Read<uint8_t>(a); }
@@ -147,14 +155,28 @@ struct Context final : Dynarmic::A64::UserCallbacks {
     }
 };
 
+Context& CurrentContext() { thread_local Context context; return context; }
 } // namespace
+
+bool CurrentGuestStack(uintptr_t* base,size_t* size) {
+    auto& c=CurrentContext();
+    if(!c.jit) return false;
+    *base=uintptr_t(c.stack)+vm::PageSize(); *size=kStackSize-vm::PageSize(); return true;
+}
+uintptr_t CurrentGuestReturnAddress() { return CurrentContext().active_return; }
+uintptr_t CurrentGuestFrameAddress() { return CurrentContext().active_fp; }
 
 void NotifyCodeChanged() { g_code_epoch.fetch_add(1, std::memory_order_release); }
 bool ReadMemory(uint64_t address, void* out, size_t size) { return vm::ReadGuest(address, out, size); }
+bool WriteMemory(uint64_t address,const void* in,size_t size){
+    hle::os::WatchBeforeWrite(reinterpret_cast<void*>(address),size);return vm::WriteGuest(address,in,size);
+}
+bool CheckWritableMemory(uint64_t address,size_t size){
+    hle::os::WatchBeforeWrite(reinterpret_cast<void*>(address),size);return vm::GuestWritable(address,size);
+}
 
 bool Execute(Frame& frame, std::string& error) {
-    thread_local Context context;
-    auto& c = context;
+    auto& c = CurrentContext();
     if (!c.jit || c.jit->IsExecuting()) { error = "Cannot enter AArch64 translator"; return false; }
     if (!frame.pc || frame.pc == kReturnPC) { error = "Invalid guest entry"; return false; }
     const uint64_t low = reinterpret_cast<uintptr_t>(c.stack) + vm::PageSize();
@@ -206,10 +228,15 @@ bool Execute(Frame& frame, std::string& error) {
             frame.x[0]=value?value:1;
             resume=frame.x[30];
         } else {
-            const uint64_t saved_sp = c.active_sp;
-            c.active_sp = frame.sp;
-            const bool ok = DispatchBridge(thunk.target, frame, error);
-            c.active_sp = saved_sp;
+            const uint64_t saved_sp = c.active_sp, saved_ret=c.active_return,saved_fp=c.active_fp;
+            c.active_sp = frame.sp; c.active_return=frame.x[30]; c.active_fp=frame.x[29];
+            bool ok;
+            if(thunk.target==uintptr_t(&dsr_unimplemented_entry)) {
+                frame.x[0]=dsr_hle_unimplemented(thunk.data); ok=true;
+            } else if(thunk.target==uintptr_t(&dsr_unimplemented_named_entry)) {
+                frame.x[0]=dsr_hle_unimplemented_named(reinterpret_cast<const char*>(thunk.data)); ok=true;
+            } else ok = DispatchBridge(thunk.target, frame, error);
+            c.active_sp = saved_sp; c.active_return=saved_ret; c.active_fp=saved_fp;
             if (!ok) return false;
         }
         frame.pc = resume;

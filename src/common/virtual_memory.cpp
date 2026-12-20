@@ -9,6 +9,7 @@
 #endif
 #include <windows.h>
 #include <map>
+#include <algorithm>
 #include <mutex>
 #include <shared_mutex>
 #include <cstring>
@@ -22,16 +23,19 @@ namespace dsr::vm {
 namespace {
 struct Regions {
     std::shared_mutex lock;
-    std::map<uintptr_t, size_t> owned;
+    std::map<uintptr_t, size_t> owned, shared;
 };
 Regions& Memory() { static auto* r = new Regions; return *r; }
-bool Contains(const Regions& r, uint64_t address, size_t size) {
+bool InRanges(const std::map<uintptr_t,size_t>& ranges, uint64_t address, size_t size) {
     if (!size || address > UINT64_MAX - size) return false;
-    auto it = r.owned.upper_bound(uintptr_t(address));
-    if (it == r.owned.begin()) return false;
+    auto it = ranges.upper_bound(uintptr_t(address));
+    if (it == ranges.begin()) return false;
     --it;
     const uint64_t offset = address - it->first;
     return offset <= it->second && size <= it->second - offset;
+}
+bool Contains(const Regions& r, uint64_t address, size_t size) {
+    return InRanges(r.owned,address,size) || InRanges(r.shared,address,size);
 }
 bool VerifyPages(uint64_t address, size_t size, bool write, bool executable) {
     uint64_t end = address + size;
@@ -51,13 +55,27 @@ bool VerifyPages(uint64_t address, size_t size, bool write, bool executable) {
     return true;
 }
 }
+bool ExposeShared(void* address, size_t size) {
+    if (!address || !size || uintptr_t(address)>UINT64_MAX-size) return false;
+    auto& r=Memory(); std::unique_lock lock(r.lock);
+    if (!VerifyPages(uintptr_t(address),size,false,false)) return false;
+    auto& n=r.shared[uintptr_t(address)]; n=std::max(n,size);
+    return true;
+}
+void ForgetShared(void* address) {
+    auto& r=Memory(); std::unique_lock lock(r.lock); r.shared.erase(uintptr_t(address));
+}
 bool ReadGuest(uint64_t address, void* out, size_t size, bool executable) {
     auto& r = Memory();
     std::shared_lock lock(r.lock);
-    if (!out || !Contains(r, address, size) || !VerifyPages(address, size, false, executable)) return false;
+    if (!out || !(executable ? InRanges(r.owned,address,size) : Contains(r,address,size)) || !VerifyPages(address, size, false, executable)) return false;
     // OS validates the actual access too; no unsafe dereference of guest PCs.
     SIZE_T read = 0;
     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), out, size, &read) && read == size;
+}
+bool GuestWritable(uint64_t address,size_t size) {
+    auto& r=Memory();std::shared_lock lock(r.lock);
+    return Contains(r,address,size)&&VerifyPages(address,size,true,false);
 }
 bool WriteGuest(uint64_t address, const void* in, size_t size) {
     auto& r = Memory();
@@ -115,7 +133,7 @@ bool CommitReadWrite(void* address, size_t size) {
     if (!address || !size) return false;
 #if defined(_WIN32)
     auto& r = Memory(); std::unique_lock lock(r.lock);
-    return Contains(r, reinterpret_cast<uintptr_t>(address), size) &&
+    return InRanges(r.owned, reinterpret_cast<uintptr_t>(address), size) &&
            VirtualAlloc(address, size, MEM_COMMIT, PAGE_READWRITE) == address;
 #else
     return mprotect(address, size, PROT_READ | PROT_WRITE) == 0;
@@ -125,7 +143,7 @@ bool DiscardReadWrite(void* address, size_t size) {
     if (!address || !size) return false;
 #if defined(_WIN32)
     auto& r = Memory(); std::unique_lock lock(r.lock);
-    if (!Contains(r, reinterpret_cast<uintptr_t>(address), size)) return false;
+    if (!InRanges(r.owned, reinterpret_cast<uintptr_t>(address), size)) return false;
     // Unlike MEM_RESET, decommit+commit guarantees zero contents on reuse.
     return VirtualFree(address, size, MEM_DECOMMIT) &&
            VirtualAlloc(address, size, MEM_COMMIT, PAGE_READWRITE) == address;

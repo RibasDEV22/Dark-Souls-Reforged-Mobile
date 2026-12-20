@@ -14,9 +14,13 @@ void* MapReadWrite(size_t size); // nullptr on failure
 int Protect(void* address, size_t size, int protection); // zero on success
 void Unmap(void* address, size_t size);
 #if defined(_WIN32)
+// Expose an exact, lifetime-stable host data object, never a whole host heap.
+bool ExposeShared(void* address, size_t size);
+void ForgetShared(void* address);
 // Guest-visible VM allocations only: never grant access to arbitrary Win32 host
 // pointers just because a guest supplied one.
 bool ReadGuest(uint64_t address, void* out, size_t size, bool executable = false);
+bool GuestWritable(uint64_t address,size_t size);
 bool WriteGuest(uint64_t address, const void* in, size_t size);
 bool CompareWriteGuest(uint64_t address, const void* expected, const void* value, size_t size);
 #endif

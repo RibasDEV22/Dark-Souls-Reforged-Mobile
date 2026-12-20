@@ -9,6 +9,7 @@
 
 #include "common/log.h"
 #include "common/platform.h"
+#include "platform/graphics_host.h"
 #include "runtime/runtime.h"
 
 namespace dsr::hle::nvn {
@@ -49,7 +50,7 @@ void DumpShader(uint64_t code_address, const void* code, size_t code_size, const
     if (g_fd == -2) {
         time_t now = time(nullptr);
         tm t;
-        localtime_r(&now, &t);
+        dsr::platform::graphics::LocalTime(&now,&t);
         char name[64];
         strftime(name, sizeof(name), "dsr_shaders_%Y%m%d_%H%M%S.bin", &t);
         g_fd = dsr::platform::CreateUserFile(name, "application/octet-stream");

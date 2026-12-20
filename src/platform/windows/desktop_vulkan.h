@@ -12,6 +12,7 @@ public:
     VulkanHost(const VulkanHost&) = delete;
     VulkanHost& operator=(const VulkanHost&) = delete;
     bool Open(std::string& error);
+    void ReleaseProbe(); // retain HWND, release probe Vulkan handles before shared renderer starts
     HWND Window() const { return window_; }
     VkInstance Instance() const { return instance_; }
     VkSurfaceKHR Surface() const { return surface_; }

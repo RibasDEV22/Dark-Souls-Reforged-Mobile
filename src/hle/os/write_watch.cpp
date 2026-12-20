@@ -1,9 +1,14 @@
 // Write tracking of guest heap pages: see write_watch.h.
 #include "hle/os/write_watch.h"
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
+#include "common/virtual_memory.h"
 
 #include <algorithm>
 #include <atomic>
@@ -31,20 +36,32 @@ std::atomic<uint8_t>* g_faults = nullptr;
 std::atomic<uint32_t>* g_wepoch = nullptr;  // the epoch at the page's last write
 std::atomic<uint32_t> g_epoch{1};
 std::atomic<uint64_t> g_stat_faults{0}, g_stat_armed{0}, g_stat_busy{0};
+#if defined(_WIN32)
+PVOID g_handler=nullptr;
+#else
 struct sigaction g_old_segv;
+#endif
 bool g_enabled = false;
 
 void* MapZeroed(size_t bytes) {
-    void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    return p == MAP_FAILED ? nullptr : p;
+    return dsr::vm::MapReadWrite(bytes);
 }
 
+// Deliberately avoid the VM registry lock in the fault handler: a native
+// host write may fault while that lock is held by the JIT memory callback.
+bool PageProtect(void* addr,size_t bytes,bool write) {
+#if defined(_WIN32)
+    DWORD old=0;return VirtualProtect(addr,bytes,write?PAGE_READWRITE:PAGE_READONLY,&old)!=0;
+#else
+    return mprotect(addr,bytes,write?PROT_READ|PROT_WRITE:PROT_READ)==0;
+#endif
+}
 // Makes page i writable again after a write (fault, or announced). Async-signal-safe.
 void Release(size_t i, bool count_fault) {
     g_wepoch[i].store(g_epoch.load(std::memory_order_acquire), std::memory_order_release);
     uint8_t s = kWatched;
     if (g_state[i].compare_exchange_strong(s, kWritable, std::memory_order_acq_rel)) {
-        mprotect(reinterpret_cast<void*>(g_base + (i << g_shift)), g_page, PROT_READ | PROT_WRITE);
+        PageProtect(reinterpret_cast<void*>(g_base + (i << g_shift)),g_page,true);
         if (count_fault) {
             g_stat_faults.fetch_add(1, std::memory_order_relaxed);
             const uint8_t f = g_faults[i].load(std::memory_order_relaxed);
@@ -57,6 +74,19 @@ void Release(size_t i, bool count_fault) {
     }
 }
 
+#if defined(_WIN32)
+LONG CALLBACK GuestWriteFault(EXCEPTION_POINTERS* exception) {
+    const auto* e=exception->ExceptionRecord;
+    if(e->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION||e->NumberParameters<2||e->ExceptionInformation[0]!=1)
+        return EXCEPTION_CONTINUE_SEARCH;
+    const uintptr_t address=e->ExceptionInformation[1];
+    if(address<g_base||address>=g_end)return EXCEPTION_CONTINUE_SEARCH;
+    size_t i=(address-g_base)>>g_shift;
+    if(g_state[i].load(std::memory_order_acquire)!=kWatched)return EXCEPTION_CONTINUE_SEARCH;
+    Release(i,true);
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+#else
 void SegvHandler(int sig, siginfo_t* info, void* ctx) {
     const int saved_errno = errno;
     // A write to a protected page is SEGV_ACCERR; some kernels (a OnePlus 6T's, Android 11) report it as
@@ -75,7 +105,7 @@ void SegvHandler(int sig, siginfo_t* info, void* ctx) {
             // Another thread released it a moment ago (its mprotect may still be running): make sure and retry.
             // A heap page we never protected cannot raise an access fault otherwise.
             if (g_wepoch[i].load(std::memory_order_acquire) != 0 || g_faults[i].load(std::memory_order_relaxed)) {
-                mprotect(reinterpret_cast<void*>(g_base + (i << g_shift)), g_page, PROT_READ | PROT_WRITE);
+                PageProtect(reinterpret_cast<void*>(g_base + (i << g_shift)),g_page,true);
                 errno = saved_errno;
                 return;
             }
@@ -94,13 +124,14 @@ void SegvHandler(int sig, siginfo_t* info, void* ctx) {
     }
     signal(SIGSEGV, SIG_DFL);  // default action when the fault repeats
 }
+#endif
 
 // The pages wholly inside [p, p + size), as page indices [*lo, *hi). False when there are none or the range is
 // not inside the watched heap.
 bool Interior(const void* p, size_t size, size_t* lo, size_t* hi) {
     if (!g_enabled) return false;
     const uintptr_t a = reinterpret_cast<uintptr_t>(p);
-    if (a < g_base || size > g_end - a || a + size > g_end) return false;
+    if (a < g_base || a >= g_end || size > g_end - a || a + size > g_end) return false;
     const uintptr_t first = (a + g_page - 1) & ~uintptr_t(g_page - 1);
     const uintptr_t last = (a + size) & ~uintptr_t(g_page - 1);
     if (last <= first) return false;
@@ -113,8 +144,7 @@ bool Interior(const void* p, size_t size, size_t* lo, size_t* hi) {
 
 void WatchSetHeap(uintptr_t base, size_t reserve) {
     if (g_base || !dsr::GetRuntime().config.geo_watch) return;
-    const long ps = sysconf(_SC_PAGESIZE);
-    g_page = ps > 0 ? size_t(ps) : 4096;
+    g_page=dsr::vm::PageSize();
     g_shift = 0;
     while ((size_t(1) << g_shift) < g_page) g_shift++;
     const size_t pages = reserve >> g_shift;
@@ -125,6 +155,13 @@ void WatchSetHeap(uintptr_t base, size_t reserve) {
         LOGW(kTag, "geometry write tracking off: no memory for its page table");
         return;
     }
+#if defined(_WIN32)
+    g_handler=AddVectoredExceptionHandler(1,GuestWriteFault);
+    if(!g_handler) {
+        LOGW(kTag,"geometry write tracking off: cannot install vectored handler");
+        return;
+    }
+#else
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = SegvHandler;
@@ -134,6 +171,7 @@ void WatchSetHeap(uintptr_t base, size_t reserve) {
         LOGW(kTag, "geometry write tracking off: the fault handler could not be installed");
         return;
     }
+#endif
     g_base = base;
     g_end = base + reserve;
     g_enabled = true;
@@ -162,7 +200,7 @@ uint64_t WatchArm(const void* p, size_t size) {
             g_state[j].store(kWatched, std::memory_order_release);
             j++;
         }
-        if (mprotect(reinterpret_cast<void*>(g_base + (i << g_shift)), (j - i) << g_shift, PROT_READ) != 0) {
+        if (!PageProtect(reinterpret_cast<void*>(g_base + (i << g_shift)),(j-i)<<g_shift,false)) {
             for (size_t k = i; k < j; k++) {
                 uint8_t s = kWatched;
                 g_state[k].compare_exchange_strong(s, kWritable);
@@ -188,7 +226,7 @@ bool WatchClean(const void* p, size_t size, uint64_t epoch) {
 void WatchBeforeWrite(const void* p, size_t size) {
     if (!g_enabled || size == 0) return;
     const uintptr_t a = reinterpret_cast<uintptr_t>(p);
-    if (a + size <= g_base || a >= g_end) return;
+    if (size > UINTPTR_MAX-a || a + size <= g_base || a >= g_end) return;
     const uintptr_t s = std::max(a, g_base), e = std::min(a + size, g_end);
     for (size_t i = (s - g_base) >> g_shift, n = ((e - 1 - g_base) >> g_shift) + 1; i < n; i++)
         if (g_state[i].load(std::memory_order_acquire) == kWatched) Release(i, false);

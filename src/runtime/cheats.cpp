@@ -3,7 +3,11 @@
 #include <dirent.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#if !defined(_WIN32)
 #include <sys/uio.h>
+#endif
+#include "platform/graphics_host.h"
+#include "common/virtual_memory.h"
 #include <unistd.h>
 
 #include <algorithm>
@@ -278,6 +282,9 @@ private:
     // process_vm_readv / writev on our own process (an error, not a fault). If the kernel refuses those calls, a
     // plain copy (the ranges are checked by Valid).
     bool SafeCopy(void* dst, const void* src, size_t size, bool to_game) {
+#if defined(_WIN32)
+        return to_game ? vm::WriteGuest(uintptr_t(dst),src,size) : vm::ReadGuest(uintptr_t(src),dst,size);
+#else
         if (vm_calls_ok_) {
             iovec local{to_game ? const_cast<void*>(src) : dst, size};
             iovec remote{to_game ? dst : const_cast<void*>(src), size};
@@ -297,6 +304,7 @@ private:
         }
         memcpy(dst, src, size);
         return true;
+#endif
     }
     bool vm_calls_ok_ = true;
     size_t fault_logs_ = 0;
@@ -332,7 +340,7 @@ uint64_t Keys() {
 }
 
 void Run() {
-    pthread_setname_np(pthread_self(), "dsr-cheats");
+    dsr::platform::graphics::ThreadName("dsr-cheats");
     Vm vm;
     GameMemory mem;
     uint64_t prev = 0;

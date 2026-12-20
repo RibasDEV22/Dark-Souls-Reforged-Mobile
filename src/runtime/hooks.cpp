@@ -13,6 +13,7 @@
 #include <cstring>
 #include <iterator>
 #include <pthread.h>
+#include "platform/graphics_host.h"
 #include <unistd.h>
 #include <vector>
 #include <string>
@@ -1044,7 +1045,7 @@ void EnginePanic(const char* file, int line, const char* fmt, ...) {
 // into them, again every second (rescanning every 2 s until cameras are found, then every 10 s).
 float g_aspect = 0;
 void CameraAspectThread() {
-    pthread_setname_np(pthread_self(), "dsr-aspect");
+    dsr::platform::graphics::ThreadName("dsr-aspect");
     const loader::Module& m = GetRuntime().main;
     std::vector<float*> found;
     int scans = 0;

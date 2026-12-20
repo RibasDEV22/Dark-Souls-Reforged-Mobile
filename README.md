@@ -190,3 +190,12 @@ On x86 it maps/relocates/binds and prints the import coverage report. On an arm6
 
 ### Guest save isolation (experimental)
 The shared folder is now `Download/Reforged`. Existing `Download/DSRNative` installations are renamed on the same volume when possible. If both folders contain files, the old folder stays active to avoid overwriting saves. The `save/temporary/session-*` directories hold isolated client snapshots, never the host's save. The host uses the personal save normally. Clients must prepare a snapshot before joining; failed preparation blocks admission. After a guest visit, restart the game to load the original save. The guest filesystem stays isolated even if a return warp times out or the app closes. Selective import of character gains, losses, rewards and world flags is not yet implemented; session progress remains in the temporary copy. Test with disposable characters and retain backups. Do not delete an active session directory.
+
+
+### Desktop development boot (Foundation III)
+
+The Windows x64 target now links the shared runtime and exposes
+`DSRM-Desktop.exe --run <game_dir>` as a development boot attempt, with
+separate `--inspect` and `--gpu` modes. This is **not a verified playable
+release**; unsupported ABI/service calls can still halt startup.
+See [Desktop development notes](docs/desktop/README.md) for limitations.

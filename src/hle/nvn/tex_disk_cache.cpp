@@ -9,6 +9,21 @@
 #include <cstring>
 
 #include "common/log.h"
+#if defined(_WIN32)
+#include "platform/windows/posix_files.h"
+#define open(...) ::dsr::desktop::files::Open(__VA_ARGS__)
+#define close(...) ::dsr::desktop::files::Close(__VA_ARGS__)
+#define pread(...) ::dsr::desktop::files::Pread(__VA_ARGS__)
+#define pwrite(...) ::dsr::desktop::files::Pwrite(__VA_ARGS__)
+#define ftruncate(...) ::dsr::desktop::files::Truncate(__VA_ARGS__)
+#define fstat(...) ::dsr::desktop::files::FdStat(__VA_ARGS__)
+#endif
+
+#if defined(_WIN32)
+using HostStat=dsr::desktop::files::Stat;
+#else
+using HostStat=struct stat;
+#endif
 
 namespace dsr::hle::nvn {
 namespace {
@@ -67,7 +82,7 @@ bool PReadAll(int fd, void* buf, size_t n, uint64_t off) {
     auto* p = static_cast<uint8_t*>(buf);
     size_t got = 0;
     while (got < n) {
-        const ssize_t r = pread(fd, p + got, n - got, off_t(off + got));
+        const ssize_t r = pread(fd, p + got, n - got, int64_t(off + got));
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) return false;
         got += size_t(r);
@@ -75,13 +90,13 @@ bool PReadAll(int fd, void* buf, size_t n, uint64_t off) {
     return true;
 }
 
-bool Trunc(int fd, uint64_t n) { return ftruncate(fd, off_t(n)) == 0; }
+bool Trunc(int fd, uint64_t n) { return ftruncate(fd, int64_t(n)) == 0; }
 
 bool PWriteAll(int fd, const void* buf, size_t n, uint64_t off) {
     const auto* p = static_cast<const uint8_t*>(buf);
     size_t put = 0;
     while (put < n) {
-        const ssize_t r = pwrite(fd, p + put, n - put, off_t(off + put));
+        const ssize_t r = pwrite(fd, p + put, n - put, int64_t(off + put));
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) return false;
         put += size_t(r);
@@ -142,7 +157,7 @@ void TexDiskCache::Open(const std::string& dir, uint64_t max_bytes) {
 // Reads the index. Anything that does not match this build (format, codec revision) or looks damaged empties
 // both files: a cache is only ever worth what it gets back.
 void TexDiskCache::LoadIndex() {
-    struct stat ist {}, dst {};
+    HostStat ist {}, dst {};
     fstat(idx_fd_, &ist);
     fstat(data_fd_, &dst);
     const uint64_t idx_size = uint64_t(ist.st_size), data_size = uint64_t(dst.st_size);

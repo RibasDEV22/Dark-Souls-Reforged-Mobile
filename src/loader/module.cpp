@@ -35,7 +35,13 @@ Module::~Module() {
 #endif
         vm::Unmap(thunk_block_, thunk_block_size_);
     }
-    for (void* p : dummy_data_) free(p);
+    for (void* p : dummy_data_) {
+#if defined(_WIN32)
+        vm::Unmap(p,0);
+#else
+        free(p);
+#endif
+    }
 }
 
 uintptr_t Module::Export(const std::string& name) const {
@@ -401,7 +407,12 @@ bool Module::Relocate(const ImportResolver& resolver, std::string* err) {
             } else {
                 // Unknown data: give it a private zeroed block so reads do not fault.
                 size_t sz = std::max<size_t>(s.size, 0x100);
+                #if defined(_WIN32)
+                void* blk = vm::MapReadWrite(sz);
+#else
                 void* blk = calloc(1, sz);
+#endif
+                if(!blk) { *err = "cannot allocate data import " + s.name; return false; }
                 dummy_data_.push_back(blk);
                 imp.kind = BindKind::DummyData;
                 imp.address = reinterpret_cast<uintptr_t>(blk);

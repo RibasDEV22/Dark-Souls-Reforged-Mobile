@@ -122,3 +122,50 @@ included.
 
 No build, gameplay run, smoke test, or regression suite was executed during
 this patch, as requested. The workflow has not been dispatched.
+
+
+## Foundation III — development game boot
+
+The Desktop executable is now linked against the shared core as an OBJECT
+library. This is important: all HLE/NVN registrations must be retained by the
+linker, including files referenced only through static constructors. The
+inspection-only executable name is replaced by `DSRM-Desktop.exe`.
+
+Once a successful Windows build is available, use a command prompt:
+
+```powershell
+.\DSRM-Desktop.exe --inspect "D:\Games\DSRM"
+.\DSRM-Desktop.exe --gpu
+.\DSRM-Desktop.exe --run "D:\Games\DSRM"
+```
+
+The directory must contain the user's own local game files in the layout the
+shared runtime expects, including exefs/main. No game data is bundled.
+`--run` is a **development boot path**, not a verified playable release.
+The default cap is 30 FPS to minimize assumptions at boot; the original
+shared renderer, frame pacing, shader generation, and HLE logic remain in
+use. Win32 handles the window, keyboard/XInput, mouse, text input, GPU probe,
+and the existing configuration state. Personal saves, temporary saves,
+caches and logs are separated under `%LOCALAPPDATA%\DSRM\desktop`.
+Do not copy personal saves into this development environment until save
+handling has been validated; no save migration is attempted automatically.
+
+This patch adds native positioned 64-bit file I/O, shared data import
+visibility, guest TLS storage and stack bounds, native wait/wake,
+geometry write tracking, typed libc imports and selected Win64-specific
+LP64/wchar/time and printf/va_list adapters. A separate guest libc++ string
+representation and x8 indirect-result adapters avoid interpreting those
+objects as Win64 layouts. The Windows diagnostic implementation reports
+thread CPU time and blocked spans rather than claiming instruction sampling.
+
+Remaining gaps: the interpreter fallback, full guest TLS semantics,
+all remaining aggregate/variadic/iostream/locale cases, real desktop movie
+decoding, Nexus networking/voice, settings/UI parity, cooperative shutdown,
+and performance/AMD driver validation. Some host objects have not yet been
+converted to explicit guest-visible resources. The boot path stops on
+unsupported imports instead of claiming they work. The renderer and game
+threads still require a real device run. The CLI currently uses defaults
+instead of reading every Android settings option. Closing a live guest
+requires explicit confirmation and terminates the process; save progress
+in-game first. No builds, boot attempts, or automated tests were run in
+this session.

@@ -4,6 +4,9 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#if defined(DSR_X64_GUEST_BACKEND)
+#include "arch/x64/guest_abi.h"
+#endif
 
 namespace dsr::hle::os {
 
@@ -59,9 +62,13 @@ void DumpGuestThreads(const char* why);
 // The calling guest thread's name (null on host threads the game never saw).
 const char* CurrentThreadName();
 // In an HLE function the guest calls directly: its return address, and the caller's frame record (saved x29).
+#if defined(DSR_X64_GUEST_BACKEND)
+#define DSR_NOTE_WAIT(kind,obj) ::dsr::hle::os::NoteWaitCall(kind,obj,::dsr::arch::x64::CurrentGuestReturnAddress(),::dsr::arch::x64::CurrentGuestFrameAddress())
+#else
 #define DSR_NOTE_WAIT(kind, obj)                                                                    \
     ::dsr::hle::os::NoteWaitCall(kind, obj, reinterpret_cast<uintptr_t>(__builtin_return_address(0)), \
                                  *static_cast<const uintptr_t*>(__builtin_frame_address(0)))
+#endif
 
 // ---- threads ------------------------------------------------------------------------------------
 using GuestThread = void;  // nn::os::ThreadType (opaque, 0x1C0 bytes on SDK 4.x)

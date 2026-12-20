@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #include <io.h>
+#include <filesystem>
 #else
 #include <pthread.h>
 #include <unistd.h>
@@ -41,7 +42,7 @@ void SetLogLevel(LogLevel lvl) { g_level = static_cast<int>(lvl); }
 
 bool OpenLogFile(const char* path) {
 #if defined(_WIN32)
-    int fd = _open(path, _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY | _O_NOINHERIT, 0644);
+    int fd = _wopen(std::filesystem::u8path(path).c_str(), _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY | _O_NOINHERIT, 0644);
 #else
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 #endif

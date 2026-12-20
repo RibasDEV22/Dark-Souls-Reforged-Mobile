@@ -15,6 +15,7 @@
 //  * `const T&` parameters are pointers.
 
 #include <cstdint>
+#include <cstddef>
 #include <string>
 #include <vector>
 #include "arch/guest_target.h"
@@ -27,13 +28,13 @@ struct Entry {
     bool is_data;
 };
 
-void Register(const char* mangled, void* ptr, bool is_data);
+void Register(const char* mangled, void* ptr, bool is_data, size_t data_size = 0);
 void* FindFunction(const std::string& mangled);
 void* FindData(const std::string& mangled);
 const std::vector<Entry>& AllEntries();
 
 struct AutoRegister {
-    AutoRegister(const char* mangled, void* ptr, bool is_data) { Register(mangled, ptr, is_data); }
+    AutoRegister(const char* mangled, void* ptr, bool is_data, size_t size = 0) { Register(mangled, ptr, is_data, size); }
 };
 
 }  // namespace dsr::hle
@@ -54,4 +55,4 @@ struct AutoRegister {
 
 #define HLE_DATA(mangled, object)                                                                     \
     static ::dsr::hle::AutoRegister hle_data_##mangled(#mangled, reinterpret_cast<void*>(&object), \
-                                                                    true)
+                                                                    true, sizeof(object))

@@ -2,6 +2,9 @@
 
 #include <cstdio>
 #include <cstring>
+#if defined(_WIN32)
+#include <filesystem>
+#endif
 
 #include "loader/sha256.h"
 
@@ -24,11 +27,19 @@ constexpr int64_t DT_NULL = 0, DT_NEEDED = 1, DT_PLTRELSZ = 2, DT_HASH = 4, DT_S
 }  // namespace
 
 bool ReadFile(const std::string& path, std::vector<uint8_t>* out) {
+#if defined(_WIN32)
+    FILE* f=_wfopen(std::filesystem::u8path(path).c_str(),L"rb");
+    if(!f)return false;
+    if(_fseeki64(f,0,SEEK_END)!=0){fclose(f);return false;}
+    auto sz=_ftelli64(f);
+    if(sz<0||uint64_t(sz)>SIZE_MAX||_fseeki64(f,0,SEEK_SET)!=0){fclose(f);return false;}
+#else
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
-    fseek(f, 0, SEEK_END);
+    if(fseek(f, 0, SEEK_END)!=0){fclose(f);return false;}
     long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if(sz<0||fseek(f,0,SEEK_SET)!=0){fclose(f);return false;}
+#endif
     out->resize(size_t(sz));
     bool ok = fread(out->data(), 1, out->size(), f) == out->size();
     fclose(f);

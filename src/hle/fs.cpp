@@ -30,7 +30,29 @@
 #include "hle/os/write_watch.h"
 #include "hle/registry.h"
 #include "runtime/runtime.h"
+#if defined(_WIN32)
+#include "platform/windows/posix_files.h"
+#define open(...) ::dsr::desktop::files::Open(__VA_ARGS__)
+#define close(...) ::dsr::desktop::files::Close(__VA_ARGS__)
+#define pread(...) ::dsr::desktop::files::Pread(__VA_ARGS__)
+#define pwrite(...) ::dsr::desktop::files::Pwrite(__VA_ARGS__)
+#define ftruncate(...) ::dsr::desktop::files::Truncate(__VA_ARGS__)
+#define fsync(...) ::dsr::desktop::files::Flush(__VA_ARGS__)
+#define mkdir(...) ::dsr::desktop::files::Mkdir(__VA_ARGS__)
+#define unlink(...) ::dsr::desktop::files::Unlink(__VA_ARGS__)
+#define rmdir(...) ::dsr::desktop::files::Rmdir(__VA_ARGS__)
+#define rename(...) ::dsr::desktop::files::Rename(__VA_ARGS__)
+#define lstat(...) ::dsr::desktop::files::Lstat(__VA_ARGS__)
+#define fstat(...) ::dsr::desktop::files::FdStat(__VA_ARGS__)
+#define usleep(...) ::dsr::desktop::files::SleepUs(__VA_ARGS__)
+#define stat(...) ::dsr::desktop::files::PathStat(__VA_ARGS__)
+#endif
 
+#if defined(_WIN32)
+using HostStat=dsr::desktop::files::Stat;
+#else
+using HostStat=struct stat;
+#endif
 namespace {
 constexpr const char* kTag = "fs";
 
@@ -112,7 +134,7 @@ bool ReadSaveBytes(int fd,uint64_t off,void* buf,size_t size) {
 }
 dsr::hle::fs::SlotLayout ReadSlotLayout(int fd) {
     unsigned char header[0x40+11*0x20]{};
-    struct stat st{};
+    HostStat st{};
     if(fd<0 || fstat(fd,&st)!=0 || st.st_size<ssize_t(sizeof(header))
         || !ReadSaveBytes(fd,0,header,sizeof(header)))return {};
     return dsr::hle::fs::DecodeSlotLayout(header,sizeof(header),uint64_t(st.st_size));
@@ -147,7 +169,7 @@ void ObserveSlotRead(HostFile* f,int64_t off,size_t size) {
 }
 
 struct HostDir {
-    std::vector<std::pair<std::string, struct stat>> entries;
+    std::vector<std::pair<std::string, HostStat>> entries;
     size_t pos = 0;
 };
 
@@ -191,9 +213,15 @@ bool Resolve(const char* guest, std::string* out) {
         *out=ActiveRoot();if(!relative.empty())*out+="/"+relative;
         return true;
     }
+#if defined(_WIN32)
+    std::string relative;
+    if(!save_session::Relative(rest,relative)||!save_session::SafeRelativePath(it->second,relative))return false;
+    *out=it->second;if(!relative.empty())*out+="/"+relative;
+#else
     *out = it->second + "/" + rest;
     for (char& c : *out)
         if (c == '\\') c = '/';
+#endif
     return true;
 }
 
@@ -219,7 +247,7 @@ int RemoveTree(const std::string& path) {
     while (dirent* e = readdir(d)) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         std::string child = path + "/" + e->d_name;
-        struct stat st;
+        HostStat st;
         if (lstat(child.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
             RemoveTree(child);
         else
@@ -369,7 +397,11 @@ struct FsTimer {
 #define FS_TIMED(...)              \
     FsTimer fs_timer_(__VA_ARGS__); \
     fs_timer_.frame = __builtin_frame_address(0)
+#if defined(DSR_X64_GUEST_BACKEND)
+#define FS_CALLER dsr::arch::x64::CurrentGuestReturnAddress()
+#else
 #define FS_CALLER reinterpret_cast<uintptr_t>(__builtin_return_address(0))
+#endif
 
 void FsReport() {
     std::string line;
@@ -414,6 +446,10 @@ void MarkDirtyDir(const std::string& path) {
     g_dirty_dirs.insert(s == std::string::npos ? std::string(".") : path.substr(0, s));
 }
 int SyncPath(const std::string& path, bool dir) {
+#if defined(_WIN32)
+    // Win32 has no POSIX directory fsync. The save-file handles are still flushed.
+    if(dir)return 0;
+#endif
     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | (dir ? O_DIRECTORY : 0));
     if (fd < 0) return errno == ENOENT ? 0 : errno;  // deleted since: nothing to keep
     const int r = fsync(fd) == 0 ? 0 : errno;
@@ -456,10 +492,14 @@ bool RebindSaveHandles(const std::string& from,const std::string& to){
     for(auto* f:g_save_handles){
         if(!save_session::Under(from,f->path)||f->path==from)
             return fail(f->path.c_str(),"unexpected save path");
-        struct stat opened{},named{};
+        HostStat opened{},named{};
         if(fstat(f->fd,&opened)!=0||stat(f->path.c_str(),&named)!=0)
             return fail(f->path.c_str(),strerror(errno));
+        #if defined(_WIN32)
+        if(!dsr::desktop::files::SameFile(f->fd,f->path.c_str()))
+#else
         if(opened.st_dev!=named.st_dev||opened.st_ino!=named.st_ino)
+#endif
             return fail(f->path.c_str(),"open handle no longer matches its path");
         if(f->dirty&&fsync(f->fd)!=0)return fail(f->path.c_str(),strerror(errno));
         const std::string path=to+f->path.substr(from.size());
@@ -494,7 +534,7 @@ bool BeginTemporarySave(){
         if(!save_session::Under(personal,g_character_save_path)){
             LOGW(kTag,"save preparation: game character save not observed in personal root");return false;
         }
-        struct stat st{};
+        HostStat st{};
         if(lstat(g_character_save_path.c_str(),&st)!=0||!S_ISREG(st.st_mode)||st.st_size<=0){
             LOGW(kTag,"save preparation: character save missing or invalid: %s",g_character_save_path.c_str());return false;
         }
@@ -692,7 +732,7 @@ HLE_FUNC(_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE, uint32_
     }
     f->dirty = true;
     if (!(f->mode & kAllowAppend)) {
-        struct stat st;
+        HostStat st;
         if (fstat(f->fd, &st) == 0 && off + int64_t(size) > st.st_size){ForgetSaveCopies();return fs_timer_.Ret(kFileExtensionWithoutOpenModeAllowAppend);}
     }
     const int observedSlot = PendingSlotChange(f, off, buf, size);
@@ -719,7 +759,7 @@ HLE_FUNC(_ZN2nn2fs9FlushFileENS0_10FileHandleE, uint32_t, fs_FlushFile, (HostFil
 }
 HLE_FUNC(_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE, uint32_t, fs_GetFileSize, (int64_t * out, HostFile* f)) {
     auto save_lock=LockFile(f);
-    struct stat st;
+    HostStat st;
     if (fstat(f->fd, &st) != 0) return FromErrno(errno);
     *out = st.st_size;
     return kOk;
@@ -764,7 +804,7 @@ HLE_FUNC(_ZN2nn2fs10RenameFileEPKcS2_, uint32_t, fs_RenameFile, (const char* fro
     MarkDirtyDir(a);
     MarkDirtyDir(b);
     if(SaveRootPath(a)||SaveRootPath(b)||save_session::Under(ActiveRoot(),a)!=save_session::Under(ActiveRoot(),b))return fs_timer_.Ret(kInvalidPath);
-    struct stat st;
+    HostStat st;
     if (stat(b.c_str(), &st) == 0) return fs_timer_.Ret(kPathAlreadyExists);
     if(rename(a.c_str(),b.c_str())!=0)return fs_timer_.Ret(FromErrno(errno));
     // Open file handles survive a rename; update routing and dirty tracking.
@@ -806,7 +846,7 @@ HLE_FUNC(_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc, uint32_t, fs_Get
     FS_TIMED(kFsMeta, FS_CALLER, BaseName(host));
     fs_timer_.Trace("GetEntryType", host);
     fs_timer_.guest = path;
-    struct stat st;
+    HostStat st;
     if (stat(host.c_str(), &st) != 0) return fs_timer_.Ret(FromErrno(errno));
     *out = S_ISDIR(st.st_mode) ? 0 : 1;
     return fs_timer_.Ret(kOk);
@@ -820,7 +860,7 @@ HLE_FUNC(_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci, uint32_t, fs_Open
     while (dirent* e = readdir(d)) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         if(SaveRootPath(host)&&save_session::Reserved(e->d_name))continue;
-        struct stat st;
+        HostStat st;
         if (stat((host + "/" + e->d_name).c_str(), &st) != 0) continue;
         bool is_dir = S_ISDIR(st.st_mode);
         if ((is_dir && (mode & 1)) || (!is_dir && (mode & 2))) hd->entries.emplace_back(e->d_name, st);

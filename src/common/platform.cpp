@@ -9,6 +9,9 @@
 #include <condition_variable>
 #include <mutex>
 #include <string>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 #if defined(__linux__)
 #include <pthread.h>
@@ -371,7 +374,13 @@ void CountFrameShown() {
     }
     if (!history_enabled.load(std::memory_order_relaxed)) return;
     int64_t cpu = 0;
-#if defined(CLOCK_THREAD_CPUTIME_ID)
+#if defined(_WIN32)
+    FILETIME start{},end{},kernel{},user{};
+    if(GetThreadTimes(GetCurrentThread(),&start,&end,&kernel,&user)){
+        auto ticks=[](FILETIME t){return (uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+        cpu=int64_t((ticks(kernel)+ticks(user))/10);
+    }
+#elif defined(CLOCK_THREAD_CPUTIME_ID)
     timespec ts{};
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) cpu = ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
 #endif
