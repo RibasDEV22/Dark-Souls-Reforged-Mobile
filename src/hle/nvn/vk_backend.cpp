@@ -1849,6 +1849,11 @@ public:
         // sharp_hud: a frame whose HUD did not go into its sharp image (none drawn, or dropped) is enlarged into it
         // now (recorded here: the command buffer above is where this frame's presentation goes).
         if (sharp && !SharpActive(*game_frame)) SharpEnlarge(*game_frame, *sharp, true, false);
+        // Force a depth-independent, all-pixel DOF only on positively known menus.
+        // This is after the guest HUD and all sharpening, not the world-only depth pass.
+        const bool menu_dof = src && !dsr::IsGameMoviePlaying() &&
+            (dsr::input_context::OverlayMenu() ||
+             dsr::input_context::Menu(dsr::input_context::Current()));
         PresentJob pj;
         pj.enhanced = sharp && SharpActive(*game_frame) && sharp->enhanced_frame == occ_frame_;
         if (dsr::enhanced_rendering::LiveEffects(dsr::GetRuntime().config)) {
@@ -1875,7 +1880,7 @@ public:
         efg_drop_cooldown_.Observe(efg_multi_drop_serial_.load(std::memory_order_relaxed));
         const bool requested = dsr::NativeFrameRepeatRequested(dsr::GetRuntime().config);
         const bool enabled = RepeatPresentationEnabled();
-        const bool eligible = enabled && !repeat_render_sems_.empty() && src &&
+        const bool eligible = enabled && !menu_dof && !repeat_render_sems_.empty() && src &&
                             !dsr::IsGameMoviePlaying() && !dsr::platform::IsPaused() &&
                             !dsr::performance::WorldTransition() && !efg_recovery_.Blocked(pair_queued_ns);
         const bool active = efg_delivery_.Update(eligible, efg_delivered_total_.load(std::memory_order_relaxed));
@@ -1934,6 +1939,12 @@ public:
         frame_clean_owner_ = 0;
         frame_clean_ambiguous_ = false;
         SharpFrameEnd();
+        if (menu_dof) {
+            if (Image* blurred = MenuFullScreenDof(*src)) {
+                src = blurred;
+                pj.enhanced = false;
+            }
+        }
         if (src) {
             Transition(*src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             pj.src = src->image;
@@ -2190,6 +2201,8 @@ private:
         kill_image(post_enhanced_tmp_);
         kill_image(post_bloom_quarter_);
         kill_image(post_bloom_eighth_);
+        kill_image(menu_dof_quarter_);
+        kill_image(menu_dof_eighth_);
         kill_image(post_depth_half_);
         kill_image(post_depth_full_);
         kill_image(post_depth_ao_);
@@ -11187,6 +11200,7 @@ private:
     Image post_fsr_tmp_;   // EASU's output (RCAS reads it)
     Image post_enhanced_tmp_;
     Image post_bloom_quarter_, post_bloom_eighth_, post_exposure_[2];
+    Image menu_dof_quarter_, menu_dof_eighth_;
     Image post_depth_half_, post_depth_full_, post_depth_ao_;
     std::array<Image,12> occ_hiz_levels_{};
     uint64_t occ_hiz_trace_token_=0;
@@ -12329,6 +12343,31 @@ private:
         efg_history_.Finish(copied);
         if(pair.valid()) EfgMark(efg::Stage::History,true);
         return count;
+    }
+    // Uniform maximum circle of confusion: reuse the optical gather kernel
+    // from Enhanced Bloom, specifically its non-thresholded blur branch.
+    // Two small ping-pong targets cover the final frame including guest UI;
+    // no depth attachment, brightness threshold, or game/config mutation.
+    Image* MenuFullScreenDof(Image& src) {
+        if (!PostFxUsable(src) || !post_fs_[kPostBloom]) return nullptr;
+        EndRendering();
+        const int qw = std::max(1, (src.width + 3) / 4), qh = std::max(1, (src.height + 3) / 4);
+        const int ew = std::max(1, (src.width + 7) / 8), eh = std::max(1, (src.height + 7) / 8);
+        if (!EnhancedAuxImage(menu_dof_quarter_, src.vk_format, src.nvn_format, qw, qh) ||
+            !EnhancedAuxImage(menu_dof_eighth_, src.vk_format, src.nvn_format, ew, eh)) return nullptr;
+        auto gather = [&](Image& input, Image& output) {
+            const uint32_t push[9] = {1u,0u,FloatBits(1.f/output.width),FloatBits(1.f/output.height),
+                FloatBits(1.f/input.width),FloatBits(1.f/input.height),0u,0u,0u};
+            return PostPass(kPostBloom,input,output,push,9);
+        };
+        if (!gather(src,menu_dof_quarter_) ||
+            !gather(menu_dof_quarter_,menu_dof_eighth_) ||
+            !gather(menu_dof_eighth_,menu_dof_quarter_) ||
+            !gather(menu_dof_quarter_,menu_dof_eighth_)) {
+            LogOnce("menu_dof_skip","Menu full-screen DOF unavailable; retaining final frame");
+            return nullptr;
+        }
+        return &menu_dof_eighth_;
     }
     Image* EnhancedBloom(Image& src) {
         if (!post_fs_[kPostBloom]) return nullptr;

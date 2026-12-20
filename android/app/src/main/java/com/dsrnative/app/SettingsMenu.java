@@ -71,7 +71,7 @@ public final class SettingsMenu {
     private static boolean sEnhancedVisualTest = false, sEnhancedUnlitTest = false;
     /** The menu opened (true) or closed: the game is held while it shows. */
     static native void nativeMenuOpen(boolean open);
-    private static native void nativeMenuState(boolean open, boolean hold, boolean live);
+    private static native void nativeMenuState(boolean open, boolean hold, boolean live, boolean blur);
     private static boolean normalHold, updaterHold, admissionFrames, multiplayerSession;
     // Experimental, process-local and intentionally off after a restart.
     private static boolean livePauseExperiment;
@@ -84,7 +84,12 @@ public final class SettingsMenu {
                 multiplayerTab,multiplayerSession,admissionFrames);
         boolean live=MenuPausePolicy.live(normalHold,updaterHold,multiplayerTab,
                 multiplayerSession,admissionFrames,livePauseExperiment)&&sOpen!=null&&!TouchControls.sEditing;
-        nativeMenuState(open,hold,live);
+        boolean blur=sOpen==null||AmethystUi.blurEnabled(sOpen.mA);
+        nativeMenuState(open,hold,live,blur);
+        SettingsMenu menu=sOpen;
+        if(menu!=null&&menu.mBackdrop!=null)menu.mA.runOnUiThread(()->{
+            if(sOpen==menu&&menu.mBackdrop!=null)menu.mBackdrop.refresh();
+        });
     }
     static void multiplayerSession(boolean active){
         if(multiplayerSession==active)return;
@@ -102,6 +107,10 @@ public final class SettingsMenu {
     static void updaterHeld(boolean open){
         updaterHold=open;applyMenuState();
         if(open)TouchControls.releaseForMenu();
+    }
+    static boolean menuSimulationHeld(){
+        return MenuPausePolicy.hold(normalHold,updaterHold,sOpen!=null&&sOpen.mTab==TAB_MULTIPLAYER,
+                multiplayerSession,admissionFrames);
     }
     static boolean canAutoUpdate(){return !normalHold&&!updaterHold&&!admissionFrames&&!TouchControls.sEditing;}
     static boolean worldInvasionMayAdvertise(){
@@ -1525,7 +1534,7 @@ public final class SettingsMenu {
         blur.setOnClickListener(v -> {
             AmethystUi.setBlurEnabled(mA,!AmethystUi.blurEnabled(mA));
             paintBlur.run();
-            if(mBackdrop!=null)mBackdrop.refresh();
+            applyMenuState();
         });
         paintBlur.run();
         MenuIcons.apply(blur,"graphics");

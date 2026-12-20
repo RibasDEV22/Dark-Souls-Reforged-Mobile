@@ -6,6 +6,9 @@ void Configure(const Runtime& rt);
 void Observe(); // only from guest HID polling
 void SetDeveloperAccess(bool allowed);
 uint32_t Current();
+// Launcher overlays are independent of the guest's input/menu classifier.
+void SetOverlayMenu(bool open);
+bool OverlayMenu();
 uint32_t Route(float normalizedX,float normalizedY);
 void PublishRegions(uint32_t token,const Regions& regions);
 }

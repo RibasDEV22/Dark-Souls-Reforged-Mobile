@@ -9,7 +9,11 @@ import android.content.Context;
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
+import android.view.PixelCopy;
+import android.widget.ImageView;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
@@ -156,12 +160,79 @@ final class AmethystUi {
     static boolean blurEnabled(Context c){return c.getSharedPreferences("reforged_ui",0).getBoolean("menu_blur",true);}
     static void setBlurEnabled(Context c,boolean v){c.getSharedPreferences("reforged_ui",0).edit().putBoolean("menu_blur",v).apply();}
 
-    /** Android compositor blur: covers the game surface and HUD behind the dialog.
-     * Unsupported/disabled cross-window blur falls back to dim, not CPU readback. */
+    /** The Vulkan final-frame DOF covers live menus. A hard pause stops Vulkan
+     * before it can draw again; capture the paused window once at low resolution
+     * and display it below the dialog, independently of compositor blur support. */
     static final class Backdrop {
         private final Activity activity;private final Dialog dialog;
         private ValueAnimator animator;private float progress;private boolean closing,disposed;
+        private ImageView frozenLayer;
+        private boolean capturePending, captureAttempted, frozenReady;
+        private int captureGeneration;
+        private void attachFrozenLayer(){
+            if(Build.VERSION.SDK_INT<26)return;
+            View decor=activity.getWindow().getDecorView();
+            if(decor.getWindowToken()==null)return;
+            ImageView layer=new ImageView(activity);
+            layer.setScaleType(ImageView.ScaleType.FIT_XY);
+            layer.setAlpha(0f);
+            layer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            WindowManager.LayoutParams lp=new WindowManager.LayoutParams(-1,-1,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN|WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+            lp.token=decor.getWindowToken();
+            if(Build.VERSION.SDK_INT>=28)
+                lp.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            try{activity.getWindowManager().addView(layer,lp);frozenLayer=layer;}
+            catch(RuntimeException ignored){}
+        }
+        private void invalidateFrozen(){
+            if(capturePending||captureAttempted||frozenReady){
+                captureGeneration++;capturePending=false;captureAttempted=false;frozenReady=false;
+                if(frozenLayer!=null){frozenLayer.setAlpha(0f);frozenLayer.setImageDrawable(null);}
+            }
+        }
+        private void updateFrozen(){
+            if(frozenLayer==null||disposed||closing)return;
+            if(!blurEnabled(activity)||!SettingsMenu.menuSimulationHeld()){invalidateFrozen();return;}
+            if(captureAttempted)return;
+            View decor=activity.getWindow().getDecorView();
+            if(decor.getWidth()<=0||decor.getHeight()<=0)return;
+            // A fraction of the original pixels; one capture per paused state.
+            final Bitmap frame=Bitmap.createBitmap(Math.max(1,decor.getWidth()/20),
+                    Math.max(1,decor.getHeight()/20),Bitmap.Config.ARGB_8888);
+            int generation=++captureGeneration;
+            captureAttempted=true;capturePending=true;
+            try{
+                PixelCopy.request(activity.getWindow(),frame,result->{
+                    if(disposed||closing||generation!=captureGeneration||frozenLayer==null||
+                       !blurEnabled(activity)||!SettingsMenu.menuSimulationHeld())return;
+                    capturePending=false;
+                    if(result!=PixelCopy.SUCCESS)return;
+                    // 3x3 low-resolution optical gather, then filtered enlargement.
+                    int w=frame.getWidth(),h=frame.getHeight();
+                    int[] src=new int[w*h],dst=new int[w*h];
+                    frame.getPixels(src,0,w,0,0,w,h);
+                    for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+                        int r=0,g=0,b=0;
+                        for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
+                            int c=src[Math.max(0,Math.min(h-1,y+dy))*w+Math.max(0,Math.min(w-1,x+dx))];
+                            r+=Color.red(c);g+=Color.green(c);b+=Color.blue(c);
+                        }
+                        dst[y*w+x]=Color.rgb(r/9,g/9,b/9);
+                    }
+                    frame.setPixels(dst,0,w,0,0,w,h);
+                    android.graphics.drawable.BitmapDrawable drawable=
+                        new android.graphics.drawable.BitmapDrawable(activity.getResources(),frame);
+                    drawable.setFilterBitmap(true);
+                    frozenLayer.setImageDrawable(drawable);frozenReady=true;apply(progress);
+                },new Handler(Looper.getMainLooper()));
+            }catch(RuntimeException ignored){capturePending=false;}
+        }
         Backdrop(Activity a,Dialog d,View v){activity=a;dialog=d;
+            attachFrozenLayer(); // attach below the dialog before it is shown
             Window w=d.getWindow();if(w!=null){w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(0);}
             // Fade the composited window instead of alpha-blending the entire software view tree.
             if(w!=null){WindowManager.LayoutParams lp=w.getAttributes();lp.alpha=0;w.setAttributes(lp);}
@@ -172,13 +243,14 @@ final class AmethystUi {
             WindowManager.LayoutParams lp=w.getAttributes();
             lp.alpha=f;
             lp.dimAmount=.40f*f;
+            if(frozenLayer!=null)frozenLayer.setAlpha(frozenReady?f:0f);
             if(Build.VERSION.SDK_INT>=31){
                 WindowManager wm=activity.getSystemService(WindowManager.class);
-                boolean enabled=blurEnabled(activity)&&wm!=null&&wm.isCrossWindowBlurEnabled();
+                boolean enabled=!frozenReady&&blurEnabled(activity)&&wm!=null&&wm.isCrossWindowBlurEnabled();
                 if(enabled)lp.flags|=WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
                 else lp.flags&=~WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
                 // Use a few discrete blur steps; changing the kernel every frame is expensive.
-                int max=Math.round(Math.min(64,24*activity.getResources().getDisplayMetrics().density));
+                int max=Math.round(Math.min(120,48*activity.getResources().getDisplayMetrics().density));
                 int radius=f>=1f?max:Math.min(max,Math.round(max*f/8f)*8);
                 lp.setBlurBehindRadius(enabled?radius:0);
             }
@@ -194,9 +266,16 @@ final class AmethystUi {
             });
             animator.start();
         }
-        void open(){if(!disposed){apply(0);animate(1,220,null);}}
-        void refresh(){if(!disposed&&!closing)apply(progress);}
+        void open(){if(!disposed){updateFrozen();apply(0);animate(1,220,null);}}
+        void refresh(){if(!disposed&&!closing){updateFrozen();apply(progress);}}
         void close(){if(disposed||closing)return;closing=true;animate(0,180,dialog::dismiss);}
-        void dispose(){disposed=true;if(animator!=null){animator.removeAllListeners();animator.cancel();animator=null;}}
+        void dispose(){
+            disposed=true;invalidateFrozen();
+            if(animator!=null){animator.removeAllListeners();animator.cancel();animator=null;}
+            if(frozenLayer!=null){
+                try{activity.getWindowManager().removeViewImmediate(frozenLayer);}catch(RuntimeException ignored){}
+                frozenLayer=null;
+            }
+        }
     }
 }

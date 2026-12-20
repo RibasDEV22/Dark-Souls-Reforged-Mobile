@@ -1392,9 +1392,10 @@ jboolean JNICALL MenuApply(JNIEnv* env, jclass, jstring jkey, jstring jvalue) {
 
 // The menu opened or closed: the game is held while it shows, and buttons held when it opened are let go (their
 // releases go to the menu).
-void ApplyMenuState(bool open, bool hold, bool requestLive = false) {
+void ApplyMenuState(bool open, bool hold, bool requestLive = false, bool blur = true) {
     std::lock_guard<std::mutex> lock(g_pad_mutex);
     g_menu_open = open;
+    dsr::input_context::SetOverlayMenu(open && blur);
     g_menu_hold = hold;
     const bool keepLive = g_menu_live_selected && g_menu_live_requested;
     g_menu_live_requested = open && hold && requestLive && g_diagnostic_access.load();
@@ -1413,8 +1414,8 @@ void ApplyMenuState(bool open, bool hold, bool requestLive = false) {
 void JNICALL MenuOpen(JNIEnv*, jclass, jboolean open) {
     ApplyMenuState(open != JNI_FALSE, open != JNI_FALSE);
 }
-void JNICALL MenuState(JNIEnv*, jclass, jboolean open, jboolean hold, jboolean live) {
-    ApplyMenuState(open != JNI_FALSE, hold != JNI_FALSE, live != JNI_FALSE);
+void JNICALL MenuState(JNIEnv*, jclass, jboolean open, jboolean hold, jboolean live, jboolean blur) {
+    ApplyMenuState(open != JNI_FALSE, hold != JNI_FALSE, live != JNI_FALSE, blur != JNI_FALSE);
 }
 
 // Frames shown so far, for the FPS counter (SettingsMenu polls it twice a second).
@@ -1796,7 +1797,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeRenderTraceStatus"), const_cast<char*>("()Ljava/lang/String;"), reinterpret_cast<void*>(&MenuRenderTraceStatus)},
         {const_cast<char*>("nativeRenderTraceReport"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuRenderTraceReport)},
         {const_cast<char*>("nativeMenuOpen"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOpen)},
-        {const_cast<char*>("nativeMenuState"), const_cast<char*>("(ZZZ)V"), reinterpret_cast<void*>(&MenuState)},
+        {const_cast<char*>("nativeMenuState"), const_cast<char*>("(ZZZZ)V"), reinterpret_cast<void*>(&MenuState)},
         {const_cast<char*>("nativeBenchmark"), const_cast<char*>("(Z)[I"), reinterpret_cast<void*>(&MenuBenchmark)},
         {const_cast<char*>("nativeOutputSize"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuOutputSize)},
         {const_cast<char*>("nativeOverlay"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuOverlay)},

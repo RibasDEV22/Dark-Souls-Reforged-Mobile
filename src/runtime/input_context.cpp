@@ -13,7 +13,7 @@
 
 namespace dsr::input_context {
 namespace {
-std::atomic<bool> supported{false}, developer{false};
+std::atomic<bool> supported{false}, developer{false}, overlayMenu{false};
 std::atomic<uint64_t> publication{0};
 std::atomic_flag sampling=ATOMIC_FLAG_INIT;
 std::atomic<uint32_t> lastSample{0};
@@ -117,6 +117,8 @@ void Observe(){
         LOGI("input-context","focus=%u signature=%x start=%u talk=%u gesture=%u",unsigned(kind),sig,state.words[8],state.words[9],state.words[0x34]);
     Publish(kind,sig,overrideKnown?0:4,now,Menu(uint32_t(kind))?Profile(state,dialog!=0):Navigation::Adaptive);
 }
+void SetOverlayMenu(bool open){overlayMenu.store(open,std::memory_order_release);}
+bool OverlayMenu(){return overlayMenu.load(std::memory_order_acquire);}
 uint32_t Current(){
     auto p=publication.load(std::memory_order_acquire);
     return p && Fresh(Now(),uint32_t(p>>32))?uint32_t(p):0;
