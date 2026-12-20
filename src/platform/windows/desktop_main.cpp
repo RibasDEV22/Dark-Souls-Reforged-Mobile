@@ -130,6 +130,7 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
     if(!input.Attach(hwnd))LOGW("desktop","Raw Input unavailable; keyboard and XInput remain available if foreground.");
     input.SetOptions(settings.sensitivity/100.f,settings.invert,settings.swap);
     desktop::Borderless borderless;
+    desktop::ResizeWindowClient(hwnd,settings.window_height);
     ShowWindow(hwnd,SW_SHOW);UpdateWindow(hwnd);
     borderless.Set(hwnd,settings.fullscreen);
     RECT client{};if(GetClientRect(hwnd,&client))platform::SetOutputSize(client.right,client.bottom);
@@ -139,7 +140,7 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
         result.store(code);finished.store(true,std::memory_order_release);
         PostMessageW(hwnd,kRuntimeFinished,0,0);
     });
-    bool closing=false;
+    bool closing=false,pending_window_size=false;
     std::wstring notice;
     ULONGLONG notice_until=0;
     auto updateTitle=[&](double fps){
@@ -154,9 +155,25 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
     auto action=[&](desktop::QuickAction choice){
         using namespace desktop;
         switch(choice){
-        case Graphics:settings.Graphics(hwnd,true);break;
+        case Graphics:{
+            const auto before=settings.window_height;settings.Graphics(hwnd,true);
+            if(before!=settings.window_height){
+                if(settings.fullscreen)pending_window_size=true;
+                else {
+                    if(IsZoomed(hwnd))ShowWindow(hwnd,SW_RESTORE);
+                    ResizeWindowClient(hwnd,settings.window_height);
+                }
+            }
+            break;
+        }
         case Controls:settings.Controls(hwnd);input.SetOptions(settings.sensitivity/100.f,settings.invert,settings.swap);break;
-        case Fullscreen:settings.fullscreen=!settings.fullscreen;borderless.Set(hwnd,settings.fullscreen);save();break;
+        case Fullscreen:
+            settings.fullscreen=!settings.fullscreen;borderless.Set(hwnd,settings.fullscreen);
+            if(!settings.fullscreen&&pending_window_size){
+                if(IsZoomed(hwnd))ShowWindow(hwnd,SW_RESTORE);
+                ResizeWindowClient(hwnd,settings.window_height);pending_window_size=false;
+            }
+            save();break;
         case Saves:OpenFolder(hwnd,g_data/"saves");break;
         case Logs:OpenFolder(hwnd,g_data/"logs");break;
         case Lobby:ShowLobbyDirectory(hwnd);break;
@@ -215,8 +232,6 @@ int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings
                 input.OnKey(msg.wParam,down);
             }
             if(msg.hwnd==hwnd&&msg.message==WM_INPUT)input.OnRawInput(reinterpret_cast<HRAWINPUT>(msg.lParam));
-            if(msg.hwnd==hwnd&&msg.message==WM_SIZE&&msg.wParam!=SIZE_MINIMIZED)
-                platform::SetOutputSize(LOWORD(msg.lParam),HIWORD(msg.lParam));
             if(g_text_window&&IsDialogMessageW(g_text_window,&msg))continue;
             TranslateMessage(&msg);DispatchMessageW(&msg);
         }
