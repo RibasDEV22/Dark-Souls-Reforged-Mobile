@@ -1,5 +1,6 @@
 #include "arch/x64/guest_printf.h"
 #include "common/virtual_memory.h"
+#include "platform/windows/guest_utf8.h"
 #include "common/log.h"
 #include "hle/registry.h"
 #include <algorithm>
@@ -85,20 +86,8 @@ bool ReadWide(uint64_t address,std::string& out,size_t max=kMaxString){
 // Guest wchar_t is UTF-32, while Win64 wchar_t is UTF-16. Keep wide
 // characters as uint32_t until the final guest write; never use host
 // swprintf or reinterpret a guest character pointer as wchar_t*.
-bool ValidCodepoint(uint32_t c){return c<=0x10ffff&&(c<0xd800||c>0xdfff);}
-bool NextUtf8(std::string_view text,size_t& i,uint32_t& c){
-    if(i>=text.size())return false;
-    const uint8_t first=uint8_t(text[i++]);
-    if(first<0x80){c=first;return true;}
-    unsigned n=0;uint32_t min=0;
-    if(first>=0xc2&&first<=0xdf){n=1;c=first&31;min=0x80;}
-    else if(first>=0xe0&&first<=0xef){n=2;c=first&15;min=0x800;}
-    else if(first>=0xf0&&first<=0xf4){n=3;c=first&7;min=0x10000;}
-    else return false;
-    if(n>text.size()-i)return false;
-    while(n--){const uint8_t b=uint8_t(text[i++]);if((b&0xc0)!=0x80)return false;c=(c<<6)|(b&63);}
-    return c>=min&&ValidCodepoint(c);
-}
+using desktop::guest_utf8::SequenceBytes;
+using desktop::guest_utf8::Next;
 bool ReadWideChars(uint64_t address,std::string& out,size_t max,bool limited,size_t& count){
     count=0;out.clear();
     if(!address){out="(null)";if(limited&&out.size()>max)out.resize(max);count=out.size();return true;}
@@ -118,12 +107,12 @@ bool ReadNarrowChars(uint64_t address,std::string& out,size_t max,bool limited,s
         char bytes[4]{};uint8_t first=0;
         if(offset>=kMaxString||address>UINT64_MAX-offset||!vm::ReadGuest(address+offset,&first,1))return false;
         if(!first)return true;
-        const size_t n=first<0x80?1:first>=0xc2&&first<=0xdf?2:first>=0xe0&&first<=0xef?3:first>=0xf0&&first<=0xf4?4:0;
+        const size_t n=SequenceBytes(first);
         if(!n||n>kMaxString-offset||address>UINT64_MAX-offset-(n-1))return false;
         bytes[0]=char(first);
         if(n>1&&!vm::ReadGuest(address+offset+1,bytes+1,n-1))return false;
         size_t i=0;uint32_t value=0;
-        if(!NextUtf8(std::string_view(bytes,n),i,value))return false;
+        if(!Next(std::string_view(bytes,n),i,value))return false;
         if(n>kMaxString-out.size())return false;
         out.append(bytes,n);offset+=n;
     }
@@ -269,7 +258,7 @@ bool PrintWideBuffer(uintptr_t,Frame& f,std::string& error){
     std::vector<uint32_t> result;result.reserve(utf8.size()+1);
     for(size_t i=0;i<utf8.size();){
         uint32_t cp=0;
-        if(!NextUtf8(utf8,i,cp)){error="Invalid UTF-8 from guest swprintf";return false;}
+        if(!Next(utf8,i,cp)){error="Invalid UTF-8 from guest swprintf";return false;}
         result.push_back(cp);
     }
     const size_t count=result.size();

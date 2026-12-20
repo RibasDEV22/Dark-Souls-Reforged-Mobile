@@ -3,6 +3,8 @@
 // wchar_t is 32-bit and musl tm includes timezone fields.
 #include "common/virtual_memory.h"
 #include "platform/windows/posix_files.h"
+#include "platform/windows/guest_utf8.h"
+#include "hle/os/write_watch.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -46,6 +48,54 @@ inline size_t Wspn(const uint32_t* s,const uint32_t* set){
     size_t n=0;while(s[n]){size_t i=0;while(set[i]&&set[i]!=s[n])++i;if(!set[i])break;++n;}return n;
 }
 inline uint32_t* Wset(uint32_t* s,uint32_t c,size_t n){std::fill_n(s,n,c);return s;}
+// Guest fgetws returns UTF-32 units, not the host CRT's 16-bit wchar_t.
+// Decode UTF-8 explicitly from the opaque FILE stream. The CRT still owns
+// positioning, buffering and text-mode newline translation.
+inline uint32_t* Fgetws(uint32_t* dst,int n,FILE* file){
+    if(!dst||!file||n<=0){errno=EINVAL;return nullptr;}
+    const uint64_t address=reinterpret_cast<uintptr_t>(dst);
+    const size_t capacity=size_t(n);
+    if(address%alignof(uint32_t)||capacity>SIZE_MAX/sizeof(uint32_t)||
+       !vm::GuestWritable(address,capacity*sizeof(uint32_t))){errno=EFAULT;return nullptr;}
+    // Lock the FILE for the complete line, not per byte: readers of the
+    // same stream must not interleave UTF-8 continuation bytes.
+    struct FileLock {
+        FILE* f;explicit FileLock(FILE* p):f(p){_lock_file(f);}
+        ~FileLock(){_unlock_file(f);}
+    } lock(file);
+    uint32_t chunk[256]{};
+    size_t used=0,written=0;
+    auto flush=[&]{
+        if(!used)return true;
+        const uint64_t at=address+written*sizeof(uint32_t);
+        const size_t bytes=used*sizeof(uint32_t);
+        hle::os::WatchBeforeWrite(reinterpret_cast<void*>(uintptr_t(at)),bytes);
+        if(!vm::WriteGuest(at,chunk,bytes)){errno=EFAULT;return false;}
+        written+=used;used=0;return true;
+    };
+    while(written+used<capacity-1){
+        const int first=_fgetc_nolock(file);
+        if(first==EOF){
+            if(std::ferror(file)||written+used==0)return nullptr;
+            break;
+        }
+        const size_t bytes=guest_utf8::SequenceBytes(uint8_t(first));
+        if(!bytes){errno=EILSEQ;return nullptr;}
+        char encoded[4]{char(first),0,0,0};
+        for(size_t i=1;i<bytes;++i){
+            const int next=_fgetc_nolock(file);
+            if(next==EOF){if(!std::ferror(file))errno=EILSEQ;return nullptr;}
+            encoded[i]=char(next);
+        }
+        size_t pos=0;uint32_t cp=0;
+        if(!guest_utf8::Next(std::string_view(encoded,bytes),pos,cp)){errno=EILSEQ;return nullptr;}
+        chunk[used++]=cp;
+        if(used==sizeof(chunk)/sizeof(chunk[0])&&!flush())return nullptr;
+        if(cp=='\n')break;
+    }
+    chunk[used++]=0;
+    return flush()?dst:nullptr;
+}
 inline int64_t Atol(const char* s){return std::strtoll(s,nullptr,10);}
 inline int64_t Strtol(const char* s,char** end,int base){return std::strtoll(s,end,base);}
 inline uint64_t Strtoul(const char* s,char** end,int base){return std::strtoull(s,end,base);}

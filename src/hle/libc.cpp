@@ -66,8 +66,16 @@ struct LibcEntry {
 // fread can have the kernel read straight into the caller's buffer: a page the geometry write tracking made
 // read-only would fail it (EFAULT) instead of faulting, so the buffer's pages are released first.
 size_t TrackedFread(void* buf, size_t size, size_t n, FILE* f) {
-    if (size && n) dsr::hle::os::WatchBeforeWrite(buf, size * n);
-    return ::fread(buf, size, n, f);
+    if(size&&n){
+        if(n>SIZE_MAX/size){errno=EINVAL;return 0;}
+#if defined(_WIN32)
+        if(!dsr::vm::GuestWritable(reinterpret_cast<uintptr_t>(buf),size*n)){
+            errno=EFAULT;return 0;
+        }
+#endif
+        dsr::hle::os::WatchBeforeWrite(buf,size*n);
+    }
+    return ::fread(buf,size,n,f);
 }
 
 using d_d = double (*)(double);
@@ -127,6 +135,7 @@ const LibcEntry kDirect[] = {
 #if defined(_WIN32)
     {"fseek",DSR_HLE_TARGET(dsr::desktop::guest_libc::Seek)}, {"fseeko",DSR_HLE_TARGET(dsr::desktop::guest_libc::Seek)},
     {"ftell",DSR_HLE_TARGET(dsr::desktop::guest_libc::SeekTell)}, {"ftello",DSR_HLE_TARGET(dsr::desktop::guest_libc::SeekTell)},
+    {"fgetws",DSR_HLE_TARGET(dsr::desktop::guest_libc::Fgetws)},
 #else
     P(fseek), P(ftell), P(fseeko), P(ftello), P(fgetws),
 #endif

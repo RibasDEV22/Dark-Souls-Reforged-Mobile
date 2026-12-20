@@ -114,7 +114,10 @@ existing networking remain in place.
   strings, with UTF-8 narrow input, character-counted width/precision and
   LP64 numeric arguments. Unsupported format conversions (including
   binary128 printf, positional arguments and printf %n) still report an
-  explicit error; this is not full emulation/ABI verification.
+  explicit error. Desktop fgetws now decodes UTF-8 file data into bounded
+  UTF-32 guest buffers using the same decoder, while fread validates buffer
+  extent and rejects count overflow. Other guest locale encodings and full
+  stream ABI semantics remain unverified; this is not full emulation/ABI verification.
 - Validate AMD/other Windows Vulkan drivers, resizing, controls and performance,
   media formats, audio device changes, input contexts and save/load.
 - Validate Android regressions once the shared changes can be checked.
