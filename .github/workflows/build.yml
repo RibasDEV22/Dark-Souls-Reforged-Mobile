@@ -34,10 +34,110 @@ permissions:
   contents: read
 
 jobs:
+  # Main APKs are disposable CI artifacts, not release assets. Isolate the
+  # write-capable token here: never grant artifact deletion to a PR/build job.
+  cleanup-artifacts:
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.historical_sha == '') || (github.event_name == 'issues' && github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write
+      contents: read
+    concurrency:
+      group: dsrm-android-artifact-cleanup
+      cancel-in-progress: false
+    steps:
+      - name: Prune superseded automatic Android APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" > "$RUNNER_TEMP/dsrm-artifacts.json"
+          python3 - <<'PY'
+          import collections, datetime, json, os, re, subprocess, time
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          repo_id = int(os.environ["REPOSITORY_ID"])
+          this_run = int(os.environ["GITHUB_RUN_ID"])
+          cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+          cutoff = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+          main_name = re.compile(r"Dark-Souls-Reforged-Mobile-main-[0-9a-f]{12}\.apk(?:\.sha256)?|dsrm-main-[0-9a-f]{40}\.json")
+          legacy_names = {"Dark-Souls-Reforged-Mobile.apk", "Dark-Souls-Reforged-Mobile.apk.sha256"}
+          groups = collections.defaultdict(list)
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "dsrm-artifacts.json")) as f:
+              for page in json.load(f):
+                  for artifact in page["artifacts"]:
+                      run = artifact.get("workflow_run") or {}
+                      # Only our own main builds; do not touch PRs, historical
+                      # requests, desktop/Nexus reports, other repos or releases.
+                      if (run.get("head_branch") != "main" or
+                          run.get("head_repository_id") != repo_id or
+                          run.get("repository_id") != repo_id or
+                          not run.get("id") or run["id"] == this_run):
+                          continue
+                      name = artifact["name"]
+                      kind = "main" if main_name.fullmatch(name) else "legacy" if name in legacy_names else None
+                      if kind:
+                          groups[(kind, run["id"])].append(artifact)
+
+          def validated(kind, artifacts):
+              names = {a["name"] for a in artifacts if not a["expired"]}
+              if kind == "legacy":
+                  return legacy_names <= names
+              for apk in names:
+                  if not apk.endswith(".apk"):
+                      continue
+                  prefix = apk.removeprefix("Dark-Souls-Reforged-Mobile-main-").removesuffix(".apk")
+                  if apk + ".sha256" in names and any(
+                      n.startswith("dsrm-main-" + prefix) and n.endswith(".json") for n in names
+                  ):
+                      return True
+              return False
+
+          keep = set()
+          for kind, limit in (("main", 6), ("legacy", 2)):
+              complete = [(key, items) for key, items in groups.items()
+                          if key[0] == kind and validated(kind, items)]
+              complete.sort(key=lambda pair: max(a["created_at"] for a in pair[1]), reverse=True)
+              keep.update(key for key, _ in complete[:limit])
+
+          deleted = freed = 0
+          for key, items in groups.items():
+              if key in keep or any(a["created_at"] >= cutoff for a in items):
+                  continue
+              # Avoid touching intermediate uploads from a still-running job.
+              status, event = subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/actions/runs/{key[1]}", "--jq", "[.status,.event] | @tsv"],
+                  text=True).strip().split("\t")
+              if status != "completed" or (key[0] == "legacy" and event != "push"):
+                  continue
+              # Delete the APK first (the space-consuming file), then its
+              # checksum and provenance; incomplete groups cannot be reused.
+              for artifact in sorted(items, key=lambda a: -a["size_in_bytes"]):
+                  result = subprocess.run(
+                      ["gh", "api", "--method", "DELETE", "--silent",
+                       f"repos/{repo}/actions/artifacts/{artifact['id']}"],
+                      text=True, capture_output=True)
+                  if result.returncode:
+                      if "HTTP 404" in result.stderr:
+                          continue  # expired or removed since the listing
+                      raise RuntimeError(result.stderr.strip() or "Artifact deletion failed")
+                  deleted += 1
+                  freed += artifact["size_in_bytes"]
+                  print(f"Deleted superseded CI artifact {artifact['id']}: {artifact['name']}", flush=True)
+                  time.sleep(0.5)  # be gentle on the destructive API rate limit
+          summary = f"Pruned {deleted} automatic Android artifacts ({freed / 1024**2:.1f} MiB); retained six validated main builds and two legacy builds where available."
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(summary + "\n")
+          PY
+
   # Every distributable artifact is a non-debuggable Release APK with a
   # monotonically increasing versionCode and the established community key.
   android-apk:
-    if: ${{ github.event_name != 'issues' || (github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ')) }}
+    needs: cleanup-artifacts
+    if: ${{ !cancelled() && (github.event_name != 'issues' || (github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] '))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -545,6 +645,7 @@ jobs:
           archive: false
           overwrite: true
           if-no-files-found: error
+          retention-days: ${{ env.BUILD_MODE == 'historical' && '0' || '7' }}
 
       - uses: actions/upload-artifact@v7
         if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
@@ -553,6 +654,7 @@ jobs:
           archive: false
           overwrite: true
           if-no-files-found: error
+          retention-days: ${{ env.BUILD_MODE == 'historical' && '0' || '7' }}
 
       - name: Recheck main after APK and checksum upload
         id: final_freshness
@@ -594,6 +696,7 @@ jobs:
           archive: false
           overwrite: true
           if-no-files-found: error
+          retention-days: ${{ env.BUILD_MODE == 'historical' && '0' || '7' }}
 
       # Function addresses of this build's native library, in the job log (the profiler logs dsr+0x... offsets).
       - name: Symbol table
