@@ -130,8 +130,8 @@ final class CommunicationOverlay {
         }
         int measure = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
         dock.measure(measure, measure);
-        position.y = TouchControls.chatDockY(position.x, position.y, dock.getMeasuredWidth(), dock.getMeasuredHeight(), dp(10));
-        if (position.y < 0) {
+        position.x = TouchControls.chatDockX(position.x, position.y, dock.getMeasuredWidth(), dock.getMeasuredHeight(), dp(10));
+        if (position.x < 0) {
             dock = null;
             launcher = null;
             microphone = null;
