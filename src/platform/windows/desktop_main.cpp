@@ -3,6 +3,7 @@
 #include "platform/windows/desktop_input.h"
 #include "platform/windows/desktop_launcher.h"
 #include "platform/windows/desktop_lobby.h"
+#include "platform/windows/window_dpi.h"
 #include <objbase.h>
 #include "platform/windows/posix_files.h"
 #include "arch/arch.h"
@@ -114,6 +115,7 @@ void ShowTextRequest(){
         if(g_text_creating||g_text_window||!g_text_request)return;
         req=std::move(g_text_request);g_text_creating=true;
     }
+    desktop::dpi::ScopedDialog dialog_dpi;
     WNDCLASSW wc{};wc.lpfnWndProc=TextProc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"DSRMTextInput";
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
     RegisterClassW(&wc);
@@ -324,6 +326,7 @@ void Usage(){
 }
 }
 int wmain(int argc,wchar_t** argv){
+    dsr::desktop::dpi::Enable(); // before native HWNDs and COM dialogs
     if(argc==2&&std::wcscmp(argv[1],L"--help")==0){Usage();return 0;}
     const bool launcher=argc==1;
     const bool gpu=argc==2&&std::wcscmp(argv[1],L"--gpu")==0;

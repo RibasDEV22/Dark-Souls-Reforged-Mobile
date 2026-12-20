@@ -1,4 +1,5 @@
 #include "platform/windows/desktop_lobby.h"
+#include "platform/windows/window_dpi.h"
 #include "platform/windows/posix_files.h"
 #include <winhttp.h>
 #include <boost/json/src.hpp>
@@ -204,6 +205,7 @@ LRESULT CALLBACK Proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
 }
 }
 void ShowLobbyDirectory(HWND owner){
+    dpi::ScopedDialog dialog_dpi;
     Dialog state;
     WNDCLASSW wc{};
     wc.hInstance=GetModuleHandleW(nullptr);wc.lpfnWndProc=Proc;

@@ -1,8 +1,10 @@
 #include "platform/windows/desktop_launcher.h"
 #include "platform/windows/desktop_lobby.h"
+#include "platform/windows/window_dpi.h"
 #include "runtime/runtime.h"
 #include "hle/nvn/enhanced_rendering/live_settings.h"
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <shellapi.h>
 #include <objbase.h>
 #include <fstream>
@@ -148,6 +150,38 @@ void DesktopSettings::Apply(RuntimeConfig& cfg) const{
     }
 }
 bool DesktopSettings::PickFolder(HWND owner){
+    // Modern COM shell picker returns an allocated full Unicode path rather
+    // than forcing the selected folder through a fixed MAX_PATH buffer.
+    IFileOpenDialog* dialog=nullptr;
+    if(SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,
+                                 IID_IFileOpenDialog,reinterpret_cast<void**>(&dialog)))&&dialog){
+        struct Release {IFileOpenDialog* p;~Release(){p->Release();}} release{dialog};
+        FILEOPENDIALOGOPTIONS options{};
+        if(FAILED(dialog->GetOptions(&options))||
+           FAILED(dialog->SetOptions(static_cast<FILEOPENDIALOGOPTIONS>(options|FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST))))return false;
+        dialog->SetTitle(L"Select local game directory containing exefs/main");
+        if(!directory.empty()){
+            IShellItem* initial=nullptr;
+            if(SUCCEEDED(SHCreateItemFromParsingName(directory.c_str(),nullptr,IID_IShellItem,
+                                                     reinterpret_cast<void**>(&initial)))&&initial){
+                dialog->SetFolder(initial);initial->Release();
+            }
+        }
+        if(FAILED(dialog->Show(owner)))return false;
+        IShellItem* item=nullptr;
+        if(FAILED(dialog->GetResult(&item))||!item)return false;
+        PWSTR selected=nullptr;
+        const HRESULT hr=item->GetDisplayName(SIGDN_FILESYSPATH,&selected);
+        item->Release();
+        std::filesystem::path folder;
+        if(SUCCEEDED(hr)&&selected)folder=selected;
+        CoTaskMemFree(selected);
+        if(!ValidFolder(folder)){
+            MessageBoxW(owner,L"Select a folder containing exefs/main. No game data is included.",L"DSRM Desktop",MB_ICONWARNING);return false;
+        }
+        directory=std::move(folder);return true;
+    }
+    // Legacy Shell fallback only if the modern COM dialog is unavailable.
     BROWSEINFOW bi{};bi.hwndOwner=owner;bi.lpszTitle=L"Select your local game directory containing exefs/main";
     bi.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE|BIF_EDITBOX;
     PIDLIST_ABSOLUTE id=SHBrowseForFolderW(&bi);
@@ -157,6 +191,7 @@ bool DesktopSettings::PickFolder(HWND owner){
     directory=p;return true;
 }
 bool DesktopSettings::Launch(){
+    dpi::ScopedDialog dialog_dpi;
     WNDCLASSW wc{};wc.hInstance=GetModuleHandleW(nullptr);wc.lpfnWndProc=LauncherProc;
     wc.lpszClassName=L"DSRMLauncher";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);RegisterClassW(&wc);
@@ -260,7 +295,7 @@ void ResizeWindowClient(HWND w,int height){
     RECT border{0,0,0,0};
     const auto style=DWORD(GetWindowLongPtrW(w,GWL_STYLE));
     const auto ex=DWORD(GetWindowLongPtrW(w,GWL_EXSTYLE));
-    if(!AdjustWindowRectEx(&border,style,FALSE,ex))return;
+    if(!dpi::AdjustFrame(w,&border,style,ex))return;
     const int extra_w=border.right-border.left,extra_h=border.bottom-border.top;
     const int max_w=int(mi.rcWork.right-mi.rcWork.left)-extra_w;
     const int max_h=int(mi.rcWork.bottom-mi.rcWork.top)-extra_h;

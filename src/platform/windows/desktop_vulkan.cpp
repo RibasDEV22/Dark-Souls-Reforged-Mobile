@@ -11,6 +11,20 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     // Lifetime belongs to VulkanHost. Keep the window alive until the Vulkan
     // surface has been destroyed; never close it from a background thread.
     if(message==WM_SETCURSOR && LOWORD(l)==HTCLIENT && GetPropW(hwnd,L"DSRMCaptured")){SetCursor(nullptr);return TRUE;}
+    if(message==WM_DPICHANGED){
+        const auto suggested=reinterpret_cast<const RECT*>(l);
+        if(suggested){
+            RECT rect=*suggested;
+            const auto style=GetWindowLongPtrW(hwnd,GWL_STYLE);
+            // Borderless output follows the complete physical monitor.
+            if(style&WS_POPUP){
+                MONITORINFO monitor{sizeof(monitor)};
+                if(GetMonitorInfoW(MonitorFromRect(&rect,MONITOR_DEFAULTTONEAREST),&monitor))rect=monitor.rcMonitor;
+            }
+            SetWindowPos(hwnd,nullptr,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+        return 0;
+    }
     if (message == WM_CLOSE) { PostQuitMessage(0); return 0; }
     return DefWindowProcW(hwnd, message, w, l);
 }

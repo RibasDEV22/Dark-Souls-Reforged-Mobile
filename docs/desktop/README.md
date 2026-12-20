@@ -77,7 +77,10 @@ post-processing, materials/shadows, reconstruction, presentation and
 performance categories. The common live-setting queue is used for supported
 changes; no independent PC renderer or shader pack is maintained.
 Windowed output sizes are 960x540, 1280x720, 1600x900 and 1920x1080,
-fitted to available monitor space. These are presentation sizes, not
+fitted to available monitor space. The render HWND is per-monitor DPI-aware
+(on supported Windows versions); native launcher/text/lobby dialogs use
+Windows GDI scaling, and the folder picker uses the modern Unicode shell
+dialog when available. These are presentation sizes, not
 a claim of native 1080p guest rendering. Internal resolution (50/75/100%
 of 720p), HUD/effects target (720/900/1080), shadow maps, background
 pipeline compilation and 30/60 FPS cap apply at the next launch.

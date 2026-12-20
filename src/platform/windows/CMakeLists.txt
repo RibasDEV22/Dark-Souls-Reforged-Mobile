@@ -91,7 +91,7 @@ target_link_libraries(dsrm_desktop_core PUBLIC dynarmic Threads::Threads user32 
 dsr_attach_shaders(dsrm_desktop_core)
 
 add_executable(dsrm_desktop desktop_main.cpp desktop_vulkan.cpp desktop_launcher.cpp desktop_lobby.cpp)
-target_link_libraries(dsrm_desktop PRIVATE dsrm_desktop_core shell32 ole32 gdi32 winhttp)
+target_link_libraries(dsrm_desktop PRIVATE dsrm_desktop_core shell32 ole32 gdi32 winhttp uuid)
 # Compatible builds are identified by their actual desktop revision, never
 # by a copied Android version string. Keep the ID within the lobby's limit.
 set(_desktop_build "desktop-${DSR_BUILD_ID}")
