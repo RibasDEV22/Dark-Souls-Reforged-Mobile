@@ -77,6 +77,7 @@ list(FILTER DESKTOP_CORE_SOURCES EXCLUDE REGEX "/common/(crash|profiler)[.]cpp$"
 add_library(dsrm_desktop_core OBJECT ${DESKTOP_CORE_SOURCES}
     "${DSR_SRC}/arch/x64/guest_abi.cpp"
     "${DSR_SRC}/arch/x64/guest_printf.cpp"
+    "${DSR_SRC}/arch/x64/guest_quad.cpp"
     "${DSR_SRC}/arch/x64/dynarmic_guest.cpp"
     desktop_diagnostics.cpp desktop_audio.cpp desktop_input.cpp desktop_media.cpp)
 target_include_directories(dsrm_desktop_core PUBLIC "${DSR_SRC}"

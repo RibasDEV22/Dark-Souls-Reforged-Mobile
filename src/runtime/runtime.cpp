@@ -20,6 +20,7 @@
 #include "platform/graphics_host.h"
 #if defined(DSR_X64_GUEST_BACKEND)
 #include "arch/x64/guest_printf.h"
+#include "arch/x64/guest_quad.h"
 #endif
 #include "hle/os/os.h"
 #include "hle/registry.h"
@@ -81,6 +82,7 @@ bool LoadGame(const RuntimeConfig& cfg, std::string* err) {
     rt.config = cfg;
 #if defined(DSR_X64_GUEST_BACKEND)
     arch::x64::RegisterGuestPrintfBridges();
+    arch::x64::RegisterGuestQuadBridges();
 #endif
     std::vector<uint8_t> file;
     const std::string exefs = cfg.game_dir + "/exefs/";

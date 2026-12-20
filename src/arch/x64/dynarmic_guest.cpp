@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <unordered_set>
+#include <exception>
 
 namespace dsr::arch::x64 {
 namespace {
@@ -49,6 +50,8 @@ struct Context final : Dynarmic::A64::UserCallbacks {
     size_t cpu = kProcessors;
     uint64_t tls = 0, tls_ro = 0, ticks = kSlice;
     uint64_t cached_epoch = 0, active_sp = 0, active_return = 0, active_fp = 0;
+    uint32_t thread_fpcr=0,thread_fpsr=0;
+    Frame* active_frame=nullptr;
     void* tls_page = nullptr;
     uint32_t svc = 0;
     uint64_t svc_pc = 0;
@@ -275,6 +278,16 @@ bool Execute(Frame& frame, std::string& error) {
         if(!WriteMemory(frame.sp,frame.stack_args.data(),bytes)){error="Cannot initialize guest stack arguments";return false;}
         frame.stack_args.clear();
     }
+    // Callback ABI: preserve the suspended guest's callee-saved registers
+    // and floating-point control state. The first thread entry starts with
+    // architectural reset values; independent subsequent calls keep FP state.
+    if(c.active_frame){
+        for(unsigned i=19;i<=29;++i)frame.x[i]=c.active_frame->x[i];
+        for(unsigned i=8;i<=15;++i)frame.v[i]=c.active_frame->v[i];
+        frame.fpcr=c.active_frame->fpcr;frame.fpsr=c.active_frame->fpsr;
+    }else{
+        frame.fpcr=c.thread_fpcr;frame.fpsr=c.thread_fpsr;
+    }
     frame.x[30] = kReturnPC;
     c.Load(frame);
 
@@ -287,7 +300,11 @@ bool Execute(Frame& frame, std::string& error) {
         if(!c.fault.empty()){char pc[40]{};std::snprintf(pc,sizeof(pc)," (PC=0x%llx)",(unsigned long long)frame.pc);error=c.fault+pc;return false;}
         if (Dynarmic::Has(stop, Dynarmic::HaltReason::MemoryAbort)) { error = "Guest memory abort"; return false; }
         if (!Dynarmic::Has(stop, Dynarmic::HaltReason::UserDefined1)) continue;
-        if (c.svc == kReturnSVC && c.svc_pc == kReturnPC) return true;
+        if (c.svc == kReturnSVC && c.svc_pc == kReturnPC) {
+            if(c.active_frame){c.active_frame->fpcr=frame.fpcr;c.active_frame->fpsr=frame.fpsr;}
+            else{c.thread_fpcr=frame.fpcr;c.thread_fpsr=frame.fpsr;}
+            return true;
+        }
         loader::GuestThunk thunk{};
         if (c.svc != kThunkSVC || !loader::FindGuestThunk(c.svc_pc, &thunk)) {
             error="Unimplemented guest supervisor call "+std::to_string(c.svc)+" at "+std::to_string(c.svc_pc);return false;
@@ -320,15 +337,22 @@ bool Execute(Frame& frame, std::string& error) {
             frame.x[0]=value?value:1;
             resume=frame.x[30];
         } else {
-            const uint64_t saved_sp = c.active_sp, saved_ret=c.active_return,saved_fp=c.active_fp;
-            c.active_sp = frame.sp; c.active_return=frame.x[30]; c.active_fp=frame.x[29];
-            bool ok;
-            if(thunk.target==uintptr_t(&dsr_unimplemented_entry)) {
-                frame.x[0]=dsr_hle_unimplemented(thunk.data); ok=true;
-            } else if(thunk.target==uintptr_t(&dsr_unimplemented_named_entry)) {
-                frame.x[0]=dsr_hle_unimplemented_named(reinterpret_cast<const char*>(thunk.data)); ok=true;
-            } else ok = DispatchBridge(thunk.target, frame, error);
-            c.active_sp = saved_sp; c.active_return=saved_ret; c.active_fp=saved_fp;
+            struct ActiveScope {
+                Context& c;uint64_t sp,ret,fp;Frame* prior;
+                ActiveScope(Context& ctx,Frame& f):c(ctx),sp(c.active_sp),ret(c.active_return),fp(c.active_fp),prior(c.active_frame){
+                    c.active_sp=f.sp;c.active_return=f.x[30];c.active_fp=f.x[29];c.active_frame=&f;
+                }
+                ~ActiveScope(){c.active_sp=sp;c.active_return=ret;c.active_fp=fp;c.active_frame=prior;}
+            } scope(c,frame);
+            bool ok=false;
+            try{
+                if(thunk.target==uintptr_t(&dsr_unimplemented_entry)) {
+                    frame.x[0]=dsr_hle_unimplemented(thunk.data); ok=true;
+                } else if(thunk.target==uintptr_t(&dsr_unimplemented_named_entry)) {
+                    frame.x[0]=dsr_hle_unimplemented_named(reinterpret_cast<const char*>(thunk.data)); ok=true;
+                } else ok=DispatchBridge(thunk.target,frame,error);
+            }catch(const std::exception& e){error=std::string("Host HLE exception: ")+e.what();}
+            catch(...){error="Unknown host HLE exception";}
             if (!ok) return false;
         }
         frame.pc = resume;
