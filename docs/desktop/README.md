@@ -7,9 +7,13 @@ to the same core, Vulkan backend, generated shaders and public HLE modules as
 Android. It is **not a verified playable release**. The desktop CI run 50650514978 advanced past the previous Dynarmic/mcl
 integer-sequence failure but stopped compiling reg_alloc.cpp because the
 pinned fmt ostream header depended on private libc++ header __std_stream.
-The Windows CMake configuration now removes that optional private console
-path in favor of public ostream writes. This fix has not been compiled yet;
-no new test suite or desktop workflow dispatch was performed.
+The Windows CMake configuration removes that optional private console path
+in favor of public ostream writes. CI run 50651895447 passed that blocker
+and reached the native core, where the SDK did not expose two Interlocked
+aliases. Scalar compare-and-swap now uses compiler atomics and aligned
+128-bit compare-and-swap uses CMPXCHG16B, without a libatomic dependency.
+The latest fix awaits compilation; no new test suite or workflow dispatch
+was performed in this patch.
 
 ### Build and start
 

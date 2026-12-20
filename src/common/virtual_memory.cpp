@@ -140,20 +140,38 @@ bool CompareWriteGuest(uint64_t address, const void* expected, const void* value
         if(!PageAccess(it,address,size,kCommitted|Write))return false;
     }else if(!InRanges(r.shared,address,size)||!VerifyPages(address,size,true,false))return false;
     auto* p = reinterpret_cast<void*>(address);
-    // Interlocked CAS shares ordering with native host code for aligned scalar
-    // atomics; 128-bit pairs use the x64 compare-exchange primitive.
-    switch (size) {
-    case 1: { char a,b; std::memcpy(&a,expected,1); std::memcpy(&b,value,1);
-        return InterlockedCompareExchange8(static_cast<volatile char*>(p), b, a) == a; }
-    case 2: { short a,b; std::memcpy(&a,expected,2); std::memcpy(&b,value,2);
-        return InterlockedCompareExchange16(static_cast<volatile short*>(p), b, a) == a; }
-    case 4: { long a,b; std::memcpy(&a,expected,4); std::memcpy(&b,value,4);
-        return InterlockedCompareExchange(static_cast<volatile long*>(p), b, a) == a; }
-    case 8: { long long a,b; std::memcpy(&a,expected,8); std::memcpy(&b,value,8);
-        return InterlockedCompareExchange64(static_cast<volatile long long*>(p), b, a) == a; }
-    case 16: { alignas(16) long long a[2],b[2]; std::memcpy(a,expected,16); std::memcpy(b,value,16);
-        return InterlockedCompareExchange128(static_cast<volatile long long*>(p), b[1], b[0], a) != 0; }
-    default: return false;
+    // GNU-style Clang/GCC on Windows do not consistently expose every
+    // MSVC Interlocked intrinsic through windows.h. Use compiler atomics
+    // for the scalar sizes, preserving sequentially consistent ordering.
+    const auto scalar=[&]<class T>(){
+        static_assert(__atomic_always_lock_free(sizeof(T),nullptr));
+        T a{},b{};std::memcpy(&a,expected,sizeof(T));std::memcpy(&b,value,sizeof(T));
+        return __atomic_compare_exchange_n(static_cast<T*>(p),&a,b,false,
+                                           __ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);
+    };
+    switch(size){
+    case 1:return scalar.template operator()<uint8_t>();
+    case 2:return scalar.template operator()<uint16_t>();
+    case 4:return scalar.template operator()<uint32_t>();
+    case 8:return scalar.template operator()<uint64_t>();
+    case 16:{
+        // Windows x64 uses CMPXCHG16B for aligned 128-bit compare-and-swap.
+        // Avoid unavailable SDK aliases and external libatomic calls; a
+        // software lock would not be atomic against native host accesses.
+        static const bool supported=IsProcessorFeaturePresent(PF_COMPARE_EXCHANGE128)!=FALSE;
+        if(!supported)return false;
+        struct alignas(16) Pair{uint64_t lo,hi;};
+        static_assert(sizeof(Pair)==16);
+        Pair before{},after{};
+        std::memcpy(&before,expected,16);std::memcpy(&after,value,16);
+        uint8_t matched;
+        __asm__ volatile("lock cmpxchg16b %1\n\tsetz %0"
+            : "=q"(matched),"+m"(*static_cast<Pair*>(p)),"+a"(before.lo),"+d"(before.hi)
+            : "b"(after.lo),"c"(after.hi)
+            : "cc","memory");
+        return matched!=0;
+    }
+    default:return false;
     }
 }
 #endif
