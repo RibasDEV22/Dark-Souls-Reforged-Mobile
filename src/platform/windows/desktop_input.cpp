@@ -2,6 +2,7 @@
 #include <xinput.h>
 #include <algorithm>
 #include <cmath>
+#include "runtime/input_context.h"
 
 namespace dsr::desktop {
 namespace {
@@ -25,29 +26,88 @@ void Stick(int32_t x, int32_t y, int dead, int32_t& outx, int32_t& outy) {
 bool DesktopInput::Attach(HWND window) {
     if (!window || !IsWindow(window)) return false;
     RAWINPUTDEVICE device{0x01, 0x02, 0, window};
-    window_ = window;
-    return RegisterRawInputDevices(&device, 1, sizeof(device)) != FALSE;
+    window_=window;
+    dsr::input::SetTouch(0,0,0,0,0);
+    dsr::input::SetTouchSwipe(false);
+    registered_=RegisterRawInputDevices(&device,1,sizeof(device))!=FALSE;
+    return registered_;
 }
-void DesktopInput::Detach() {
-    RAWINPUTDEVICE device{0x01, 0x02, RIDEV_REMOVE, nullptr};
-    RegisterRawInputDevices(&device, 1, sizeof(device));
-    window_ = nullptr;
-    dx_ = dy_ = 0;
+void DesktopInput::Clear() {
+    dx_=dy_=0;last_mouse_=0;until_.fill(0);direct_=false;
+    dsr::input::SetDesktopMouseActive(false);
     dsr::input::SetPad({});
 }
+void DesktopInput::ReleaseCapture() {
+    if(captured_){ClipCursor(nullptr);RemovePropW(window_,L"DSRMCaptured");SetCursor(LoadCursorW(nullptr,IDC_ARROW));}
+    captured_=false;Clear();
+}
+void DesktopInput::Detach() {
+    ReleaseCapture();
+    if(registered_){RAWINPUTDEVICE device{0x01,0x02,RIDEV_REMOVE,nullptr};RegisterRawInputDevices(&device,1,sizeof(device));}
+    window_=nullptr;registered_=false;
+}
+void DesktopInput::SetSuspended(bool suspended) {
+    if(suspended_==suspended)return;
+    suspended_=suspended;wait_release_=true;ReleaseCapture();
+}
+void DesktopInput::SetCaptureEnabled(bool enabled) {
+    capture_enabled_=enabled;
+    if(!enabled)ReleaseCapture();
+}
+void DesktopInput::SetOptions(float sensitivity,bool invert,bool swap) {
+    sensitivity_=std::clamp(sensitivity,.25f,4.f);invert_=invert;swap_=swap;Clear();
+}
+void DesktopInput::RefreshCapture(bool menu) {
+    bool desired=window_&&registered_&&foreground_&&!suspended_&&capture_enabled_&&!menu&&mouse_mode_;
+    if(!desired){if(captured_)ReleaseCapture();return;}
+    RECT r{};if(!GetClientRect(window_,&r)||r.right<=0||r.bottom<=0){ReleaseCapture();return;}
+    POINT tl{r.left,r.top},br{r.right,r.bottom};
+    if(!ClientToScreen(window_,&tl)||!ClientToScreen(window_,&br)){ReleaseCapture();return;}
+    RECT screen{tl.x,tl.y,br.x,br.y};
+    if(ClipCursor(&screen)){
+        if(!captured_){SetPropW(window_,L"DSRMCaptured",reinterpret_cast<HANDLE>(1));SetCursor(nullptr);}
+        captured_=true;
+    }else ReleaseCapture();
+}
+bool DesktopInput::Held(int key) const {
+    return Key(key)||(key>=0&&key<int(until_.size())&&until_[key]>GetTickCount64());
+}
+void DesktopInput::OnKey(WPARAM key,bool down) {
+    if(!down||key>=until_.size()||suspended_||!window_||GetForegroundWindow()!=window_)return;
+    until_[key]=GetTickCount64()+42;mouse_mode_=true;
+}
 void DesktopInput::OnRawInput(HRAWINPUT handle) {
-    if (!window_ || GetForegroundWindow() != window_) return;
-    RAWINPUT input{};
-    UINT bytes = sizeof(input);
-    if (GetRawInputData(handle, RID_INPUT, &input, &bytes, sizeof(RAWINPUTHEADER)) == UINT(-1) ||
-        input.header.dwType != RIM_TYPEMOUSE || (input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) return;
-    dx_ = LONG(std::clamp<int64_t>(int64_t(dx_) + input.data.mouse.lLastX, -4096, 4096));
-    dy_ = LONG(std::clamp<int64_t>(int64_t(dy_) + input.data.mouse.lLastY, -4096, 4096));
+    if(!window_||suspended_||GetForegroundWindow()!=window_||IsIconic(window_))return;
+    RAWINPUT raw{};UINT bytes=sizeof(raw);
+    if(GetRawInputData(handle,RID_INPUT,&raw,&bytes,sizeof(RAWINPUTHEADER))==UINT(-1)||raw.header.dwType!=RIM_TYPEMOUSE)return;
+    const auto& m=raw.data.mouse;
+    if(m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN)OnKey(VK_LBUTTON,true);
+    if(m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN)OnKey(VK_RBUTTON,true);
+    if(m.usButtonFlags&RI_MOUSE_MIDDLE_BUTTON_DOWN)OnKey(VK_MBUTTON,true);
+    if(m.usFlags&MOUSE_MOVE_ABSOLUTE)return;
+    if(!m.lLastX&&!m.lLastY)return;
+    if(!capture_enabled_||input_context::Menu(input_context::Current()))return;
+    mouse_mode_=true;last_mouse_=GetTickCount64();
+    float x=float(m.lLastX)*sensitivity_, y=float(m.lLastY)*sensitivity_*(invert_?1.f:-1.f);
+    if(dsr::input::DesktopMouseHookReady()){
+        dsr::input::SetDesktopMouseActive(true);direct_=true;
+        dsr::input::AddDesktopMouseCounts(x*.045f,y*.045f);
+    }else{
+        dx_=std::clamp(dx_+x,-4096.f,4096.f);dy_=std::clamp(dy_+y,-4096.f,4096.f);
+    }
 }
 dsr::input::PadState DesktopInput::Poll() {
     using namespace dsr::input;
-    PadState out;
-    if (!window_ || GetForegroundWindow() != window_ || IsIconic(window_)) { dx_=dy_=0; return out; }
+    PadState out{};
+    bool focused=window_&&GetForegroundWindow()==window_&&!IsIconic(window_);
+    if(!focused||suspended_){if(foreground_||captured_)ReleaseCapture();foreground_=false;wait_release_=true;return out;}
+    foreground_=true;
+    bool menu=input_context::Menu(input_context::Current());
+    if(wait_release_){
+        bool pressed=false;
+        for(int k=1;k<256;++k)if(Key(k)){pressed=true;break;}
+        if(pressed){Clear();return out;}wait_release_=false;
+    }
     if (auto get = InputAPI()) {
         for (DWORD i=0; i<XUSER_MAX_COUNT; ++i) {
             XINPUT_STATE state{};
@@ -69,22 +129,44 @@ dsr::input::PadState DesktopInput::Poll() {
             break;
         }
     }
-    auto button=[&](int key, Button b){ if(Key(key)) out.buttons |= b; };
-    int x=int(Key('D'))-int(Key('A')), y=int(Key('W'))-int(Key('S'));
-    if (x || y) {
-        int magnitude=(x && y)?23170:32767;
-        out.lx=x*magnitude; out.ly=y*magnitude;
+    if(out.rx||out.ry){mouse_mode_=false;}
+    // Keyboard input and motion select mouse mode; physical controller is still available.
+    if(Held('W')||Held('A')||Held('S')||Held('D')||Held(VK_LBUTTON)||Held(VK_RBUTTON))mouse_mode_=true;
+    RefreshCapture(menu);
+    bool use_direct=registered_&&captured_&&!menu&&mouse_mode_&&DesktopMouseHookReady();
+    if(use_direct!=direct_){SetDesktopMouseActive(use_direct);direct_=use_direct;}
+    if(!menu&&capture_enabled_&&mouse_mode_&&!use_direct){
+        if(GetTickCount64()-last_mouse_<=30){
+            out.rx=int(std::clamp(dx_*1100.f,-32767.f,32767.f));
+            out.ry=int(std::clamp(dy_*1100.f,-32767.f,32767.f));
+            dx_*=.42f;dy_*=.42f;
+        }else dx_=dy_=0;
+    }else{dx_=dy_=0;}
+    const Button confirm=swap_?kB:kA, cancel=swap_?kA:kB;
+    auto button=[&](int key, Button b){if(Held(key))out.buttons|=b;};
+    int x=int(Held('D'))-int(Held('A')),y=int(Held('W'))-int(Held('S'));
+    if(x||y){
+        if(menu){
+            if(x<0)out.buttons|=kLeft;if(x>0)out.buttons|=kRight;
+            if(y<0)out.buttons|=kDown;if(y>0)out.buttons|=kUp;
+        }else{
+            int mag=Held(VK_MENU)?(x&&y?10500:14800):(x&&y?23170:32767);
+            out.lx=x*mag;out.ly=y*mag;
+        }
     }
-    if (dx_ || dy_) {
-        out.rx=int(std::clamp<int64_t>(int64_t(dx_)*1100,-32767,32767));
-        out.ry=int(std::clamp<int64_t>(-int64_t(dy_)*1100,-32767,32767));
+    button(VK_ESCAPE,kPlus);
+    button(VK_LEFT,kLeft);button(VK_RIGHT,kRight);button(VK_UP,kUp);button(VK_DOWN,kDown);
+    button('G',kMinus);
+    if(menu){
+        button('E',confirm);button(VK_RETURN,confirm);button(VK_BACK,cancel);button(VK_SPACE,cancel);
+        button('R',kY);button('F',kX);
+    }else{
+        button('E',confirm);button(VK_SPACE,cancel);button('R',kY);button('F',kX);
+        button('Q',kStickR);button(VK_MBUTTON,kStickR);button('C',kStickL);
+        bool shift=Held(VK_SHIFT);
+        if(Held(VK_LBUTTON))out.buttons|=shift?kZR:kR;
+        if(Held(VK_RBUTTON))out.buttons|=(shift||Held(VK_CONTROL))?kZL:kL;
     }
-    dx_=dy_=0;
-    button('E',kA); button(VK_SPACE,kB); button('R',kX); button('F',kY);
-    button(VK_LBUTTON,kR); button(VK_RBUTTON,kZR);
-    button(VK_LSHIFT,kL); button(VK_LCONTROL,kZL);
-    button('Q',kStickR); button(VK_ESCAPE,kPlus); button(VK_TAB,kMinus);
-    button(VK_LEFT,kLeft); button(VK_RIGHT,kRight); button(VK_UP,kUp); button(VK_DOWN,kDown);
     return out;
 }
 } // namespace dsr::desktop

@@ -73,6 +73,12 @@ public:
                                 uint32_t scratch_offset, uint32_t* branch, std::string* err,
                                 uint32_t observe_offset = UINT32_MAX);
 
+#if defined(DSR_X64_GUEST_BACKEND)
+    // A stable, startup-only conditional camera redirect. The flag is guest
+    // data, never rewritten executable code while a JIT thread is running.
+    uintptr_t DesktopCameraFlag() const { return base_ + size_ + 3 * host_page_; }
+    bool ConditionalDesktopRedirect(uint64_t off,uint32_t expected,uint32_t alternate_branch,std::string* err);
+#endif
     // Redirect a verified non-branch instruction to an alternate native case only
     // for the published owner and Estus action states. Startup-only; no host call.
     bool ConditionalEstusCase(uint64_t off,uint32_t expected,uint64_t alternate,
@@ -105,6 +111,12 @@ private:
     size_t size_ = 0;       // reserved size (page aligned)
     size_t host_page_ = 4096;
     size_t conditional_veneer_count_ = 0;
+#if defined(DSR_X64_GUEST_BACKEND)
+    size_t desktop_veneer_count_=0;
+    static constexpr size_t kExtraPages=5;
+#else
+    static constexpr size_t kExtraPages=3;
+#endif
     std::vector<int> page_prot_;  // each host page's protection as Protect set it (WriteReadOnly restores it)
     std::vector<ImportBinding> imports_;
     std::vector<std::pair<const void*,size_t>> call_veneers_; // callback -> offset in shared veneer page

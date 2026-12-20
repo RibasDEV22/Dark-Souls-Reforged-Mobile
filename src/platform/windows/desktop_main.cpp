@@ -1,6 +1,8 @@
 // Win64 front end for the shared NSO loader, HLE and NVN Vulkan runtime.
 #include "platform/windows/desktop_vulkan.h"
 #include "platform/windows/desktop_input.h"
+#include "platform/windows/desktop_launcher.h"
+#include <objbase.h>
 #include "platform/windows/posix_files.h"
 #include "arch/arch.h"
 #include "common/log.h"
@@ -82,11 +84,8 @@ void ShowTextRequest(){
     CreateWindowW(L"BUTTON",L"Cancel",WS_CHILD|WS_VISIBLE|WS_TABSTOP,342,55,90,28,dialog,reinterpret_cast<HMENU>(IDCANCEL),wc.hInstance,nullptr);
     EnableWindow(g_window,FALSE);ShowWindow(dialog,SW_SHOW);SetFocus(edit);
 }
-bool SetupConfig(const std::filesystem::path& dir, RuntimeConfig& cfg,std::string& error){
-    namespace fs=std::filesystem;
-    std::error_code ec;
-    const auto game=fs::absolute(dir,ec).lexically_normal();
-    if(ec||!fs::is_regular_file(game/"exefs"/"main",ec)){error="Missing local exefs/main; select your own extracted game folder.";return false;}
+bool PrepareStorage(std::string& error){
+    namespace fs=std::filesystem;std::error_code ec;
     wchar_t local[32768]{};
     DWORD len=GetEnvironmentVariableW(L"LOCALAPPDATA",local,DWORD(std::size(local)));
     if(!len||len>=std::size(local)){error="Could not locate the local user data directory.";return false;}
@@ -95,6 +94,12 @@ bool SetupConfig(const std::filesystem::path& dir, RuntimeConfig& cfg,std::strin
         fs::create_directories(g_data/name,ec);
         if(ec){error="Unable to create desktop data directory: "+ec.message();return false;}
     }
+    return true;
+}
+bool SetupConfig(const std::filesystem::path& dir, RuntimeConfig& cfg,std::string& error){
+    namespace fs=std::filesystem;std::error_code ec;
+    const auto game=fs::absolute(dir,ec).lexically_normal();
+    if(ec||!fs::is_regular_file(game/"exefs"/"main",ec)){error="Missing local exefs/main; select your own extracted game folder.";return false;}
     cfg.game_dir=Utf8(game);cfg.save_dir=Utf8(g_data/"saves");cfg.temporary_save_dir=Utf8(g_data/"temporary-saves");
     cfg.cache_dir=Utf8(g_data/"cache");cfg.cheats_dir.clear();
     cfg.gpu_driver="system";cfg.docked=false;cfg.render_width=1280;cfg.render_height=720;
@@ -102,7 +107,7 @@ bool SetupConfig(const std::filesystem::path& dir, RuntimeConfig& cfg,std::strin
     cfg.abort_on_unimplemented=true;
     return true;
 }
-int RunDesktop(dsr::desktop::VulkanHost& host){
+int RunDesktop(dsr::desktop::VulkanHost& host,desktop::DesktopSettings& settings){
     auto hwnd=host.Window();g_window=hwnd;
     host.ReleaseProbe(); // the actual renderer owns instance/surface/device
     video::SetNativeWindow(hwnd);
@@ -110,7 +115,11 @@ int RunDesktop(dsr::desktop::VulkanHost& host){
     platform::SetOutputSize(1280,720);
     desktop::DesktopInput input;
     if(!input.Attach(hwnd))LOGW("desktop","Raw Input unavailable; keyboard and XInput remain available if foreground.");
+    input.SetOptions(settings.sensitivity/100.f,settings.invert,settings.swap);
+    desktop::Borderless borderless;
     ShowWindow(hwnd,SW_SHOW);UpdateWindow(hwnd);
+    borderless.Set(hwnd,settings.fullscreen);
+    RECT client{};if(GetClientRect(hwnd,&client))platform::SetOutputSize(client.right,client.bottom);
     std::atomic<bool> finished{false};std::atomic<int> result{1};
     std::thread game([&]{
         const auto code=RunGame();
@@ -118,16 +127,63 @@ int RunDesktop(dsr::desktop::VulkanHost& host){
         PostMessageW(hwnd,kRuntimeFinished,0,0);
     });
     bool closing=false;
+    uint64_t last_frames=platform::FramesPresented(),last_tick=GetTickCount64();
+    auto save=[&]{if(!settings.Save())LOGW("desktop","Could not persist desktop settings");};
+    auto action=[&](desktop::QuickAction choice){
+        using namespace desktop;
+        switch(choice){
+        case Graphics:settings.Graphics(hwnd,true);break;
+        case Controls:settings.Controls(hwnd);input.SetOptions(settings.sensitivity/100.f,settings.invert,settings.swap);break;
+        case Fullscreen:settings.fullscreen=!settings.fullscreen;borderless.Set(hwnd,settings.fullscreen);save();break;
+        case Saves:OpenFolder(hwnd,g_data/"saves");break;
+        case Logs:OpenFolder(hwnd,g_data/"logs");break;
+        case Fps:settings.show_fps=!settings.show_fps;save();if(!settings.show_fps)SetWindowTextW(hwnd,L"DSRM Desktop");break;
+        case Exit:PostQuitMessage(0);break;
+        default:break;
+        }
+    };
     while(!finished.load(std::memory_order_acquire)){
         MSG msg{};
         while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
             if(msg.message==WM_QUIT){
+                input.SetSuspended(true);
                 if(MessageBoxW(hwnd,L"Close the running game? Save progress in-game first; an immediate close may lose unsaved changes.",
                               L"DSRM Desktop",MB_ICONWARNING|MB_YESNO)==IDYES)closing=true;
+                input.SetSuspended(g_text_window!=nullptr);
                 continue;
             }
-            if(msg.message==kTextRequest){ShowTextRequest();continue;}
+            if(msg.message==kTextRequest){input.SetSuspended(true);ShowTextRequest();if(!g_text_window)input.SetSuspended(false);continue;}
             if(msg.message==kRuntimeFinished)continue;
+            if(msg.hwnd==hwnd&&(msg.message==WM_KILLFOCUS||(msg.message==WM_ACTIVATEAPP&&!msg.wParam)))input.SetSuspended(true);
+            if(msg.hwnd==hwnd&&(msg.message==WM_SETFOCUS||(msg.message==WM_ACTIVATEAPP&&msg.wParam))&&!g_text_window)input.SetSuspended(false);
+            if(msg.hwnd==hwnd&&(msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN||msg.message==WM_KEYUP||msg.message==WM_SYSKEYUP)){
+                bool down=msg.message==WM_KEYDOWN||msg.message==WM_SYSKEYDOWN;
+                UINT key=UINT(msg.wParam);
+                // Function keys belong solely to the desktop front end.
+                bool shortcut=key==VK_F1||key==VK_F2||key==VK_F3||key==VK_F4||key==VK_F5||key==VK_F6||key==VK_F10||key==VK_F11;
+                if(shortcut){
+                    if(down&&!(msg.lParam&(1ll<<30))&&!g_text_window){
+                        using namespace desktop;
+                        if(key==VK_F10)input.SetCaptureEnabled(!input.CaptureEnabled());
+                        else {
+                            input.SetSuspended(true);
+                            switch(key){
+                            case VK_F1:action(QuickMenu(hwnd));break;
+                            case VK_F2:action(Graphics);break;
+                            case VK_F3:action(Fps);break;
+                            case VK_F4:action(Controls);break;
+                            case VK_F5:action(Saves);break;
+                            case VK_F6:action(Logs);break;
+                            case VK_F11:action(Fullscreen);break;
+                            }
+                            input.SetSuspended(g_text_window!=nullptr);
+                        }
+                    }
+                    continue;
+                }
+                // Alt+F4 retains the standard window-close behavior.
+                input.OnKey(msg.wParam,down);
+            }
             if(msg.hwnd==hwnd&&msg.message==WM_INPUT)input.OnRawInput(reinterpret_cast<HRAWINPUT>(msg.lParam));
             if(msg.hwnd==hwnd&&msg.message==WM_SIZE&&msg.wParam!=SIZE_MINIMIZED)
                 platform::SetOutputSize(LOWORD(msg.lParam),HIWORD(msg.lParam));
@@ -141,7 +197,18 @@ int RunDesktop(dsr::desktop::VulkanHost& host){
             LOGW("desktop","User requested immediate close; process termination.");
             ExitProcess(0);
         }
+        input.SetSuspended(g_text_window!=nullptr);
         input.Publish();
+        const auto now=GetTickCount64();
+        if(now-last_tick>=1000){
+            const auto frames=platform::FramesPresented();
+            if(settings.show_fps){
+                wchar_t title[100]{};
+                std::swprintf(title,100,L"DSRM Desktop | %.1f FPS",double(frames-last_frames)*1000.0/double(now-last_tick));
+                SetWindowTextW(hwnd,title);
+            }
+            last_frames=frames;last_tick=now;
+        }
         MsgWaitForMultipleObjectsEx(0,nullptr,8,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
     }
     game.join();input.Detach();
@@ -152,6 +219,7 @@ int RunDesktop(dsr::desktop::VulkanHost& host){
 }
 void Usage(){
     std::puts("DSRM Desktop (development boot)\n"
+        "  DSRM-Desktop.exe             (desktop launcher)\n"
         "  DSRM-Desktop.exe --run <game_dir>\n"
         "  DSRM-Desktop.exe --inspect <game_dir>\n"
         "  DSRM-Desktop.exe --gpu\n"
@@ -160,27 +228,39 @@ void Usage(){
 }
 }
 int wmain(int argc,wchar_t** argv){
-    if(argc==1||(argc==2&&std::wcscmp(argv[1],L"--help")==0)){Usage();return 0;}
+    if(argc==2&&std::wcscmp(argv[1],L"--help")==0){Usage();return 0;}
+    const bool launcher=argc==1;
     const bool gpu=argc==2&&std::wcscmp(argv[1],L"--gpu")==0;
     const bool inspect=argc==3&&std::wcscmp(argv[1],L"--inspect")==0;
     const bool run=argc==3&&std::wcscmp(argv[1],L"--run")==0;
-    if(!gpu&&!inspect&&!run){Usage();return 2;}
-    std::string error;
-    dsr::RuntimeConfig cfg;
+    if(!launcher&&!gpu&&!inspect&&!run){Usage();return 2;}
+    struct Com {HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);~Com(){if(SUCCEEDED(hr))CoUninitialize();}} com;
+    std::string error;dsr::RuntimeConfig cfg;dsr::desktop::DesktopSettings settings;
+    auto failure=[&](const std::string& msg){
+        LOGE("desktop","%s",msg.c_str());
+        if(launcher||run)MessageBoxW(nullptr,Utf16(msg.c_str()).c_str(),L"DSRM Desktop",MB_OK|MB_ICONERROR);
+        return 1;
+    };
     if(!gpu){
-        if(!SetupConfig(argv[2],cfg,error)){LOGE("desktop","%s",error.c_str());return 1;}
+        if(!PrepareStorage(error))return failure(error);
+        settings.Load(g_data);
+        if(launcher&&!settings.Launch())return 0;
+        const auto path=launcher?settings.directory:std::filesystem::path(argv[2]);
+        if(!SetupConfig(path,cfg,error))return failure(error);
+        settings.Apply(cfg);
+        if(run){settings.directory=std::filesystem::u8path(cfg.game_dir);settings.Save();}
         dsr::OpenLogFile(Utf8(g_data/"logs"/"boot.log").c_str());
         cfg.dry_run=inspect;
         dsr::InstallCrashHandler();
-        if(!dsr::LoadGame(cfg,&error)){LOGE("desktop","load failed: %s",error.c_str());return 1;}
+        if(!dsr::LoadGame(cfg,&error))return failure("Load failed: "+error);
         dsr::LogImportReport(true);
         if(inspect)return 0;
     }
     dsr::desktop::VulkanHost host;
-    if(!host.Open(error)){LOGE("desktop","%s",error.c_str());return 1;}
+    if(!host.Open(error))return failure(error);
     const auto& props=host.Properties();
     LOGI("desktop","GPU: %s; Vulkan %u.%u.%u",props.deviceName,VK_API_VERSION_MAJOR(props.apiVersion),
          VK_API_VERSION_MINOR(props.apiVersion),VK_API_VERSION_PATCH(props.apiVersion));
     if(gpu)return 0;
-    return RunDesktop(host);
+    return RunDesktop(host,settings);
 }

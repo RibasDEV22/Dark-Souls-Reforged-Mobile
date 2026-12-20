@@ -28,7 +28,7 @@ size_t HostPageSize() {
 }
 
 Module::~Module() {
-    if (base_) vm::Unmap(reinterpret_cast<void*>(base_), size_ + 3 * host_page_);
+    if (base_) vm::Unmap(reinterpret_cast<void*>(base_), size_ + kExtraPages * host_page_);
     if (thunk_block_) {
 #if !defined(__aarch64__)
         ForgetGuestThunks(reinterpret_cast<uintptr_t>(thunk_block_), thunk_block_size_);
@@ -175,6 +175,48 @@ bool Module::ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t re
     *branch = enter;
     return true;
 }
+
+#if defined(DSR_X64_GUEST_BACKEND)
+bool Module::ConditionalDesktopRedirect(uint64_t off,uint32_t expected,uint32_t replacement,std::string* err) {
+    constexpr size_t stride=64;
+    if(!base_||off%4||off+4>nso_->text.size||Patched(off,4)||
+       (replacement&0xfc000000u)!=0x14000000u||desktop_veneer_count_>=host_page_/stride){
+        *err="invalid desktop camera redirect";return false;
+    }
+    auto sx=[](uint32_t n,unsigned bits){return int64_t(int32_t(n<<(32-bits))>>(32-bits));};
+    const int64_t alt=int64_t(off)+sx(replacement&0x03ffffffu,26)*4;
+    const bool cond=(expected&0xff000010u)==0x54000000u;
+    const bool cb=(expected&0x7e000000u)==0x34000000u;
+    // The only non-branch accepted here is the existing verified camera load.
+    if(!cond&&!cb&&expected!=0x3dc03681u){*err="unsupported desktop redirect instruction";return false;}
+    const int64_t taken=(cond||cb)?int64_t(off)+sx((expected>>5)&0x7ffffu,19)*4:int64_t(off+4);
+    if(alt<0||taken<0||uint64_t(alt)>=nso_->text.size||uint64_t(taken)>=nso_->text.size){
+        *err="desktop redirect target out of range";return false;
+    }
+    const uint64_t veneer=size_+4*host_page_+desktop_veneer_count_*stride;
+    auto branch=[](int64_t from,int64_t to,uint32_t& out){
+        const int64_t d=to-from;if(d%4||d<-(1ll<<27)||d>=(1ll<<27))return false;
+        out=0x14000000u|(uint32_t(d/4)&0x03ffffffu);return true;
+    };
+    uint32_t enter=0,go=0,fall=0,hit=0;
+    if(!branch(off,veneer,enter)||!branch(veneer+20,alt,go)||
+       !branch(veneer+32,off+4,fall)||!branch(veneer+36,taken,hit)){
+        *err="desktop redirect branch range";return false;
+    }
+    // Save x16, load one atomic flag, then restore x16 and execute either
+    // the alternate branch or the original condition with unchanged NZCV.
+    uint32_t ins[]={0xf81f0ff0u,EncodeAdrp(veneer+4,16,DesktopCameraFlag()),
+        0x88dffe10u,0x34000070u,0xf84107f0u,go,
+        0xf84107f0u,(cond||cb)?((expected&~(0x7ffffu<<5))|(2u<<5)):expected,fall,hit};
+    auto* page=reinterpret_cast<void*>(base_+size_+4*host_page_);
+    auto* code=reinterpret_cast<void*>(base_+veneer);
+    if(vm::Protect(page,host_page_,vm::Read|vm::Write)!=0){*err="desktop camera veneer RW failed";return false;}
+    std::memcpy(code,ins,sizeof(ins));arch::FlushICache(code,sizeof(ins));
+    if(vm::Protect(page,host_page_,vm::Read|vm::Execute)!=0){*err="desktop camera veneer RX failed";return false;}
+    if(!PatchInstruction(off,expected,enter,err))return false;
+    ++desktop_veneer_count_;return true;
+}
+#endif
 
 bool Module::ConditionalEstusCase(uint64_t off,uint32_t expected,uint64_t alternate,
                                   uint32_t scratch,uint32_t ownerReg,int32_t stateOffset,
@@ -346,7 +388,7 @@ bool Module::Load(const NsoImage& nso, const ImportResolver& resolver, std::stri
 bool Module::MapAndCopy(std::string* err) {
     size_ = AlignUp(nso_->image_size(), host_page_);
     // Keep the scratch page writable and reserve a separate page for a call-site veneer.
-    void* p = vm::MapReadWrite(size_ + 3 * host_page_);
+    void* p = vm::MapReadWrite(size_ + kExtraPages * host_page_);
     if (!p) {
         *err = "mmap of module image failed";
         return false;

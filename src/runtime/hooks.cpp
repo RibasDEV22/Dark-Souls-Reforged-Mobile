@@ -427,9 +427,16 @@ bool g_follow_ok = false, g_follow2_ok = false;
 loader::Module* g_ramp_module = nullptr;
 const RampPatch* g_ramp = nullptr;
 std::atomic<bool> g_ramp_off{false};
+#if defined(DSR_X64_GUEST_BACKEND)
+uint32_t* g_desktop_camera_flag=nullptr;
+#endif
 void SetCameraProportional(bool on) {
     if (!g_ramp || g_ramp_off.load(std::memory_order_relaxed) == on) return;
     g_ramp_off = on;
+#if defined(DSR_X64_GUEST_BACKEND)
+    if(g_desktop_camera_flag)__atomic_store_n(g_desktop_camera_flag,on?1u:0u,__ATOMIC_RELEASE);
+    return;
+#else
     const uint32_t w = on ? g_ramp->repl : g_ramp->orig;
     if (!g_ramp_module->WriteReadOnly(g_ramp->at, &w, 4)) LOGW("hooks", "swipe camera: camera ramp patch failed");
     const uint32_t f = on ? g_ramp->follow_repl : g_ramp->follow_orig;
@@ -438,6 +445,7 @@ void SetCameraProportional(bool on) {
     const uint32_t f2 = on ? kFollow2Repl : kFollow2Orig;
     if (g_follow2_ok && !g_ramp_module->WriteReadOnly(g_ramp->follow2_at, &f2, 4))
         LOGW("hooks", "swipe camera: camera follow patch 2 failed");
+#endif
 }
 
 uint64_t StickVector(const uint8_t* self, int ix, int iy) {
@@ -451,7 +459,24 @@ uint64_t StickVector(const uint8_t* self, int ix, int iy) {
         rx = x / len * m;
         ry = y / len * m;
     }
-    if (ix == 18) SetCameraProportional(dsr::input::TouchSwipeActive());  // the camera's actions, once per frame
+#if defined(DSR_X64_GUEST_BACKEND)
+    if(ix==18){
+        float dx=0,dy=0;
+        const bool mouse=dsr::input::ConsumeDesktopMouse(dx,dy);
+        if(mouse){
+            // Counts represent displacement, not a stick position. Normalize
+            // against the actual game step so equal motion stays consistent
+            // when the game switches between 30 and 60 updates per second.
+            const float dt=std::clamp(g_physical_step.load(std::memory_order_relaxed),1.0f/144.0f,1.0f/15.0f);
+            rx=dx/(60.0f*dt);ry=dy/(60.0f*dt);
+            const float mag=std::hypot(rx,ry);
+            if(mag>6.0f){rx*=6.0f/mag;ry*=6.0f/mag;}
+        }
+        SetCameraProportional(mouse);
+    }
+#else
+    if (ix == 18) SetCameraProportional(dsr::input::TouchSwipeActive());
+#endif  // the camera's actions, once per frame
     uint32_t bx, by;
     memcpy(&bx, &rx, 4);
     memcpy(&by, &ry, 4);
@@ -475,6 +500,20 @@ static void InstallSwipeCamera(Runtime& rt, const GameBuild& b) {
         // ldr q1, [x20, #208] / fsub v0.4s, v1.4s, v0.4s / stur q0, [x29, #-192] / ldr s0, [x20, #320] ... str s0, [x20, #324]
         const uint32_t* f2 = reinterpret_cast<const uint32_t*>(rt.main.base() + r.follow2_at);
         g_follow2_ok = f2[0] == kFollow2Orig && f2[1] == 0x4EA0D420 && f2[3] == 0xBD414280 && f2[10] == 0xBD014680;
+#if defined(DSR_X64_GUEST_BACKEND)
+        // Install once, before the guest starts. Mouse activation only stores
+        // a flag; no live ARM64 instruction writes / JIT invalidation.
+        std::string desktop_err;
+        g_desktop_camera_flag=reinterpret_cast<uint32_t*>(rt.main.DesktopCameraFlag());
+        *g_desktop_camera_flag=0;
+        if(!rt.main.ConditionalDesktopRedirect(r.at,r.orig,r.repl,&desktop_err)){
+            LOGW("hooks","desktop proportional camera unavailable: %s",desktop_err.c_str());
+            g_desktop_camera_flag=nullptr;g_ramp=nullptr;
+        }else{
+            if(g_follow_ok)g_follow_ok=rt.main.ConditionalDesktopRedirect(r.follow_at,r.follow_orig,r.follow_repl,&desktop_err);
+            if(g_follow2_ok)g_follow2_ok=rt.main.ConditionalDesktopRedirect(r.follow2_at,kFollow2Orig,kFollow2Repl,&desktop_err);
+        }
+#endif
         if (!g_follow_ok || !g_follow2_ok)
             LOGW("hooks", "swipe camera: camera follow not found (main+0x%lx %s, main+0x%lx %s)",
                  (unsigned long)r.follow_at, g_follow_ok ? "ok" : "missing", (unsigned long)r.follow2_at,
@@ -491,8 +530,12 @@ static void InstallSwipeCamera(Runtime& rt, const GameBuild& b) {
         std::string err;
         if (!ok)
             LOGW("hooks", "swipe camera: stick vector not found at main+0x%lx", (unsigned long)h.fn);
-        else if (rt.main.HookFunction(h.fn, DSR_HLE_TARGET(StickVector), &err))
+        else if (rt.main.HookFunction(h.fn, DSR_HLE_TARGET(StickVector), &err)) {
             hooked++;
+#if defined(DSR_X64_GUEST_BACKEND)
+            dsr::input::SetDesktopMouseHookReady(g_desktop_camera_flag!=nullptr);
+#endif
+        }
         else
             LOGW("hooks", "swipe camera: stick vector hook failed: %s", err.c_str());
     }

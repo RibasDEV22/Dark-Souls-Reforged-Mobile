@@ -169,3 +169,52 @@ instead of reading every Android settings option. Closing a live guest
 requires explicit confirmation and terminates the process; save progress
 in-game first. No builds, boot attempts, or automated tests were run in
 this session.
+
+
+## Foundation IV — native launcher and keyboard/mouse
+
+Double-click `DSRM-Desktop.exe` to open the Windows launcher and select a
+local game directory. The executable remembers it and its desktop settings
+in `%LOCALAPPDATA%\DSRM\desktop\desktop.ini`. The CLI inspection and boot
+options remain available. Default presentation cap is now 60 FPS, with
+30 FPS selectable for the next launch.
+
+| Input | Action |
+| --- | --- |
+| WASD / Alt | Move / walk |
+| Mouse | Relative camera input |
+| Space (hold to run) | Dodge / run |
+| E, R, F | Interact, use item, switch grip |
+| LMB / Shift + LMB | Light / strong attack |
+| RMB / Shift or Ctrl + RMB | Guard / left-hand skill or parry |
+| Q / middle click | Lock on |
+| Arrows | Equipment selection |
+| C / G | Left stick click / gestures |
+| Escape | Native game menu |
+| Enter/E, Backspace/Space | Confirm, back in detected game menus |
+| F1 | Desktop quick launcher |
+| F2 | Shared graphics settings |
+| F3 | Toggle FPS in window title |
+| F4 | Controls and mouse preferences |
+| F5 / F6 | Open local saves / logs |
+| F10 | Toggle mouse capture |
+| F11 | Borderless fullscreen |
+
+These bindings are desktop defaults inspired by familiar action RPG controls;
+in-game button remapping may affect corresponding actions. XInput remains
+available. The camera uses Raw Input with a per-update relative accumulator
+when the existing verified camera hook is available. The fallback uses
+a decaying analog-stick signal. No mobile touch-control UI is instantiated;
+the original game HUD and native menus remain. Focus loss, launcher dialogs,
+detected native menus and manual capture release disengage mouse confinement.
+The standard Win32 launcher uses native controls and popup menus, not Android
+views. Graphics selections are passed through the shared Enhanced Rendering
+setting queue; no separate desktop render implementation is introduced.
+Settings are saved atomically in the desktop-only INI.
+
+This is still an unverified development boot path. In particular, the
+camera redirect, control mapping, native menu detection, and launcher need
+Windows gameplay validation. The remaining interpreter/ABI, movie, Nexus
+multiplayer/voice, cooperative shutdown and performance limitations from
+Foundation III have not been removed by this input and launcher patch.
+No builds, tests or workflow dispatches were run.

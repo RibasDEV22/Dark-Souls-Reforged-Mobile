@@ -26,6 +26,15 @@ void SetTouch(uint64_t buttons, float lx, float ly, float rx, float ry,
 // touch_camera_mode = swipe; true while it is (the touch right stick is non-zero in that mode).
 void SetTouchSwipe(bool on);
 bool TouchSwipeActive();
+#if defined(DSR_X64_GUEST_BACKEND)
+// Desktop raw mouse is a distinct input source. The verified camera hook
+// drains its relative counts once per game update, not per host HID poll.
+void SetDesktopMouseHookReady(bool ready);
+bool DesktopMouseHookReady();
+void SetDesktopMouseActive(bool active);
+void AddDesktopMouseCounts(float dx,float dy);
+bool ConsumeDesktopMouse(float& dx,float& dy);
+#endif
 // HLE side: snapshot plus a monotonically increasing sampling number.
 PadState GetPad(int64_t* sampling_number);
 

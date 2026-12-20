@@ -10,6 +10,7 @@ constexpr wchar_t kWindowClass[] = L"DSRMDesktopSurface";
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     // Lifetime belongs to VulkanHost. Keep the window alive until the Vulkan
     // surface has been destroyed; never close it from a background thread.
+    if(message==WM_SETCURSOR && LOWORD(l)==HTCLIENT && GetPropW(hwnd,L"DSRMCaptured")){SetCursor(nullptr);return TRUE;}
     if (message == WM_CLOSE) { PostQuitMessage(0); return 0; }
     return DefWindowProcW(hwnd, message, w, l);
 }

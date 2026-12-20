@@ -20,6 +20,10 @@ PadState g_state;
 uint64_t g_touch_buttons = 0, g_menu_buttons = 0;
 uint32_t g_menu_token=0;
 float g_touch_lx = 0, g_touch_ly = 0, g_touch_rx = 0, g_touch_ry = 0;
+#if defined(DSR_X64_GUEST_BACKEND)
+bool g_desktop_mouse_ready=false,g_desktop_mouse_active=false;
+float g_mouse_dx=0,g_mouse_dy=0;
+#endif
 int32_t ToStick(float v) { return int32_t(std::lround(std::max(-1.0f, std::min(1.0f, v)) * 32767.0f)); }
 // Touch camera (swipe mode): the game's pad code turns a stick into value * 2 / 65535 with no limit (main+0x81a698,
 // 1.0.0), so a value past full tilt may turn the camera faster than a stick can. Up to 6x full tilt, touch only.
@@ -50,6 +54,28 @@ bool TouchSwipeActive() {
     return !input_context::SuppressCamera(input_context::Current(),g_menu_token) &&
            (g_touch_rx != 0.0f || g_touch_ry != 0.0f);
 }
+#if defined(DSR_X64_GUEST_BACKEND)
+void SetDesktopMouseHookReady(bool ready) {
+    std::lock_guard lock(g_mutex);g_desktop_mouse_ready=ready;
+    g_mouse_dx=g_mouse_dy=0;
+}
+bool DesktopMouseHookReady(){std::lock_guard lock(g_mutex);return g_desktop_mouse_ready;}
+void SetDesktopMouseActive(bool active){
+    std::lock_guard lock(g_mutex);
+    if(g_desktop_mouse_active!=active){g_mouse_dx=g_mouse_dy=0;g_desktop_mouse_active=active;}
+}
+void AddDesktopMouseCounts(float dx,float dy){
+    std::lock_guard lock(g_mutex);
+    if(!g_desktop_mouse_active||!g_desktop_mouse_ready||!std::isfinite(dx)||!std::isfinite(dy))return;
+    g_mouse_dx=std::clamp(g_mouse_dx+dx,-2048.0f,2048.0f);
+    g_mouse_dy=std::clamp(g_mouse_dy+dy,-2048.0f,2048.0f);
+}
+bool ConsumeDesktopMouse(float& dx,float& dy){
+    std::lock_guard lock(g_mutex);
+    dx=g_mouse_dx;dy=g_mouse_dy;g_mouse_dx=g_mouse_dy=0;
+    return g_desktop_mouse_active&&g_desktop_mouse_ready&&!input_context::Menu(input_context::Current());
+}
+#endif
 PadState GetPad(int64_t* sampling) {
     if (sampling) *sampling = dsr::hle::os::NowNs() / 4'000'000;  // ~250 Hz sampling counter
     std::lock_guard<std::mutex> lk(g_mutex);
