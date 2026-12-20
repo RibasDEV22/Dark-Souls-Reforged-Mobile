@@ -46,7 +46,7 @@ add_library(dsrm_desktop_core OBJECT ${DESKTOP_CORE_SOURCES}
     "${DSR_SRC}/arch/x64/guest_abi.cpp"
     "${DSR_SRC}/arch/x64/guest_printf.cpp"
     "${DSR_SRC}/arch/x64/dynarmic_guest.cpp"
-    desktop_diagnostics.cpp desktop_audio.cpp desktop_input.cpp)
+    desktop_diagnostics.cpp desktop_audio.cpp desktop_input.cpp desktop_media.cpp)
 target_include_directories(dsrm_desktop_core PUBLIC "${DSR_SRC}"
     "${DSR_VULKAN_HEADERS}" "${CMAKE_SOURCE_DIR}/third_party/spirv")
 target_compile_definitions(dsrm_desktop_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE
@@ -54,7 +54,7 @@ target_compile_definitions(dsrm_desktop_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN
 target_compile_options(dsrm_desktop_core PRIVATE -Wall -Wextra
     -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type -fno-omit-frame-pointer)
 find_package(Threads REQUIRED)
-target_link_libraries(dsrm_desktop_core PUBLIC dynarmic Threads::Threads user32 dwmapi psapi winmm synchronization ws2_32)
+target_link_libraries(dsrm_desktop_core PUBLIC dynarmic Threads::Threads user32 dwmapi psapi winmm synchronization ws2_32 mfplat mfreadwrite mfuuid ole32)
 dsr_attach_shaders(dsrm_desktop_core)
 
 add_executable(dsrm_desktop desktop_main.cpp desktop_vulkan.cpp desktop_launcher.cpp)

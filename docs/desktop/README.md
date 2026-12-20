@@ -248,3 +248,25 @@ C++ stream/locale ABI and guest TLS template layout remain unverified or
 incomplete. The SDK data-copy cache no longer reassigns an existing
 import's backing storage. No build, boot, tests, or workflow dispatches
 were run.
+
+
+## Foundation VI — Windows media
+
+Windows Media Foundation SourceReader is wired into the same extractor /
+decoder interface as Android's NDK media backend. Local, supported movie
+containers are decoded to tightly packed RGBA8 video and interleaved PCM16
+audio. The existing guest timestamps, input/output events, late-frame drop,
+movie playback state, shared NVN texture upload and audio pipeline remain
+the consumers. Four bounded guest-visible packet slots per decoder are
+recycled only when the output is released or dropped, instead of accumulating
+an unbounded queue. File streams can be selected, deselected and sought.
+Decoder output buffers returned to the guest use registered VM memory.
+Desktop links the Windows system media libraries; Android remains on
+MediaCodec/MediaExtractor.
+
+This does not include unsupported proprietary container codecs, memory/reader
+data-source variants, dynamic midstream resolution/channel changes, or
+verification on Windows N editions (which may need the Media Feature Pack).
+Hardware decode is not guaranteed; the RGBA conversion executes on the CPU.
+No builds or tests were run. The next remaining major integrations are
+Nexus multiplayer, text/voice transport, full C++ ABI parity and shutdown.

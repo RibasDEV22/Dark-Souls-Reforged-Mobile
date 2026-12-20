@@ -5,7 +5,7 @@
 // MediaExtractor/MediaCodec: MediaFormat keys ("mime", "width", "sample-rate", ...), "end of stream"
 // status, asynchronous decoders that report available buffers through events. On Android it is
 // therefore implemented directly on the NDK's AMediaExtractor/AMediaCodec, using the device's hardware
-// decoders. Other hosts get an inert "no tracks" extractor.
+// decoders. Windows uses a Media Foundation SourceReader with decoded PCM/RGBA packets.
 //
 // Object layout (from the game's code): movie::Extractor and movie::Decoder are 16 bytes — a vptr and
 // an implementation pointer at +8. The game calls most methods through the vtable, so the constructors
@@ -43,6 +43,9 @@
 #include "common/virtual_memory.h"
 #if defined(_WIN32)
 #include "platform/windows/posix_files.h"
+#include "platform/windows/desktop_media.h"
+#include "platform/windows/guest_libc.h"
+#include <array>
 #endif
 
 #if defined(__ANDROID__)
@@ -81,6 +84,9 @@ T*& ImplOf(void* self) {
 struct MediaData {
     std::map<std::string, std::string> strings;
     std::map<std::string, int64_t> ints;
+#if defined(_WIN32)
+    dsr::desktop::media::Track desktop_track;
+#endif
 #if defined(__ANDROID__)
     std::shared_ptr<AMediaFormat> format;  // original format (carries codec-specific data, csd-0/1)
 #endif
@@ -111,6 +117,37 @@ void FillMediaData(MediaData& md, AMediaFormat* fmt, bool take_ownership) {
 }
 #endif
 
+#if defined(_WIN32)
+void FillDesktopData(MediaData& md,const dsr::desktop::media::Track& t,bool decoded=false){
+    md.strings.clear();md.ints.clear();md.desktop_track=t;
+    md.strings["mime"]=decoded?(t.kind==1?"video/raw":"audio/raw"):t.mime;
+    md.ints["durationUs"]=t.duration_us;
+    md.ints["max-input-size"]=int64_t(t.buffer_size);
+    if(t.kind==1){
+        md.ints["width"]=t.width;md.ints["height"]=t.height;
+        md.ints["stride"]=t.width;md.ints["slice-height"]=t.height;
+        md.ints["crop-left"]=0;md.ints["crop-top"]=0;
+        md.ints["crop-right"]=t.width-1;md.ints["crop-bottom"]=t.height-1;
+    }else{
+        md.ints["sample-rate"]=t.rate;md.ints["channel-count"]=t.channels;
+        md.ints["pcm-encoding"]=2;
+    }
+}
+#endif
+uint8_t* AllocBuffer(size_t bytes){
+#if defined(_WIN32)
+    return static_cast<uint8_t*>(dsr::vm::MapReadWrite(bytes?bytes:1));
+#else
+    return static_cast<uint8_t*>(malloc(bytes?bytes:1));
+#endif
+}
+void FreeBuffer(uint8_t* ptr,size_t bytes){
+#if defined(_WIN32)
+    if(ptr)dsr::vm::Unmap(ptr,bytes?bytes:1);
+#else
+    (void)bytes;free(ptr);
+#endif
+}
 // ---- Buffer: kept host-side ---------------------------------------------------------------------------
 struct BufferState {
     uint8_t* data = nullptr;
@@ -129,7 +166,7 @@ BufferState& Buf(const void* self) {
 }
 void SetBuffer(const void* self, uint8_t* data, size_t capacity, int offset, int size) {
     BufferState& b = Buf(self);
-    if (b.owned) free(b.data);
+    if (b.owned) FreeBuffer(b.data,b.capacity);
     b = {data, capacity, offset, size, false};
 }
 
@@ -139,8 +176,9 @@ void SetBuffer(const void* self, uint8_t* data, size_t capacity, int offset, int
 void CopyToBuffer(const void* self, const uint8_t* src, size_t n) {
     BufferState& b = Buf(self);
     if (!(b.data && b.capacity >= n && (b.owned || b.from_game))) {
-        uint8_t* mem = static_cast<uint8_t*>(malloc(n ? n : 1));
-        if (b.owned) free(b.data);
+        uint8_t* mem=AllocBuffer(n);
+        if(!mem)FATAL(kTag,"Cannot allocate movie buffer (%zu bytes)",n);
+        if (b.owned) FreeBuffer(b.data,b.capacity);
         b.data = mem;
         b.capacity = n;
         b.owned = true;
@@ -164,6 +202,10 @@ struct Extractor {
     bool keep_sample = false;     // last Read had no buffer: the following Advance must not skip the sample
 #if defined(__ANDROID__)
     AMediaExtractor* ex = nullptr;
+#elif defined(_WIN32)
+    std::unique_ptr<dsr::desktop::media::Reader> reader;
+    dsr::desktop::media::Sample sample;
+    bool pending=false,failed=false;
 #endif
     ~Extractor() {
 #if defined(__ANDROID__)
@@ -173,6 +215,17 @@ struct Extractor {
     }
 };
 Extractor* Ex(void* self) { return ImplOf<Extractor>(self); }
+#if defined(_WIN32)
+int PrepareDesktopSample(Extractor* e){
+    if(!e->reader||e->failed)return kFail;
+    if(e->pending)return kOk;
+    const auto result=e->reader->Next(e->sample);
+    using Result=dsr::desktop::media::Reader::Result;
+    if(result==Result::End)return kEndOfStream;
+    if(result==Result::Error){e->failed=true;return kFail;}
+    e->pending=true;return kOk;
+}
+#endif
 
 void ExDtor(void* self) {
     Trace("Extractor::~Extractor");
@@ -190,7 +243,13 @@ int ExSetDataSourcePath(void* self, const char* path) {
         return kFail;
     }
     Extractor* e = Ex(self);
+    #if defined(__ANDROID__)
+    if(e->ex){AMediaExtractor_delete(e->ex);e->ex=nullptr;}
+#endif
+    if(e->fd>=0){close(e->fd);e->fd=-1;}
+    e->track_kind.clear();e->keep_sample=false;
 #if defined(_WIN32)
+    e->reader.reset();e->pending=e->failed=false;
     e->fd=dsr::desktop::files::Open(host.c_str(),O_RDONLY|O_CLOEXEC);
 #else
     e->fd = open(host.c_str(), O_RDONLY | O_CLOEXEC);
@@ -225,6 +284,11 @@ int ExSetDataSourcePath(void* self, const char* path) {
     if (r == AMEDIA_OK && dsr::GetRuntime().config.auto_capture && dsr::GetRuntime().config.detailed_logs)
         dsr::hle::nvn::GetBackend().RequestCapture(8);
     return r == AMEDIA_OK ? kOk : kFail;
+#elif defined(_WIN32)
+    e->reader=std::make_unique<dsr::desktop::media::Reader>();
+    if(!e->reader->Open(dsr::desktop::files::Wide(host.c_str()))){e->reader.reset();return kFail;}
+    for(const auto& t:e->reader->Tracks())e->track_kind.push_back(t.kind);
+    return kOk;
 #else
     LOGI(kTag, "Extractor::SetDataSource(%s): no media backend on this host (0 tracks)", path);
     return kOk;
@@ -238,6 +302,8 @@ int ExGetTrackCount(void* self, int* count) {
 #if defined(__ANDROID__)
     Extractor* e = Ex(self);
     *count = e->ex ? int(AMediaExtractor_getTrackCount(e->ex)) : 0;
+#elif defined(_WIN32)
+    const auto* e=Ex(self);*count=e->reader?int(e->reader->Tracks().size()):0;
 #else
     *count = 0;
 #endif
@@ -253,6 +319,11 @@ int ExGetTrackConfiguration(void* self, int index, void* md) {
     FillMediaData(m, fmt, true);
     LOGI(kTag, "track %d: %s %s", index, m.strings["mime"].c_str(), AMediaFormat_toString(fmt));
     return kOk;
+#elif defined(_WIN32)
+    const auto* e=Ex(self);
+    if(!e->reader||index<0||size_t(index)>=e->reader->Tracks().size())return kFail;
+    FillDesktopData(MD(md),e->reader->Tracks()[size_t(index)]);
+    return kOk;
 #else
     return kFail;
 #endif
@@ -261,6 +332,8 @@ int ExSelectTrack(void* self, int index) {
 #if defined(__ANDROID__)
     Extractor* e = Ex(self);
     return e->ex && AMediaExtractor_selectTrack(e->ex, size_t(index)) == AMEDIA_OK ? kOk : kFail;
+#elif defined(_WIN32)
+    auto* e=Ex(self);return e->reader&&index>=0&&e->reader->Select(unsigned(index),true)?kOk:kFail;
 #else
     return kFail;
 #endif
@@ -269,6 +342,10 @@ int ExUnselectTrack(void* self, int index) {
 #if defined(__ANDROID__)
     Extractor* e = Ex(self);
     if (e->ex) AMediaExtractor_unselectTrack(e->ex, size_t(index));
+#elif defined(_WIN32)
+    auto* e=Ex(self);
+    if(!e->reader||index<0||!e->reader->Select(unsigned(index),false))return kFail;
+    if(e->pending&&e->sample.track==unsigned(index))e->pending=false;
 #endif
     return kOk;
 }
@@ -276,6 +353,9 @@ int ExSeekTo(void* self, int64_t us) {
 #if defined(__ANDROID__)
     Extractor* e = Ex(self);
     if (e->ex) AMediaExtractor_seekTo(e->ex, us, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+#elif defined(_WIN32)
+    auto* e=Ex(self);e->pending=e->failed=e->keep_sample=false;
+    return e->reader&&e->reader->Seek(us)?kOk:kFail;
 #endif
     return kOk;
 }
@@ -286,6 +366,9 @@ int ExGetTrackIndexForAvailableData(void* self, size_t* index) {
     if (t < 0) return kEndOfStream;
     *index = size_t(t);
     return kOk;
+#elif defined(_WIN32)
+    auto* e=Ex(self);int status=PrepareDesktopSample(e);
+    if(status==kOk)*index=e->sample.track;return status;
 #else
     return kEndOfStream;
 #endif
@@ -318,6 +401,12 @@ int ExRead(void* self, void* buffer) {
     b.offset = 0;
     b.size = int(n);
     return kOk;
+#elif defined(_WIN32)
+    auto* e=Ex(self);int status=PrepareDesktopSample(e);if(status!=kOk)return status;
+    auto& b=Buf(buffer);
+    if(!b.data||e->sample.bytes.size()>b.capacity){e->keep_sample=true;return kFail;}
+    if(!e->sample.bytes.empty())std::memcpy(b.data,e->sample.bytes.data(),e->sample.bytes.size());
+    b.offset=0;b.size=int(e->sample.bytes.size());return kOk;
 #else
     return kEndOfStream;
 #endif
@@ -330,6 +419,9 @@ int ExAdvance(void* self) {
         return kOk;
     }
     return e->ex && AMediaExtractor_advance(e->ex) ? kOk : kEndOfStream;
+#elif defined(_WIN32)
+    auto* e=Ex(self);if(e->keep_sample){e->keep_sample=false;return kOk;}
+    e->pending=false;return PrepareDesktopSample(e);
 #else
     return kEndOfStream;
 #endif
@@ -341,6 +433,8 @@ int ExGetSampleTime(void* self, int64_t* t) {
     if (v < 0) return kEndOfStream;
     *t = v;
     return kOk;
+#elif defined(_WIN32)
+    auto* e=Ex(self);int status=PrepareDesktopSample(e);if(status==kOk)*t=e->sample.time_us;return status;
 #else
     *t = 0;
     return kEndOfStream;
@@ -355,6 +449,9 @@ int ExGetSampleMetaData(void* self, void* md) {
     m.ints["is-sync-frame"] = (flags & AMEDIAEXTRACTOR_SAMPLE_FLAG_SYNC) ? 1 : 0;
     m.ints["timeUs"] = AMediaExtractor_getSampleTime(e->ex);
     return kOk;
+#elif defined(_WIN32)
+    auto* e=Ex(self);int status=PrepareDesktopSample(e);if(status!=kOk)return status;
+    auto& m=MD(md);m.ints["is-sync-frame"]=e->sample.flags&1;m.ints["timeUs"]=e->sample.time_us;return kOk;
 #else
     return kFail;
 #endif
@@ -411,6 +508,20 @@ struct Decoder {
     std::chrono::steady_clock::time_point last_report = std::chrono::steady_clock::now();
 #if defined(__ANDROID__)
     AMediaCodec* codec = nullptr;
+#elif defined(_WIN32)
+    // One decoded packet per slot. An input slot is not recycled until the
+    // output is released/dropped, applying backpressure to the extractor.
+    enum class SlotState{Free,Writing,Queued,Held};
+    struct Slot {uint8_t* data=nullptr;size_t capacity=0;SlotState state=SlotState::Free;};
+    std::array<Slot,4> slots;
+    dsr::desktop::media::Track desktop_track;
+    bool configured=false,running=false;
+    void FreeSlots(){for(auto& s:slots){if(s.data)FreeBuffer(s.data,s.capacity);s={};}}
+    void Recycle(int index){
+        if(index<0||size_t(index)>=slots.size()||slots[index].state==SlotState::Free)return;
+        slots[index].state=SlotState::Free;
+        if(running){inputs.push_back(index);dsr::hle::os::SignalGuestEvent(events.input_available);}
+    }
 #endif
     // Output buffers are read (converted) on the game's render thread while its movie thread may stop, flush
     // or delete the codec, which unmaps them (a crash at the end of the title movie on a slower phone, where
@@ -425,6 +536,8 @@ struct Decoder {
             AMediaCodec_stop(codec);
             AMediaCodec_delete(codec);
         }
+#elif defined(_WIN32)
+        FreeSlots();
 #endif
     }
 };
@@ -586,13 +699,31 @@ int DecConfigure(void* self, void* md) {
     media_status_t r = AMediaCodec_configure(d->codec, m.format.get(), nullptr, nullptr, 0);
     LOGI(kTag, "Decoder::Configure(%s): %s", mime.c_str(), r == AMEDIA_OK ? "ok" : "FAILED");
     return r == AMEDIA_OK ? kOk : kFail;
+#elif defined(_WIN32)
+    std::unique_lock<std::shared_mutex> use(d->codec_use);
+    std::lock_guard<std::mutex> lock(d->m);
+    if(d->running)return kFail;
+    const auto track=MD(md).desktop_track;
+    if(track.kind!=(d->type==1?1:2)||!track.buffer_size||track.buffer_size>64*1024*1024)return kFail;
+    d->FreeSlots();d->configured=false;
+    for(auto& slot:d->slots){
+        slot.data=AllocBuffer(track.buffer_size);slot.capacity=track.buffer_size;
+        if(!slot.data){d->FreeSlots();return kFail;}
+    }
+    d->desktop_track=track;d->width=track.width;d->height=track.height;d->configured=true;
+    return kOk;
 #else
     (void)d;
     return kFail;
 #endif
 }
 int DecRegisterClientEvents(void* self, void* events) {
+#if defined(_WIN32)
+    auto* d=Dec(self);std::lock_guard<std::mutex> lock(d->m);
+    if(events){d->events=*static_cast<DecoderEvents*>(events);if(!d->inputs.empty())dsr::hle::os::SignalGuestEvent(d->events.input_available);if(!d->outputs.empty())dsr::hle::os::SignalGuestEvent(d->events.output_available);if(d->running)dsr::hle::os::SignalGuestEvent(d->events.format_changed);}
+#else
     if (events) Dec(self)->events = *static_cast<DecoderEvents*>(events);
+#endif
     return kOk;
 }
 int DecGetOutputFormat(void* self, void* md) {
@@ -603,6 +734,10 @@ int DecGetOutputFormat(void* self, void* md) {
     if (!fmt) return kFail;
     FillMediaData(MD(md), fmt, true);
     return kOk;
+#elif defined(_WIN32)
+    auto* d=Dec(self);std::lock_guard<std::mutex> lock(d->m);
+    if(!d->configured)return kFail;
+    FillDesktopData(MD(md),d->desktop_track,true);return kOk;
 #else
     return kFail;
 #endif
@@ -620,6 +755,16 @@ int DecStart(void* self) {
         dsr::SetMoviePlaying(true);
     }
     return ok ? kOk : kFail;
+#elif defined(_WIN32)
+    auto* d=Dec(self);std::unique_lock<std::shared_mutex> use(d->codec_use);std::lock_guard<std::mutex> lock(d->m);
+    if(!d->configured)return kFail;if(d->running)return kOk;
+    d->stopped=false;d->running=true;d->clock_set=false;
+    d->inputs.clear();d->outputs.clear();d->held.clear();
+    for(unsigned i=0;i<d->slots.size();++i){d->slots[i].state=Decoder::SlotState::Free;d->inputs.push_back(int(i));}
+    if(d->type==1&&!d->counted_playing){d->counted_playing=true;dsr::SetMoviePlaying(true);}
+    dsr::hle::os::SignalGuestEvent(d->events.input_available);
+    dsr::hle::os::SignalGuestEvent(d->events.format_changed);
+    return kOk;
 #else
     return kFail;
 #endif
@@ -640,6 +785,12 @@ int DecStop(void* self) {
     d->inputs.clear();
     d->outputs.clear();
     d->held.clear();
+#elif defined(_WIN32)
+    auto* d=Dec(self);std::unique_lock<std::shared_mutex> use(d->codec_use);std::lock_guard<std::mutex> lock(d->m);
+    d->stopped=true;d->running=false;d->clock_set=false;d->inputs.clear();d->outputs.clear();d->held.clear();
+    for(auto& slot:d->slots)slot.state=Decoder::SlotState::Free;
+    if(d->counted_playing){d->counted_playing=false;dsr::SetMoviePlaying(false);}
+    dsr::hle::os::ClearGuestEvent(d->events.input_available);dsr::hle::os::ClearGuestEvent(d->events.output_available);
 #endif
     return kOk;
 }
@@ -656,6 +807,12 @@ int DecFlush(void* self) {
     }
     // In async mode the codec must be restarted after a flush.
     if (d->codec) AMediaCodec_start(d->codec);
+#elif defined(_WIN32)
+    auto* d=Dec(self);std::unique_lock<std::shared_mutex> use(d->codec_use);std::lock_guard<std::mutex> lock(d->m);
+    d->clock_set=false;d->inputs.clear();d->outputs.clear();d->held.clear();
+    for(unsigned i=0;i<d->slots.size();++i){d->slots[i].state=Decoder::SlotState::Free;if(d->running)d->inputs.push_back(int(i));}
+    dsr::hle::os::ClearGuestEvent(d->events.output_available);
+    if(d->running)dsr::hle::os::SignalGuestEvent(d->events.input_available);
 #endif
     return kOk;
 }
@@ -671,6 +828,9 @@ int DecAcquireInputBufferIndex(void* self, int* index, int* remaining) {
     }
     *index = d->inputs.front();
     d->inputs.pop_front();
+#if defined(_WIN32)
+    d->slots[*index].state=Decoder::SlotState::Writing;
+#endif
     *remaining = int(d->inputs.size());
     // The game keeps whatever index this returns, even -1 on failure, and then reads (and skips) the next
     // sample into that non-buffer. So the input event must not stay set once no buffer is free.
@@ -686,6 +846,11 @@ int DecGetInputBuffer(void* self, int index, void* buffer) {
     if (!p) return kFail;
     SetBuffer(buffer, p, cap, 0, 0);
     return kOk;
+#elif defined(_WIN32)
+    auto* d=Dec(self);std::lock_guard<std::mutex> lock(d->m);
+    if(!d->running||index<0||size_t(index)>=d->slots.size())return kFail;
+    auto& slot=d->slots[index];if(slot.state!=Decoder::SlotState::Writing)return kFail;
+    SetBuffer(buffer,slot.data,slot.capacity,0,0);return kOk;
 #else
     return kFail;
 #endif
@@ -711,6 +876,16 @@ int DecSendInputBufferForDecode(void* self, int index, int offset, int size, int
                                         flags) == AMEDIA_OK
                ? kOk
                : kFail;
+#elif defined(_WIN32)
+    auto* d=Dec(self);std::lock_guard<std::mutex> lock(d->m);
+    if(!d->running||index<0||size_t(index)>=d->slots.size()||offset<0||size<0)return kFail;
+    auto& slot=d->slots[index];
+    if(slot.state!=Decoder::SlotState::Writing)return kFail;
+    if(size_t(offset)>slot.capacity||size_t(size)>slot.capacity-size_t(offset)){d->Recycle(index);return kFail;}
+    if(d->type==1&&size>0&&size_t(size)!=d->desktop_track.buffer_size){d->Recycle(index);return kFail;}
+    slot.state=Decoder::SlotState::Queued;
+    d->outputs.push_back({index,offset,size,time_us,flags});++d->produced;
+    dsr::hle::os::SignalGuestEvent(d->events.output_available);return kOk;
 #else
     return kFail;
 #endif
@@ -737,6 +912,8 @@ int DecAcquireOutputBufferIndex(void* self, int* index, int64_t* time_us, uint32
             std::shared_lock<std::shared_mutex> use(d->codec_use);
             if (d->codec && !d->stopped)
                 for (int i : v) AMediaCodec_releaseOutputBuffer(d->codec, size_t(i), false);
+#elif defined(_WIN32)
+            std::lock_guard<std::mutex> lock(d->m);for(int i:v)d->Recycle(i);
 #endif
         }
     } release_dropped{d, drop};
@@ -779,6 +956,9 @@ int DecAcquireOutputBufferIndex(void* self, int* index, int64_t* time_us, uint32
         d->outputs.pop_front();
     }
     if (d->outputs.empty()) {
+#if defined(_WIN32)
+        dsr::hle::os::ClearGuestEvent(d->events.output_available);
+#endif
         d->polls_empty++;
         *index = -1;
         return kFail;
@@ -787,6 +967,10 @@ int DecAcquireOutputBufferIndex(void* self, int* index, int64_t* time_us, uint32
     d->outputs.pop_front();
     if (d->type == 1) d->clock_last_pts = o.time_us;
     d->held[o.index] = o;
+#if defined(_WIN32)
+    d->slots[o.index].state=Decoder::SlotState::Held;
+    if(d->outputs.empty())dsr::hle::os::ClearGuestEvent(d->events.output_available);
+#endif
     d->acquired++;
     d->last_pts = o.time_us;
     *index = o.index;
@@ -896,6 +1080,20 @@ int DecGetOutputBuffer(void* self, int index, void* buffer) {
     }
     CopyToBuffer(buffer, p + o.offset, size_t(cap) > size_t(o.offset) ? std::min(size_t(o.size), size_t(cap) - size_t(o.offset)) : 0);
     return kOk;
+#elif defined(_WIN32)
+    auto* d=Dec(self);std::shared_lock<std::shared_mutex> use(d->codec_use);
+    std::lock_guard<std::mutex> lock(d->m);
+    if(!d->running||index<0||size_t(index)>=d->slots.size())return kFail;
+    auto found=d->held.find(index);if(found==d->held.end())return kFail;
+    const auto& o=found->second;const auto& slot=d->slots[index];
+    if(slot.state!=Decoder::SlotState::Held||o.offset<0||o.size<0||size_t(o.offset)>slot.capacity||size_t(o.size)>slot.capacity-size_t(o.offset))return kFail;
+    const uint8_t* data=slot.data+o.offset;
+    auto& gb=Buf(buffer);
+    if(d->type==1&&gb.from_game&&gb.data&&gb.capacity<size_t(o.size)&&o.size>0){
+        auto frame=std::make_shared<std::vector<uint8_t>>(data,data+o.size);
+        if(dsr::hle::nvn::SubmitTextureFrame(uint64_t(uintptr_t(gb.data)),frame,d->width,d->height))return kOk;
+    }
+    CopyToBuffer(buffer,data,size_t(o.size));return kOk;
 #else
     return kFail;
 #endif
@@ -914,6 +1112,9 @@ int DecReleaseOutputBufferIndex(void* self, int index) {
     }
     std::shared_lock<std::shared_mutex> use(d->codec_use);
     if (d->codec && index >= 0 && !d->stopped) AMediaCodec_releaseOutputBuffer(d->codec, size_t(index), false);
+#elif defined(_WIN32)
+    auto* d=Dec(self);std::lock_guard<std::mutex> lock(d->m);
+    if(d->held.erase(index)){++d->released;d->Recycle(index);}
 #endif
     return kOk;
 }
@@ -1030,8 +1231,13 @@ HLE_FUNC(_ZNK5movie9MediaData10FindStringEPKcPS2_, bool, movie_MediaDataFindStri
     auto& md = g_media_data[self];
     auto it = md.strings.find(key ? key : "");
     if (it == md.strings.end()) return false;
+#if defined(_WIN32)
+    *out=dsr::desktop::guest_libc::CopyString(it->second.c_str());
+    return *out!=nullptr;
+#else
     *out = it->second.c_str();
     return true;
+#endif
 }
 HLE_FUNC(_ZNK5movie9MediaData9FindInt32EPKcPi, bool, movie_MediaDataFindInt32,
          (const void* self, const char* key, int* out)) {
@@ -1050,7 +1256,10 @@ HLE_FUNC(_ZN5movie6BufferC1Ev, void, movie_BufferCtor, (void* self)) {
 }
 HLE_FUNC(_ZN5movie6BufferC1Em, void, movie_BufferCtorSize, (void* self, size_t n)) {
     BufferState s;
-    s.data = static_cast<uint8_t*>(calloc(1, n ? n : 1));
+    s.data=AllocBuffer(n);if(!s.data)FATAL(kTag,"Cannot allocate movie buffer (%zu bytes)",n);
+#if !defined(_WIN32)
+    std::memset(s.data,0,n?n:1);
+#endif
     s.capacity = n;
     s.owned = true;
     std::lock_guard<std::mutex> lk(g_buf_mutex);
@@ -1060,7 +1269,7 @@ HLE_FUNC(_ZN5movie6BufferD1Ev, void, movie_BufferDtor, (void* self)) {
     std::lock_guard<std::mutex> lk(g_buf_mutex);
     auto it = g_buffers.find(self);
     if (it == g_buffers.end()) return;
-    if (it->second.owned) free(it->second.data);
+    if (it->second.owned) FreeBuffer(it->second.data,it->second.capacity);
     g_buffers.erase(it);
 }
 HLE_FUNC(_ZN5movie6Buffer18SetDataAndCapacityEPvm, void, movie_BufferSetData, (void* self, void* data, size_t cap)) {
