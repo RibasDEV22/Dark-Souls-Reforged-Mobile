@@ -486,7 +486,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     // a superseded clip or a confirmed loop/ended instance.
     if(snapshot[1]>0&&snapshot[57]>=0&&currentGrip==snapshot[57])for(size_t i=0;i<kActionEventCount;++i){
         const auto e=EventAt(actions,i);
-        if(!FreshActionEvent(e,age)||e[Grip]!=snapshot[57]||snapshot[8+e[Slot]]!=e[Request]||ExplicitSlotRepeat(hints[0],e[Slot]))continue;
+        if(!MatchesRawAction(e,snapshot,currentGrip,age,ValidAction(e)&&ExplicitSlotRepeat(hints[0],e[Slot])))continue;
         const int l=e[Layer],iw=l==0?108:111,b=l==0?113:118;
         if(snapshot[b]>=0){
             if(!SameAction(e,l,snapshot[b+4],snapshot[iw],snapshot[iw+1],snapshot[8+e[Slot]],snapshot[57]))continue;

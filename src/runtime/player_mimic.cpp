@@ -3824,7 +3824,7 @@ void TickNetwork(const Runtime& rt){
         if(!Owned(heap,w,a)){combat::Suspend(index);animation::SuspendRemote(index);continue;}
         // Owned validates the registered entity/profile; ApplyCombat keeps
         // its separate, stricter permission to modify profile attributes.
-        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map),a.role,&v,&heap);
+        combat::Bind(index,a.entity,a.profile,in.combatAttack,in.at,a.key,a.manager,a.slot,in.generation,int32_t(*map),a.role,&v,&heap,&in.hints,&in.actions);
         // Share the occurrence ledger with Process: a native entry can be
         // shorter than a sampling interval. Invalid evidence closes the
         // frame publisher without reissuing any previously sent phase.

@@ -39,6 +39,15 @@ constexpr bool FreshActionEvent(const ActionEvent& e,int64_t sampleAge){
     return ValidAction(e)&&sampleAge>=0&&sampleAge<=300&&sampleAge+e[Age]<=300&&
         int64_t(e[Time])+e[Age]+sampleAge<e[Duration]-35;
 }
+// Shared raw-action correlation: a journal cannot override a different
+// requested clip, grip or resolved layer identity.
+template<class Snapshot>
+constexpr bool MatchesRawAction(const ActionEvent& e,const Snapshot& s,int currentGrip,int64_t sampleAge,bool repeat){
+    if(!FreshActionEvent(e,sampleAge)||repeat||s[1]<=0||s[57]<0||
+       currentGrip!=s[57]||e[Grip]!=s[57]||s[8+e[Slot]]!=e[Request])return false;
+    const int iw=e[Layer]==0?108:111;
+    return s[iw]<0||(s[iw]==e[Clip]&&s[iw+1]==e[Slot]);
+}
 constexpr bool SameAction(const ActionEvent& e,int layer,int token,int id,int slot,int raw,int grip){
     return ValidAction(e)&&e[Layer]==layer&&e[Token]==token&&e[Clip]==id&&
         e[Slot]==slot&&e[Request]==raw&&e[Grip]==grip;

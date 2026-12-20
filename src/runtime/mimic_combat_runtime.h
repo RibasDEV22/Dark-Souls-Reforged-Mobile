@@ -2,6 +2,7 @@
 #include "runtime/mimic_combat.h"
 #include "runtime/mimic_combat_guard.h"
 #include "runtime/mimic_animation/animation_native.h"
+#include "runtime/mimic_animation/animation_continuous.h"
 #include "runtime/mimic_invasion.h"
 #include "runtime/mimic_runtime_access.h"
 #include "runtime/mimic_animation/animation_controller.h"
@@ -41,10 +42,20 @@ inline bool SameBinding(const Binding& a,const Binding& b){
         a.receiptEpoch==b.receiptEpoch&&a.role==b.role;
 }
 inline guard::Native GuardTrack(const Heap& heap,uintptr_t component,int slot){
+    const auto slots=animation::Slots(heap,component);
+    if(!slots||slot<0||slot>28)return {};
+    const auto record=slots+size_t(slot)*0xa8;
+    if(heap.Read<uint8_t>(record+0xa1)){
+        guard::Native pending{};pending.pending=true;return pending;
+    }
+    const auto request=heap.Read<int32_t>(record);
     const auto t=animation::ReadTimeline(heap,component,slot);
+    if(animation::Slots(heap,component)!=slots||heap.Read<uint8_t>(record+0xa1)||heap.Read<int32_t>(record)!=request){
+        guard::Native pending{};pending.pending=true;return pending;
+    }
     if(!t.clock||t.id<0||!std::isfinite(t.time)||!std::isfinite(t.duration)||
        t.time<0.f||t.time>120.25f||t.duration<=0.f||t.duration>120.f)return {};
-    return {t.id,t.token,int(t.time*1000.f),int(t.duration*1000.f),t.state,t.clock,t.loop};
+    return {t.id,t.token,int(t.time*1000.f),int(t.duration*1000.f),t.state,t.clock,t.loop||animation::SlotLoops(heap,slots,slot)};
 }
 // combatMutex owns both the binding and its two fixed-capacity leases.
 // No native function calls or allocation in the hit hot path.
@@ -59,7 +70,7 @@ inline bool GuardAttack(const Heap& heap,const Binding& b,Clock::time_point now)
     guard::Verdict last=guard::Verdict::NoAction;
     bool allowed=false;
     for(auto& w:g.layers){
-        if(!w.present&&!w.closed)continue;
+        if(w.source.token<=0&&!w.closed)continue;
         const auto result=w.closed?w.stopReason:w.Check(GuardTrack(heap,component,w.source.slot),stamp);
         if(result==guard::Verdict::Allow)allowed=true;
         else if(result!=guard::Verdict::NoAction||last==guard::Verdict::NoAction)last=result;
@@ -382,7 +393,8 @@ inline void Suspend(std::size_t index){
 }
 inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at,
                  int32_t key,uintptr_t manager,std::size_t slot,int32_t generation,int32_t map,invasion::Role role,
-                 const animation::NetState* state=nullptr,const Heap* heap=nullptr){
+                 const animation::NetState* state=nullptr,const Heap* heap=nullptr,const animation::NetHints* hints=nullptr,
+                 const network_animation::ActionBatch* actions=nullptr){
     std::lock_guard lock(combatMutex);
     if(index>=targets.size())return;
     const Binding next{actor,profile,packet,at,key,manager,slot,int32_t(index),generation,map,receiptEpoch.load(),role};
@@ -394,9 +406,19 @@ inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packe
     const auto component=Component(*heap,actor);
     for(int layer=0;layer<2;++layer){
         auto& w=g.layers[size_t(layer)];
-        w.ObserveSource(guard::ReadSource(*state,layer),sampled,now);
+        auto source=guard::ReadSource(*state,layer);
+        if(actions&&hints&&source.token<=0){
+            const auto equip=heap->Read<uintptr_t>(actor+0x7d8);
+            const int grip=heap->Contains(equip,0x80)?heap->Read<int32_t>(equip+8):-1;
+            const auto recovered=guard::RecoverSource(*state,layer,*actions,grip,(*hints)[0],now-sampled,w.source);
+            if(recovered.Active())source=recovered;
+        }
+        const int slot=source.slot>=0?source.slot:w.source.slot;
+        if(source.request<0&&slot>=0&&slot<29)source.request=(*state)[8+slot];
+        const bool rawLoop=hints&&network_animation::ExplicitSlotRepeat((*hints)[0],slot);
+        w.ObserveSource(source,sampled,now,rawLoop);
         // Watch the actual clock even in frames with no contact.
-        if(w.present&&!w.closed)w.Check(GuardTrack(*heap,component,w.source.slot),now);
+        if(w.source.token>0&&!w.closed)w.Check(GuardTrack(*heap,component,w.source.slot),now);
     }
 }
 inline Stats ReadStats(const Heap& heap,uintptr_t profile){

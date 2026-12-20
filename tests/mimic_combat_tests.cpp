@@ -136,4 +136,70 @@ static_assert(GuardStopAndExpire());
 static_assert(GuardLoopAndMissing());
 static_assert(mcg::NewerToken(1,0x7fffffff)&&!mcg::NewerToken(0x7fffffff,1));
 static_assert(!mcg::Source{1000,0,1,100,1000,2}.Active()); // unknown/non-offensive
-int main(){return 0;}
+// Missing observations are never damage permission. A short gap can
+// recover only on the same occurrence and the same advancing clock.
+constexpr bool GuardSourceGap(){
+    mcg::Window w{};w.ObserveSource(Swing(1),1000,1000);
+    w.Check(Track(7),1000);
+    w.ObserveSource({},1040,1040);
+    if(w.Check(Track(7,140),1040)!=mcg::Verdict::AwaitingEvidence)return false;
+    w.ObserveSource(Swing(1),1060,1060);
+    if(w.Check(Track(7,160),1060)!=mcg::Verdict::AwaitingEvidence)return false;
+    w.ObserveSource(Swing(1,180),1080,1080);
+    return w.Check(Track(7,180),1080)==mcg::Verdict::Allow;
+}
+constexpr bool GuardNativeGap(){
+    mcg::Window w{};w.ObserveSource(Swing(1),1000,1000);
+    w.Check(Track(7),1000);
+    auto pending=Track(7,140);pending.pending=true;
+    if(w.Check(pending,1040)!=mcg::Verdict::AwaitingEvidence)return false;
+    if(w.Check(Track(7),1060)!=mcg::Verdict::AwaitingEvidence)return false;
+    w.ObserveSource(Swing(1,180),1080,1080);
+    if(w.Check(Track(7,180),1080)!=mcg::Verdict::Allow)return false;
+    if(w.Check({},1090)!=mcg::Verdict::AwaitingEvidence)return false;
+    return w.Check(Track(8,200),1100)==mcg::Verdict::Replay;
+}
+constexpr bool GuardGapDeadline(){
+    mcg::Window w{};w.ObserveSource(Swing(1),1000,1000);w.Check(Track(7),1000);
+    w.ObserveSource({},1040,1040);
+    w.ObserveSource({},1150,1150);
+    w.ObserveSource(Swing(1,200),1191,1191);
+    if(w.Check(Track(7,200),1191)==mcg::Verdict::Allow)return false;
+    w.ObserveSource(Swing(2),1200,1200);w.Check(Track(8),1200);
+    w.Check({},1210);w.Check({},1300);
+    return w.Check(Track(8,300),1361)==mcg::Verdict::TrackMismatch;
+}
+constexpr bool GuardExplicitHandoff(){
+    mcg::Window w{};auto swing=Swing(1);swing.request=3000;
+    w.ObserveSource(swing,1000,1000);w.Check(Track(7),1000);
+    w.ObserveSource({},1040,1040,true);
+    w.ObserveSource(Swing(1,150),1050,1050);
+    if(w.Check(Track(7,150),1050)==mcg::Verdict::Allow)return false;
+    swing.token=2;w.ObserveSource(swing,1100,1100);w.Check(Track(8),1100);
+    mcg::Source unknown{};unknown.request=3001;
+    w.ObserveSource(unknown,1120,1120);
+    w.ObserveSource(Swing(2,150),1150,1150);
+    return w.Check(Track(8,150),1150)!=mcg::Verdict::Allow;
+}
+static_assert(GuardSourceGap());
+static_assert(GuardNativeGap());
+static_assert(GuardGapDeadline());
+static_assert(GuardExplicitHandoff());
+int main(){
+    using namespace dsr::network_animation;
+    std::array<int,123> snapshot{};snapshot.fill(-1);
+    snapshot[1]=100;snapshot[57]=0;snapshot[8]=3000;
+    ActionBatch actions{};ActionEvent event{0,1,3000,0,3000,100,1000,20,0,0,100,1000};
+    std::copy(event.begin(),event.end(),actions.begin());
+    auto source=mcg::RecoverSource(snapshot,0,actions,0,0,20,{});
+    if(!source.Active()||source.elapsed!=100)return 1;
+    if(mcg::RecoverSource(snapshot,0,actions,0,1,20,{}).Active())return 2;
+    if(mcg::RecoverSource(snapshot,0,actions,1,0,20,{}).Active())return 3;
+    if(mcg::RecoverSource(snapshot,0,actions,0,0,140,{}).Active())return 4;
+    if(mcg::RecoverSource(snapshot,0,actions,0,0,20,Swing(1,200)).Active())return 5;
+    snapshot[113]=990;snapshot[116]=6;
+    if(mcg::RecoverSource(snapshot,0,actions,0,0,20,{}).Active())return 6;
+    snapshot[113]=-1;snapshot[108]=3001;snapshot[109]=0;
+    if(mcg::RecoverSource(snapshot,0,actions,0,0,20,{}).Active())return 7;
+    return 0;
+}

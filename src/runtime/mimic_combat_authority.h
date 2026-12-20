@@ -752,6 +752,7 @@ inline std::string StatusLine(){
         " · sem ação "+std::to_string(guardCounts[size_t(guard::Verdict::NoAction)].load())+
         " · rede expirada "+std::to_string(guardCounts[size_t(guard::Verdict::NetworkExpired)].load())+
         " · relógio parado "+std::to_string(guardCounts[size_t(guard::Verdict::Stalled)].load())+
+        " · aguardando evidência "+std::to_string(guardCounts[size_t(guard::Verdict::AwaitingEvidence)].load())+
         " · track incompatível "+std::to_string(guardCounts[size_t(guard::Verdict::TrackMismatch)].load())+
         " · replay "+std::to_string(guardCounts[size_t(guard::Verdict::Replay)].load())+
         "\nPvP rede · fila "+std::to_string(pvpQueued.load())+" · aplicados "+std::to_string(pvpApplied.load())+" · descartados "+std::to_string(pvpDiscarded.load())+
