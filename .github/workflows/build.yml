@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       historical_sha:
-        description: 'Optional full 40-character commit SHA (historical APK, not Latest Main)'
+        description: 'Optional full 40-character commit SHA (historical validation, not Latest Main)'
         required: false
         type: string
       force_rebuild:
@@ -64,8 +64,8 @@ jobs:
             sleep 1
           done < "$RUNNER_TEMP/old-build-runs.txt"
 
-  # Main APKs are disposable CI artifacts, not release assets. Isolate the
-  # write-capable token here: never grant artifact deletion to a PR/build job.
+  # Legacy Actions APK cleanup; current main builds use a rolling private release.
+  # Artifact deletion remains isolated from untrusted validation jobs.
   cleanup-artifacts:
     if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.historical_sha == '') || (github.event_name == 'issues' && github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ')) }}
     runs-on: ubuntu-latest
@@ -167,27 +167,27 @@ jobs:
   # monotonically increasing versionCode and the established community key.
   android-apk:
     needs: [cleanup-artifacts, cleanup-history]
-    if: ${{ !cancelled() && (github.event_name != 'issues' || (github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] '))) }}
+    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.historical_sha == '') || (github.event_name == 'issues' && github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] '))) }}
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       actions: read
     # Latest requests share one running slot and one replaceable pending slot.
     # Do not interrupt the running slot: repeated pushes must not starve compilation.
-    concurrency:
+    concurrency: &android_concurrency
       group: ${{ github.event_name == 'pull_request' && format('dsrm-pr-{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && inputs.historical_sha != '' && format('dsrm-history-{0}', github.run_id)) || 'dsrm-latest-main' }}
       cancel-in-progress: false
-    env:
+    env: &android_env
       APK_VARIANT: release
       BUILD_MODE: ${{ github.event_name == 'pull_request' && 'pr' || (github.event_name == 'workflow_dispatch' && inputs.historical_sha != '' && 'historical') || 'latest' }}
       HISTORICAL_SHA: ${{ inputs.historical_sha }}
       FORCE_REBUILD: ${{ inputs.force_rebuild }}
     outputs:
-      apk-url: ${{ steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && (steps.apk.outputs.artifact-url || steps.reuse.outputs.apk_url) || '' }}
+      apk-url: ${{ steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && (steps.apk.outputs.url || steps.reuse.outputs.apk_url) || '' }}
       source-sha: ${{ steps.source.outputs.sha }}
       stale: ${{ steps.preflight.outputs.stale == 'true' || steps.freshness.outputs.stale == 'true' || steps.final_freshness.outputs.stale == 'true' }}
       reused: ${{ steps.reuse.outputs.reused }}
-    steps:
+    steps: &android_steps
       - name: Resolve build source
         id: target
         shell: bash
@@ -219,33 +219,40 @@ jobs:
           printf 'DSRM_SOURCE_SHA=%s\n' "$sha" >> "$GITHUB_ENV"
           printf '### Source snapshot\nMode: %s\n\nCommit: %s\n\nRun: %s / attempt %s\n' "$BUILD_MODE" "$sha" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Reuse validated Latest Main artifact
+      - name: Reuse validated Latest Main release
         id: reuse
         if: env.BUILD_MODE == 'latest' && env.FORCE_REBUILD != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          marker="dsrm-main-${DSRM_SOURCE_SHA}.json"
-          apk="Dark-Souls-Reforged-Mobile-main-${DSRM_SOURCE_SHA:0:12}.apk"
-          # A marker is uploaded only after successful APK/checksum validation.
-          # Confirm all three artifacts still exist; never reuse an expired APK.
-          candidates=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$marker&per_page=100")
-          while IFS= read -r run; do
-            [[ -n "$run" && "$run" != "$GITHUB_RUN_ID" ]] || continue
-            artifacts=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100")
-            id=$(jq -r --arg apk "$apk" '[.[].artifacts[] | select(.expired == false)] | if any(.[]; .name == ($apk + ".sha256")) then (map(select(.name == $apk)) | first | .id // empty) else empty end' <<< "$artifacts")
-            if [[ -n "$id" ]]; then
+          tag=dsrm-ci-latest
+          marker='<!-- dsrm-ci-rolling-release:v1 -->'
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" == true ]] || { echo 'Refusing release in a public repository'; exit 1; }
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          release=$(jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | first // null' <<< "$releases")
+          if [[ "$release" != null ]]; then
+            jq -e --arg marker "$marker" '.prerelease and (.body | startswith($marker))' <<< "$release" >/dev/null || { echo 'Reserved tag belongs to an unmanaged release'; exit 1; }
+            apk=$(jq -r --arg sha "$DSRM_SOURCE_SHA" '
+              if .draft or (.assets | length) != 3 then empty
+              else [.assets[] | select(.state == "uploaded" and .size > 0) | .name] as $names |
+              $names[] | select(startswith("Dark-Souls-Reforged-Mobile-main-" + $sha[0:12] + "-") and endswith(".apk")) as $apk |
+              ($apk | split("-") | .[-2:] | join("-") | rtrimstr(".apk")) as $suffix |
+              select(($names | index($apk + ".sha256")) != null and ($names | index("dsrm-main-" + $sha + "-" + $suffix + ".json")) != null) | $apk
+              end
+            ' <<< "$release")
+            if [[ -n "$apk" ]]; then
               head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-              [[ "$head" == "$DSRM_SOURCE_SHA" ]] || break
-              url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run/artifacts/$id"
-              printf 'reused=true\napk_url=%s\n' "$url" >> "$GITHUB_OUTPUT"
-              printf 'Reused validated APK: %s\n' "$url" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
+              ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)
+              if [[ "$head" == "$DSRM_SOURCE_SHA" && "$ref" == "$DSRM_SOURCE_SHA" ]]; then
+                url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
+                printf 'reused=true\napk_url=%s\n' "$url" >> "$GITHUB_OUTPUT"
+                printf 'Reused validated APK: %s\n' "$url" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
             fi
-          done < <(jq -r '[.[].artifacts[] | select(.expired == false)] | sort_by(.created_at) | reverse | .[].workflow_run.id // empty' <<< "$candidates")
+          fi
           echo 'reused=false' >> "$GITHUB_OUTPUT"
-
 
       - uses: actions/setup-java@v5
         if: steps.reuse.outputs.reused != 'true'
@@ -546,7 +553,7 @@ jobs:
           mkdir -p dist
           filename="Dark-Souls-Reforged-Mobile-${BUILD_MODE}-${DSRM_SOURCE_SHA:0:12}.apk"
           if [[ "$BUILD_MODE" == latest ]]; then
-            filename="Dark-Souls-Reforged-Mobile-main-${DSRM_SOURCE_SHA:0:12}.apk"
+            filename="Dark-Souls-Reforged-Mobile-main-${DSRM_SOURCE_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.apk"
           fi
           cp android/app/build/outputs/apk/release/app-release.apk "dist/$filename"
           printf 'DSRM_APK=dist/%s\n' "$filename" >> "$GITHUB_ENV"
@@ -667,43 +674,6 @@ jobs:
           fi
           echo 'stale=false' >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v7
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
-        id: apk
-        with:
-          path: ${{ env.DSRM_APK }}
-          archive: false
-          overwrite: true
-          if-no-files-found: error
-          retention-days: ${{ env.BUILD_MODE == 'historical' && '0' || '7' }}
-
-      - uses: actions/upload-artifact@v7
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
-        with:
-          path: ${{ env.DSRM_APK }}.sha256
-          archive: false
-          overwrite: true
-          if-no-files-found: error
-          retention-days: ${{ env.BUILD_MODE == 'historical' && '0' || '7' }}
-
-      - name: Recheck main after APK and checksum upload
-        id: final_freshness
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if [[ "$BUILD_MODE" == latest ]]; then
-            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-            if [[ "$head" != "$DSRM_SOURCE_SHA" ]]; then
-              echo 'stale=true' >> "$GITHUB_OUTPUT"
-              printf '::notice::Snapshot %s superseded by %s; requesting a fresh build.\n' "$DSRM_SOURCE_SHA" "$head"
-              printf '\nSnapshot superseded by %s; not validated as Latest Main.\n' "$head" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-          fi
-          echo 'stale=false' >> "$GITHUB_OUTPUT"
-
       - name: Create build provenance
         if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true'
         run: |
@@ -711,6 +681,9 @@ jobs:
           prefix="$BUILD_MODE"
           [[ "$BUILD_MODE" != latest ]] || prefix=main
           marker="dist/dsrm-$prefix-$DSRM_SOURCE_SHA.json"
+          if [[ "$BUILD_MODE" == latest ]]; then
+            marker="dist/dsrm-main-$DSRM_SOURCE_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          fi
           jq -n --arg sha "$DSRM_SOURCE_SHA" --arg mode "$BUILD_MODE" \
             --arg apk "$(basename "$DSRM_APK")" --arg checksum "$(sha256sum "$DSRM_APK" | cut -d' ' -f1)" \
             --arg built_at "$(date -u +%FT%TZ)" --arg run "$GITHUB_RUN_ID" \
@@ -718,15 +691,99 @@ jobs:
             '{source_sha:$sha,mode:$mode,apk:$apk,sha256:$checksum,validated_at:$built_at,run_id:$run,run_number:$number,run_attempt:$attempt}' > "$marker"
           echo "DSRM_PROVENANCE=$marker" >> "$GITHUB_ENV"
 
-      - name: Upload validated build provenance
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ env.DSRM_PROVENANCE }}
-          archive: false
-          overwrite: true
-          if-no-files-found: error
-          retention-days: ${{ env.BUILD_MODE == 'historical' && '0' || '7' }}
+      - name: Publish the single rolling private release
+        id: apk
+        if: env.BUILD_MODE == 'latest' && steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=dsrm-ci-latest
+          marker='<!-- dsrm-ci-rolling-release:v1 -->'
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" == true ]] || { echo 'Refusing release in a public repository'; exit 1; }
+          release_list=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          release=$(jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | first // null' <<< "$release_list")
+          if [[ "$release" == null ]]; then
+            refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
+            jq -e --arg ref "refs/tags/$tag" 'all(.[]; .ref != $ref)' <<< "$refs" >/dev/null || { echo 'Reserved tag already exists without a managed release'; exit 1; }
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --target "$DSRM_SOURCE_SHA" --title 'DSRM — Latest Main' --notes "$marker"
+            release_list=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+            release=$(jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | first // null' <<< "$release_list")
+          fi
+          jq -e --arg marker "$marker" '.prerelease and (.body | startswith($marker))' <<< "$release" >/dev/null || { echo 'Reserved tag belongs to an unmanaged release'; exit 1; }
+          id=$(jq -er .id <<< "$release")
+          apk=$(basename "$DSRM_APK")
+          provenance=$(basename "$DSRM_PROVENANCE")
+          assets() { gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" | jq -c 'add // []'; }
+          # Remove partial uploads on errors before switching the release metadata.
+          switching=false
+          cleanup_incoming() {
+            status=$?
+            if [[ "$status" != 0 && "$switching" == false ]]; then
+              set +e
+              incoming=$(assets | jq -r --arg apk "$apk" --arg provenance "$provenance" '.[] | select(.name == $apk or .name == ($apk + ".sha256") or .name == $provenance) | .id')
+              while IFS= read -r asset; do
+                [[ -z "$asset" ]] || gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/releases/assets/$asset"
+              done <<< "$incoming"
+            fi
+            exit "$status"
+          }
+          trap cleanup_incoming EXIT
+          # Unique run/attempt names let the previous validated APK remain available until all new assets upload.
+          gh release upload "$tag" "$DSRM_APK" "$DSRM_APK.sha256" "$DSRM_PROVENANCE" --repo "$GITHUB_REPOSITORY"
+          uploaded=$(assets)
+          for path in "$DSRM_APK" "$DSRM_APK.sha256" "$DSRM_PROVENANCE"; do
+            name=$(basename "$path")
+            size=$(stat -c %s "$path")
+            jq -e --arg name "$name" --argjson size "$size" 'any(.[]; .name == $name and .state == "uploaded" and .size == $size)' <<< "$uploaded" >/dev/null
+          done
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$DSRM_SOURCE_SHA" ]]; then
+            # Never replace the last validated release with an already superseded snapshot.
+            ids=$(jq -r --arg apk "$apk" --arg provenance "$provenance" '.[] | select(.name == $apk or .name == ($apk + ".sha256") or .name == $provenance) | .id' <<< "$uploaded")
+            while IFS= read -r asset; do
+              [[ -z "$asset" ]] || gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/releases/assets/$asset"
+            done <<< "$ids"
+            echo 'stale=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Publish/update the same release; no new releases are created on later builds.
+          notes=$(printf '%s\n\nLatest validated main APK.\n\nSource: %s\nRun: %s / attempt %s\nAPK: %s\n\nPrivate CI distribution. Verify SHA-256; the legacy signing key is public.\n' "$marker" "$DSRM_SOURCE_SHA" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" "$apk")
+          switching=true
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f body="$notes" -f target_commitish="$DSRM_SOURCE_SHA" -F draft=false -F prerelease=true -f make_latest=false >/dev/null
+          # Keep the rolling source tag aligned with the actual APK commit.
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)
+          if [[ "$ref" != "$DSRM_SOURCE_SHA" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$DSRM_SOURCE_SHA" -F force=true >/dev/null
+          fi
+          # Delete superseded assets only on the explicitly managed release.
+          old_ids=$(jq -r --arg apk "$apk" --arg provenance "$provenance" '.[] | select(.name != $apk and .name != ($apk + ".sha256") and .name != $provenance) | .id' <<< "$uploaded")
+          while IFS= read -r asset; do
+            [[ -z "$asset" ]] || gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/releases/assets/$asset"
+          done <<< "$old_ids"
+          remaining=$(assets)
+          jq -e 'length == 3 and all(.[]; .state == "uploaded")' <<< "$remaining" >/dev/null
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
+          printf 'url=%s\nstale=false\n' "$url" >> "$GITHUB_OUTPUT"
+          printf '### Private rolling release\n%s\nOnly the current APK, checksum and provenance are retained.\n' "$url" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Recheck main after release publication
+        id: final_freshness
+        if: env.BUILD_MODE == 'latest' && steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$DSRM_SOURCE_SHA" || "${{ steps.apk.outputs.stale }}" == true ]]; then
+            echo 'stale=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'stale=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate non-main build without publishing
+        if: env.BUILD_MODE != 'latest'
+        run: echo 'PR/historical APK validated; the private Latest Main release was not changed.' >> "$GITHUB_STEP_SUMMARY"
 
       # Function addresses of this build's native library, in the job log (the profiler logs dsr+0x... offsets).
       - name: Symbol table
@@ -761,6 +818,17 @@ jobs:
             $OBJDUMP -d --no-show-raw-insn -C --start-address=$S --stop-address=$((S+N)) "$LIB" | grep -v '^$' | sed 's/^ *//'
             echo "DSR-DISASM-END"
           fi
+
+  # PRs and historical requests never get release-write permissions or publish an APK.
+  validation-apk:
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.historical_sha != '')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    concurrency: *android_concurrency
+    env: *android_env
+    steps: *android_steps
 
   retry-latest:
     if: ${{ always() && needs.android-apk.outputs.stale == 'true' }}
