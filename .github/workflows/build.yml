@@ -232,7 +232,7 @@ jobs:
           releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
           release=$(jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | first // null' <<< "$releases")
           if [[ "$release" != null ]]; then
-            jq -e --arg marker "$marker" '.prerelease and (.body | startswith($marker))' <<< "$release" >/dev/null || { echo 'Reserved tag belongs to an unmanaged release'; exit 1; }
+            jq -e --arg marker "$marker" '(.prerelease or .draft) and ((.body // "") | startswith($marker))' <<< "$release" >/dev/null || { echo 'Reserved tag belongs to an unmanaged release'; exit 1; }
             apk=$(jq -r --arg sha "$DSRM_SOURCE_SHA" '
               if .draft or (.assets | length) != 3 then empty
               else [.assets[] | select(.state == "uploaded" and .size > 0) | .name] as $names |
@@ -706,11 +706,9 @@ jobs:
           if [[ "$release" == null ]]; then
             refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
             jq -e --arg ref "refs/tags/$tag" 'all(.[]; .ref != $ref)' <<< "$refs" >/dev/null || { echo 'Reserved tag already exists without a managed release'; exit 1; }
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --target "$DSRM_SOURCE_SHA" --title 'DSRM — Latest Main' --notes "$marker"
-            release_list=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
-            release=$(jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | first // null' <<< "$release_list")
+            release=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$DSRM_SOURCE_SHA" -f name="DSRM — Latest Main" -f body="$marker" -F draft=true -F prerelease=true -f make_latest=false)
           fi
-          jq -e --arg marker "$marker" '.prerelease and (.body | startswith($marker))' <<< "$release" >/dev/null || { echo 'Reserved tag belongs to an unmanaged release'; exit 1; }
+          jq -e --arg marker "$marker" '(.prerelease or .draft) and ((.body // "") | startswith($marker))' <<< "$release" >/dev/null || { echo 'Reserved tag belongs to an unmanaged release'; exit 1; }
           id=$(jq -er .id <<< "$release")
           apk=$(basename "$DSRM_APK")
           provenance=$(basename "$DSRM_PROVENANCE")
@@ -730,7 +728,14 @@ jobs:
           }
           trap cleanup_incoming EXIT
           # Unique run/attempt names let the previous validated APK remain available until all new assets upload.
-          gh release upload "$tag" "$DSRM_APK" "$DSRM_APK.sha256" "$DSRM_PROVENANCE" --repo "$GITHUB_REPOSITORY"
+          upload_url=$(jq -er '.upload_url | split("{")[0]' <<< "$release")
+          for path in "$DSRM_APK" "$DSRM_APK.sha256" "$DSRM_PROVENANCE"; do
+            name=$(basename "$path")
+            curl --fail-with-body --silent --show-error --request POST \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header "Content-Type: application/octet-stream" \
+              --data-binary "@$path" "$upload_url?name=$name" >/dev/null
+          done
           uploaded=$(assets)
           for path in "$DSRM_APK" "$DSRM_APK.sha256" "$DSRM_PROVENANCE"; do
             name=$(basename "$path")
