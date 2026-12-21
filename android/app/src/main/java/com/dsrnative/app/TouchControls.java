@@ -200,7 +200,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     // ---- skins (settings.txt touch_skin) ---------------------------------------------------------------------------
     // A skin is a set of PNG images drawn in place of the plain shapes: built in (assets/skins/<id>/) or the
-    // player's own (Download/Reforged/skins/<folder>/). Names: a b x y l r zl zr minus plus l3 lock dpad_up dpad_down
+    // player's own (Games/Reforged/ControlSkins/<folder>/). Names: a b x y l r zl zr minus plus l3 lock dpad_up dpad_down
     // dpad_left dpad_right stick_base stick_nub ring (the camera stick). Pressed feedback uses a cached procedural
     // shader, not alternate images. Each image is fitted into its button, keeping its proportions; a missing
     // image falls back to the plain shape. The Dark Souls skin (by v39192503-ux, issue #33) is the default.
@@ -215,7 +215,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     /** The player's skins folder (next to settings.txt). */
     static File skinsDir(String settingsPath) {
         File parent = new File(settingsPath == null ? "" : settingsPath).getParentFile();
-        return new File(parent == null ? new File(".") : parent, "skins");
+        return new File(parent == null ? new File(".") : parent, "ControlSkins");
     }
 
     /** The player's own skins: folders of the skins folder with at least one known image. */

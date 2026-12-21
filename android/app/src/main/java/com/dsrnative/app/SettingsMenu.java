@@ -476,7 +476,7 @@ public final class SettingsMenu {
     private static File[] gameRootCandidates(String path) {
         File p = new File(path);
         File parent = p.getName().equals("exefs") ? p.getParentFile() : null;
-        return new File[] {p, new File(p, "game"), parent};
+        return new File[] {p, new File(p, "GameData"), new File(p, "game"), parent};
     }
 
     /** The game's root in or around a chosen folder (holding exefs/main and the data archives), or null. */

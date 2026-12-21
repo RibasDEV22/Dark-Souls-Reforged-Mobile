@@ -109,7 +109,7 @@ I have yet to test later areas in the game so don't expect performance to be ent
 Every launch writes a log file to the phone's shared storage:
 
 ```
-Download/Reforged/logs/dsr_YYYYMMDD_HHMMSS.txt
+Games/Reforged/Diagnostics/dsr_YYYYMMDD_HHMMSS.txt
 ```
 
 It contains device info, every runtime message, and (if the app crashes) a crash report with the
@@ -128,7 +128,7 @@ file is complete even after a crash. The same output also goes to logcat (`adb l
 > Requires your own prod.keys file.
 
 
-Install the apk, launch it and give it permission to access files. Afterwards, select the game nsp/xci file along with its v1.0.3 update file (optional). The game will begin extracting the necessary files and place them inside "/Download/Reforged/game/", and then boot the game from inside this folder.
+Install the apk, launch it and give it permission to access files. Afterwards, select the game nsp/xci file along with its v1.0.3 update file (optional). The game will begin extracting the necessary files and place them inside "/Games/Reforged/GameData/", and then boot the game from inside this folder.
 
 
 
@@ -189,7 +189,22 @@ cmake -S . -B build-host && cmake --build build-host -j
 On x86 it maps/relocates/binds and prints the import coverage report. On an arm64 Linux machine `--run` executes the game the same way the APK does (useful for debugging HLE without a phone).
 
 ### Guest save isolation (experimental)
-The shared folder is now `Download/Reforged`. Existing `Download/DSRNative` installations are renamed on the same volume when possible. If both folders contain files, the old folder stays active to avoid overwriting saves. The `save/temporary/session-*` directories hold isolated client snapshots, never the host's save. The host uses the personal save normally. Clients must prepare a snapshot before joining; failed preparation blocks admission. After a guest visit, restart the game to load the original save. The guest filesystem stays isolated even if a return warp times out or the app closes. Selective import of character gains, losses, rewards and world flags is not yet implemented; session progress remains in the temporary copy. Test with disposable characters and retain backups. Do not delete an active session directory.
+The Android shared folder is now `/storage/emulated/0/Games/Reforged`, with the following layout:
+
+| Folder | Contents |
+| --- | --- |
+| `GameData/` | Local game files |
+| `Saves/` | Personal saves |
+| `RuntimeCache/` | Pipeline and runtime cache |
+| `GraphicsDrivers/` | Custom drivers |
+| `Diagnostics/` | Diagnostic logs and captures |
+| `ControlSkins/` | User control skins |
+| `ItemResources/` | Local item resources |
+| `Patches/` | Existing developer patch files |
+| `KeyFiles/` | Existing user key files (new imports remain private) |
+| `Recovery/` | Conflicting legacy files, created only when needed |
+
+`settings.txt` remains at the root. Existing `Download/DSRNative` and `Download/Reforged` folders are migrated before startup; nonempty conflicting entries are moved intact to Recovery, never overwritten. The empty legacy roots are removed after successful migration. If a move fails, startup stops and retains the remaining files for retry. Without shared storage access, the same layout is used in the app's private storage. Temporary guest save snapshots remain app-private and isolated from personal saves.
 
 
 ### Desktop development boot (Foundation III)

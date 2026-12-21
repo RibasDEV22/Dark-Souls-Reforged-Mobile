@@ -47,7 +47,7 @@ import java.util.Locale;
  * mode: a swipe from the screen edge shows them for a moment), and the game may draw under a display cutout.
  */
 public class GameActivity extends NativeActivity {
-    // Access to Download/DSRNative (game files, saves, settings): 0 = waiting for the player's answer,
+    // Access to Games/Reforged (game files, saves, settings): 0 = waiting for the player's answer,
     // 1 = granted, 2 = refused (the game then falls back to the app's private folder). Read by native code.
     private static volatile int sStorage = 0;
     private boolean mAsked = false, mPausedSinceAsk = false;
@@ -77,7 +77,7 @@ public class GameActivity extends NativeActivity {
         }
     }
 
-    // ---- game folder chosen by the player (when the game is not in Download/DSRNative/game) -----------------
+    // ---- game folder chosen by the player (when the game is not in Games/Reforged/GameData) -----------------
     // Startup picker requests: 4201–4203. SettingsMenu uses 4101–4104.
     static final int REQ_GAME_FOLDER = 4201;
     // 0 = not asked, 1 = the player is choosing (dialog or picker up), 2 = chosen (takeGameFolder). Read by native.
@@ -244,11 +244,11 @@ public class GameActivity extends NativeActivity {
         showImportDialog(d);
     }
 
-    /** Download/DSRNative (or the app's own folder without storage access), as native code chooses it. */
-    File itemResourceDir() { return new File(appDir(), "item_resources"); }
+    /** Games/Reforged (or the app's own folder without storage access), as native code chooses it. */
+    File itemResourceDir() { return new File(appDir(), "ItemResources"); }
 
     private static File sharedAppDir() {
-        return new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DSRNative");
+        return new File(Environment.getExternalStorageDirectory(), "Games/Reforged");
     }
     // Native resolves the writable root once, including the private fallback. Never choose a second root
     // during import if shared storage was unavailable when the runtime prepared.
@@ -295,14 +295,14 @@ public class GameActivity extends NativeActivity {
             startActivityForResult(i, REQ_GAME_PACKAGE);
         } catch (Exception e) {
             fail("No file picker", "No app is available to choose files. Copy the extracted game to "
-                    + "Download/DSRNative/game instead, then start the app again.");
+                    + "Games/Reforged/GameData instead, then start the app again.");
         }
     }
 
     private File keysFile() {
         File d = appDir();
         for (File f : new File[] {new File(getNoBackupFilesDir(), "prod.keys"),
-                new File(d, "prod.keys"), new File(d, "keys/prod.keys"), new File(d, "keys.txt")})
+                new File(d, "prod.keys"), new File(d, "KeyFiles/prod.keys"), new File(d, "keys.txt")})
             if (f.isFile() && f.canRead() && f.length() > 0 && f.length() <= MAX_KEY_BYTES) return f;
         return null;
     }
@@ -419,7 +419,7 @@ public class GameActivity extends NativeActivity {
             fail("Installation busy", "Another installation is running. Try again after it stops.");
             return;
         }
-        final File dest = mMenuDest != null ? mMenuDest : new File(appDir(), "game");
+        final File dest = mMenuDest != null ? mMenuDest : new File(appDir(), "GameData");
         final List<Uri> uris = new ArrayList<>(mPackages);
         final float dp = getResources().getDisplayMetrics().density;
         LinearLayout box = new LinearLayout(this);
@@ -576,7 +576,7 @@ public class GameActivity extends NativeActivity {
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_GAME_FOLDER);
         } catch (Exception e) {
             showFolderDialog("Game files not found", "No file manager is available to choose a folder. Copy the "
-                    + "complete game folder to Download/DSRNative/game instead, then start the app again.");
+                    + "complete game folder to Games/Reforged/GameData instead, then start the app again.");
         }
     }
 
@@ -812,7 +812,16 @@ public class GameActivity extends NativeActivity {
     }
 
     private static boolean uiGpuSetting() {
-        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(new File(sharedAppDir(),"settings.txt")))) {
+        File settings = new File(sharedAppDir(), "settings.txt");
+        // Native migrates storage after the permission flow. Preserve the first window's
+        // existing UI setting while an old installation is waiting to be migrated.
+        if (!settings.isFile()) {
+            File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            File nativeSettings = new File(downloads, "DSRNative/settings.txt");
+            File reforgedSettings = new File(downloads, "Reforged/settings.txt");
+            settings = nativeSettings.isFile() ? nativeSettings : reforgedSettings;
+        }
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(settings))) {
             for (String line; (line = r.readLine()) != null;) {
                 String t = line.trim();
                 if (t.startsWith("ui_gpu")) {

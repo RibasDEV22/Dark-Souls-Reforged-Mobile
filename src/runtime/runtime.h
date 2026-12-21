@@ -46,7 +46,7 @@ struct RuntimeConfig {
     bool auto_capture = false;    // diagnostics: save a few frame captures automatically during play
     // detailed_logs (settings menu "Detailed diagnostic files", off by default): on = also the shader dump,
     // auto_capture (and the L3 + R3 capture), and every file kept; off = the run log (Info level) and the logcat
-    // mirror, and only the 10 newest starts' log files kept in Download/DSRNative/logs.
+    // mirror, and only the 10 newest starts' log files kept in Games/Reforged/Diagnostics.
     bool detailed_logs = false;
     // mali_tile_turbo (experimental, Mali GPUs only): image layout transitions scoped to the stages and accesses their
     // layouts name, instead of waiting for / blocking all GPU work (vk_backend.cpp, LayoutScope).
@@ -130,7 +130,7 @@ struct RuntimeConfig {
     int render_width = 1280;  // the game's render size once aspect_ratio and render_scale are applied
     int render_height = 720;
     float render_scale = 1.0f;  // settings render_scale: 0.5 - 1.0 of the game's 720-line resolution
-    // GPU driver: settings.txt `gpu_driver` (a file in DSRNative/drivers, or "system"). The Android front end
+    // GPU driver: settings.txt `gpu_driver` (a file in Reforged/GraphicsDrivers, or "system"). The Android front end
     // copies (or unzips) it into the app's private folder: gpu_driver_dir (ends in '/') holds gpu_driver_lib.
     // Empty gpu_driver_lib: the system driver.
     std::string gpu_driver = "system";

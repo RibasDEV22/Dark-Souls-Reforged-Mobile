@@ -78,7 +78,7 @@ one sample. The standalone complete water material and procedural texture
 are not used in this variant yet; they require explicit descriptor/mesh ABI
 mapping. No claims of tested visual replacement.
 
-Exact locally reviewed profiles in Download/Reforged/cache/reforged_water_profiles.txt:
+Exact locally reviewed profiles in Games/Reforged/RuntimeCache/reforged_water_profiles.txt:
 one row: full 64-hex guest Build ID, VS hash, FS hash, texture mask, input mask,
 constant buffer mask, blend mask (hex numbers), normal slot (decimal), and
 literal RG_UNORM_REPEAT. No wildcards. Do not fabricate a profile; verify
@@ -113,7 +113,7 @@ No matching program or ambiguous binding retains original. This is
 not full shader replacement. Log entries distinguish native discovery,
 matched surface pair, and queued enhanced draw; GPU appearance still
 requires testing. To debug at Frampt, enable Enhanced Water, resume and
-export the latest normal log from Download/Reforged/logs.
+export the latest normal log from Games/Reforged/Diagnostics.
 
 ## V1.3 — PerfectWater independent planar shader
 The live normal-retouch branch has been replaced with a separate SPIR-V fragment
@@ -130,7 +130,7 @@ wrapper candidates against the exact vtable and actual HLE stage registration;
 not proven on hardware yet. Discovery logs all native matching pairs before
 draw-state guards and logs each original sampled binding.
 No confirmed material ABI ships with V1.3. A reviewed local profile is required:
-Download/Reforged/cache/reforged_water_materials.txt, row format:
+Games/Reforged/RuntimeCache/reforged_water_materials.txt, row format:
 fullBuildID VS_HASH FS_HASH reflectionSlot sceneSlot linearDepthSlot uvLocation
 reflectionProjectionLocation viewLocation PERFECT_WATER_PLANAR_V1.
 Hashes hexadecimal; slots and locations decimal. UV .xy must be stable material
