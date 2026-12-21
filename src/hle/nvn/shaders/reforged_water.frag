@@ -172,6 +172,8 @@ void main(){
     float valid=smoothstep(0.0,.035,min(margin.x,margin.y));
     vec2 refUV=uv+distortion*valid;
     reflected=reflectionTap(refUV,edge);
+    // Reuse the first native sample for ambient response; no extra texture tap.
+    vec3 nativeAmbientSample=reflected;
     // Only spend extra taps where distortion/roughness and a valid image
     // warrant it. A symmetric filter follows the screen-space wave direction.
     float filterWeight=smoothstep(.14,.40,roughness)*valid;
@@ -194,7 +196,7 @@ void main(){
     reflected=mix(environment,finite3(reflected,environment),sceneWeight);
     // Use the verified native reflection as environmental evidence only.
     // Do not treat the procedural edge blend as native material data.
-    vec3 sceneColor=clamp(finite3(textureLod(planarReflection,clamp(uv,edge,1.0-edge),0.0).rgb,environment),vec3(0.0),vec3(4.0));
+    vec3 sceneColor=clamp(finite3(nativeAmbientSample,environment),vec3(0.0),vec3(4.0));
     float sceneLuma=luminance(sceneColor);
     float chromaConfidence=smoothstep(.015,.12,sceneLuma)*sceneWeight;
     ambientGain=mix(1.0,mix(.42,1.30,smoothstep(.015,.65,sceneLuma)),sceneWeight*.90);
