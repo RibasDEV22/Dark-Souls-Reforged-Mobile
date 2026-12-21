@@ -2047,11 +2047,77 @@ std::vector<std::string> MissingGameFiles(const std::string& dir) {
     }
     return missing;
 }
-bool HasGame(const std::string& dir) { return !dir.empty() && MissingGameFiles(dir).empty(); }
-// A folder holding part of the game (the program or some archives, not all): worth naming in the message.
-bool HasPartOfGame(const std::string& dir) {
-    return !dir.empty() && MissingGameFiles(dir).size() < std::size(kGameFiles);
-}
+// Validate every candidate with the same five startup files. Never relocate game data.
+struct GameDiscovery {
+    std::string game, partial;
+    size_t partial_missing = std::size(kGameFiles);
+    std::vector<std::string> checked;
+
+    bool Check(std::string dir) {
+        while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+        if (dir.empty() || std::find(checked.begin(), checked.end(), dir) != checked.end()) return false;
+        checked.push_back(dir);
+        struct stat info{};
+        if (stat(dir.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) return false;
+        const size_t missing = MissingGameFiles(dir).size();
+        if (missing == 0) {
+            game = dir;
+            return true;
+        }
+        if (missing < partial_missing) {
+            partial_missing = missing;
+            partial = dir;
+        }
+        return false;
+    }
+
+    // A saved or selected location can point at the root, its parent, or exefs itself.
+    bool CheckLocation(std::string dir) {
+        while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+        if (dir.empty()) return false;
+        if (Check(dir) || Check(dir + "/game")) return true;
+        const size_t slash = dir.find_last_of('/');
+        return slash != std::string::npos && dir.substr(slash + 1) == "exefs" &&
+               Check(slash == 0 ? "/" : dir.substr(0, slash));
+    }
+
+    // Shallow, bounded fallback for installations under differently named folders.
+    // No full-storage crawl, symbolic-link recursion, or copying of files.
+    bool Search(const std::string& root) {
+        if (root.empty()) return false;
+        constexpr size_t kMaxDirectories = 256;
+        constexpr size_t kMaxEntriesPerDirectory = 512;
+        struct Node { std::string path; unsigned depth; };
+        std::vector<Node> queue{{root, 0}};
+        for (size_t i = 0; i < queue.size(); ++i) {
+            const Node node = queue[i];
+            if (Check(node.path)) return true;
+            if (node.depth >= 2 || queue.size() >= kMaxDirectories) continue;
+            DIR* dir = opendir(node.path.c_str());
+            if (!dir) continue;
+            std::vector<std::string> children;
+            size_t entries = 0;
+            while (entries++ < kMaxEntriesPerDirectory) {
+                dirent* entry = readdir(dir);
+                if (!entry) break;
+                const std::string name = entry->d_name;
+                if (name.empty() || name[0] == '.' || name == "save" || name == "saves" ||
+                    name == "cache" || name == "logs" || name == "drivers" || name == "cheats" ||
+                    name == "exefs" || name == "movww" || name == "movjp") continue;
+                const std::string child = node.path + "/" + name;
+                struct stat info{};
+                if (lstat(child.c_str(), &info) == 0 && S_ISDIR(info.st_mode)) children.push_back(child);
+            }
+            closedir(dir);
+            std::sort(children.begin(), children.end());
+            for (const auto& child : children) {
+                if (queue.size() >= kMaxDirectories) break;
+                queue.push_back({child, node.depth + 1});
+            }
+        }
+        return false;
+    }
+};
 std::string JoinFiles(const std::vector<std::string>& files) {
     std::string r;
     for (const std::string& f : files) r += (r.empty() ? "" : ", ") + f;
@@ -2181,44 +2247,55 @@ void StartGame(android_app* app) {
     }
     const std::string& base = st.base;
     const std::string& old_dir = st.old_dir;
-    // Where the game is: Download/DSRNative/game as always, else the old private folder, else the folder the
-    // player picked before (`game_dir`), else ask for one (system folder picker; asked again whenever none of
-    // these has the game).
-    std::string game;
-    if (HasGame(base + "/game")) {
-        game = base + "/game";
-    } else if (!old_dir.empty() && base != old_dir && HasGame(old_dir + "/game")) {
-        LOGW(kTag, "game files are still in %s/game: using them from there; move them to %s/game", old_dir.c_str(),
-             base.c_str());
-        game = old_dir + "/game";
-    } else if (HasGame(g_custom_game_dir)) {
-        game = g_custom_game_dir;
-        LOGI(kTag, "game files: the folder chosen before, %s", game.c_str());
-    } else {
-        // Prefer a fresh selection, then a durable app-private record, then the former shared game directory.
-        std::string picked = TakeGameFolder(app);
-        if (picked.empty()) picked = RememberedGameFolder(app);
+    // Do not start while the picker/importer owns the startup flow. An import may already
+    // have written all five files but not finished validating/committing them yet.
+    if (GameFolderState(app) == 1) return;
+
+    GameDiscovery discovery;
+    std::string picked = TakeGameFolder(app);
+    std::string remembered = RememberedGameFolder(app);
+    auto restoreMigratedPath = [&](std::string& path) {
         if (base == kSharedDir && !FileExists(kFormerReforgedDir) &&
-            picked.rfind(std::string(kFormerReforgedDir) + "/", 0) == 0)
-            picked = base + picked.substr(strlen(kFormerReforgedDir));
-        if (HasGame(picked)) {
-            game = picked;
-            g_custom_game_dir = picked;
-            if (!SaveSetting(base + "/settings.txt", "game_dir", picked))
-                LOGW(kTag, "could not persist game_dir in shared settings; app-private record retained");
-            else
-                LOGI(kTag, "game files: folder chosen by the player, %s (remembered as game_dir)", picked.c_str());
-        } else if (base == kSharedDir && HasGame(std::string(kFormerReforgedDir) + "/game")) {
-            game = std::string(kFormerReforgedDir) + "/game";
-            LOGI(kTag, "using existing game in former directory; new data stays in DSRNative");
-        } else if (!picked.empty()) {
-            LOGW(kTag, "the chosen folder %s lacks %s", picked.c_str(), JoinFiles(MissingGameFiles(picked)).c_str());
+            path.rfind(std::string(kFormerReforgedDir) + "/", 0) == 0)
+            path = base + path.substr(strlen(kFormerReforgedDir));
+    };
+    restoreMigratedPath(picked);
+    restoreMigratedPath(remembered);
+    const std::string internal = app->activity->internalDataPath ? app->activity->internalDataPath : "";
+
+    // A fresh selection wins; otherwise preserve the established default/legacy/configured order.
+    // Check all accessible known locations before looking in nested folders or showing the first-access dialog.
+    const std::vector<std::string> locations = {
+        picked, base + "/game", old_dir.empty() ? "" : old_dir + "/game",
+        g_custom_game_dir, remembered, base, old_dir, internal,
+        access == 1 ? std::string(kFormerReforgedDir) + "/game" : "",
+        access == 1 ? kFormerReforgedDir : "",
+        access == 1 ? kSharedDir : ""
+    };
+    for (const auto& location : locations)
+        if (discovery.CheckLocation(location)) break;
+
+    if (discovery.game.empty()) {
+        const std::vector<std::string> search_roots = {
+            g_custom_game_dir, remembered, base + "/game", base, old_dir, internal,
+            access == 1 ? kFormerReforgedDir : "",
+            access == 1 ? kSharedDir : "",
+            access == 1 ? "/storage/emulated/0/Download" : ""
+        };
+        for (const auto& root : search_roots)
+            if (discovery.Search(root)) break;
+    }
+    const std::string& game = discovery.game;
+    const std::string& partial = discovery.partial;
+    if (!game.empty()) {
+        LOGI(kTag, "game files verified at %s", game.c_str());
+        if (game != base + "/game" && game != g_custom_game_dir &&
+            game.find_first_of("\r\n") == std::string::npos) {
+            g_custom_game_dir = game;
+            if (!SaveSetting(base + "/settings.txt", "game_dir", game))
+                LOGW(kTag, "could not persist detected game_dir; it will be detected again on next launch");
         }
     }
-    // A folder with only part of the game (e.g. exefs without the data archives): named in the message.
-    std::string partial;
-    for (const std::string& d : {base + "/game", g_custom_game_dir})
-        if (game.empty() && partial.empty() && HasPartOfGame(d)) partial = d;
     if (game.empty()) {
         if (!st.reported_missing) {
             st.reported_missing = true;
@@ -2251,7 +2328,7 @@ void StartGame(android_app* app) {
                       "a folder that holds all of it, or select the game's .nsp / .xci file to install it.";
             } else {
                 title = "Game files not found";
-                msg = "Dark Souls Remastered was not found in " + base + "/game";
+                msg = "No complete game installation was found after checking " + base + "/game and other accessible locations";
                 if (!g_custom_game_dir.empty()) msg += " or in the folder chosen before (" + g_custom_game_dir + ")";
                 msg += ".\n\nChoose the folder that holds the game files (the one that contains the exefs folder, "
                        "dvdbnd0.bdt and dvdbnd1.bdt), or select the game's .nsp / .xci file (and its update, if "
