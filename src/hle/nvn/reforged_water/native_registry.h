@@ -3,6 +3,8 @@
 #include <array>
 #include <cstdint>
 #include <cmath>
+#include <cstring>
+#include <unordered_set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -14,27 +16,94 @@ inline bool NativeBuild(const std::string& id) {
     for(auto& ch:lower) if(ch>='A'&&ch<='F') ch=char(ch-'A'+'a');
     return lower=="5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000";
 }
-// Candidate decoded material layout for the Switch 1.0.0 executable.
-// Keep raw values separate from shader-ready values: alpha and band semantics
-// are not yet established. A shader pair alone is not a material identity.
+// The material loader can store byte, integer or floating-point color words.
+// Presence means the parameter was found, not that its encoding/arity was proven.
+// Keep snapshots as evidence only; do not bind one to a draw by shader hash.
 struct NativeWaterMaterial {
-    uint32_t present=0;
-    std::array<float,4> color{};
-    float reflect_band=0, refract_band=0;
-    bool color_valid=false, reflect_valid=false, refract_valid=false;
+    uint64_t wrapper=0;
+    uint32_t present=0, readable=0;
+    std::array<uint32_t,4> color_words{};
+    float reflect_band=0, refract_band=0, wave_height=0;
+    float fresnel_power=0, fresnel_bias=0, fresnel_scale=0, fade_begin=0;
+    std::array<float,3> fresnel_color{};
 };
 template<class Read>
-NativeWaterMaterial ReadNativeWaterMaterial(const std::string& build,uint64_t material,Read read) {
+NativeWaterMaterial ReadNativeWaterMaterial(const std::string& build,uint64_t main,uint64_t wrapper,Read read) {
     NativeWaterMaterial out;
-    if(!NativeBuild(build)||!material||(material&3)||material>UINT64_MAX-0x3bc)return out;
-    if(!read(material+0x364,&out.present,sizeof(out.present)))return {};
-    auto scalar=[&](uint32_t mask,uint64_t offset,float& value){
-        return (out.present&mask)&&read(material+offset,&value,sizeof(value))&&std::isfinite(value);
+    if(!NativeBuild(build)||!main||main>UINT64_MAX-0x1b10b98||
+       !wrapper||(wrapper&7)||wrapper>UINT64_MAX-0x528)return out;
+    constexpr uint32_t waterMask=0x0f00;
+    const auto material=wrapper+0x28;
+    uint64_t outer=0,inner=0;
+    if(!read(wrapper,&outer,sizeof(outer))||outer!=main+0x1b10b98||
+       !read(material,&inner,sizeof(inner))||inner!=main+0x1b10798)return {};
+    // Read the contiguous parameter block together rather than crossing
+    // multiple separate reads while the game may reload the material.
+    std::array<uint32_t,29> words{}, check{};
+    if(!read(material+0x364,words.data(),sizeof(words))||!(words[0]&waterMask)||
+       !read(material+0x364,check.data(),sizeof(check))||words!=check)return {};
+    uint64_t outerAfter=0,innerAfter=0;
+    if(!read(wrapper,&outerAfter,sizeof(outerAfter))||outerAfter!=outer||
+       !read(material,&innerAfter,sizeof(innerAfter))||innerAfter!=inner)return {};
+    out.wrapper=wrapper;out.present=words[0];
+    auto scalar=[&](uint32_t mask,unsigned offset,float& value){
+        if(!(out.present&mask))return;
+        float v=0;const auto raw=words[(offset-0x364)/4];
+        std::memcpy(&v,&raw,sizeof(v));
+        if(!std::isfinite(v)||std::fpclassify(v)==FP_SUBNORMAL)return;
+        value=v;out.readable|=mask;
     };
-    out.reflect_valid=scalar(0x100,0x3a0,out.reflect_band);
-    out.refract_valid=scalar(0x200,0x3a4,out.refract_band);
-    out.color_valid=(out.present&0x800)&&read(material+0x3ac,out.color.data(),sizeof(out.color))
-        &&std::all_of(out.color.begin(),out.color.end(),[](float v){return std::isfinite(v);});
+    scalar(0x100,0x3a0,out.reflect_band);
+    scalar(0x200,0x3a4,out.refract_band);
+    scalar(0x400,0x3a8,out.wave_height);
+    if(out.present&0x800){
+        std::copy_n(words.begin()+(0x3ac-0x364)/4,4,out.color_words.begin());
+        out.readable|=0x800; // raw words only, no assumed color space or alpha
+    }
+    scalar(0x1000,0x3bc,out.fresnel_power);
+    scalar(0x2000,0x3c0,out.fresnel_bias);
+    scalar(0x4000,0x3c4,out.fresnel_scale);
+    for(unsigned i=0;i<3;++i){
+        scalar(0x8000,0x3c8+i*4,out.fresnel_color[i]);
+        if(!(out.readable&0x8000))break;
+        out.readable&=~0x8000u;
+        if(i==2)out.readable|=0x8000;
+    }
+    scalar(0x10000,0x3d4,out.fade_begin);
+    return out;
+}
+// Enumerate current registry entries, not shader-cache identities. The registry
+// constructor sets 509 buckets and its nodes are the resource wrappers themselves.
+// Bound all traversal, reject unexpected table size, and never retain snapshots
+// across scans: unloads and scene changes can recycle guest addresses.
+template<class Read>
+std::vector<NativeWaterMaterial> DiscoverNativeWaterMaterials(const std::string& build,uint64_t main,Read read){
+    std::vector<NativeWaterMaterial> out;
+    if(!NativeBuild(build)||!main||main>UINT64_MAX-0x22fe3e8)return out;
+    uint64_t manager=0,table=0;
+    uint32_t count=0;
+    if(!read(main+0x22fe3e8,&manager,8)||!manager||(manager&7)||manager>UINT64_MAX-0x48||
+       !read(manager+0xc,&count,4)||count!=0x1fd||
+       !read(manager+0x10,&table,8)||!table||(table&7)||table>UINT64_MAX-count*8)return out;
+    std::array<uint64_t,0x1fd> heads{};
+    if(!read(table,heads.data(),sizeof(heads)))return out;
+    std::unordered_set<uint64_t> visited;
+    constexpr size_t maxNodes=1024,maxWater=64;
+    for(auto node:heads){
+        for(unsigned depth=0;node&&depth<128;++depth){
+            if((node&7)||node>UINT64_MAX-0x528||visited.size()>=maxNodes||
+               !visited.insert(node).second)break;
+            uint64_t type=0,next=0;
+            if(!read(node,&type,8)||type!=main+0x1b10b98||!read(node+0x10,&next,8))break;
+            auto material=ReadNativeWaterMaterial(build,main,node,read);
+            if(material.wrapper)out.push_back(material);
+            if(out.size()>=maxWater)return out;
+            node=next;
+        }
+    }
+    uint64_t currentManager=0,currentTable=0;
+    if(!read(main+0x22fe3e8,&currentManager,8)||currentManager!=manager||
+       !read(manager+0x10,&currentTable,8)||currentTable!=table)return {};
     return out;
 }
 struct NativePair {uint64_t vs=0,fs=0;bool reflective=false;};

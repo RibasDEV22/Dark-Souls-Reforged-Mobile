@@ -7156,6 +7156,28 @@ private:
         std::string out; out.reserve(32768);
         hostgfx::Append(out,"Vesper Water V4.2 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
         hostgfx::Append(out,"Adaptive water detail budget: %s\n",c.adaptive_output&&adaptive_low_?"constrained":"full");
+        // Diagnostic-only native material inventory. Never use a loaded
+        // resource to style a draw without a verified per-draw association.
+        if(dsr::reforged_water::NativeBuild(rt.main_nso.build_id_hex)){
+            uintptr_t heap=0;size_t heap_size=0;dsr::hle::os::GuestHeapRange(&heap,&heap_size);
+            hostgfx::SelfMemoryReader mem;
+            if(mem){
+                const auto materials=dsr::reforged_water::DiscoverNativeWaterMaterials(
+                    rt.main_nso.build_id_hex,rt.main.base(),[&](uint64_t a,void* dst,size_t n){
+                        const auto in=[&](uint64_t base,uint64_t size){return base&&a>=base&&n<=size&&a-base<=size-n;};
+                        if(!a||!n||a>uint64_t(INT64_MAX)-n||
+                           (!in(rt.main.base(),rt.main.size())&&!in(heap,heap_size)&&!GuestRangeValid(a,n)))return false;
+                        return mem.Read(a,dst,n);
+                    });
+                hostgfx::Append(out,"Native water material candidates (diagnostic only, bounded scan): %zu\n",materials.size());
+                for(const auto& m:materials)
+                    hostgfx::Append(out,"material present=%08x readable=%08x reflect=%g refract=%g wave=%g raw_color=%08x,%08x,%08x,%08x fresnel=%g,%g,%g fade=%g\n",
+                        m.present,m.readable,m.reflect_band,m.refract_band,m.wave_height,
+                        m.color_words[0],m.color_words[1],m.color_words[2],m.color_words[3],
+                        m.fresnel_power,m.fresnel_bias,m.fresnel_scale,m.fade_begin);
+            } else hostgfx::Append(out,"Native water material inventory: reader unavailable\n");
+        }
+
         hostgfx::Append(out,"Native material hybrid draws: %llu; hybrid rejection: %llu\n",(unsigned long long)water_native_material_queued_,(unsigned long long)water_native_material_rejected_);
         hostgfx::Append(out,"Verified capture pair fallback draws: %llu\n",(unsigned long long)water_verified_pair_draws_);
         hostgfx::Append(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
