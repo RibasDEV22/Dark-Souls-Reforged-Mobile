@@ -7154,7 +7154,7 @@ private:
         const auto path=c.cache_dir+"/enhanced_water_status.txt";
         // Snapshot only on the render thread; the worker owns the bytes and all disk I/O.
         std::string out; out.reserve(32768);
-        hostgfx::Append(out,"Vesper Water V4.1 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
+        hostgfx::Append(out,"Vesper Water V4.2 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
         hostgfx::Append(out,"Adaptive water detail budget: %s\n",c.adaptive_output&&adaptive_low_?"constrained":"full");
         hostgfx::Append(out,"Native material hybrid draws: %llu; hybrid rejection: %llu\n",(unsigned long long)water_native_material_queued_,(unsigned long long)water_native_material_rejected_);
         hostgfx::Append(out,"Verified capture pair fallback draws: %llu\n",(unsigned long long)water_verified_pair_draws_);
@@ -7711,20 +7711,7 @@ private:
                     // Varying limit counts components, not just locations.
                     const uint32_t maxloc=std::min(32u,std::min(props_.limits.maxVertexOutputComponents,props_.limits.maxFragmentInputComponents)/4u);
                     for(uint32_t k=0;k<maxloc;++k)if(!(vs->info.output_mask&(1u<<k))){location=k;break;}
-                    // Prefer original complete material shading (color, alpha,
-                    // reflection/refraction, fog). Bind Vesper only at a free slot.
-                    const uint32_t native_slot=dsr::reforged_water::SelectNativeMaterialSlot(
-                        water_source_fs->info.texture_mask,water_source_fs->info.shadow_mask,water_software_depth);
-                    const uint32_t native_location=dsr::reforged_water::SelectNativeMaterialLocation(
-                        vs->info.output_mask,water_source_fs->info.input_mask,maxloc);
-                    const bool depth_slot_safe=!water_software_depth||
-                        !((water_source_fs->info.texture_mask|water_source_fs->info.shadow_mask)&(1u<<31));
-                    const uint32_t hybrid_samplers=uint32_t(__builtin_popcount(water_source_fs->info.texture_mask))+
-                        uint32_t(__builtin_popcount(water_source_fs->info.shadow_mask))+1u+uint32_t(water_software_depth);
-                    const bool sampler_budget=hybrid_samplers<=props_.limits.maxPerStageDescriptorSamplers&&
-                        hybrid_samplers<=props_.limits.maxPerStageDescriptorSampledImages;
-                    const bool native_material=!force_procedural_water&&depth_slot_safe&&sampler_budget&&native_slot<32&&native_location<32;
-                    if(native_material){free=native_slot;location=native_location;}
+                    // Vesper owns surface shading; native resources supply only verified inputs.
                     if(free<32&&location<32){
                         auto vertex_opt=vopt;vertex_opt.vesper_position_output=location+1;
                         auto* vertex=GetShader(*st_.program[0],vertex_opt);
@@ -7752,27 +7739,8 @@ private:
                             }
                         }
                         dsr::reforged_water::Material m{vhash,fhash,reflection};
-                        Shader* candidate=nullptr;
                         bool hybrid=false;
-                        if(native_material&&vertex&&vertex->ok){
-                            auto material_opt=selected_fopt;
-                            material_opt.vesper_material_input=location+1;
-                            material_opt.vesper_material_sampler=free+1;
-                            material_opt.depth_test_func=water_software_depth?st_.depth.depth_func:0;
-                            auto* native=GetShader(*st_.program[1],material_opt);
-                            const uint32_t expected_textures=water_source_fs->info.texture_mask|(1u<<free)|
-                                (water_software_depth?(1u<<31):0u);
-                            if(native&&native->ok&&native->info.vesper_native_material_applied&&
-                               native->info.input_mask==(water_source_fs->info.input_mask|(1u<<location))&&
-                               native->info.texture_mask==expected_textures&&
-                               native->info.shadow_mask==water_source_fs->info.shadow_mask&&
-                               native->info.cbuf_mask==water_source_fs->info.cbuf_mask&&
-                               native->info.output_mask==water_source_fs->info.output_mask&&
-                               !native->info.writes_depth&&!native->info.image_mask){
-                                candidate=native;hybrid=true;
-                            }else ++water_native_material_rejected_;
-                        }else if(!force_procedural_water)++water_native_material_rejected_;
-                        if(!candidate)candidate=PerfectWaterShader(*water_source_fs,m,free,location,water_software_depth);
+                        auto* candidate=PerfectWaterShader(*water_source_fs,m,free,location,water_software_depth);
                         if((!candidate||!candidate->ok)&&reflection<32){
                             ++water_reflection_retry_;reflection=32;m.reflection=32;
                             candidate=PerfectWaterShader(*water_source_fs,m,free,location,water_software_depth);
