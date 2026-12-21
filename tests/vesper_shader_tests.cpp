@@ -14,6 +14,7 @@ int main(int argc, char** argv) {
     r.info.texture_dim[3] = shader::TexDim::Cube;
     r.info.texture_array[3] = true;
     r.info.reforged_water_applied = true;
+    r.info.vesper_native_material_applied = true;
     r.info.shadow_lookup_count[2] = 3;
     r.spirv = {vesper::kMagic, 0x10000, 0, 42, 0, (1u<<16), (2u<<16)|5, 9, (1u<<16)|253};
     vesper::Optimize(r);
@@ -24,7 +25,7 @@ int main(int argc, char** argv) {
     assert(vesper::Decode(encoded, decoded));
     assert(decoded.key == key && decoded.spirv == r.spirv);
     assert(decoded.info.stage == shader::Stage::Fragment && decoded.info.texture_dim[3] == shader::TexDim::Cube);
-    assert(decoded.info.reforged_water_applied && decoded.info.texture_array[3] && decoded.info.shadow_lookup_count[2] == 3);
+    assert(decoded.info.vesper_native_material_applied && decoded.info.reforged_water_applied && decoded.info.texture_array[3] && decoded.info.shadow_lookup_count[2] == 3);
     encoded[vesper::kKeyWords] = 9;
     assert(!vesper::Decode(encoded, decoded));
     {

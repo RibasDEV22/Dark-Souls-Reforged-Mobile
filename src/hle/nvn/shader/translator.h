@@ -43,6 +43,8 @@ struct TranslateOptions {
     uint32_t debug_slot = 2;
     uint32_t unlit_slot = 0; // diagnostic: 0 off, otherwise material texture slot + 1
     uint32_t vesper_position_output = 0; // vertex-only: new local position varying location + 1
+    uint32_t vesper_material_input = 0; // fragment: new mesh-local varying location + 1
+    uint32_t vesper_material_sampler = 0; // fragment: free atlas texture slot + 1
     bool vesper_vertex_waves = false; // only exact water surface draws with compatible depth
     uint32_t phantom_quality = 0; // 0 native, 1 low, 2 medium, 3 high, 4 ultra
     uint32_t phantom_emission = 0; // 1 display-range, 2 floating-point scene target; exact native material only
@@ -83,6 +85,7 @@ struct ShaderInfo {
     bool phantom_emission_applied = false;
     bool unlit_applied = false;
     bool reforged_water_applied = false;
+    bool vesper_native_material_applied = false; // original RGB/alpha/lighting and native render states
     bool vesper_vertex_waves_applied = false;
 };
 

@@ -458,3 +458,45 @@ Full Android/desktop compilation, appearance and GPU performance on hardware
 are not yet verified. No actual player wakes, collision/physics, water depth,
 shoreline foam, refraction or scene light-probe ABI are introduced; these
 require verified native inputs, not screen-depth guesses.
+
+
+## V4.1 — native material inheritance
+
+The independent V4.0 shader remains a compatibility path. For identified
+surfaces with a full single RGBA output, the preferred variant now executes
+the native fragment shader (including original textures, buffers, reflection
+and refraction equations, fog, Fresnel and material parameters), preserving
+its original alpha output, blend enable and blend factors. No guessed
+g_WaterColor/Fresnel/entity constant offsets. The native color is the base;
+Vesper adds one packed RG/BA normal-atlas read at an unused native texture
+binding and a mesh-local varying absent from both original stage masks.
+A bounded neutral luminance modulation (±16% maximum) retains native
+hue and responds to the existing quality/budget push constants. Explicit
+LOD uses clip W as an approximate distance proxy, so native branching does
+not create undefined implicit derivatives in the injected EXIT. This is a
+material detail overlay, not a replacement of native reflection projection
+or the original normal sampler. Native alpha is not multiplied or overwritten.
+
+The full independent Vesper shader remains available when the hybrid ABI
+does not match or native texture feedback/resources cannot be used. Native
+blend settings apply only to the hybrid, independent premultiplied blend
+only to the independent route. Preserve the existing depth safeguards
+and reject a forced software-depth slot collision with native resources.
+If the hybrid pipeline fails, retry the original shader with original
+descriptors and render states. Diagnostic reports native-material draw
+and rejection counts separately from independent planar/procedural draws.
+No new render pass, copy, original shader asset or guessed native constant
+binding introduced. The hybrid retains the original shader workload plus
+one atlas read, so performance relative to the independent V4.0 shader
+must be measured rather than assumed.
+
+Host tests: water slot/varying collision checks and all earlier policy
+tests; synthetic native GLSL-equivalent SPIR-V translation checks (full
+RGBA, software depth, and negative alpha-test/partial-output cases).
+Translator compiled with g++ locally. Full app build, SPIR-V driver
+validation and in-game visuals/performance are pending.
+
+The Vesper Shader Engine module-cache key and metadata schema are versioned
+alongside this translator option. Older journals are invalidated rather than
+replaying a cached module without the native-material marker; cache round-trip
+tests include the new marker.

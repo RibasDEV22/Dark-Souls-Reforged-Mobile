@@ -702,6 +702,51 @@ private:
         return b_.ConstUint(0);
     }
 
+    // Native Vesper material: use the game's actual material result as the
+    // color source. No uniform offsets or reflection texture semantics guessed.
+    // Explicit LOD is valid even if this EXIT is reached through a divergent
+    // native branch. Clip W is only a conservative distance/LOD proxy.
+    Id VesperNativeGain(){
+        const auto cf=[&](float v){return b_.ConstFloat(v);};
+        const auto add=[&](Id a,Id c){return b_.OpResult(SpvOpFAdd,t_f32_,{a,c});};
+        const auto sub=[&](Id a,Id c){return b_.OpResult(SpvOpFSub,t_f32_,{a,c});};
+        const auto mul=[&](Id a,Id c){return b_.OpResult(SpvOpFMul,t_f32_,{a,c});};
+        const auto div=[&](Id a,Id c){return b_.OpResult(SpvOpFDiv,t_f32_,{a,c});};
+        const auto clamp=[&](Id a,float lo,float hi){return b_.Glsl(t_f32_,G::kFClamp,{a,cf(lo),cf(hi)});};
+        const auto extract=[&](Id a,uint32_t c){return b_.OpResult(SpvOpCompositeExtract,t_f32_,{a,c});};
+        const auto safe=[&](Id a,float fallback){
+            Id ok=b_.OpResult(SpvOpFOrdLessThanEqual,t_bool_,{b_.Glsl(t_f32_,G::kFAbs,{a}),cf(1e8f)});
+            return b_.OpResult(SpvOpSelect,t_f32_,{ok,a,cf(fallback)});
+        };
+        Id local=b_.OpResult(SpvOpLoad,t_v4f_,{InputVar(opt_.vesper_material_input-1)});
+        Id clock=mul(WaterParam(0),cf(.001f));
+        Id packed=WaterParam(1),whole=b_.Glsl(t_f32_,G::kFloor,{packed});
+        Id quality=sub(whole,mul(b_.Glsl(t_f32_,G::kFloor,{mul(whole,cf(.25f))}),cf(4.f)));
+        Id constrained=sub(packed,whole);
+        Id u=add(mul(safe(extract(local,0),0.f),cf(.16f)),mul(clock,cf(-7.f)));
+        Id v=add(mul(safe(extract(local,2),0.f),cf(.16f)),mul(clock,cf(19.f)));
+        Id uv=b_.OpResult(SpvOpCompositeConstruct,t_v2f_,{u,v});
+        Id coord=b_.OpResult(SpvOpLoad,t_v4f_,{BuiltinVar(&frag_coord_,SpvStorageClassInput,t_v4f_,SpvBuiltInFragCoord,"gl_FragCoord")});
+        Id w=b_.Glsl(t_f32_,G::kFAbs,{safe(extract(coord,3),0.f)});
+        Id distance=div(cf(1.f),b_.Glsl(t_f32_,G::kFMax,{w,cf(.0001f)}));
+        Id lod=clamp(b_.Glsl(t_f32_,G::kLog2,{b_.Glsl(t_f32_,G::kFMax,{cf(1.f),mul(distance,cf(.18f))})}),0.f,8.f);
+        uint32_t slot=opt_.vesper_material_sampler-1;
+        Id var=TextureVar(slot,false,TexDim::D2,false);
+        Id sampler=b_.OpResult(SpvOpLoad,tex_type_[slot],{var});
+        Id n=b_.OpResult(SpvOpImageSampleExplicitLod,t_v4f_,{sampler,uv,uint32_t(SpvImageOperandsLodMask),lod});
+        // RG/BA are independent slopes in the existing packed Vesper atlas.
+        // Multiply all native RGB channels by the same bounded scalar: hue,
+        // reflection, refraction, fog and native alpha remain guest-controlled.
+        Id detail=add(mul(sub(extract(n,0),cf(.5f)),cf(.65f)),mul(sub(extract(n,1),cf(.5f)),cf(.35f)));
+        Id broad=add(mul(sub(extract(n,2),cf(.5f)),cf(.55f)),mul(sub(extract(n,3),cf(.5f)),cf(.45f)));
+        Id visibility=div(cf(1.f),add(cf(1.f),mul(distance,cf(.012f))));
+        Id strength=mul(add(cf(.19f),mul(quality,cf(.13f))),sub(cf(1.f),mul(constrained,cf(.55f))));
+        Id gain=clamp(add(cf(1.f),mul(mul(add(detail,broad),strength),visibility)),.84f,1.16f);
+        info_.vesper_native_material_applied=true;
+        info_.reforged_water_applied=true;
+        return safe(gain,1.f);
+    }
+
     // ---- exit ---------------------------------------------------------------------------------------------
     void EmitExit() {
         if (stage_ == Stage::Fragment) {
@@ -803,6 +848,13 @@ private:
                 phantom_rgb[2]=mix(bl,mul(glow,mix(cf(.20f),cf(.48f),edge)),mask);
                 info_.phantom_emission_applied=true;
             }
+            Id water_gain=0;
+            // Exact full RGBA single target only. The backend also validates
+            // original masks and chooses unused texture and varying slots.
+            if(opt_.vesper_material_input && opt_.vesper_material_input<=32 &&
+               opt_.vesper_material_sampler && opt_.vesper_material_sampler<=32 &&
+               omap==0xfu && !(omap2&2u) && opt_.alpha_func==8 && !base && !opt_.phantom_emission)
+                water_gain=VesperNativeGain();
             for (uint32_t t = 0; t < 8; t++) {
                 uint32_t mask = (omap >> (t * 4)) & 0xF;
                 if (!mask) continue;
@@ -813,7 +865,10 @@ private:
                         const Id value = base && t == 0 && c < 3
                             ? b_.OpResult(SpvOpCompositeExtract, t_f32_, {base, c})
                             : GetF(src_reg);
-                        StoreComponent(var, c, t==0 && c<3 && phantom_rgb[c] ? phantom_rgb[c] : value);
+                        Id final_value=t==0 && c<3 && phantom_rgb[c] ? phantom_rgb[c] : value;
+                        if(t==0 && c<3 && water_gain)
+                            final_value=b_.OpResult(SpvOpFMul,t_f32_,{final_value,water_gain});
+                        StoreComponent(var, c, final_value);
                     }
                     else
                         StoreComponent(var, c, b_.ConstFloat(c == 3 ? 1.0f : 0.0f));

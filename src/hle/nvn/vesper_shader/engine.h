@@ -17,8 +17,8 @@
 #include <vector>
 
 namespace dsr::hle::nvn::vesper {
-inline constexpr uint32_t kCompilerVersion = 1;
-inline constexpr size_t kKeyWords = 19;
+inline constexpr uint32_t kCompilerVersion = 2;
+inline constexpr size_t kKeyWords = 21;
 inline constexpr size_t kMaxWords = 256 * 1024;
 inline constexpr size_t kMaxBytes = 32 * 1024 * 1024;
 inline constexpr size_t kMaxEntries = 1024;
@@ -75,7 +75,7 @@ void VisitInfo(Info& i, Visit&& v) {
     v(i.image_mask); for (auto& x : i.image_dim) v(x); for (auto& x : i.image_array) v(x);
     v(i.input_mask); v(i.flat_mask); v(i.output_mask); v(i.writes_depth); v(i.uses_discard);
     v(i.writes_point_size); v(i.uses_primitive_id); v(i.instruction_count); v(i.phantom_emission_applied);
-    v(i.unlit_applied); v(i.reforged_water_applied); v(i.vesper_vertex_waves_applied);
+    v(i.unlit_applied); v(i.reforged_water_applied); v(i.vesper_native_material_applied); v(i.vesper_vertex_waves_applied);
 }
 inline uint32_t Checksum(const uint32_t* p, size_t n) {
     uint32_t h = 2166136261u;

@@ -20,6 +20,13 @@ int main(){
         for(int threshold=0;threshold<=3;++threshold)
             assert((vertexQuality>=float(threshold))==(q>=threshold));
     }
+    assert(SelectNativeMaterialSlot(0x5u,0x2u,false)==3);
+    assert(SelectNativeMaterialSlot(0x7fffffffu,0,false)==31);
+    assert(SelectNativeMaterialSlot(0x7fffffffu,0,true)==32);
+    assert(SelectNativeMaterialSlot(0xffffffffu,0,false)==32);
+    assert(SelectNativeMaterialLocation(0x5u,0x2u,4)==3);
+    assert(SelectNativeMaterialLocation(0x5u,0x2u,3)==32);
+    assert(SelectNativeMaterialLocation(0x7fffffffu,0,32)==31);
     assert(SelectNormalSlot(0,true)==1&&SelectNormalSlot(1,true)==0&&SelectNormalSlot(32,false)==0);
     { Material m{0x123,0x456,2};std::vector<uint32_t> v={0x07230203,0,0,20,0,(4u<<16)|59u,1,10,1,(4u<<16)|71u,10,30,0,(4u<<16)|71u,14,33,32,(4u<<16)|71u,15,33,33,(4u<<16)|71u,16,33,63};auto a=v;assert(Remap(a,m,0,7,false,true));a=v;assert(!Remap(a,m,31,7,false,true));a=v;assert(!Remap(a,m,0,7,false,false)); }
     assert(!VertexWaveDepthCompatible(3)&&!VertexWaveDepthCompatible(6));

@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace dsr::reforged_water {
-inline constexpr uint32_t kVariantVersion = 9;
+inline constexpr uint32_t kVariantVersion = 10;
 // Prefer a still-valid proven slot; otherwise use only a unique candidate.
 // A different-size reflection is allowed when it is the sole candidate.
 inline constexpr uint32_t SelectMapReflection(uint32_t mask,uint32_t aspect,uint32_t prior){
@@ -30,6 +30,17 @@ inline constexpr int PackWaterQuality(int quality,int depth_func){return std::cl
 // comparisons, preserving geometry while the fragment sheds optional taps.
 inline constexpr float PackWaterQualityForFrame(int quality,int depth_func,bool constrained){
     return float(PackWaterQuality(quality,depth_func))+(constrained?.5f:0.f);
+}
+// Extra resources may never replace a live native shader binding or varying.
+inline constexpr uint32_t SelectNativeMaterialSlot(uint32_t textures,uint32_t shadows,bool software_depth){
+    const uint32_t used=textures|shadows|(software_depth?(1u<<31):0u);
+    for(uint32_t i=0;i<32;++i)if(!(used&(1u<<i)))return i;
+    return 32;
+}
+inline constexpr uint32_t SelectNativeMaterialLocation(uint32_t vs_outputs,uint32_t fs_inputs,uint32_t limit){
+    const uint32_t used=vs_outputs|fs_inputs;
+    for(uint32_t i=0;i<std::min(limit,32u);++i)if(!(used&(1u<<i)))return i;
+    return 32;
 }
 struct Profile {
     uint64_t vs=0, fs=0;
