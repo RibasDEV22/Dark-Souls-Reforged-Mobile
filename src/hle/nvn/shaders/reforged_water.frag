@@ -1,5 +1,5 @@
 #version 450
-// Vesper Water 4.0 -- adaptive, scene-responsive premultiplied water surface.
+// Vesper Water 4.2 -- adaptive, scene-responsive premultiplied water surface.
 // ABI: mesh-local position, packed linear RG/BA normals, optional planar
 // reflection, first 16 bytes of the host push range. Optional copied depth for compatibility;
 // no scene refraction or optical-depth input.
@@ -192,13 +192,16 @@ void main(){
     vec3 environment=analyticReflection(eye,n);
     float sceneWeight=smoothstep(0.0,.045,min(margin.x,margin.y));
     reflected=mix(environment,finite3(reflected,environment),sceneWeight);
-    vec3 sceneColor=clamp(reflected,vec3(0.0),vec3(4.0));
+    // Use the verified native reflection as environmental evidence only.
+    // Do not treat the procedural edge blend as native material data.
+    vec3 sceneColor=clamp(finite3(textureLod(planarReflection,clamp(uv,edge,1.0-edge),0.0).rgb,environment),vec3(0.0),vec3(4.0));
     float sceneLuma=luminance(sceneColor);
-    // A cave or dark corridor remains dark; warm and cool reflections subtly
-    // tint the material without imprinting the reflection on the water body.
-    ambientGain=mix(1.0,mix(.52,1.25,smoothstep(.025,.65,sceneLuma)),sceneWeight*.82);
-    vec3 chroma=clamp((sceneColor+vec3(.08))/(sceneLuma+.08),vec3(.72),vec3(1.28));
-    ambientColor=mix(vec3(1.0),chroma,sceneWeight*.48);
+    float chromaConfidence=smoothstep(.015,.12,sceneLuma)*sceneWeight;
+    ambientGain=mix(1.0,mix(.42,1.30,smoothstep(.015,.65,sceneLuma)),sceneWeight*.90);
+    vec3 chroma=clamp((sceneColor+vec3(.06))/(sceneLuma+.06),vec3(.60),vec3(1.40));
+    ambientColor=mix(vec3(1.0),chroma,chromaConfidence*.65);
+    // Native opacity and material constants require a verified ABI.
+    // Keep Vesper absorption and Fresnel unchanged until then.
 #else
     reflected=analyticReflection(eye,n);
 #endif
