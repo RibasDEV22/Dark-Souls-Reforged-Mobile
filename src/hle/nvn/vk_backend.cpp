@@ -1852,21 +1852,10 @@ public:
         // sharp_hud: a frame whose HUD did not go into its sharp image (none drawn, or dropped) is enlarged into it
         // now (recorded here: the command buffer above is where this frame's presentation goes).
         if (sharp && !SharpActive(*game_frame)) SharpEnlarge(*game_frame, *sharp, true, false);
-        // Input focus is not a rendering effect trigger: HUD popups, talk,
-        // yes/no boxes, gestures and a generic fullscreen focus also own input.
-        // Only the positively identified StartTab and equipment grid request
-        // the strong guest-menu DOF, and only inside a verified live world.
-        // Unknown/native adaptive UI remains sharp; launcher overlays use
-        // their explicit open/blur preference independently.
-        const auto menu_context = dsr::input_context::Current();
-        const auto menu_profile = dsr::input_context::NavigationOf(menu_context);
-        const bool guest_menu_dof =
-            dsr::performance::EffectiveWorldActivity() == dsr::performance::WorldActivity::Gameplay &&
-            dsr::input_context::Menu(menu_context) &&
-            (menu_profile == dsr::input_context::Navigation::Tabs ||
-             menu_profile == dsr::input_context::Navigation::Grid);
+        // Full-screen menu blur belongs exclusively to explicit launcher overlays.
+        // Guest menus, HUD and input focus must never trigger this effect.
         const bool menu_dof = src && !dsr::IsGameMoviePlaying() &&
-            (dsr::input_context::OverlayMenu() || guest_menu_dof);
+            dsr::input_context::OverlayMenu();
         PresentJob pj;
         pj.enhanced = sharp && SharpActive(*game_frame) && sharp->enhanced_frame == occ_frame_;
         if (dsr::enhanced_rendering::LiveEffects(dsr::GetRuntime().config)) {
