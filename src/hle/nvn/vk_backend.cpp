@@ -1849,14 +1849,19 @@ public:
         // sharp_hud: a frame whose HUD did not go into its sharp image (none drawn, or dropped) is enlarged into it
         // now (recorded here: the command buffer above is where this frame's presentation goes).
         if (sharp && !SharpActive(*game_frame)) SharpEnlarge(*game_frame, *sharp, true, false);
-        // The input classifier also recognizes title/character-selection dialogs.
-        // Those are navigable menus, but do not have an active game world to blur.
-        // Require a fresh, positively verified gameplay state for guest menu DOF;
-        // unknown/loading contexts must retain the original sharp presentation.
-        // Explicit launcher overlays retain their independent blur preference.
+        // Input focus is not a rendering effect trigger: HUD popups, talk,
+        // yes/no boxes, gestures and a generic fullscreen focus also own input.
+        // Only the positively identified StartTab and equipment grid request
+        // the strong guest-menu DOF, and only inside a verified live world.
+        // Unknown/native adaptive UI remains sharp; launcher overlays use
+        // their explicit open/blur preference independently.
+        const auto menu_context = dsr::input_context::Current();
+        const auto menu_profile = dsr::input_context::NavigationOf(menu_context);
         const bool guest_menu_dof =
             dsr::performance::EffectiveWorldActivity() == dsr::performance::WorldActivity::Gameplay &&
-            dsr::input_context::Menu(dsr::input_context::Current());
+            dsr::input_context::Menu(menu_context) &&
+            (menu_profile == dsr::input_context::Navigation::Tabs ||
+             menu_profile == dsr::input_context::Navigation::Grid);
         const bool menu_dof = src && !dsr::IsGameMoviePlaying() &&
             (dsr::input_context::OverlayMenu() || guest_menu_dof);
         PresentJob pj;
