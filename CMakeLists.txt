@@ -13,6 +13,38 @@ endif()
 string(SUBSTRING "${DSR_BUILD_ID}" 0 7 DSR_BUILD_ID)
 add_compile_definitions(DSR_BUILD_ID="${DSR_BUILD_ID}")
 
+# VSE artifacts survive a non-graphics application update. Reconfigure on changes
+# to every direct compiler input, then scope the heavier pipeline recipes to the
+# actual backend implementation as well.
+function(dsr_vesper_fingerprint out)
+    set(material "${CMAKE_CXX_COMPILER_ID}:${CMAKE_CXX_COMPILER_VERSION}")
+    foreach(path IN LISTS ARGN)
+        set(file "${CMAKE_CURRENT_SOURCE_DIR}/${path}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+        file(SHA256 "${file}" hash)
+        string(APPEND material ":${path}:${hash}")
+    endforeach()
+    string(SHA256 result "${material}")
+    set(${out} "${result}" PARENT_SCOPE)
+endfunction()
+dsr_vesper_fingerprint(DSR_VSE_SHADER_ID
+    src/hle/nvn/shader/translator.cpp
+    src/hle/nvn/shader/translator.h
+    src/hle/nvn/shader/spirv_builder.h
+    src/hle/nvn/reforged_shadows/policy.h
+    src/hle/nvn/reforged_water/vertex_waves.h
+    src/hle/nvn/vesper_shader/engine.h
+    third_party/spirv/spirv.h)
+dsr_vesper_fingerprint(DSR_VSE_BACKEND_ID
+    src/hle/nvn/vk_backend.cpp
+    src/hle/nvn/nvn_types.h
+    src/hle/nvn/backend.h
+    src/hle/nvn/vesper_shader/pipeline_recipe.h)
+string(SHA256 DSR_VSE_PIPELINE_ID "${DSR_VSE_SHADER_ID}:${DSR_VSE_BACKEND_ID}")
+add_compile_definitions(DSR_VSE_SHADER_ID="${DSR_VSE_SHADER_ID}"
+                        DSR_VSE_PIPELINE_ID="${DSR_VSE_PIPELINE_ID}")
+
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)

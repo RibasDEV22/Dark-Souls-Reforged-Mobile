@@ -20,7 +20,7 @@ final class VesperStartupOverlay {
     private final GameActivity activity;
     private FrameLayout root;
     private ProgressBar bar;
-    private TextView heading, counter, detail, scan, warmup;
+    private TextView heading, counter, detail, scan, warmup, pipelines;
     VesperStartupOverlay(GameActivity activity) { this.activity = activity; }
     boolean isShowing() { return root != null; }
     private int dp(float n) { return Math.round(n * activity.getResources().getDisplayMetrics().density); }
@@ -83,6 +83,7 @@ final class VesperStartupOverlay {
         line.topMargin = dp(16); card.addView(divider, line);
         scan = text("◌  Validate saved shader variants", 13, MUTED, false); row(card, scan, 12);
         warmup = text("◌  Prepare Vulkan shader modules", 13, MUTED, false); row(card, warmup, 8);
+        pipelines = text("◌  Compile known graphics pipelines", 13, MUTED, false); row(card, pipelines, 8);
         activity.addContentView(root, new ViewGroup.LayoutParams(-1, -1));
         root.bringToFront();
     }
@@ -101,19 +102,25 @@ final class VesperStartupOverlay {
             detail.setText("Checking saved SPIR-V variants");
             scan.setText("◉  Validate saved shader variants"); scan.setTextColor(ACCENT);
             warmup.setText("◌  Prepare Vulkan shader modules"); warmup.setTextColor(MUTED);
+            pipelines.setText("◌  Compile known graphics pipelines"); pipelines.setTextColor(MUTED);
         } else {
             int percent = (int)(100L * done / total);
-            heading.setText("Preparing Vulkan modules");
+            boolean compiling = phase == 3;
+            heading.setText(compiling ? "Compiling graphics pipelines" : "Preparing Vulkan modules");
             counter.setText(String.format(Locale.ROOT, "%d%%", percent));
             bar.setProgress((int)(1000L * done / total));
-            detail.setText(String.format(Locale.ROOT, "%,d / %,d variants processed", done, total));
+            detail.setText(String.format(Locale.ROOT, compiling ? "%,d / %,d pipeline recipes processed"
+                    : "%,d / %,d variants processed", done, total));
             scan.setText("✓  Validate saved shader variants"); scan.setTextColor(0xff8dcba9);
-            warmup.setText("◉  Prepare Vulkan shader modules"); warmup.setTextColor(ACCENT);
+            warmup.setText(compiling ? "✓  Shader module pass completed" : "◉  Prepare Vulkan shader modules");
+            warmup.setTextColor(compiling ? 0xff8dcba9 : ACCENT);
+            pipelines.setText(compiling ? "◉  Compile known graphics pipelines" : "◌  Compile known graphics pipelines");
+            pipelines.setTextColor(compiling ? ACCENT : MUTED);
         }
     }
     void hide() {
         if (root == null) return;
         if (root.getParent() instanceof ViewGroup) ((ViewGroup)root.getParent()).removeView(root);
-        root = null; bar = null; heading = counter = detail = scan = warmup = null;
+        root = null; bar = null; heading = counter = detail = scan = warmup = pipelines = null;
     }
 }

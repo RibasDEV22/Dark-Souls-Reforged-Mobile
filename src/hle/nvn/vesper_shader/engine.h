@@ -1,5 +1,5 @@
 #pragma once
-// Vesper Shader Engine: conservative SPIR-V passes and bounded, driver/build-local module cache.
+// Vesper Shader Engine: conservative SPIR-V passes and bounded, driver/compiler-local module cache.
 // No Vulkan objects cross the writer thread. The cache is an accelerator, never a requirement.
 #include "hle/nvn/shader/translator.h"
 #include <algorithm>
@@ -120,7 +120,15 @@ inline bool Decode(const std::vector<uint32_t>& data, Entry& out) {
 
 // Append-only journal with an integrity check per entry. A truncated/corrupt or stale cache is discarded.
 // The renderer alone calls Load/Record; the worker owns file writes and joins on destruction.
-class Cache {
+struct ModuleCodec {
+    using EntryType = Entry;
+    static constexpr size_t MinWords = kKeyWords, MaxWords = kMaxWords + 256;
+    static constexpr size_t MaxEntries = kMaxEntries, MaxBytes = kMaxBytes;
+    static constexpr const char* Name = "VesperShaderEngine";
+    static bool Read(const std::vector<uint32_t>& data, Entry& entry) { return Decode(data, entry); }
+};
+template <class Codec>
+class Journal {
     std::string path_, identity_;
     size_t bytes_ = 0, entries_ = 0, queued_bytes_ = 0;
     bool failed_ = false, stopping_ = false;
@@ -161,22 +169,22 @@ class Cache {
         }
     }
 public:
-    ~Cache() { Stop(); }
+    ~Journal() { Stop(); }
     void Stop() {
         { std::lock_guard<std::mutex> lock(mutex_); stopping_ = true; }
         wake_.notify_one();
         if (thread_.joinable()) thread_.join();
     }
-    std::vector<Entry> Load(std::string path, std::string build) {
+    std::vector<typename Codec::EntryType> Load(std::string path, std::string build, bool report_read = true) {
         Stop();
         path_ = std::move(path);
-        identity_ = "VesperShaderEngine:" + std::to_string(kCompilerVersion) + ":" + build + "\n";
+        identity_ = std::string(Codec::Name) + ":" + std::to_string(kCompilerVersion) + ":" + build + "\n";
         bytes_ = entries_ = queued_bytes_ = 0;
         stopping_ = failed_ = false;
-        std::vector<Entry> result;
+        std::vector<typename Codec::EntryType> result;
         FILE* f = path_.empty() ? nullptr : std::fopen(path_.c_str(), "rb");
         if (!f) return result;
-        Progress(1);
+        if (report_read) Progress(1);
         std::string header(identity_.size(), '\0');
         bool ok = std::fread(header.data(), 1, header.size(), f) == header.size() && header == identity_;
         bytes_ = header.size();
@@ -184,14 +192,14 @@ public:
             uint32_t record[2]{};
             const size_t n = std::fread(record, 1, sizeof(record), f);
             if (!n && std::feof(f) && !std::ferror(f)) break;
-            if (n != sizeof(record) || record[0] < kKeyWords || record[0] > kMaxWords + 256 ||
-                result.size() >= kMaxEntries || uint64_t(bytes_) + 8 + uint64_t(record[0])*4 > kMaxBytes) {
+            if (n != sizeof(record) || record[0] < Codec::MinWords || record[0] > Codec::MaxWords ||
+                result.size() >= Codec::MaxEntries || uint64_t(bytes_) + 8 + uint64_t(record[0])*4 > Codec::MaxBytes) {
                 ok = false; break;
             }
             std::vector<uint32_t> payload(record[0]);
-            Entry entry;
+            typename Codec::EntryType entry;
             if (std::fread(payload.data(), 4, payload.size(), f) != payload.size() ||
-                Checksum(payload.data(), payload.size()) != record[1] || !Decode(payload, entry)) {
+                Checksum(payload.data(), payload.size()) != record[1] || !Codec::Read(payload, entry)) {
                 ok = false; break;
             }
             bytes_ += 8 + payload.size()*4;
@@ -206,21 +214,26 @@ public:
         entries_ = result.size();
         return result;
     }
-    void Record(const std::vector<uint32_t>& key, const shader::TranslateResult& r) {
-        if (path_.empty()) return;
-        auto data = Encode(key, r);
-        if (data.empty()) return;
+    bool RecordWords(std::vector<uint32_t> data) {
+        if (path_.empty() || data.size() < Codec::MinWords || data.size() > Codec::MaxWords) return false;
         const size_t n = data.size()*4 + 8;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (failed_ || stopping_ || queued_bytes_ + n > kQueueBytes ||
-                bytes_ + queued_bytes_ + n + identity_.size() > kMaxBytes ||
-                entries_ + queue_.size() + 1 >= kMaxEntries) return;
+                bytes_ + queued_bytes_ + n + identity_.size() > Codec::MaxBytes ||
+                entries_ + queue_.size() + 1 >= Codec::MaxEntries) return false;
             if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
             queued_bytes_ += n;
             queue_.push_back(std::move(data));
         }
         wake_.notify_one();
+        return true;
+    }
+};
+class Cache : public Journal<ModuleCodec> {
+public:
+    void Record(const std::vector<uint32_t>& key, const shader::TranslateResult& r) {
+        RecordWords(Encode(key, r));
     }
 };
 } // namespace dsr::hle::nvn::vesper

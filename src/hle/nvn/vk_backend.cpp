@@ -62,6 +62,7 @@
 #include "hle/nvn/stream_memory_policy.h"
 #include "hle/nvn/async_status_writer.h"
 #include "hle/nvn/vesper_shader/engine.h"
+#include "hle/nvn/vesper_shader/pipeline_recipe.h"
 #include "hle/nvn/bc_decode.h"
 #include "hle/nvn/astc_encode.h"
 #include "hle/nvn/postfx_spv.h"
@@ -693,6 +694,7 @@ struct Shader {
     VkShaderModule module = VK_NULL_HANDLE;
     shader::ShaderInfo info;
     std::string error;
+    std::vector<uint32_t> vesper_key; // only translated variants with persistent SPIR-V
 };
 
 // Per-stage resources for one draw.
@@ -2296,6 +2298,11 @@ private:
             if (q) vkDestroyQueryPool(d, q, nullptr);
         for (auto& [k, pl] : pipelines_)
             if (pl) vkDestroyPipeline(d, pl, nullptr);
+        for (auto& [k, pl] : vesper_warm_pipelines_)
+            if (pl) vkDestroyPipeline(d, pl, nullptr);
+        vesper_warm_pipelines_.clear();
+        vesper_known_recipes_.clear();
+        vesper_pipeline_journal_.Stop();
         for (auto& [h, e] : compiling_)  // finished in the background, not yet taken into pipelines_
             if (e.second->done.load(std::memory_order_acquire) && e.second->pipeline)
                 vkDestroyPipeline(d, e.second->pipeline, nullptr);
@@ -3056,7 +3063,12 @@ private:
         vkCreateSemaphore(device_, &sci, nullptr, &acquire_sem_);
         vkCreateSemaphore(device_, &sci, nullptr, &render_sem_);
         LoadPipelineCache();
-        WarmupVesperShaders();
+        {
+            vesper::ProgressScope progress_scope;
+            WarmupVesperShaders();
+            if (!Lost()) WarmupVesperPipelines();
+        }
+        if (Lost()) return false; // let RecoveringBackend create a fresh device
         init_failed_ = false;
         LOGI(kTag, "device ready (queue family %u)", family_);
         return true;
@@ -6419,13 +6431,12 @@ private:
     // ======================================================================================================
     // shaders, layouts, pipelines
     // ======================================================================================================
-    // Replay only previously successful exact variants. Driver pipeline state is still
-    // supplied by the existing pipeline compiler when the real draw is encountered.
+    // Replay only previously successful exact shader variants. Phase 2 separately
+    // restores compatible graphics pipelines from their normalized recipes.
     void WarmupVesperShaders() {
-        vesper::ProgressScope progress_scope;
         const std::string pipeline_path = PipelineCachePath();
         if (pipeline_path.empty()) return;
-        auto entries = vesper_cache_.Load(pipeline_path + ".vse", DSR_BUILD_ID);
+        auto entries = vesper_cache_.Load(pipeline_path + ".vse", DSR_VSE_SHADER_ID);
         const uint32_t total = uint32_t(entries.size());
         uint32_t loaded = 0, done = 0;
         if (total) vesper::Progress(2, 0, total);
@@ -6443,6 +6454,7 @@ private:
                 if (created == VK_SUCCESS) {
                     s.info = entry.info;
                     s.ok = true;
+                    s.vesper_key = entry.key;
                     shaders_.emplace(std::move(entry.key), std::move(s));
                     ++loaded;
                 }
@@ -6501,6 +6513,7 @@ private:
         }
         s.info = r.info;
         s.ok = true;
+        s.vesper_key = key;
         vesper_cache_.Record(key, r);
         if (++shaders_translated_ <= 8 || shaders_translated_ % 100 == 0)
             LOGI(kTag, "translated %s shader %016llx (%u instructions); %d so far",
@@ -6544,7 +6557,7 @@ private:
         ci.pBindings = b.data();
         VkDescriptorSetLayout l = VK_NULL_HANDLE;
         vkCreateDescriptorSetLayout(device_, &ci, nullptr, &l);
-        set_layouts_[key] = l;
+        if (l) set_layouts_[key] = l;
         return l;
     }
 
@@ -6569,7 +6582,7 @@ private:
         ci.pPushConstantRanges = &pc;
         VkPipelineLayout l = VK_NULL_HANDLE;
         vkCreatePipelineLayout(device_, &ci, nullptr, &l);
-        pipeline_layouts_[key] = l;
+        if (l) pipeline_layouts_[key] = l;
         return l;
     }
 
@@ -9378,6 +9391,7 @@ private:
         VkFormat depth_format = VK_FORMAT_UNDEFINED, stencil_format = VK_FORMAT_UNDEFINED;
         VkPipelineLayout layout = VK_NULL_HANDLE;
         VkRenderPass render_pass = VK_NULL_HANDLE;  // set: no dynamic rendering (a compatible render pass)
+        std::vector<uint32_t> vesper_recipe; // stable normalized pipeline state, no handles
         // Result.
         std::atomic<bool> done{false};
         std::mutex done_mutex;
@@ -9472,6 +9486,142 @@ private:
         j.Publish();
     }
 
+    // Serialize the exact normalized state consumed by BuildPipeline. Guest-facing
+    // state structs, pointer values, descriptor handles and padding never go to disk.
+    std::vector<uint32_t> VesperRecipe(const PipelineJob& j, const Shader& vs, const Shader& fs) {
+        if (vs.vesper_key.empty() || (j.fs && fs.vesper_key.empty()) ||
+            !j.layout || (rp_fallback_ && !j.render_pass)) return {};
+        vesper::PipelineRecipe r;
+        r.vs = vs.vesper_key;
+        if (j.fs) r.fs = fs.vesper_key;
+        r.dynamic_rate = j.dynamic_rate;
+        r.compatible_pass = j.render_pass != VK_NULL_HANDLE;
+        r.topology = uint32_t(j.topology);
+        r.raster = {uint32_t(j.rs.polygonMode), j.rs.cullMode, uint32_t(j.rs.frontFace), j.rs.depthBiasEnable};
+        r.depth = {j.ds.depthTestEnable, j.ds.depthWriteEnable, uint32_t(j.ds.depthCompareOp), j.ds.stencilTestEnable};
+        for (size_t i = 0; i < 2; ++i) {
+            const auto& st = i ? j.ds.back : j.ds.front;
+            r.stencil[i*4] = uint32_t(st.failOp);
+            r.stencil[i*4+1] = uint32_t(st.passOp);
+            r.stencil[i*4+2] = uint32_t(st.depthFailOp);
+            r.stencil[i*4+3] = uint32_t(st.compareOp);
+        }
+        r.depth_format = uint32_t(j.depth_format);
+        r.stencil_format = uint32_t(j.stencil_format);
+        for (const auto& b : j.bindings) r.bindings.push_back({b.binding,b.stride,uint32_t(b.inputRate)});
+        for (const auto& a : j.attributes) r.attributes.push_back({a.location,a.binding,uint32_t(a.format),a.offset});
+        for (const auto& b : j.blend) r.blend.push_back({b.blendEnable,uint32_t(b.srcColorBlendFactor),
+            uint32_t(b.dstColorBlendFactor),uint32_t(b.colorBlendOp),uint32_t(b.srcAlphaBlendFactor),
+            uint32_t(b.dstAlphaBlendFactor),uint32_t(b.alphaBlendOp),b.colorWriteMask});
+        for (VkFormat f : j.color_formats) r.colors.push_back(uint32_t(f));
+        return vesper::EncodeRecipe(r);
+    }
+    void RememberVesperPipeline(const PipelineJob& j) {
+        if (!j.pipeline || j.vesper_recipe.empty() ||
+            vesper_known_recipes_.count(j.vesper_recipe)) return;
+        if (vesper_pipeline_journal_.RecordWords(j.vesper_recipe))
+            vesper_known_recipes_.insert(j.vesper_recipe);
+    }
+    bool RestoreVesperJob(const vesper::PipelineRecipe& r, PipelineJob& j) {
+        if (bool(r.dynamic_rate) != (set_rate_ != nullptr) ||
+            bool(r.compatible_pass) != rp_fallback_ ||
+            (r.raster[0] != uint32_t(VK_POLYGON_MODE_FILL) && !features_.fillModeNonSolid) ||
+            r.bindings.size() > props_.limits.maxVertexInputBindings ||
+            r.attributes.size() > props_.limits.maxVertexInputAttributes ||
+            r.colors.size() > props_.limits.maxColorAttachments) return false;
+        auto v = shaders_.find(r.vs);
+        if (v == shaders_.end() || !v->second.ok || v->second.info.stage != shader::Stage::Vertex) return false;
+        Shader* fs = &no_fragment_;
+        if (!r.fs.empty()) {
+            auto f = shaders_.find(r.fs);
+            if (f == shaders_.end() || !f->second.ok || f->second.info.stage != shader::Stage::Fragment) return false;
+            fs = &f->second;
+        }
+        for (const auto& b : r.bindings) {
+            if (b[0] >= props_.limits.maxVertexInputBindings ||
+                b[1] > props_.limits.maxVertexInputBindingStride) return false;
+            j.bindings.push_back({b[0],b[1],VkVertexInputRate(b[2])});
+        }
+        for (const auto& a : r.attributes) {
+            if (a[0] >= props_.limits.maxVertexInputAttributes ||
+                a[3] > props_.limits.maxVertexInputAttributeOffset ||
+                !VertexFormatSupported(VkFormat(a[2]))) return false;
+            j.attributes.push_back({a[0],a[1],VkFormat(a[2]),a[3]});
+        }
+        auto format_support = [&](uint32_t format, VkFormatFeatureFlags required) {
+            if (!format) return true;
+            VkFormatProperties p{};
+            vkGetPhysicalDeviceFormatProperties(phys_, VkFormat(format), &p);
+            return (p.optimalTilingFeatures & required) == required;
+        };
+        for (size_t i=0; i<r.colors.size(); ++i) {
+            const auto& b = r.blend[i];
+            VkFormatFeatureFlags required = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+            if (b[0]) required |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
+            if (!format_support(r.colors[i], required)) return false;
+            j.color_formats.push_back(VkFormat(r.colors[i]));
+            VkPipelineColorBlendAttachmentState blend{};
+            blend.blendEnable=b[0]; blend.srcColorBlendFactor=VkBlendFactor(b[1]);
+            blend.dstColorBlendFactor=VkBlendFactor(b[2]); blend.colorBlendOp=VkBlendOp(b[3]);
+            blend.srcAlphaBlendFactor=VkBlendFactor(b[4]); blend.dstAlphaBlendFactor=VkBlendFactor(b[5]);
+            blend.alphaBlendOp=VkBlendOp(b[6]); blend.colorWriteMask=b[7];
+            j.blend.push_back(blend);
+        }
+        if (!format_support(r.depth_format,VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) ||
+            !format_support(r.stencil_format,VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) return false;
+        j.device=device_; j.cache=pipeline_cache_;
+        j.vs=v->second.module; j.fs=fs->module; j.dynamic_rate=r.dynamic_rate;
+        j.topology=VkPrimitiveTopology(r.topology);
+        j.rs.polygonMode=VkPolygonMode(r.raster[0]); j.rs.cullMode=r.raster[1];
+        j.rs.frontFace=VkFrontFace(r.raster[2]); j.rs.depthBiasEnable=r.raster[3]; j.rs.lineWidth=1.0f;
+        j.ds.depthTestEnable=r.depth[0]; j.ds.depthWriteEnable=r.depth[1];
+        j.ds.depthCompareOp=VkCompareOp(r.depth[2]); j.ds.stencilTestEnable=r.depth[3];
+        for (size_t i=0;i<2;++i) {
+            auto& st=i?j.ds.back:j.ds.front;
+            st.failOp=VkStencilOp(r.stencil[i*4]); st.passOp=VkStencilOp(r.stencil[i*4+1]);
+            st.depthFailOp=VkStencilOp(r.stencil[i*4+2]); st.compareOp=VkCompareOp(r.stencil[i*4+3]);
+            st.compareMask=0xff; st.writeMask=0xff;
+        }
+        j.depth_format=VkFormat(r.depth_format); j.stencil_format=VkFormat(r.stencil_format);
+        VkDescriptorSetLayout vsl=SetLayout(VK_SHADER_STAGE_VERTEX_BIT,v->second.info);
+        VkDescriptorSetLayout fsl=SetLayout(VK_SHADER_STAGE_FRAGMENT_BIT,fs->info);
+        if (!vsl || !fsl) return false;
+        j.layout=PipelineLayout(vsl,fsl);
+        if (!j.layout) return false;
+        if (r.compatible_pass) {
+            j.render_pass=CompatRenderPass(j.color_formats,j.depth_format,j.stencil_format);
+            if (!j.render_pass) return false;
+        }
+        return true;
+    }
+    void WarmupVesperPipelines() {
+        const std::string path=PipelineCachePath();
+        if (path.empty()) return;
+        auto recipes=vesper_pipeline_journal_.Load(path+".vse-pipelines",DSR_VSE_PIPELINE_ID,false);
+        for (const auto& words : recipes) vesper_known_recipes_.insert(words);
+        // Avoid repeated expensive work when the device is recovering from a driver fault.
+        if (generation_ != 1 || recipes.empty()) return;
+        const uint32_t total=uint32_t(std::min(recipes.size(),vesper::kPipelineWarmLimit));
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(vesper::kPipelineWarmBudgetMs);
+        uint32_t done=0, ready=0;
+        vesper::Progress(3,0,total);
+        for (const auto& words : recipes) {
+            if (done>=total || std::chrono::steady_clock::now()>=deadline || Lost()) break;
+            vesper::PipelineRecipe r;
+            PipelineJob j;
+            if (!vesper_warm_pipelines_.count(words) && vesper::DecodeRecipe(words,r) && RestoreVesperJob(r,j)) {
+                BuildPipeline(j);
+                if (j.pipeline) {
+                    vesper_warm_pipelines_.emplace(words,j.pipeline);
+                    ++ready;
+                } else NoteLost(j.result,"Vesper pipeline warmup");
+            }
+            vesper::Progress(3,++done,total);
+        }
+        LOGI(kTag,"Vesper Shader Engine: %u real graphics pipelines ready (%u/%zu recipes processed)",
+             ready,done,recipes.size());
+    }
+
     // Background compilers: a few threads taking jobs in order.
     std::mutex compile_mutex_;
     std::condition_variable compile_cv_;
@@ -9561,7 +9711,10 @@ private:
         }
         const VkPipeline p = j.pipeline;
         pipelines_[e.first] = p;
-        if (p) pipelines_fast_.Insert(h, p);
+        if (p) {
+            pipelines_fast_.Insert(h, p);
+            RememberVesperPipeline(j);
+        }
         compiling_.erase(h);
         return p;
     }
@@ -9681,6 +9834,20 @@ private:
         j.stencil_format = has_stencil ? depth_format : VK_FORMAT_UNDEFINED;
         if (rp_fallback_) j.render_pass = CompatRenderPass(j.color_formats, j.depth_format, j.stencil_format);
         j.layout = layout;
+        j.vesper_recipe = VesperRecipe(j, *vs, *fs);
+        if (!j.vesper_recipe.empty()) {
+            auto warm = vesper_warm_pipelines_.find(j.vesper_recipe);
+            if (warm != vesper_warm_pipelines_.end()) {
+                const VkPipeline p = warm->second;
+                vesper_warm_pipelines_.erase(warm); // ownership transfers to the normal cache
+                pipelines_[key] = p;
+                pipelines_fast_.Insert(fk.h, p);
+                if (++vesper_pipeline_hits_ <= 4 || vesper_pipeline_hits_ % 32 == 0)
+                    LOGI(kTag, "Vesper pipeline reuse: %llu hits, %zu warm handles remaining",
+                         (unsigned long long)vesper_pipeline_hits_, vesper_warm_pipelines_.size());
+                return p;
+            }
+        }
         new_pipelines_++;
 
         VkPipeline pipeline = VK_NULL_HANDLE;
@@ -9720,7 +9887,10 @@ private:
                 LogOnce("pipeline", "vkCreateGraphicsPipelines failed: %d", j.result);
             }
             pipelines_[key] = pipeline;
-            if (pipeline) pipelines_fast_.Insert(fk.h, pipeline);
+            if (pipeline) {
+                pipelines_fast_.Insert(fk.h, pipeline);
+                RememberVesperPipeline(j);
+            }
         }
         if (pipeline && pipelines_.size() <= 8)
             LOGI(kTag, "pipeline %zu: %zu attributes, %zu targets, depth format %d, topology %d, blend %s",
@@ -10920,7 +11090,7 @@ private:
             LogOnce("renderpass", "vkCreateRenderPass failed");
             rp = VK_NULL_HANDLE;
         }
-        render_passes_cache_[key] = rp;
+        if (rp) render_passes_cache_[key] = rp;
         return rp;
     }
     VkRenderPass CompatRenderPass(const std::vector<VkFormat>& colors, VkFormat depth, VkFormat stencil) {
@@ -13696,6 +13866,10 @@ private:
     };
     FlatMap<IndexMemo> index_memo_;
     vesper::Cache vesper_cache_;
+    vesper::PipelineJournal vesper_pipeline_journal_;
+    std::set<std::vector<uint32_t>> vesper_known_recipes_;
+    std::map<std::vector<uint32_t>, VkPipeline> vesper_warm_pipelines_;
+    uint64_t vesper_pipeline_hits_ = 0;
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     int new_pipelines_ = 0;
     double compile_ms_ = 0;
