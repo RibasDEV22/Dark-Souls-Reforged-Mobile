@@ -7076,7 +7076,7 @@ private:
     }
     Shader* PerfectWaterShader(const Shader& original,const dsr::reforged_water::Material& profile,uint32_t normal,uint32_t location,bool software_depth=false) {
 #ifdef DSR_HAVE_FSR1
-        std::vector<uint32_t> key={0x50574657u,11u,uint32_t(profile.vs),uint32_t(profile.vs>>32),uint32_t(profile.fs),uint32_t(profile.fs>>32),profile.reflection,location,normal,uint32_t(software_depth)};
+        std::vector<uint32_t> key={0x50574657u,12u,uint32_t(profile.vs),uint32_t(profile.vs>>32),uint32_t(profile.fs),uint32_t(profile.fs>>32),profile.reflection,location,normal,uint32_t(software_depth)};
         auto it=shaders_.find(key);if(it!=shaders_.end())return it->second.ok?&it->second:nullptr;
         const bool procedural=profile.reflection==32;
         const size_t bytes=software_depth?(procedural?sizeof(kReforgedWaterProceduralDepthSpv):sizeof(kReforgedWaterDepthSpv)):
@@ -7739,7 +7739,6 @@ private:
                             }
                         }
                         dsr::reforged_water::Material m{vhash,fhash,reflection};
-                        bool hybrid=false;
                         auto* candidate=PerfectWaterShader(*water_source_fs,m,free,location,water_software_depth);
                         if((!candidate||!candidate->ok)&&reflection<32){
                             ++water_reflection_retry_;reflection=32;m.reflection=32;
@@ -7750,7 +7749,7 @@ private:
                         else if(!candidate||!candidate->ok){++water_module_reject_;if(force_water_depth)return Draw(p,false,force_procedural_water,true);}
                         else{
                             perfect_normal=PerfectWaterNormal();
-                            if(perfect_normal){++water_variant_pass_;perfect_slot=free;legacy_water_fs=fs;vs=vertex;fs=candidate;water_procedural_draw=!hybrid&&reflection==32;water_reflection_slot=hybrid?32:reflection;water_forced_depth=force_water_depth;shader_depth_test=water_software_depth;}
+                            if(perfect_normal){++water_variant_pass_;perfect_slot=free;legacy_water_fs=fs;vs=vertex;fs=candidate;water_procedural_draw=reflection==32;water_reflection_slot=reflection;water_forced_depth=force_water_depth;shader_depth_test=water_software_depth;}
                             else ++water_normal_reject_;
                         }
                     }else ++water_slot_reject_;
