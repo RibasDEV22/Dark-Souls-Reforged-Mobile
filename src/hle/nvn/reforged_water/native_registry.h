@@ -106,6 +106,73 @@ std::vector<NativeWaterMaterial> DiscoverNativeWaterMaterials(const std::string&
        !read(manager+0x10,&currentTable,8)||currentTable!=table)return {};
     return out;
 }
+// Material-to-draw evidence: the material-indexed render-state setters
+// place these nine vec4s consecutively. Accept only an exact complete
+// fingerprint in a live, original shader uniform binding, including padding
+// and the reciprocal fade distance. Never select an inventory entry by hash.
+struct NativeWaterDrawStyle {
+    std::array<float,4> tint{}; // RGB + influence (0 = independent Vesper)
+    std::array<float,4> fresnel{}; // power, bias, scale, influence
+    bool Valid() const {return tint[3]>0.f||fresnel[3]>0.f;}
+};
+using NativeWaterFingerprint=std::array<uint32_t,36>;
+struct NativeWaterSignature {NativeWaterFingerprint words{};NativeWaterDrawStyle style{};};
+inline uint32_t NativeFloatWord(float value){uint32_t w;std::memcpy(&w,&value,4);return w;}
+inline float NativeWordFloat(uint32_t word){float v;std::memcpy(&v,&word,4);return v;}
+inline std::vector<NativeWaterSignature> NativeWaterSignatures(const std::vector<NativeWaterMaterial>& materials){
+    std::vector<NativeWaterSignature> out;
+    for(const auto& m:materials){
+        if((m.readable&0x1ff00u)!=0x1ff00u||!std::isfinite(m.fade_begin)||m.fade_begin<=0.f)continue;
+        NativeWaterSignature s;
+        auto& w=s.words;
+        w[0]=NativeFloatWord(m.reflect_band);w[4]=NativeFloatWord(m.refract_band);w[8]=NativeFloatWord(m.wave_height);
+        std::copy(m.color_words.begin(),m.color_words.end(),w.begin()+12);
+        w[16]=NativeFloatWord(m.fade_begin);w[17]=NativeFloatWord(1.f/m.fade_begin);
+        if(!std::isfinite(NativeWordFloat(w[17])))continue;
+        w[20]=NativeFloatWord(m.fresnel_power);w[24]=NativeFloatWord(m.fresnel_bias);w[28]=NativeFloatWord(m.fresnel_scale);
+        for(unsigned i=0;i<3;++i)w[32+i]=NativeFloatWord(m.fresnel_color[i]);
+        bool normalized=true;float maxChannel=0.f;
+        for(unsigned i=0;i<3;++i){
+            const float value=NativeWordFloat(m.color_words[i]);
+            if(!std::isfinite(value)||std::fpclassify(value)==FP_SUBNORMAL||value<0.f||value>1.f){normalized=false;break;}
+            s.style.tint[i]=value;maxChannel=std::max(maxChannel,value);
+        }
+        // Ambiguous integral/zero RGB stays independent. A normalized RGB
+        // vector influences hue only; alpha semantics are not established.
+        if(normalized&&maxChannel>=.0001f)s.style.tint[3]=.55f;
+        if(std::isfinite(m.fresnel_power)&&m.fresnel_power>=.25f&&m.fresnel_power<=16.f&&
+           std::isfinite(m.fresnel_bias)&&m.fresnel_bias>=0.f&&m.fresnel_bias<=1.f&&
+           std::isfinite(m.fresnel_scale)&&m.fresnel_scale>=0.f&&m.fresnel_scale<=1.f)
+            s.style.fresnel={m.fresnel_power,m.fresnel_bias,m.fresnel_scale,.5f};
+        if(std::none_of(out.begin(),out.end(),[&](const auto& o){return o.words==s.words;}))out.push_back(s);
+    }
+    return out;
+}
+struct NativeWaterMatch {
+    NativeWaterFingerprint words{};
+    NativeWaterDrawStyle style{};
+    bool found=false,ambiguous=false;
+    void Add(const NativeWaterSignature& signature){
+        if(found){if(words!=signature.words)ambiguous=true;return;}
+        words=signature.words;style=signature.style;found=true;
+    }
+    NativeWaterDrawStyle Result() const {return found&&!ambiguous?style:NativeWaterDrawStyle{};}
+};
+// Only scan aligned vec4 candidates, with a bounded slice of a live binding.
+// No persistent buffer address cache: dynamic uniform storage is reused.
+inline void MatchNativeWaterBinding(const uint8_t* data,size_t size,const std::vector<NativeWaterSignature>& signatures,NativeWaterMatch& match){
+    if(!data||signatures.empty()||match.ambiguous)return;
+    constexpr size_t bytes=sizeof(NativeWaterFingerprint);
+    size=std::min<size_t>(size,4096);
+    for(size_t offset=0;offset+bytes<=size;offset+=16){
+        uint32_t first=0,fade=0;std::memcpy(&first,data+offset,4);
+        std::memcpy(&fade,data+offset+64,4);
+        for(const auto& s:signatures){
+            if(first!=s.words[0]||fade!=s.words[16])continue;
+            if(std::memcmp(data+offset,s.words.data(),bytes)==0){match.Add(s);if(match.ambiguous)return;break;}
+        }
+    }
+}
 struct NativePair {uint64_t vs=0,fs=0;bool reflective=false;};
 struct NativePrograms {
     std::vector<NativePair> pairs;

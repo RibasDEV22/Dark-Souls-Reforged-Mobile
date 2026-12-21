@@ -1,4 +1,5 @@
 #include "hle/nvn/vesper_shader/engine.h"
+#include "hle/nvn/reforged_water/native_registry.h"
 #include "hle/nvn/vesper_shader/pipeline_recipe.h"
 #include <cassert>
 #include <cstdio>
@@ -6,6 +7,34 @@
 using namespace dsr::hle::nvn;
 int main(int argc, char** argv) {
     assert(argc == 2);
+    {
+        using namespace dsr::reforged_water;
+        NativeWaterMaterial m{};
+        m.readable=0x1ff00;m.fade_begin=8.f;m.reflect_band=.4f;m.refract_band=.2f;m.wave_height=.1f;
+        m.fresnel_power=5.f;m.fresnel_bias=.1f;m.fresnel_scale=.9f;
+        m.color_words={NativeFloatWord(.2f),NativeFloatWord(.5f),NativeFloatWord(.4f),NativeFloatWord(.5f)};
+        const auto sig=NativeWaterSignatures({m});assert(sig.size()==1);
+        std::array<uint8_t,512> buffer{};
+        std::memcpy(buffer.data()+32,sig[0].words.data(),sizeof(NativeWaterFingerprint));
+        NativeWaterMatch match;
+        MatchNativeWaterBinding(buffer.data(),buffer.size(),sig,match);
+        assert(match.Result().Valid()&&match.Result().tint[0]==.2f);
+        buffer[36]=1;
+        NativeWaterMatch changed;
+        MatchNativeWaterBinding(buffer.data(),buffer.size(),sig,changed);
+        assert(!changed.Result().Valid());
+        auto other=m;other.color_words[0]=NativeFloatWord(.7f);
+        const auto both=NativeWaterSignatures({m,other});assert(both.size()==2);
+        std::memcpy(buffer.data()+32,both[0].words.data(),sizeof(NativeWaterFingerprint));
+        std::memcpy(buffer.data()+256,both[1].words.data(),sizeof(NativeWaterFingerprint));
+        NativeWaterMatch ambiguous;
+        MatchNativeWaterBinding(buffer.data(),buffer.size(),both,ambiguous);
+        assert(ambiguous.ambiguous&&!ambiguous.Result().Valid());
+        other.readable=0;assert(NativeWaterSignatures({other}).empty());
+        other=m;other.color_words={128,64,32,255};
+        const auto integral=NativeWaterSignatures({other});
+        assert(integral.size()==1&&integral[0].style.tint[3]==0.f);
+    }
     const std::string path = argv[1];
     std::remove(path.c_str());
     // Minimal framed stream for structural pass testing (not a complete Vulkan shader).

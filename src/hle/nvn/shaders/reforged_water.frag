@@ -1,7 +1,7 @@
 #version 450
 // Vesper Water 4.2 -- adaptive, scene-responsive premultiplied water surface.
 // ABI: mesh-local position, packed linear RG/BA normals, optional planar
-// reflection, first 16 bytes of the host push range. Optional copied depth for compatibility;
+// reflection, host push range (first 16 bytes plus adaptive material at byte 32). Optional copied depth for compatibility;
 // no scene refraction or optical-depth input.
 layout(location=0) in vec4 surfaceLocal;
 layout(location=0) out vec4 outColor;
@@ -12,7 +12,7 @@ layout(set=1,binding=33) uniform sampler2D ripples;
 #ifdef VESPER_SOFTWARE_DEPTH
 layout(set=1,binding=63) uniform sampler2D sceneDepth;
 #endif
-layout(push_constant) uniform WaterParams {float seconds;float quality;vec2 inverseExtent;} p;
+layout(push_constant) uniform WaterParams {float seconds;float quality;vec2 inverseExtent;vec4 vertexWaveBounds;vec4 materialTint;vec4 materialFresnel;} p;
 const float TAU=6.28318530718;
 const float PI=3.14159265359;
 float sat(float x){return clamp(x,0.0,1.0);}
@@ -143,6 +143,12 @@ void main(){
     // Use geometric incidence for part of the Fresnel term so transient
     // back-facing micro normals cannot turn the entire body into a mirror.
     float F=mix(fresnelWater(eyeY),fresnelWater(nv),.60);
+    if(p.materialFresnel.w>0.0){
+        float nativeF=sat(p.materialFresnel.y+p.materialFresnel.z*pow(1.0-sat(nv),p.materialFresnel.x));
+        // Retain the Vesper dielectric curve, using the native curve only
+        // as a bounded artistic influence rather than replacing reflection.
+        F=mix(F,clamp(nativeF,.01,.98),p.materialFresnel.w);
+    }
     float normalVariance=length(finite2(dFdx(slope)))+length(finite2(dFdy(slope)));
     // Roughness compensates for unresolved ripples, reducing specular aliasing.
     float roughness=clamp(sqrt(pow(mix(.30,.13,q/3.0),2.0)+min(normalVariance*.16,.25)+(1.0-microFade)*.035),.12,.62);
@@ -202,8 +208,8 @@ void main(){
     ambientGain=mix(1.0,mix(.42,1.30,smoothstep(.015,.65,sceneLuma)),sceneWeight*.90);
     vec3 chroma=clamp((sceneColor+vec3(.06))/(sceneLuma+.06),vec3(.60),vec3(1.40));
     ambientColor=mix(vec3(1.0),chroma,chromaConfidence*.65);
-    // Native opacity and material constants require a verified ABI.
-    // Keep Vesper absorption and Fresnel unchanged until then.
+    // The native reflection image remains environmental evidence only;
+    // per-draw material adaptation is supplied separately by the host.
 #else
     reflected=analyticReflection(eye,n);
 #endif
@@ -214,7 +220,14 @@ void main(){
     float opticalPath=.45/max(eyeY,.20);
     vec3 transmission=exp(-vec3(1.15,.48,.39)*opticalPath);
     float bodyAlpha=clamp(1.0-dot(transmission,vec3(.2126,.7152,.0722)),.12,.68);
-    vec3 tint=vec3(.052,.111,.094)*ambientColor*ambientGain;
+    vec3 baseTint=vec3(.052,.111,.094);
+    if(p.materialTint.w>0.0){
+        // Preserve the Vesper absorption/brightness; borrow native hue.
+        vec3 c=clamp(p.materialTint.rgb,vec3(0.0),vec3(1.0));
+        vec3 hue=clamp((c+vec3(.012))/(luminance(c)+.012),vec3(.38),vec3(2.0));
+        baseTint=mix(baseTint,hue*luminance(baseTint),p.materialTint.w);
+    }
+    vec3 tint=baseTint*ambientColor*ambientGain;
     if(q>=3.0){
         float flow=.5+.5*sin(dot(xz,vec2(.13,.19))+TAU*2.0*clock);
         tint*=mix(vec3(.91,.97,1.02),vec3(1.10,1.04,.95),flow);
