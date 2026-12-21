@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,6 +13,29 @@ inline bool NativeBuild(const std::string& id) {
     std::string lower=id;
     for(auto& ch:lower) if(ch>='A'&&ch<='F') ch=char(ch-'A'+'a');
     return lower=="5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000";
+}
+// Candidate decoded material layout for the Switch 1.0.0 executable.
+// Keep raw values separate from shader-ready values: alpha and band semantics
+// are not yet established. A shader pair alone is not a material identity.
+struct NativeWaterMaterial {
+    uint32_t present=0;
+    std::array<float,4> color{};
+    float reflect_band=0, refract_band=0;
+    bool color_valid=false, reflect_valid=false, refract_valid=false;
+};
+template<class Read>
+NativeWaterMaterial ReadNativeWaterMaterial(const std::string& build,uint64_t material,Read read) {
+    NativeWaterMaterial out;
+    if(!NativeBuild(build)||!material||(material&3)||material>UINT64_MAX-0x3bc)return out;
+    if(!read(material+0x364,&out.present,sizeof(out.present)))return {};
+    auto scalar=[&](uint32_t mask,uint64_t offset,float& value){
+        return (out.present&mask)&&read(material+offset,&value,sizeof(value))&&std::isfinite(value);
+    };
+    out.reflect_valid=scalar(0x100,0x3a0,out.reflect_band);
+    out.refract_valid=scalar(0x200,0x3a4,out.refract_band);
+    out.color_valid=(out.present&0x800)&&read(material+0x3ac,out.color.data(),sizeof(out.color))
+        &&std::all_of(out.color.begin(),out.color.end(),[](float v){return std::isfinite(v);});
+    return out;
 }
 struct NativePair {uint64_t vs=0,fs=0;bool reflective=false;};
 struct NativePrograms {
