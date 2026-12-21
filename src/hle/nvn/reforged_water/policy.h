@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace dsr::reforged_water {
-inline constexpr uint32_t kVariantVersion = 10;
+inline constexpr uint32_t kVariantVersion = 11;
 // Prefer a still-valid proven slot; otherwise use only a unique candidate.
 // A different-size reflection is allowed when it is the sole candidate.
 inline constexpr uint32_t SelectMapReflection(uint32_t mask,uint32_t aspect,uint32_t prior){
