@@ -1849,11 +1849,16 @@ public:
         // sharp_hud: a frame whose HUD did not go into its sharp image (none drawn, or dropped) is enlarged into it
         // now (recorded here: the command buffer above is where this frame's presentation goes).
         if (sharp && !SharpActive(*game_frame)) SharpEnlarge(*game_frame, *sharp, true, false);
-        // Force a depth-independent, all-pixel DOF only on positively known menus.
-        // This is after the guest HUD and all sharpening, not the world-only depth pass.
+        // The input classifier also recognizes title/character-selection dialogs.
+        // Those are navigable menus, but do not have an active game world to blur.
+        // Require a fresh, positively verified gameplay state for guest menu DOF;
+        // unknown/loading contexts must retain the original sharp presentation.
+        // Explicit launcher overlays retain their independent blur preference.
+        const bool guest_menu_dof =
+            dsr::performance::EffectiveWorldActivity() == dsr::performance::WorldActivity::Gameplay &&
+            dsr::input_context::Menu(dsr::input_context::Current());
         const bool menu_dof = src && !dsr::IsGameMoviePlaying() &&
-            (dsr::input_context::OverlayMenu() ||
-             dsr::input_context::Menu(dsr::input_context::Current()));
+            (dsr::input_context::OverlayMenu() || guest_menu_dof);
         PresentJob pj;
         pj.enhanced = sharp && SharpActive(*game_frame) && sharp->enhanced_frame == occ_frame_;
         if (dsr::enhanced_rendering::LiveEffects(dsr::GetRuntime().config)) {
