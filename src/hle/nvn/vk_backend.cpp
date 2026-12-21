@@ -7101,7 +7101,8 @@ private:
         const auto path=c.cache_dir+"/enhanced_water_status.txt";
         // Snapshot only on the render thread; the worker owns the bytes and all disk I/O.
         std::string out; out.reserve(32768);
-        hostgfx::Append(out,"Vesper Water V3.11 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
+        hostgfx::Append(out,"Vesper Water V4.0 diagnostic\nBuild ID: %s\nEnabled: %d quality: %d\nRegistry: %s stage=%u wrappers=%u handles=%u entities=%u objects=%u registered=%u\nVS=%u FS=%u pairs=%zu\nNative surface draws: %llu\nDraw guards passed: %llu\nReflection selected: %llu mask=%08x slot=%u\nVariant created: %llu\nPipeline fallback: %llu\nReplacement draws queued: %llu\n",rt.main_nso.build_id_hex.c_str(),int(c.enhanced_water),c.enhanced_water_quality,water_registry_status_,water_native_.stage,water_native_.wrappers,water_native_.handles,water_native_.entities,water_native_.objects,water_native_.registered,water_native_.vertices,water_native_.fragments,water_native_.pairs.size(),(unsigned long long)water_native_draws_,(unsigned long long)water_guard_pass_,(unsigned long long)water_reflection_pass_,water_last_mask_,water_last_slot_,(unsigned long long)water_variant_pass_,(unsigned long long)water_pipeline_fallback_,(unsigned long long)water_queued_);
+        hostgfx::Append(out,"Adaptive water detail budget: %s\n",c.adaptive_output&&adaptive_low_?"constrained":"full");
         hostgfx::Append(out,"Verified capture pair fallback draws: %llu\n",(unsigned long long)water_verified_pair_draws_);
         hostgfx::Append(out,"Persistent sets: %u entities=%u types=%u surface handles=%u\n",water_native_.sets,water_native_.set_entities,water_native_.set_types,water_native_.pass_handles);
         hostgfx::Append(out,"Procedural attempts: %llu queued: %llu\nVariant failures: slots=%llu vertex=%llu fragment=%llu normal=%llu\n",
@@ -8601,7 +8602,7 @@ private:
                 const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
                 water_clock_seconds_=float(std::fmod(seconds,1000.0));water_clock_frame_=occ_frame_;
             }
-            d.push[0]=water_clock_seconds_;d.push[1]=float(dsr::reforged_water::PackWaterQuality(config.enhanced_water_quality,shader_depth_test?st_.depth.depth_func:0));
+            d.push[0]=water_clock_seconds_;d.push[1]=dsr::reforged_water::PackWaterQualityForFrame(config.enhanced_water_quality,shader_depth_test?st_.depth.depth_func:0,config.adaptive_output&&adaptive_low_);
             d.push[2]=1.0f/float(std::max(1u,extent.width));d.push[3]=1.0f/float(std::max(1u,extent.height));
             if(vs->info.vesper_vertex_waves_applied){d.push[4]=water_wave_bounds.min_x;d.push[5]=water_wave_bounds.min_z;d.push[6]=water_wave_bounds.inv_x;d.push[7]=water_wave_bounds.inv_z;}
         }

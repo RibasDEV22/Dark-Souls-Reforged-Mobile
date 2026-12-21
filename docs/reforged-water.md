@@ -418,3 +418,43 @@ separately report recorded commands and descriptor allocation drops (lifetime
 counts, asynchronous with the render-thread queue). Snapshot cache hit counts
 help assess additional copy cost. These changes address concrete code paths;
 no device validation or proof of the original flicker root cause yet.
+
+
+## V4.0 — adaptive surface and scene response
+
+The original four presets remain user-controlled ceilings. The fragment
+shader now fades unresolved wave bands based on projected local-position
+derivatives and skips optional normal reads once their contribution reaches
+zero. Explicit texture gradients include a bounded current-warp derivative
+and remain valid across the adaptive branches. Near surfaces retain up to
+2/3/4/6 normal reads; smooth distant surfaces can use fewer (including
+skipping the base samples if their bands are no longer resolvable).
+Roughness increases with unresolved normal variance; High/Ultra use a
+bounded symmetric reflection filter, with the additional Ultra axis faded
+out at distance. Single reflection tap is retained when filtering is not
+useful. More coherent current-driven ripple advection, crest interference
+and broken surface-foam patterns are purely visual, with no new textures,
+draws, scene copies or passes.
+
+When a native planar image is actually selected, its sampled luminance
+and bounded chroma modulate body tint, foam and approximate specular energy.
+The original conservative procedural fallback remains valid for surfaces
+without a proven reflection resource. This is ambient response inferred
+from the image, not native light probes or world-space lighting.
+
+When the existing adaptive-output controller enters its constrained state
+(1.5s over budget, 6s below recovery threshold), Vesper reduces the optional
+fragment detail tier by one without altering stored quality preferences.
+A fractional 0.5 flag in the existing quality push value preserves the
+integer priority/depth ABI and all vertex threshold comparisons; no new
+descriptor bindings or push byte range. The frame diagnostic reports
+whether the adaptive detail budget is full or constrained. Shader cache
+variant bumped. Original exact surface, depth and reflection guards remain.
+
+Validation: all four GLSL permutations (planar/procedural and native/software
+depth) compiled for Vulkan 1.1 using shaderc. Native host water unit tests
+passed including all quality/depth/budget combinations and vertex thresholds.
+Full Android/desktop compilation, appearance and GPU performance on hardware
+are not yet verified. No actual player wakes, collision/physics, water depth,
+shoreline foam, refraction or scene light-probe ABI are introduced; these
+require verified native inputs, not screen-depth guesses.

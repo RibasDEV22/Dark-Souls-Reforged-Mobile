@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace dsr::reforged_water {
-inline constexpr uint32_t kVariantVersion = 8;
+inline constexpr uint32_t kVariantVersion = 9;
 // Prefer a still-valid proven slot; otherwise use only a unique candidate.
 // A different-size reflection is allowed when it is the sole candidate.
 inline constexpr uint32_t SelectMapReflection(uint32_t mask,uint32_t aspect,uint32_t prior){
@@ -25,6 +25,12 @@ inline constexpr uint32_t SelectNormalSlot(uint32_t reflection,bool software_dep
     return 32;
 }
 inline constexpr int PackWaterQuality(int quality,int depth_func){return std::clamp(quality,0,3)+4*std::clamp(depth_func,0,8);}
+// The integer portion is the legacy ABI (quality + 4*depth function).
+// The fractional bit is ignored by vertex quality thresholds and depth
+// comparisons, preserving geometry while the fragment sheds optional taps.
+inline constexpr float PackWaterQualityForFrame(int quality,int depth_func,bool constrained){
+    return float(PackWaterQuality(quality,depth_func))+(constrained?.5f:0.f);
+}
 struct Profile {
     uint64_t vs=0, fs=0;
     uint32_t textures=0, inputs=0, cbuffers=0, normal_slot=32, blend=0;
