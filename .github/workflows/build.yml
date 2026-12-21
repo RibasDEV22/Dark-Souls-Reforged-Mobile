@@ -15,7 +15,7 @@ on:
         required: false
         type: string
       force_rebuild:
-        description: 'Recompile even if a validated APK for this commit already exists'
+        description: 'Compatibility input; every Latest Main build now recompiles and creates a new release'
         type: boolean
         default: false
       full_tests:
@@ -181,12 +181,10 @@ jobs:
       APK_VARIANT: release
       BUILD_MODE: ${{ github.event_name == 'pull_request' && 'pr' || (github.event_name == 'workflow_dispatch' && inputs.historical_sha != '' && 'historical') || 'latest' }}
       HISTORICAL_SHA: ${{ inputs.historical_sha }}
-      FORCE_REBUILD: ${{ inputs.force_rebuild }}
     outputs:
-      apk-url: ${{ steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && (steps.apk.outputs.url || steps.reuse.outputs.apk_url) || '' }}
+      apk-url: ${{ steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && steps.apk.outputs.url || '' }}
       source-sha: ${{ steps.source.outputs.sha }}
       stale: ${{ steps.preflight.outputs.stale == 'true' || steps.freshness.outputs.stale == 'true' || steps.final_freshness.outputs.stale == 'true' }}
-      reused: ${{ steps.reuse.outputs.reused }}
     steps: &android_steps
       - name: Resolve build source
         id: target
@@ -219,50 +217,13 @@ jobs:
           printf 'DSRM_SOURCE_SHA=%s\n' "$sha" >> "$GITHUB_ENV"
           printf '### Source snapshot\nMode: %s\n\nCommit: %s\n\nRun: %s / attempt %s\n' "$BUILD_MODE" "$sha" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Reuse validated Latest Main release
-        id: reuse
-        if: env.BUILD_MODE == 'latest' && env.FORCE_REBUILD != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag=dsrm-ci-latest
-          marker='<!-- dsrm-ci-rolling-release:v1 -->'
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" == true ]] || { echo 'Refusing release in a public repository'; exit 1; }
-          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
-          release=$(jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | first // null' <<< "$releases")
-          if [[ "$release" != null ]]; then
-            jq -e --arg marker "$marker" '(.prerelease or .draft) and ((.body // "") | startswith($marker))' <<< "$release" >/dev/null || { echo 'Reserved tag belongs to an unmanaged release'; exit 1; }
-            apk=$(jq -r --arg sha "$DSRM_SOURCE_SHA" '
-              if .draft or (.assets | length) != 3 then empty
-              else [.assets[] | select(.state == "uploaded" and .size > 0) | .name] as $names |
-              $names[] | select(startswith("Dark-Souls-Reforged-Mobile-main-" + $sha[0:12] + "-") and endswith(".apk")) as $apk |
-              ($apk | split("-") | .[-2:] | join("-") | rtrimstr(".apk")) as $suffix |
-              select(($names | index($apk + ".sha256")) != null and ($names | index("dsrm-main-" + $sha + "-" + $suffix + ".json")) != null) | $apk
-              end
-            ' <<< "$release")
-            if [[ -n "$apk" ]]; then
-              head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-              ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)
-              if [[ "$head" == "$DSRM_SOURCE_SHA" && "$ref" == "$DSRM_SOURCE_SHA" ]]; then
-                url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
-                printf 'reused=true\napk_url=%s\n' "$url" >> "$GITHUB_OUTPUT"
-                printf 'Reused validated APK: %s\n' "$url" >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-            fi
-          fi
-          echo 'reused=false' >> "$GITHUB_OUTPUT"
-
       - uses: actions/setup-java@v5
-        if: steps.reuse.outputs.reused != 'true'
         with:
           distribution: temurin
           java-version: '17'
 
       # GitHub's Ubuntu runners ship the Android SDK at $ANDROID_HOME; just add what we need.
       - name: Install NDK and CMake
-        if: steps.reuse.outputs.reused != 'true'
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
@@ -270,33 +231,30 @@ jobs:
 
       # The repo has no Gradle wrapper jar; use a pinned Gradle instead.
       - uses: gradle/actions/setup-gradle@v4
-        if: steps.reuse.outputs.reused != 'true'
         with:
           gradle-version: '8.7'
 
       - name: Verify Nexus v1 cryptographic interoperability
-        if: steps.reuse.outputs.reused != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/nexus-handshake-tests"
           javac -d "$RUNNER_TEMP/nexus-handshake-tests" android/app/src/main/java/com/dsrnative/app/NexusHandshake.java tests/java/NexusHandshakeTest.java
           java -cp "$RUNNER_TEMP/nexus-handshake-tests" com.dsrnative.app.NexusHandshakeTest
 
       - name: Verify Nexus packet AEAD and replay window
-        if: steps.reuse.outputs.reused != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/nexus-packet-tests"
           javac -d "$RUNNER_TEMP/nexus-packet-tests" android/app/src/main/java/com/dsrnative/app/NexusPacketCipher.java tests/java/NexusPacketCipherTest.java
           java -cp "$RUNNER_TEMP/nexus-packet-tests" com.dsrnative.app.NexusPacketCipherTest
 
       - name: Validate revisioned room directory
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/room-directory-tests"
           javac -d "$RUNNER_TEMP/room-directory-tests" android/app/src/main/java/com/dsrnative/app/RoomDirectoryState.java tests/java/RoomDirectoryStateTest.java
           java -cp "$RUNNER_TEMP/room-directory-tests" com.dsrnative.app.RoomDirectoryStateTest
 
       - name: Verify dynamic achievement catalog parser
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/achievement-tests"
           javac -d "$RUNNER_TEMP/achievement-tests" android/app/src/main/java/com/dsrnative/app/ItemNameTable.java android/app/src/main/java/com/dsrnative/app/AchievementCatalog.java tests/java/AchievementCatalogTest.java
@@ -307,41 +265,41 @@ jobs:
           java -cp "$RUNNER_TEMP/estus-tests" com.dsrnative.app.EstusResearchTest
 
       - name: Verify native achievement trigger queue
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -pthread -I src tests/achievement_trigger_queue_tests.cpp -o "$RUNNER_TEMP/achievement-trigger-tests"
           "$RUNNER_TEMP/achievement-trigger-tests"
 
       - name: Verify Android startup request routing
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: python3 tests/startup_import_policy_test.py
 
       - name: Verify ground item protocol policy
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/ground_item_tests.cpp -o "$RUNNER_TEMP/ground-item-tests"
           "$RUNNER_TEMP/ground-item-tests"
 
       - name: Verify isolated Mimic animation policies
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_animation_tests.cpp -o "$RUNNER_TEMP/mimic-animation-tests"
           "$RUNNER_TEMP/mimic-animation-tests"
 
       - name: Verify isolated Mimic invasion policies
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_invasion_tests.cpp -o "$RUNNER_TEMP/mimic-invasion-tests"
           "$RUNNER_TEMP/mimic-invasion-tests"
 
       - name: Verify isolated Mimic combat authority policies
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_combat_tests.cpp -o "$RUNNER_TEMP/mimic-combat-tests"
           "$RUNNER_TEMP/mimic-combat-tests"
 
       - name: Verify combat receipt acknowledgement policy
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/combat-receipt-test"
           javac -d "$RUNNER_TEMP/combat-receipt-test" android/app/src/main/java/com/dsrnative/app/CombatReceiptPolicy.java tests/CombatReceiptPolicyTest.java
@@ -353,20 +311,20 @@ jobs:
           "$RUNNER_TEMP/enemy-health-trial-tests"
 
       - name: Entity Lab catalog and slot policy
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/entity_lab_tests.cpp -o "$RUNNER_TEMP/entity-lab-tests"
           "$RUNNER_TEMP/entity-lab-tests"
 
       - name: Verify room admission independence
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/room-admission-test"
           javac -d "$RUNNER_TEMP/room-admission-test" android/app/src/main/java/com/dsrnative/app/RoomAdmissionPolicy.java tests/RoomAdmissionPolicyTest.java
           java -cp "$RUNNER_TEMP/room-admission-test" com.dsrnative.app.RoomAdmissionPolicyTest
 
       - name: Verify menu pause policy
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/menu-pause-test"
           javac -d "$RUNNER_TEMP/menu-pause-test" android/app/src/main/java/com/dsrnative/app/MenuPausePolicy.java tests/MenuPausePolicyTest.java
@@ -375,25 +333,25 @@ jobs:
           "$RUNNER_TEMP/render-pause-test"
 
       - name: Verify join transition lifecycle
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/join_transition_policy_tests.cpp -o "$RUNNER_TEMP/join-transition-tests"
           "$RUNNER_TEMP/join-transition-tests"
 
       - name: Verify world transport timing and receipt rules
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/world-transport-test"
           javac -d "$RUNNER_TEMP/world-transport-test" android/app/src/main/java/com/dsrnative/app/WorldTransferPolicy.java tests/WorldTransferPolicyTest.java
           java -cp "$RUNNER_TEMP/world-transport-test" com.dsrnative.app.WorldTransferPolicyTest
       - name: Verify world registry identity without per-object strings
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           mkdir -p "$RUNNER_TEMP/world-registry-keys-test"
           javac -d "$RUNNER_TEMP/world-registry-keys-test" android/app/src/main/java/com/dsrnative/app/WorldRegistryKeys.java tests/java/WorldRegistryKeysTest.java
           java -cp "$RUNNER_TEMP/world-registry-keys-test" com.dsrnative.app.WorldRegistryKeysTest
       - name: Verify world registry and save isolation foundations
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/world_registry_v3_tests.cpp -o "$RUNNER_TEMP/world-registry-tests"
           "$RUNNER_TEMP/world-registry-tests"
@@ -403,13 +361,13 @@ jobs:
           "$RUNNER_TEMP/world-isolation-tests"
 
       - name: Verify native CPU timing and wake protocol
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/cpu_performance_tests.cpp src/hle/os/primitives.cpp -o "$RUNNER_TEMP/cpu-performance-tests"
           "$RUNNER_TEMP/cpu-performance-tests"
 
       - name: Verify Vulkan render batching policy
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/render_batch_tests.cpp -o "$RUNNER_TEMP/render-batch-tests"
           "$RUNNER_TEMP/render-batch-tests"
@@ -420,19 +378,19 @@ jobs:
           java -cp "$RUNNER_TEMP/menu-dynamics-tests" com.dsrnative.app.MenuNavigationDynamicsTest
 
       - name: Verify streaming memory policy
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/stream_memory_tests.cpp src/hle/nvn/tex_disk_cache.cpp src/common/log.cpp -pthread -o "$RUNNER_TEMP/stream-memory-tests"
           "$RUNNER_TEMP/stream-memory-tests"
 
       - name: Verify asynchronous renderer status writer
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/async_status_writer_tests.cpp -o "$RUNNER_TEMP/async-status-writer-tests"
           "$RUNNER_TEMP/async-status-writer-tests" "$RUNNER_TEMP/async-status-test.txt"
 
       - name: Verify Reforged Shadows policy
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/reforged_shadows_tests.cpp -o "$RUNNER_TEMP/reforged-shadows-tests"
           "$RUNNER_TEMP/reforged-shadows-tests"
@@ -440,7 +398,7 @@ jobs:
           "$RUNNER_TEMP/reforged-water-tests"
 
       - name: Verify Native Render Profiler
-        if: steps.reuse.outputs.reused != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_phantom_registry_tests.cpp -o "$RUNNER_TEMP/enhanced-phantom-registry-tests"
           "$RUNNER_TEMP/enhanced-phantom-registry-tests"
@@ -468,7 +426,6 @@ jobs:
           "$RUNNER_TEMP/esr-spatial-tests"
 
       - name: Bundle verified RADV Xclipse Android driver
-        if: steps.reuse.outputs.reused != 'true'
         run: |
           set -euo pipefail
           dest=android/app/src/main/assets/drivers/RADV_Xclipse_cc87fdf.zip
@@ -478,7 +435,6 @@ jobs:
           unzip -p "$dest" NOTICE.txt > android/app/src/main/assets/drivers/RADV_Xclipse_cc87fdf.NOTICE.txt
 
       - name: Bundle verified PanVK Mali driver
-        if: steps.reuse.outputs.reused != 'true'
         run: |
           set -euo pipefail
           dest=android/app/src/main/assets/drivers/PanVK-FristOneRR-V.3.7.0.zip
@@ -489,7 +445,6 @@ jobs:
 
       - name: Check main before expensive compilation
         id: preflight
-        if: steps.reuse.outputs.reused != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -506,7 +461,7 @@ jobs:
           echo 'stale=false' >> "$GITHUB_OUTPUT"
 
       - name: Build community Release APK (public development key)
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
+        if: steps.preflight.outputs.stale != 'true'
         working-directory: android
         run: |
           set -euo pipefail
@@ -514,7 +469,7 @@ jobs:
           printf 'DSRM_EXPECTED_CERT=%s\n' '53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f' >> "$GITHUB_ENV"
 
       - name: Verify website is excluded from APK
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
+        if: steps.preflight.outputs.stale != 'true'
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -548,7 +503,7 @@ jobs:
           PY
 
       - name: Name the APK
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
+        if: steps.preflight.outputs.stale != 'true'
         run: |
           mkdir -p dist
           filename="Dark-Souls-Reforged-Mobile-${BUILD_MODE}-${DSRM_SOURCE_SHA:0:12}.apk"
@@ -559,7 +514,7 @@ jobs:
           printf 'DSRM_APK=dist/%s\n' "$filename" >> "$GITHUB_ENV"
 
       - name: Verify APK structure, signing and ARM64 compatibility
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
+        if: steps.preflight.outputs.stale != 'true'
         run: |
           set -euo pipefail
           apk="$DSRM_APK"
@@ -628,7 +583,7 @@ jobs:
           (cd dist && name=$(basename "$DSRM_APK") && sha256sum "$name" > "$name.sha256")
 
       - name: Record APK provenance and security notice
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
+        if: steps.preflight.outputs.stale != 'true'
         run: |
           {
             echo '### Community Release build — PUBLIC signing key'
@@ -651,14 +606,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify launcher build ordering
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
+        if: steps.preflight.outputs.stale != 'true'
         run: |
           javac -d "$RUNNER_TEMP/update-tests" android/app/src/main/java/com/dsrnative/app/UpdateBuild.java tests/UpdateBuildTest.java
           java -cp "$RUNNER_TEMP/update-tests" com.dsrnative.app.UpdateBuildTest
 
       - name: Validate current main before uploading
         id: freshness
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true'
+        if: steps.preflight.outputs.stale != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -675,7 +630,7 @@ jobs:
           echo 'stale=false' >> "$GITHUB_OUTPUT"
 
       - name: Create build provenance
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true'
+        if: steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true'
         run: |
           set -euo pipefail
           prefix="$BUILD_MODE"
@@ -691,9 +646,9 @@ jobs:
             '{source_sha:$sha,mode:$mode,apk:$apk,sha256:$checksum,validated_at:$built_at,run_id:$run,run_number:$number,run_attempt:$attempt}' > "$marker"
           echo "DSRM_PROVENANCE=$marker" >> "$GITHUB_ENV"
 
-      - name: Publish the single rolling private release
+      - name: Replace the previous private release with a new release
         id: apk
-        if: env.BUILD_MODE == 'latest' && steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
+        if: env.BUILD_MODE == 'latest' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -701,33 +656,43 @@ jobs:
           tag=dsrm-ci-latest
           marker='<!-- dsrm-ci-rolling-release:v1 -->'
           [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" == true ]] || { echo 'Refusing release in a public repository'; exit 1; }
-          release_list=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
-          release=$(jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | first // null' <<< "$release_list")
-          if [[ "$release" == null ]]; then
-            refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
-            jq -e --arg ref "refs/tags/$tag" 'all(.[]; .ref != $ref)' <<< "$refs" >/dev/null || { echo 'Reserved tag already exists without a managed release'; exit 1; }
-            release=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$DSRM_SOURCE_SHA" -f name="DSRM — Latest Main" -f body="$marker" -F draft=true -F prerelease=true -f make_latest=false)
+          # Replace the release object itself, not just its assets. Only the reserved CI release is managed.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$DSRM_SOURCE_SHA" ]]; then
+            echo 'stale=true' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          jq -e --arg marker "$marker" '(.prerelease or .draft) and ((.body // "") | startswith($marker))' <<< "$release" >/dev/null || { echo 'Reserved tag belongs to an unmanaged release'; exit 1; }
+          release_list=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          old=$(jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]' <<< "$release_list")
+          jq -e --arg marker "$marker" 'all(.[]; (.prerelease or .draft) and (.immutable != true) and ((.body // "") | startswith($marker)))' <<< "$old" >/dev/null || { echo 'Reserved tag belongs to an unmanaged or immutable release'; exit 1; }
+          old_ids=$(jq -r '.[].id' <<< "$old")
+          while IFS= read -r old_id; do
+            [[ -n "$old_id" ]] || continue
+            gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/releases/$old_id"
+            echo "Deleted previous CI release $old_id"
+          done <<< "$old_ids"
+          # Keep the dedicated tag for the stable download page, but create a new release ID each time.
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
+          ref=$(jq -r --arg ref "refs/tags/$tag" '.[] | select(.ref == $ref) | .object.sha' <<< "$refs")
+          if [[ -n "$ref" && "$ref" != "$DSRM_SOURCE_SHA" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$DSRM_SOURCE_SHA" -F force=true >/dev/null
+          fi
+          release=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$DSRM_SOURCE_SHA" -f name="DSRM — Build #$GITHUB_RUN_NUMBER" -f body="$marker" -F draft=true -F prerelease=true -f make_latest=false)
+          jq -e --arg marker "$marker" --arg tag "$tag" '.draft and .tag_name == $tag and ((.body // "") | startswith($marker))' <<< "$release" >/dev/null
           id=$(jq -er .id <<< "$release")
           apk=$(basename "$DSRM_APK")
-          provenance=$(basename "$DSRM_PROVENANCE")
           assets() { gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" | jq -c 'add // []'; }
-          # Remove partial uploads on errors before switching the release metadata.
-          switching=false
+          # If the upload fails, remove the newly created draft rather than retain a broken release.
+          published=false
           cleanup_incoming() {
             status=$?
-            if [[ "$status" != 0 && "$switching" == false ]]; then
-              set +e
-              incoming=$(assets | jq -r --arg apk "$apk" --arg provenance "$provenance" '.[] | select(.name == $apk or .name == ($apk + ".sha256") or .name == $provenance) | .id')
-              while IFS= read -r asset; do
-                [[ -z "$asset" ]] || gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/releases/assets/$asset"
-              done <<< "$incoming"
+            if [[ "$published" == false ]]; then
+              gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/releases/$id" || true
             fi
             exit "$status"
           }
           trap cleanup_incoming EXIT
-          # Unique run/attempt names let the previous validated APK remain available until all new assets upload.
+          echo "Uploading new CI release $id"
           upload_url=$(jq -er '.upload_url | split("{")[0]' <<< "$release")
           for path in "$DSRM_APK" "$DSRM_APK.sha256" "$DSRM_PROVENANCE"; do
             name=$(basename "$path")
@@ -744,28 +709,19 @@ jobs:
           done
           head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [[ "$head" != "$DSRM_SOURCE_SHA" ]]; then
-            # Never replace the last validated release with an already superseded snapshot.
-            ids=$(jq -r --arg apk "$apk" --arg provenance "$provenance" '.[] | select(.name == $apk or .name == ($apk + ".sha256") or .name == $provenance) | .id' <<< "$uploaded")
-            while IFS= read -r asset; do
-              [[ -z "$asset" ]] || gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/releases/assets/$asset"
-            done <<< "$ids"
+            # A newer main will be queued; the EXIT trap removes this draft.
             echo 'stale=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Publish/update the same release; no new releases are created on later builds.
+          # Publish this build's newly created release only after all assets validate.
           notes=$(printf '%s\n\nLatest validated main APK.\n\nSource: %s\nRun: %s / attempt %s\nAPK: %s\n\nPrivate CI distribution. Verify SHA-256; the legacy signing key is public.\n' "$marker" "$DSRM_SOURCE_SHA" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" "$apk")
-          switching=true
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f body="$notes" -f target_commitish="$DSRM_SOURCE_SHA" -F draft=false -F prerelease=true -f make_latest=false >/dev/null
+          published=true
           # Keep the rolling source tag aligned with the actual APK commit.
           ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)
           if [[ "$ref" != "$DSRM_SOURCE_SHA" ]]; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$DSRM_SOURCE_SHA" -F force=true >/dev/null
           fi
-          # Delete superseded assets only on the explicitly managed release.
-          old_ids=$(jq -r --arg apk "$apk" --arg provenance "$provenance" '.[] | select(.name != $apk and .name != ($apk + ".sha256") and .name != $provenance) | .id' <<< "$uploaded")
-          while IFS= read -r asset; do
-            [[ -z "$asset" ]] || gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/releases/assets/$asset"
-          done <<< "$old_ids"
           remaining=$(assets)
           jq -e 'length == 3 and all(.[]; .state == "uploaded")' <<< "$remaining" >/dev/null
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
@@ -774,7 +730,7 @@ jobs:
 
       - name: Recheck main after release publication
         id: final_freshness
-        if: env.BUILD_MODE == 'latest' && steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
+        if: env.BUILD_MODE == 'latest' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -792,7 +748,7 @@ jobs:
 
       # Function addresses of this build's native library, in the job log (the profiler logs dsr+0x... offsets).
       - name: Symbol table
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         continue-on-error: true
         run: |
           NM=$(ls $ANDROID_HOME/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm | head -1)
@@ -803,7 +759,7 @@ jobs:
 
       # Source lines of the render path's hot functions by profiler bucket (64 bytes), for reading profiles.
       - name: Hot function lines
-        if: steps.reuse.outputs.reused != 'true' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        if: steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         continue-on-error: true
         run: |
           BIN=$(dirname $(ls $ANDROID_HOME/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm | head -1))
@@ -872,13 +828,12 @@ jobs:
           BUILD_RESULT: ${{ needs.android-apk.result }}
           SOURCE_SHA: ${{ needs.android-apk.outputs.source-sha }}
           STALE: ${{ needs.android-apk.outputs.stale }}
-          REUSED: ${{ needs.android-apk.outputs.reused }}
         run: |
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           if [[ "$STALE" == "true" ]]; then
             message="Snapshot $SOURCE_SHA desatualizado; consulte Actions para a nova build Latest Main."
           elif [[ "$BUILD_RESULT" == "success" && -n "$APK_URL" ]]; then
-            message="APK community release validado para o commit $SOURCE_SHA (reutilizado: ${REUSED:-false}). [Baixar APK]($APK_URL). Chave pública de teste; confira o SHA-256 e mantenha as proteções do Android ativas."
+            message="APK community release validado para o commit $SOURCE_SHA. [Baixar APK]($APK_URL). Chave pública de teste; confira o SHA-256 e mantenha as proteções do Android ativas."
           elif [[ "$BUILD_RESULT" == "cancelled" ]]; then
             message="A geração do APK foi cancelada."
           else
