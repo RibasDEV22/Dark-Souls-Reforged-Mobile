@@ -4,6 +4,52 @@
 #include "runtime/mimic_animation/pair_clip_policy.h"
 namespace pc=dsr::player_mimic::animation::pair_clip;
 static_assert(pc::EntryFromInitiator({10,0x0201}));
+constexpr bool RecipientEchoTests(){
+    pc::RecipientEcho echo;
+    echo.Observe(9000,40,41,100,1000);
+    if(!echo.Owns(40,-1,1100)||!echo.Owns(-1,41,1100)||echo.Owns(42,-1,1100))return false;
+    if(echo.Consume(0,9001,28,10,50,2000,4,1150,1200)||
+       echo.Consume(0,9000,0,10,50,2000,4,1150,1200)||
+       echo.Consume(0,9000,28,10,50,2000,5,1150,1200)||
+       echo.Consume(0,9000,28,10,50,2000,4,1150,1500))return false;
+    // The peer's independently dispatched reaction arrives after native playback.
+    if(!echo.Consume(0,9000,28,10,100,2000,4,1450,1500)||
+       !echo.Consume(1,9000,12,22,150,2000,4,1500,1510))return false;
+    // It is the same occurrence after both native slots finish.
+    if(!echo.Consume(0,9000,28,10,1700,2000,4,3050,3070)||
+       echo.Consume(0,9000,28,11,100,2000,4,3100,3120))return false;
+    // A new locally confirmed occurrence of the same clip is independent.
+    echo.Observe(9000,50,51,100,4000);
+    if(!echo.Consume(0,9000,28,12,100,2000,4,4400,4410))return false;
+    // Never extend ownership by observing the same allocation again.
+    echo.Observe(9000,50,51,2000,7000);
+    if(echo.Owns(50,51,7501))return false;
+    pc::RecipientEcho expired;
+    expired.Observe(9000,1,-1,0,1000);
+    return !expired.Consume(0,9000,28,10,200,2000,4,7200,7300);
+}
+static_assert(RecipientEchoTests());
+constexpr bool RecipientEchoFilterTests(){
+    std::array<pc::RecipientEcho,2> echoes{};
+    echoes[0].Observe(9000,30,31,100,1000);
+    echoes[1].Observe(9003,32,33,100,2000);
+    std::array<int,123> state{};for(auto& word:state)word=-1;
+    state[36]=9000;state[20]=9000;state[8]=3000;
+    state[108]=9000;state[109]=28;state[113]=1000;state[114]=2000;state[116]=4;state[117]=10;
+    state[111]=4321;state[112]=14;state[118]=300;state[119]=800;state[121]=4;state[122]=20;
+    std::array<int,2> retired{-1,-1};
+    auto retire=[&](int layer,int,int token){retired[layer]=token;};
+    if(pc::FilterRecipientEchoes(echoes,state,2100,2150,retire)!=1||
+       retired[0]!=10||retired[1]!=-1||state[108]!=-1||state[117]!=-1||
+       state[36]!=-1||state[20]!=-1||state[8]!=3000||state[111]!=4321||state[122]!=20)return false;
+    // The independent continuation is retired once, even when surfaced
+    // by the opposite source layer; a new same-ID attack is not filtered.
+    state[20]=9003;state[111]=9003;state[112]=12;state[118]=100;state[119]=2000;state[121]=4;state[122]=21;
+    if(pc::FilterRecipientEchoes(echoes,state,2400,2450,retire)!=1||retired[1]!=21)return false;
+    state[20]=9003;state[111]=9003;state[112]=12;state[118]=100;state[119]=2000;state[121]=4;state[122]=22;
+    return pc::FilterRecipientEchoes(echoes,state,4000,4050,retire)==0&&state[111]==9003&&retired[1]==21;
+}
+static_assert(RecipientEchoFilterTests());
 namespace pair_identity=dsr::player_mimic::animation;
 static_assert(pair_identity::DecodeEntityPairHandle((7u<<20)|(3u<<14)|17u).group==3);
 static_assert(pair_identity::DecodeEntityPairHandle((7u<<20)|(3u<<14)|17u).index==17);

@@ -265,6 +265,7 @@ void SuspendPairWatches(){
         auto& n=remote[i];
         if(n.pairWatch.start>=0||n.pairInbox.entry.Valid())ReleasePairWatch(i,n,true);
         n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;n.pairFallbackConfirmed=false;
+        n.animation.recipientEchoes={};
     }
 }
 std::mutex netMutex;
@@ -3224,6 +3225,7 @@ void TickNetwork(const Runtime& rt){
                 if(peer.pairReceiptEpoch!=hit.epoch){
                     ReleasePairWatch(size_t(hit.slot),peer,true);inbox={};peer.reactionLookup={};peer.pairReceiptEpoch=hit.epoch;
                     peer.nativeRecipientRepair={};peer.nativeRecipientLastUnpaired=-1;peer.nativeRecipientPartner=0;
+                    peer.animation.recipientEchoes={};
                     peer.pairFallbackInstance=0;peer.pairFallbackPhase=-1;peer.pairFallbackExplicit=false;
                     peer.pairFallbackToken=peer.pairFallbackParam=peer.pairFallbackSourceId=peer.pairFallbackReplicaToken=-1;
                 }
@@ -3448,6 +3450,7 @@ void TickNetwork(const Runtime& rt){
         const auto receiptEpoch=combat::receiptEpoch.load();
         if(n.pairReceiptEpoch!=receiptEpoch){ReleasePairWatch(index,n,true);n.pairInbox={};n.reactionLookup={};n.pairReceiptEpoch=receiptEpoch;
             n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;
+            n.animation.recipientEchoes={};
             n.pairFallbackInstance=0;n.pairFallbackPhase=-1;n.pairFallbackExplicit=false;
             n.pairFallbackToken=n.pairFallbackParam=n.pairFallbackSourceId=n.pairFallbackReplicaToken=-1;}
         // A reciprocal native pair is the strongest evidence. Online
@@ -3853,7 +3856,7 @@ void TickNetwork(const Runtime& rt){
         // replacing it with the remote owner's still-stale locomotion.
         const bool sourceCritical=hybrid_animation::CriticalClip(v[108])||hybrid_animation::CriticalClip(v[111]);
         if(nativePairOwned||(criticalHold&&!sourceCritical)||independentHold)
-            animation::TickPassiveRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,Clock::now());
+            animation::TickPassiveRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.at,Clock::now());
         else animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,visualInput->state,visualInput->hints,visualInput->actions,visualInput->at,Clock::now());
     }
     netCount=count;

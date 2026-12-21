@@ -356,7 +356,10 @@ void ResetRemotePlayback(size_t index,RemoteState& n,bool sameGraph){
     for(auto& wanted:remoteWanted[index])wanted=-1;
     auto clean=PreserveOnRetirement(n);
     clean.clips.fill(-1);clean.failedClip.fill(-1);
-    if(sameGraph)clean.lastManualSourceTick=n.lastManualSourceTick;
+    if(sameGraph){
+        clean.lastManualSourceTick=n.lastManualSourceTick;
+        clean.recipientEchoes=n.recipientEchoes;
+    }
     n=std::move(clean);
 }
 struct RemoteGraph {uintptr_t sc=0,dc=0,ss=0,ds=0,dp=0;explicit operator bool()const{return ds!=0;}};
@@ -401,10 +404,32 @@ bool AdvanceRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintp
 }
 std::atomic<unsigned> passiveGraphTicks{0},nativeVisualMissing{0},nativeVisualSubmitted{0},nativeVisualRecovered{0},nativeVisualRejected{0};
 std::atomic<unsigned> richPlayed{0},richRecovered{0},bodyPairRepairs{0},bodyPairRepairFailed{0};
-std::atomic<unsigned> strandedPoseReleases{0},leaseReclaims{0};
+std::atomic<unsigned> strandedPoseReleases{0},leaseReclaims{0},recipientEchoesRetired{0};
+int64_t AnimationStamp(Clock::time_point at){
+    return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();
+}
+void RetireRecipientEchoes(size_t index,RemoteState& n,NetState& snapshot,Clock::time_point sampled,Clock::time_point now){
+    pair_clip::FilterRecipientEchoes(n.recipientEchoes,snapshot,AnimationStamp(sampled),AnimationStamp(now),
+        [&](int layer,int id,int token){
+            auto& ledger=n.triggers[layer];
+            if(!ledger.Seen(token))++recipientEchoesRetired;
+            ledger.Consume(token);
+            remoteTriggerIds[index].Remember(id);
+        });
+}
+bool NativeRecipientPresentation(const Heap& heap,uintptr_t entity,const RemoteState& n,int64_t now){
+    for(const auto& echo:n.recipientEchoes){
+        if(echo.id<0||!pair_clip::Fresh(now-echo.observedAt,3500))continue;
+        const auto a=pair_clip::ExactTrack(heap,entity,echo.id,28);
+        const auto b=pair_clip::ExactTrack(heap,entity,echo.id,12);
+        if(echo.Owns(a.token,b.token,now))return true;
+    }
+    return false;
+}
 }
 void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,
-                       Clock::time_point spawned,size_t index,RemoteState& n,Clock::time_point now){
+                       Clock::time_point spawned,size_t index,RemoteState& n,const NetState& rawSnapshot,
+                       Clock::time_point sampled,Clock::time_point now){
     // Yield animation choice, NOT animation processing. This path never
     // mirrors remote locomotion, changes the local actor or moves the replica.
     SuspendRemote(index);
@@ -417,6 +442,8 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
         n.passiveOwnership=true;
     }
     n.nextAnim={};n.lastAnimSample={};
+    NetState echoSnapshot=rawSnapshot;
+    RetireRecipientEchoes(index,n,echoSnapshot,sampled,now);
     if(AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now))++passiveGraphTicks;
     const auto pair=native_pair::Read(rt,heap,local,entity);
     const auto stamp=TickStamp();
@@ -426,6 +453,16 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     if(!sourceNode.address||sourceNode.param!=pair.param)return;
     const auto base=pair_clip::ReadPlan(rt,heap,int32_t(pair.param),sourceNode.parameter);
     if(!base.Valid())return;
+    // Observe the recipient independently: the initiator's clock can
+    // already have advanced to the next phase while this one is live.
+    const auto recipient=pair_clip::CapturePairedTrack(heap,entity,base,pair.remoteState,28);
+    if(recipient.phase>=0&&recipient.track.token>=0){
+        const auto a=pair_clip::ExactTrack(heap,entity,recipient.track.id,28);
+        const auto b=pair_clip::ExactTrack(heap,entity,recipient.track.id,12);
+        n.recipientEchoes[recipient.phase].Observe(recipient.track.id,a.token,b.token,
+            int(std::round(recipient.track.time*1000.f)),AnimationStamp(now));
+        RetireRecipientEchoes(index,n,echoSnapshot,sampled,now);
+    }
     const auto observed=pair_clip::CapturePairedTrack(heap,local,base,pair.localState,28);
     if(observed.phase<0||observed.track.token<0)return;
     const auto plan=pair_clip::PhasePlan(base,observed.phase);
@@ -452,6 +489,7 @@ std::string PassiveGraphStatus(){
         " · requests accepted "+std::to_string(nativeVisualSubmitted.load())+
         " · observed recovery "+std::to_string(nativeVisualRecovered.load())+
         " · rejected "+std::to_string(nativeVisualRejected.load())+
+        " · recipient echoes retired "+std::to_string(recipientEchoesRetired.load())+
         "\nMimic actions · parâmetros "+std::to_string(richPlayed.load())+" · relógios recuperados "+std::to_string(richRecovered.load())+" · pares reparados "+std::to_string(bodyPairRepairs.load())+" · pares recusados "+std::to_string(bodyPairRepairFailed.load())+
         "\nMimic handoff · poses órfãs "+std::to_string(strandedPoseReleases.load())+
         " · leases recuperadas "+std::to_string(leaseReclaims.load());
@@ -460,13 +498,19 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     // A native interaction can begin after the frame-level ownership check.
     // Recheck before granting the ordinary network writer a new lease.
     if(native_pair::Read(rt,heap,local,entity)||pair_clip::EntityPresentationOwned(rt,heap,entity)){
-        TickPassiveRemote(rt,heap,local,entity,spawned,index,n,now);return;
+        TickPassiveRemote(rt,heap,local,entity,spawned,index,n,rawSnapshot,sampled,now);return;
     }
     const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
     if(!graph)return;
+    // Reciprocal nodes may retire before the actual recipient timeline.
+    // Keep that confirmed presentation passive until its track releases.
+    if(NativeRecipientPresentation(heap,entity,n,AnimationStamp(now))){
+        TickPassiveRemote(rt,heap,local,entity,spawned,index,n,rawSnapshot,sampled,now);return;
+    }
     n.passiveOwnership=false;n.nativeVisual={};
     using namespace network_animation;
     NetState snapshot=rawSnapshot;
+    RetireRecipientEchoes(index,n,snapshot,sampled,now);
     const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-sampled).count();
     // The native controller may have replaced any old request while our
     // lease was suspended, even if the graph pointer/clip ID did not change.

@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/mimic_animation/critical_actions.h"
+#include <array>
 namespace dsr::player_mimic::animation::pair_clip {
 struct ClipPlan {
     int initiator=-1,recipient=-1;
@@ -261,6 +262,73 @@ struct VisualRepair {
     }
     constexpr bool MarkObserved(){if(observed)return false;observed=true;return true;}
 };
+// A reaction already presented by the reciprocal pair controller can return
+// as a regular pose sample from the victim. Match the actual destination
+// clip and occurrence, not the critical-family catalogue or a global cooldown.
+struct RecipientEcho {
+    int id=-1,slot28=-1,slot12=-1;
+    int64_t observedAt=-1,started=-1,remoteStarted=-1;
+    std::array<int,2> sourceTokens{-1,-1};
+    constexpr bool SameTrack(int a,int b)const{
+        return (slot28>=0&&(slot28==a||slot28==b))||
+               (slot12>=0&&(slot12==a||slot12==b));
+    }
+    constexpr void Observe(int clip,int a,int b,int elapsed,int64_t now){
+        if(clip<0||clip>0xffffff||(a<0&&b<0)||elapsed<0||elapsed>120000||now<elapsed)return;
+        if(id==clip&&SameTrack(a,b)){
+            // Two special slots may resolve separately during startup.
+            // Do not adopt later unrelated allocations or renew the lease.
+            if(Fresh(now-observedAt,kRecipientStartupMs)){
+                if(slot28<0)slot28=a;
+                if(slot12<0)slot12=b;
+            }
+            return;
+        }
+        *this={};id=clip;slot28=a;slot12=b;observedAt=now;started=now-elapsed;
+    }
+    constexpr bool Owns(int a,int b,int64_t now)const{
+        return id>=0&&Fresh(now-observedAt,3500)&&SameTrack(a,b);
+    }
+    constexpr bool Consume(int layer,int clip,int slot,int token,int elapsed,int duration,
+                           int flags,int64_t sampled,int64_t now){
+        if(layer<0||layer>1||id<0||clip!=id||!SpecialSlot(slot)||token<0||
+           elapsed<0||duration<=0||duration>120000||elapsed>duration||
+           flags<0||(flags&1)||sampled<elapsed||!Fresh(now-sampled,300))return false;
+        if(sourceTokens[layer]==token)return true;
+        if(!Fresh(now-observedAt,6000))return false;
+        const auto candidate=sampled-elapsed;
+        // Clocks are receiver-relative; permit bounded transport/dispatch
+        // skew for the first evidence, then correlate mirrored source
+        // tokens to that same start instead of suppressing a later attack.
+        if(remoteStarted<0){
+            if(candidate<started-400||candidate>started+1500)return false;
+            remoteStarted=candidate;
+        }else if(candidate<remoteStarted-250||candidate>remoteStarted+250)return false;
+        sourceTokens[layer]=token;return true;
+    }
+};
+// Remove only the echoed timed one-shot from ordinary arbitration and
+// report its source token to the existing per-layer replay watermark.
+// Leave unrelated actions, new occurrences and persistent poses intact.
+template<class Snapshot,class Retire>
+constexpr unsigned FilterRecipientEchoes(std::array<RecipientEcho,2>& echoes,Snapshot& state,
+                                          int64_t sampled,int64_t now,Retire retire){
+    unsigned count=0;
+    for(int layer=0;layer<2;++layer){
+        const int iw=layer==0?108:111,base=layer==0?113:118;
+        const int id=state[iw],slot=state[iw+1],token=state[base+4];
+        for(auto& echo:echoes){
+            if(!echo.Consume(layer,id,slot,token,state[base],state[base+1],
+                             state[base+3],sampled,now))continue;
+            retire(layer,id,token);
+            for(int special:{12,28})if(state[8+special]==id)state[8+special]=-1;
+            state[iw]=state[iw+1]=-1;
+            for(int j=0;j<5;++j)state[base+j]=-1;
+            ++count;break;
+        }
+    }
+    return count;
+}
 enum class WatchResult { Waiting, Started, Playing, Finished, Failed };
 // Accepted commands are not proof of playback. Require actual instance
 // tokens and a recent observation; never extend a repeated action's cap.

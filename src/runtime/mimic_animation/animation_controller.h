@@ -19,7 +19,7 @@ void ObserveNetworkActions(const Heap&,uintptr_t local,uint32_t map,unsigned epo
 network_animation::ActionBatch NetworkActionBatch(Clock::time_point now);
 void ResetNetworkActions();
 void TickRemote(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState&,const NetState&,const NetHints&,const network_animation::ActionBatch&,Clock::time_point sampled,Clock::time_point now);
-void TickPassiveRemote(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState&,Clock::time_point now);
+void TickPassiveRemote(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState&,const NetState&,Clock::time_point sampled,Clock::time_point now);
 std::string PassiveGraphStatus();
 void SuspendRemote(size_t index);
 void DetachRemote(size_t index);

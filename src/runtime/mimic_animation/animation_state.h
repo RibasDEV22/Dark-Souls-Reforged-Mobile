@@ -80,6 +80,7 @@ struct RemoteState {
     PairRepair pairRepair{};
     hybrid_animation::NativeLoopWindow nativeLoop{};
     pair_clip::VisualRepair nativeVisual{};
+    std::array<pair_clip::RecipientEcho,2> recipientEchoes{};
     bool passiveOwnership=false,ordinaryLeaseHeld=false;
     struct PhaseObservation {
         int sourceToken=-1, trackToken=-1;
