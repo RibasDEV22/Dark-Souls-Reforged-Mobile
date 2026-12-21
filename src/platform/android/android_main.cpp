@@ -50,6 +50,7 @@
 #include "hle/input.h"
 #include "hle/fs.h"
 #include "hle/nvn/backend.h"
+#include "hle/nvn/vesper_shader/engine.h"
 #include "hle/video.h"
 #include "runtime/runtime.h"
 #include "runtime/render_pause.h"
@@ -1302,6 +1303,9 @@ void JNICALL MenuMemoryPressure(JNIEnv*, jclass) { dsr::platform::NotifyMemoryPr
 void JNICALL MenuMemoryBudget(JNIEnv*,jclass,jlong avail,jlong threshold,jlong total,jboolean low) {
     dsr::performance::SetMemoryBudget(avail,threshold,total,low==JNI_TRUE);
 }
+jlong JNICALL MenuVesperProgress(JNIEnv*, jclass) {
+    return static_cast<jlong>(dsr::hle::nvn::vesper::progress.load(std::memory_order_acquire));
+}
 jint JNICALL MenuWorldActivity(JNIEnv*,jclass) {
     return jint(dsr::performance::EffectiveWorldActivity());
 }
@@ -1728,6 +1732,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeGeneratedFrames"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuGeneratedFrames)},
         {const_cast<char*>("nativeMemoryPressure"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuMemoryPressure)},
         {const_cast<char*>("nativeMemoryBudget"), const_cast<char*>("(JJJZ)V"), reinterpret_cast<void*>(&MenuMemoryBudget)},
+        {const_cast<char*>("nativeVesperProgress"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuVesperProgress)},
         {const_cast<char*>("nativeWorldActivity"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuWorldActivity)},
         {const_cast<char*>("nativeGpuHasBc"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuGpuHasBc)},
         {const_cast<char*>("nativeCheats"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&CheatList)},

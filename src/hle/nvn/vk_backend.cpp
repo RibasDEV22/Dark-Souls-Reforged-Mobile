@@ -61,6 +61,7 @@
 #include "hle/nvn/render_batch_policy.h"
 #include "hle/nvn/stream_memory_policy.h"
 #include "hle/nvn/async_status_writer.h"
+#include "hle/nvn/vesper_shader/engine.h"
 #include "hle/nvn/bc_decode.h"
 #include "hle/nvn/astc_encode.h"
 #include "hle/nvn/postfx_spv.h"
@@ -2312,6 +2313,7 @@ private:
             if (l) vkDestroyDescriptorSetLayout(d, l, nullptr);
         if (post_layout_) vkDestroyPipelineLayout(d, post_layout_, nullptr);
         if (post_set_layout_) vkDestroyDescriptorSetLayout(d, post_set_layout_, nullptr);
+        vesper_cache_.Stop();
         for (auto& [k, sh] : shaders_)
             if (sh.module) vkDestroyShaderModule(d, sh.module, nullptr);
         for (VkShaderModule m : {post_vs_, post_fsr_vs_})
@@ -3054,6 +3056,7 @@ private:
         vkCreateSemaphore(device_, &sci, nullptr, &acquire_sem_);
         vkCreateSemaphore(device_, &sci, nullptr, &render_sem_);
         LoadPipelineCache();
+        WarmupVesperShaders();
         init_failed_ = false;
         LOGI(kTag, "device ready (queue family %u)", family_);
         return true;
@@ -6416,19 +6419,53 @@ private:
     // ======================================================================================================
     // shaders, layouts, pipelines
     // ======================================================================================================
+    // Replay only previously successful exact variants. Driver pipeline state is still
+    // supplied by the existing pipeline compiler when the real draw is encountered.
+    void WarmupVesperShaders() {
+        vesper::ProgressScope progress_scope;
+        const std::string pipeline_path = PipelineCachePath();
+        if (pipeline_path.empty()) return;
+        auto entries = vesper_cache_.Load(pipeline_path + ".vse", DSR_BUILD_ID);
+        const uint32_t total = uint32_t(entries.size());
+        uint32_t loaded = 0, done = 0;
+        if (total) vesper::Progress(2, 0, total);
+        for (auto& entry : entries) {
+            if (shaders_.find(entry.key) == shaders_.end()) {
+                Shader s;
+                VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+                ci.codeSize = entry.spirv.size() * sizeof(uint32_t);
+                ci.pCode = entry.spirv.data();
+                VkResult created = vkCreateShaderModule(device_, &ci, nullptr, &s.module);
+                if (created == VK_ERROR_DEVICE_LOST) {
+                    NoteLost(created, "Vesper warmup");
+                    break;
+                }
+                if (created == VK_SUCCESS) {
+                    s.info = entry.info;
+                    s.ok = true;
+                    shaders_.emplace(std::move(entry.key), std::move(s));
+                    ++loaded;
+                }
+                // A driver rejection must not poison GetShader: it will translate on demand.
+            }
+            vesper::Progress(2, ++done, total);
+        }
+        LOGI(kTag, "Vesper Shader Engine: %u/%u cached modules ready", loaded, total);
+    }
+
     Shader* GetShader(const ShaderCode& code, const shader::TranslateOptions& opt) {
-        const uint32_t parts[18] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
+        const uint32_t parts[vesper::kKeyWords] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
                                    opt.signed_attrib_mask, uint32_t(opt.gl_depth_range),
                                    uint32_t(opt.alpha_func) | (opt.debug_outputs ? 0x100u : 0u) |
                                        (uint32_t(opt.depth_test_func) << 12), opt.unlit_slot,
                                    opt.reforged_shadow_mask, opt.reforged_shadow_wide_mask, opt.reforged_shadow_quality,
                                    opt.reforged_shadow_size,
                                    dsr::reforged_shadows::kFilterVersion, opt.reforged_water_slot,
-                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion, opt.vesper_position_output, uint32_t(opt.vesper_vertex_waves), (opt.phantom_emission ? (opt.phantom_emission | (opt.phantom_quality << 8) | (4u << 16)) : 0u)}; // independent shader variants; native key unchanged
+                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion, opt.vesper_position_output, uint32_t(opt.vesper_vertex_waves), (opt.phantom_emission ? (opt.phantom_emission | (opt.phantom_quality << 8) | (4u << 16)) : 0u), opt.debug_outputs ? opt.debug_slot : 0u}; // independent shader variants
         Key64 fk;
         fk.Add(parts, sizeof(parts));
         if (Shader* const* fast = shaders_fast_.Find(fk.h)) return *fast;
-        std::vector<uint32_t> key(parts, parts + 18);
+        std::vector<uint32_t> key(parts, parts + vesper::kKeyWords);
         auto it = shaders_.find(key);
         if (it != shaders_.end()) {
             shaders_fast_.Insert(fk.h, &it->second);
@@ -6442,16 +6479,29 @@ private:
                 LOGW(kTag, "shader %016llx not translated: %s", (unsigned long long)code.hash, r.error.c_str());
             return &s;
         }
+        // A first-pass optimizer must never prevent an otherwise valid native draw.
+        // Keep the original only until the driver accepts the optimized module.
+        auto original = r.spirv;
+        vesper::Optimize(r);
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         ci.codeSize = r.spirv.size() * 4;
         ci.pCode = r.spirv.data();
-        if (vkCreateShaderModule(device_, &ci, nullptr, &s.module) != VK_SUCCESS) {
+        VkResult created = vkCreateShaderModule(device_, &ci, nullptr, &s.module);
+        if (created != VK_SUCCESS && created != VK_ERROR_DEVICE_LOST && original != r.spirv) {
+            r.spirv.swap(original);
+            ci.codeSize = r.spirv.size() * 4;
+            ci.pCode = r.spirv.data();
+            created = vkCreateShaderModule(device_, &ci, nullptr, &s.module);
+        }
+        if (created != VK_SUCCESS) {
+            NoteLost(created, "Vesper shader module");
             s.error = "vkCreateShaderModule failed";
             LogOnce("module", "vkCreateShaderModule failed for shader %016llx", (unsigned long long)code.hash);
             return &s;
         }
         s.info = r.info;
         s.ok = true;
+        vesper_cache_.Record(key, r);
         if (++shaders_translated_ <= 8 || shaders_translated_ % 100 == 0)
             LOGI(kTag, "translated %s shader %016llx (%u instructions); %d so far",
                  r.info.stage == shader::Stage::Vertex ? "vertex" : "pixel", (unsigned long long)code.hash,
@@ -13592,6 +13642,7 @@ private:
         uint64_t token;  // geo_token_ it was found under
     };
     FlatMap<IndexMemo> index_memo_;
+    vesper::Cache vesper_cache_;
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     int new_pipelines_ = 0;
     double compile_ms_ = 0;
