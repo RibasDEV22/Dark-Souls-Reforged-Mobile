@@ -71,6 +71,26 @@ inline std::atomic<unsigned> npcInvaderLocalBlocked{0},npcInvaderReplicaBlocked{
 inline std::atomic<unsigned> pvpIncoming{0},pvpOutgoing{0},pvpIncomingReduced{0},pvpOutgoingReduced{0},pvpProcessed{0};
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
 inline std::atomic<unsigned> pvpNativeEntries{0},pvpNativeApply{0},pvpPolicyNative{0},pvpRecovery{0},pvpNoHp{0};
+inline std::atomic<unsigned> pvpScopedAdmission{0},pvpPairAdmission{0},pvpIncomingNoHp{0},pvpOutgoingNoHp{0};
+// Authority is scoped to the actual native call stack, never a network
+// receipt or a wall-clock grace period. Identity is checked again on use.
+struct NativeContactScope {
+    NativeContactKey key{};
+    Binding binding{};
+    NativeContactScope* previous=nullptr;
+    static inline thread_local NativeContactScope* current=nullptr;
+    NativeContactScope(uintptr_t v,uintptr_t a,const void* payload,const Binding& b,bool enabled,bool pairDispatch=false):
+        key{enabled?v:0,enabled?a:0,reinterpret_cast<uintptr_t>(payload),pairDispatch},
+        binding(b),previous(current){current=this;}
+    ~NativeContactScope(){current=previous;}
+    NativeContactScope(const NativeContactScope&)=delete;
+    NativeContactScope& operator=(const NativeContactScope&)=delete;
+    static bool Matches(uintptr_t v,uintptr_t a,const void* payload,const Binding& b){
+        for(auto* s=current;s;s=s->previous)
+            if(s->key.Matches(v,a,reinterpret_cast<uintptr_t>(payload))&&SameBinding(s->binding,b))return true;
+        return false;
+    }
+};
 inline std::atomic<unsigned> invaderContact{0},invaderAuthorized{0},invaderOutgoingApplied{0},invaderReceipts{0};
 inline std::atomic<unsigned> botRawIncoming{0},botRawOutgoing{0};
 inline std::atomic<unsigned> hostProcessHits{0},hostApplyHits{0},hostHpChanged{0},hostHpUnchanged{0};
@@ -177,7 +197,8 @@ inline bool LiveOnlineBinding(const Binding& b){
     return netEnabled.load()&&b.generation>0&&b.map>0&&b.receiptEpoch==receiptEpoch.load()&&
         invasion::SessionRole(int32_t(b.role))&&FreshBinding(b);
 }
-inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim,uintptr_t attacker,Binding* accepted=nullptr){
+inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim,uintptr_t attacker,Binding* accepted=nullptr,
+                             const void* payload=nullptr,bool verifiedPairDispatch=false){
     if(!victim||!attacker||victim==attacker)return HitAuthority::None;
     // Also enforce at Process and Apply: not all native contacts traverse the
     // early faction predicate (e.g. a different native hit mode).
@@ -225,13 +246,21 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
            heap.Read<int32_t>(a.profile+0x10)!=a.key){
             ++guardUnbound;return HitAuthority::Blocked;
         }
-        // No source claim can manufacture a hit; it only removes permission
-        // when the actual remote animation is absent, frozen or replayed.
-        if(!GuardAttack(heap,a,Clock::now()))return HitAuthority::Blocked;
-        if(vLocal){
-            const auto pair=animation::native_pair::Read(rt,heap,local,attacker);
-            if(pair&&pair.remoteState!=1&&pair.remoteState!=3)return HitAuthority::Blocked;
-        }
+        // Fresh contacts still require a live remote action. A nested call
+        // may reuse the exact live binding and native descriptor checked by
+        // its parent, even when Process advanced/replaced the animation.
+        // PairContact can also attest an exact reciprocal native node after
+        // independent caller/parameter validation, not visual-only playback.
+        const bool scoped=vLocal&&NativeContactScope::Matches(victim,attacker,payload,a);
+        const bool verified=vLocal&&verifiedPairDispatch;
+        if(!scoped&&!verified){
+            if(!GuardAttack(heap,a,Clock::now()))return HitAuthority::Blocked;
+            if(vLocal){
+                const auto pair=animation::native_pair::Read(rt,heap,local,attacker);
+                if(pair&&pair.remoteState!=1&&pair.remoteState!=3)return HitAuthority::Blocked;
+            }
+        }else if(scoped)++pvpScopedAdmission;
+        else ++pvpPairAdmission;
     }
     const auto aRole=aLocal?localRole:a.role;
     const bool vReplica=!vLocal&&table==rt.main.Addr(kPlayerVtable)&&Registered(rt,heap,v,manager,entries,local,vOffline);
@@ -368,7 +397,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
             ++invaderContact;
     }
     Binding accepted{};
-    const auto eligible=Eligible(rt,heap,victim,attacker,&accepted);
+    const auto eligible=Eligible(rt,heap,victim,attacker,&accepted,payload);
     const auto authority=(eligible==HitAuthority::Blocked||payload)?eligible:HitAuthority::None;
     if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
     if(authority==HitAuthority::None){original(IncomingPairScope::Matches(victim,attacker)?IncomingApplyMode(mode):mode);return;}
@@ -403,7 +432,12 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     PairAnimationScope animationScope((canAdmit||admitEntityVisual)?accepted.actor:0);
     PairDamageScope damage(outgoingPvp&&canAdmit?victim:0,outgoingPvp&&canAdmit?attacker:0);
     if(admitPair)++pairAdmissions;
-    original(NativeHitMode(mode,authority));
+    {
+        // Do not make Apply sample a different animation occurrence in the
+        // middle of an already authorized incoming native contact.
+        NativeContactScope contact(victim,attacker,payload,accepted,incomingPvp);
+        original(NativeHitMode(mode,authority));
+    }
     // Capture real reciprocal entry immediately; the frame sampler can
     // miss state 1/2 if the native controller advances in this same frame.
     if(outgoingPvp&&canAdmit){
@@ -439,7 +473,7 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
         if(offlineBound.load()&&offlineTarget.actor==victim)++botRawOutgoing;
     }
     Binding accepted{};
-    const auto eligible=Eligible(rt,heap,victim,attacker,&accepted);
+    const auto eligible=Eligible(rt,heap,victim,attacker,&accepted,payload);
     const auto authority=(eligible==HitAuthority::Blocked||payload)?eligible:HitAuthority::None;
     if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
     if(authority==HitAuthority::None){
@@ -506,7 +540,13 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
             after=terminal?0:heap.Read<int32_t>(victim+0x388);
             if(after<before)++pvpRecovery;
         }
-        if(owner&&after==before)++pvpNoHp;
+        if(after==before){
+            ++pvpNoHp;
+            if(OnlineHit(authority)){
+                if(incoming)++pvpIncomingNoHp;
+                else ++pvpOutgoingNoHp;
+            }
+        }
     }
     lastBefore=before;lastAfter=after;
     if(pvp){
@@ -554,28 +594,33 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
         victim,attacker,parameter,mode,arg5,arg6,arg7,arg8);};
     Heap heap;
     if(!PlayerContact(rt,heap,victim,attacker))return original();
-    Binding b{};
-    const auto authority=Eligible(rt,heap,victim,attacker,&b);
-    if(authority==HitAuthority::Blocked)return 0;
-    if(authority!=HitAuthority::Host&&authority!=HitAuthority::Client)return original();
-    ++pairContactCalls;
     const auto live=ReadLivePlayerTable(rt,heap);
-    // A validated incoming replica is never allowed to fall through an
-    // unverified ThrowNode/parameter path. Preserve local/native contacts.
-    const bool incoming=b.actor==attacker;
-    const auto rejected=[&]()->uint64_t{return incoming?0:original();};
-    if(!parameter||!live||(live.local!=victim&&live.local!=attacker))return rejected();
-    const uintptr_t local=live.local,replica=incoming?attacker:victim;
-    const auto pair=animation::native_pair::Read(rt,heap,local,replica);
-    if(!pair||!IsolatedAnimation(rt,heap,local,replica)||
-       (incoming&&pair.remoteState!=1&&pair.remoteState!=3))return rejected();
-    const auto node=animation::native_pair::ReadNode(heap,victim);
-    // The verified caller passes its on-stack {ThrowParam row, param ID}.
-    // Do not follow an arbitrary guest pointer or call a lookup.
-    uintptr_t row=0;uint32_t id=0;
-    std::memcpy(&row,reinterpret_cast<const void*>(parameter),sizeof(row));
-    std::memcpy(&id,reinterpret_cast<const void*>(parameter+8),sizeof(id));
-    if(!node.address||row!=node.parameter||id!=node.param||id!=pair.param)return rejected();
+    const bool localEndpoint=live&&(live.local==victim||live.local==attacker);
+    const bool incoming=localEndpoint&&live.local==victim;
+    const uintptr_t local=localEndpoint?live.local:0,replica=incoming?attacker:victim;
+    // The verified native recipient callback can outlive the ordinary
+    // source animation. Validate its reciprocal nodes and exact parameter
+    // before using that contact as alternative action evidence.
+    bool verified=false;
+    if(parameter&&localEndpoint){
+        const auto pair=animation::native_pair::Read(rt,heap,local,replica);
+        if(pair&&IsolatedAnimation(rt,heap,local,replica)&&
+           (!incoming||pair.remoteState==1||pair.remoteState==3)){
+            const auto node=animation::native_pair::ReadNode(heap,victim);
+            // Verified caller's on-stack {ThrowParam row, param ID}.
+            uintptr_t row=0;uint32_t id=0;
+            std::memcpy(&row,reinterpret_cast<const void*>(parameter),sizeof(row));
+            std::memcpy(&id,reinterpret_cast<const void*>(parameter+8),sizeof(id));
+            verified=node.address&&row==node.parameter&&id==node.param&&id==pair.param;
+        }
+    }
+    Binding b{};
+    const auto authority=Eligible(rt,heap,victim,attacker,&b,nullptr,verified&&incoming);
+    if(authority==HitAuthority::Blocked)return 0;
+    if(!OnlineHit(authority))return original();
+    ++pairContactCalls;
+    const auto rejected=[&]()->uint64_t{return b.actor==attacker?0:original();};
+    if(!verified||!localEndpoint||incoming!=(b.actor==attacker))return rejected();
     if(b.actor!=replica||b.manager!=live.manager||
        !RegisteredMimic(rt,heap,live,replica,b.profile,b.key)||
        b.receiptEpoch!=receiptEpoch.load()||!FreshBinding(b))return rejected();
@@ -589,7 +634,10 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
     PairDamageScope damage(victim,attacker);
     // Pass the original ABI/flag unchanged. Known nested Process/Apply
     // hooks still enforce their own authority; no synthetic hit is called.
-    const auto result=original();
+    const auto result=[&](){
+        NativeContactScope contact(victim,attacker,nullptr,b,incoming,true);
+        return original();
+    }();
     const auto afterLive=ReadLivePlayerTable(rt,heap);
     if(!afterLive||afterLive.local!=local||afterLive.manager!=live.manager||afterLive.profile!=live.profile||
        !RegisteredMimic(rt,heap,afterLive,replica,b.profile,b.key)||
@@ -735,6 +783,9 @@ inline std::string StatusLine(){
         " · política nativa "+std::to_string(pvpPolicyNative.load())+
         " · recuperados "+std::to_string(pvpRecovery.load())+
         " · sem HP "+std::to_string(pvpNoHp.load())+
+        " (recebido "+std::to_string(pvpIncomingNoHp.load())+" / causado "+std::to_string(pvpOutgoingNoHp.load())+")"+
+        " · autorização em cadeia "+std::to_string(pvpScopedAdmission.load())+
+        " · autorização par nativo "+std::to_string(pvpPairAdmission.load())+
         "\nProcess bridge · BL candidates "+std::to_string(processDirectCandidates.load())+
         " · B candidates "+std::to_string(processTailCandidates.load())+
         " · tail hooks "+std::to_string(processTailSites.load())+

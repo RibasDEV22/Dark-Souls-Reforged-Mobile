@@ -23,6 +23,19 @@ constexpr bool ReservedMimicKey(int32_t key){return (key>=32760&&key<=32766);}
 constexpr bool CheckFactionContact(bool playerContact,bool reservedAttacker,bool npcVictim){
     return playerContact||(reservedAttacker&&npcVictim);
 }
+// A synchronous native hit can change the animation before its nested
+// Apply. Only the original directed contact and descriptor may inherit the
+// already checked action. Verified native pair dispatch constructs its own
+// descriptor, so that exact call frame may match by actor identity instead.
+struct NativeContactKey {
+    uintptr_t victim=0,attacker=0,payload=0;
+    bool pairDispatch=false;
+    constexpr bool Matches(uintptr_t v,uintptr_t a,uintptr_t p)const{
+        return victim&&attacker&&v==victim&&a==attacker&&
+            (pairDispatch||(payload&&p==payload));
+    }
+};
+constexpr bool OnlineHit(HitAuthority a){return a==HitAuthority::Host||a==HitAuthority::Client;}
 constexpr uintptr_t NativeHitMode(uintptr_t mode,HitAuthority authority){
     return (authority==HitAuthority::None||authority==HitAuthority::Blocked)?mode:mode&~uintptr_t(1);
 }
