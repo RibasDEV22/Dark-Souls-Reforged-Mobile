@@ -94,29 +94,32 @@ final class VesperStartupOverlay {
         if (root == null) return;
         int total = (int)((packed >>> 24) & 0xffffffL);
         int done = Math.min(total, (int)(packed & 0xffffffL));
-        boolean reading = phase == 1 || total == 0;
+        boolean reading = phase == 1 || phase == 5 || total == 0;
         bar.setIndeterminate(reading);
+        boolean repair = phase == 4;
+        boolean compiling = phase == 3;
+        boolean finalizing = phase == 5;
         if (reading) {
-            heading.setText("Validating shader cache");
+            heading.setText(finalizing ? "Finalizing Vesper cache" : "Validating shader cache");
             counter.setText("");
-            detail.setText("Checking saved SPIR-V variants");
-            scan.setText("◉  Validate saved shader variants"); scan.setTextColor(ACCENT);
-            warmup.setText("◌  Prepare Vulkan shader modules"); warmup.setTextColor(MUTED);
-            pipelines.setText("◌  Compile known graphics pipelines"); pipelines.setTextColor(MUTED);
+            detail.setText(finalizing ? "Saving prepared shader and pipeline data" : "Checking known shader variants");
         } else {
             int percent = (int)(100L * done / total);
-            boolean compiling = phase == 3;
-            heading.setText(compiling ? "Compiling graphics pipelines" : "Preparing Vulkan modules");
+            heading.setText(compiling ? "Compiling graphics pipelines" : repair
+                    ? "Verifying & optimizing shaders" : "Preparing Vulkan modules");
             counter.setText(String.format(Locale.ROOT, "%d%%", percent));
             bar.setProgress((int)(1000L * done / total));
             detail.setText(String.format(Locale.ROOT, compiling ? "%,d / %,d pipeline recipes processed"
-                    : "%,d / %,d variants processed", done, total));
-            scan.setText("✓  Validate saved shader variants"); scan.setTextColor(0xff8dcba9);
-            warmup.setText(compiling ? "✓  Shader module pass completed" : "◉  Prepare Vulkan shader modules");
-            warmup.setTextColor(compiling ? 0xff8dcba9 : ACCENT);
-            pipelines.setText(compiling ? "◉  Compile known graphics pipelines" : "◌  Compile known graphics pipelines");
-            pipelines.setTextColor(compiling ? ACCENT : MUTED);
+                    : repair ? "%,d / %,d known variants verified" : "%,d / %,d cached modules processed", done, total));
         }
+        scan.setText(phase == 1 ? "◉  Validate saved shader variants" : "✓  Cache validation completed");
+        scan.setTextColor(phase == 1 ? ACCENT : 0xff8dcba9);
+        warmup.setText(compiling || finalizing ? "✓  Shader verification completed" :
+                phase == 1 ? "◌  Verify and optimize shader modules" : "◉  Verify and optimize shader modules");
+        warmup.setTextColor(compiling || finalizing ? 0xff8dcba9 : phase == 1 ? MUTED : ACCENT);
+        pipelines.setText(finalizing ? "✓  Pipeline preparation completed" : compiling
+                ? "◉  Compile known graphics pipelines" : "◌  Compile known graphics pipelines");
+        pipelines.setTextColor(finalizing ? 0xff8dcba9 : compiling ? ACCENT : MUTED);
     }
     void hide() {
         if (root == null) return;

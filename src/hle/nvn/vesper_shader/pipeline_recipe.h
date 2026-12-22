@@ -18,8 +18,7 @@ struct PipelineRecipe {
     std::vector<uint32_t> colors;
 };
 inline constexpr uint32_t kRecipeVersion = 1;
-inline constexpr size_t kPipelineWarmLimit = 128;
-inline constexpr int kPipelineWarmBudgetMs = 8000;
+inline constexpr size_t kPipelineRetainedLimit = 128;
 inline bool FormatValue(uint32_t f) { return f <= 184u; } // core Vulkan formats; extensions remain on-demand
 inline bool ValidRecipe(const PipelineRecipe& r) {
     if (r.vs.size() != kKeyWords || (!r.fs.empty() && r.fs.size() != kKeyWords) ||
@@ -91,6 +90,7 @@ struct PipelineCodec {
     static constexpr size_t MinWords = 2 + kKeyWords + 24;
     static constexpr size_t MaxWords = 512, MaxEntries = 512, MaxBytes = 2 * 1024 * 1024;
     static constexpr const char* Name = "VesperPipelineRecipes";
+    static constexpr uint32_t Version = kRecipeVersion; // recipes are inputs, not compiled artifacts
     static bool Read(const std::vector<uint32_t>& words, EntryType& entry) {
         PipelineRecipe r;
         if (!DecodeRecipe(words, r)) return false;

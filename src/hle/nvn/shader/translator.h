@@ -94,11 +94,14 @@ struct TranslateResult {
     std::string error;
     std::vector<uint32_t> spirv;
     ShaderInfo info;
+    uint32_t folded_integer_ops=0;
+    uint32_t removed_metadata_words=0;
 };
 
 // Reads the stage from the SPH (type 1 = vertex, 5 = pixel). Returns false for other stages.
 bool GetStage(const uint8_t* code, size_t size, Stage* stage);
 
 TranslateResult Translate(const uint8_t* code, size_t size, const TranslateOptions& options);
+TranslateResult TranslateOptimized(const uint8_t* code, size_t size, const TranslateOptions& options);
 
 }  // namespace dsr::hle::nvn::shader

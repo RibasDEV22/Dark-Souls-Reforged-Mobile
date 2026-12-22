@@ -71,8 +71,8 @@ public:
     Id TypeVoid() { return Type(SpvOpTypeVoid, {}); }
     Id TypeBool() { return Type(SpvOpTypeBool, {}); }
     Id TypeFloat() { return Type(SpvOpTypeFloat, {32}); }
-    Id TypeUint() { return Type(SpvOpTypeInt, {32, 0}); }
-    Id TypeInt() { return Type(SpvOpTypeInt, {32, 1}); }
+    Id TypeUint() { return uint_type_ = Type(SpvOpTypeInt, {32, 0}); }
+    Id TypeInt() { return int_type_ = Type(SpvOpTypeInt, {32, 1}); }
     Id TypeVector(Id comp, uint32_t n) { return Type(SpvOpTypeVector, {comp, n}); }
     Id TypePointer(SpvStorageClass sc, Id t) { return Type(SpvOpTypePointer, {uint32_t(sc), t}); }
     Id TypeFunction(Id ret) { return Type(SpvOpTypeFunction, {ret}); }
@@ -159,13 +159,19 @@ public:
     // fuses them into FMAs does so differently in different shaders, so two shaders computing the same vertex
     // position no longer agree to the bit (Maxwell keeps FMUL/FADD unfused; FFMA is emitted as an explicit Fma).
     bool exact_float = false;
+    // VSE optional pass; only scalar, 32-bit integer algebra. Floating point,
+    // control flow, memory operations and descriptor interfaces stay unchanged.
+    bool fold_integer = false;
+    uint32_t FoldedIntegerOps() const { return folded_integer_ops_; }
     void MaybeExact(SpvOp op, Id id) {
         if (exact_float && (op == SpvOpFMul || op == SpvOpFAdd || op == SpvOpFSub || op == SpvOpFNegate ||
                             op == SpvOpVectorTimesScalar || op == SpvOpDot))
             Decorate(id, SpvDecorationNoContraction, {});
     }
     Id OpResult(SpvOp op, Id type, std::initializer_list<uint32_t> args) {
+        if (Id folded = FoldInteger(op,type,args.begin(),args.size())) return folded;
         Id id = NewId();
+        if (fold_integer && (type==uint_type_ || type==int_type_)) integer_result_types_[id]=type;
         std::vector<uint32_t> w = {type, id};
         w.insert(w.end(), args.begin(), args.end());
         Emit(body_, op, w);
@@ -173,7 +179,9 @@ public:
         return id;
     }
     Id OpResult(SpvOp op, Id type, const std::vector<uint32_t>& args) {
+        if (Id folded = FoldInteger(op,type,args.data(),args.size())) return folded;
         Id id = NewId();
+        if (fold_integer && (type==uint_type_ || type==int_type_)) integer_result_types_[id]=type;
         std::vector<uint32_t> w = {type, id};
         w.insert(w.end(), args.begin(), args.end());
         Emit(body_, op, w);
@@ -217,6 +225,50 @@ public:
 
 
 private:
+    Id FoldInteger(SpvOp op,Id type,const uint32_t* a,size_t n) {
+        if (!fold_integer || !type || (type!=uint_type_ && type!=int_type_)) return 0;
+        if (n!=2) return 0;
+        switch(op) {
+            case SpvOpIAdd: case SpvOpISub: case SpvOpIMul:
+            case SpvOpBitwiseAnd: case SpvOpBitwiseOr: case SpvOpBitwiseXor:
+            case SpvOpShiftLeftLogical: case SpvOpShiftRightLogical: break;
+            default: return 0;
+        }
+        auto x=integer_constants_.find(a[0]), y=integer_constants_.find(a[1]);
+        const bool cx=x!=integer_constants_.end(), cy=y!=integer_constants_.end();
+        const uint32_t vx=cx?x->second:0, vy=cy?y->second:0;
+        Id result=0;
+        if (cx && cy) {
+            uint32_t v=0;
+            switch(op) {
+                case SpvOpIAdd: v=vx+vy; break;
+                case SpvOpISub: v=vx-vy; break;
+                case SpvOpIMul: v=vx*vy; break;
+                case SpvOpBitwiseAnd: v=vx&vy; break;
+                case SpvOpBitwiseOr: v=vx|vy; break;
+                case SpvOpBitwiseXor: v=vx^vy; break;
+                case SpvOpShiftLeftLogical: if(vy>=32)return 0; v=vx<<vy; break;
+                case SpvOpShiftRightLogical: if(vy>=32)return 0; v=vx>>vy; break;
+                default: return 0;
+            }
+            result=Const(type,v);
+        } else {
+            // Conservatively use identities with exact neutral elements. Do
+            // not eliminate loads/side-effects or apply floating-point identities.
+            // SPIR-V shifts permit a different signedness for operand 2, so
+            // never substitute that operand as a result of a shift.
+            if (cy && ((vy==0 && (op==SpvOpIAdd || op==SpvOpISub || op==SpvOpBitwiseOr ||
+                 op==SpvOpBitwiseXor || op==SpvOpShiftLeftLogical || op==SpvOpShiftRightLogical)) ||
+                 (vy==1 && op==SpvOpIMul) || (vy==0xffffffffu && op==SpvOpBitwiseAnd))) result=a[0];
+            // Prefer only constant folding and the right-hand identity for signedness safety.
+        }
+        if (result) {
+            auto t=integer_result_types_.find(result);
+            if (t==integer_result_types_.end() || t->second!=type) return 0;
+            ++folded_integer_ops_;
+        }
+        return result;
+    }
     static void Emit(std::vector<uint32_t>& s, SpvOp op, const std::vector<uint32_t>& w) {
         s.push_back((uint32_t(w.size() + 1) << 16) | uint32_t(op));
         s.insert(s.end(), w.begin(), w.end());
@@ -247,9 +299,17 @@ private:
         Id id = NewId();
         Emit(types_, SpvOpConstant, {type, id, v});
         consts_[key] = id;
+        if (fold_integer && (type==uint_type_ || type==int_type_)) {
+            integer_constants_[id]=v;
+            integer_result_types_[id]=type;
+        }
         return id;
     }
 
+    Id uint_type_=0, int_type_=0;
+    uint32_t folded_integer_ops_=0;
+    std::map<Id,uint32_t> integer_constants_;
+    std::map<Id,Id> integer_result_types_;
     Id next_id_ = 1;
     Id glsl_ = 0, true_ = 0, false_ = 0;
     std::map<uint32_t, int> caps_;

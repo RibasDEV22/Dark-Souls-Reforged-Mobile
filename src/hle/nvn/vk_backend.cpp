@@ -63,6 +63,8 @@
 #include "hle/nvn/async_status_writer.h"
 #include "hle/nvn/vesper_shader/engine.h"
 #include "hle/nvn/vesper_shader/pipeline_recipe.h"
+#include "hle/nvn/vesper_shader/source_catalog.h"
+#include "hle/nvn/vesper_shader/patch_registry.h"
 #include "hle/nvn/bc_decode.h"
 #include "hle/nvn/astc_encode.h"
 #include "hle/nvn/postfx_spv.h"
@@ -2310,6 +2312,8 @@ private:
         if (post_layout_) vkDestroyPipelineLayout(d, post_layout_, nullptr);
         if (post_set_layout_) vkDestroyDescriptorSetLayout(d, post_set_layout_, nullptr);
         vesper_cache_.Stop();
+        vesper_sources_.Stop();
+        vesper_known_sources_.clear();
         for (auto& [k, sh] : shaders_)
             if (sh.module) vkDestroyShaderModule(d, sh.module, nullptr);
         for (VkShaderModule m : {post_vs_, post_fsr_vs_})
@@ -3052,11 +3056,7 @@ private:
         vkCreateSemaphore(device_, &sci, nullptr, &acquire_sem_);
         vkCreateSemaphore(device_, &sci, nullptr, &render_sem_);
         LoadPipelineCache();
-        {
-            vesper::ProgressScope progress_scope;
-            WarmupVesperShaders();
-            if (!Lost()) WarmupVesperPipelines();
-        }
+        RunVesperStartup();
         if (Lost()) return false; // let RecoveringBackend create a fresh device
         init_failed_ = false;
         LOGI(kTag, "device ready (queue family %u)", family_);
@@ -6422,6 +6422,29 @@ private:
     // ======================================================================================================
     // Replay only previously successful exact shader variants. Phase 2 separately
     // restores compatible graphics pipelines from their normalized recipes.
+    void RunVesperStartup() {
+        vesper::ProgressScope progress_scope;
+        vesper_startup_active_=true;
+        vesper::Progress(1);
+        WarmupVesperShaders();
+        if (!Lost()) RepairVesperSources();
+        if (!Lost()) WarmupVesperPipelines();
+        if (!Lost()) {
+            // A true startup barrier: the known work and its pending cache writes
+            // have finished before the first draw. I/O failure is not a boot loop.
+            vesper::Progress(5);
+            const bool modules_saved=vesper_cache_.Flush();
+            const bool sources_saved=vesper_sources_.Flush();
+            if (!modules_saved || !sources_saved)
+                LOGW(kTag,"Vesper startup: cache write unavailable; continuing with prepared memory state");
+            const auto rev=cache_revision_.load();
+            if (rev && rev!=cache_saved_revision_.load() && WritePipelineCache())
+                cache_saved_revision_.store(rev);
+            LOGI(kTag,"Vesper startup verification complete (integer ops folded=%llu, metadata words removed=%llu)",
+                 (unsigned long long)vesper_folded_ops_,(unsigned long long)vesper_removed_words_);
+        }
+        vesper_startup_active_=false;
+    }
     void WarmupVesperShaders() {
         const std::string pipeline_path = PipelineCachePath();
         if (pipeline_path.empty()) return;
@@ -6454,45 +6477,109 @@ private:
         LOGI(kTag, "Vesper Shader Engine: %u/%u cached modules ready", loaded, total);
     }
 
-    Shader* GetShader(const ShaderCode& code, const shader::TranslateOptions& opt) {
-        const uint32_t parts[vesper::kKeyWords] = {uint32_t(code.hash), uint32_t(code.hash >> 32), opt.int_attrib_mask,
+    std::array<uint32_t,vesper::kKeyWords> VesperVariantKey(uint64_t hash, const shader::TranslateOptions& opt) const {
+        return {uint32_t(hash), uint32_t(hash >> 32), opt.int_attrib_mask,
                                    opt.signed_attrib_mask, uint32_t(opt.gl_depth_range),
                                    uint32_t(opt.alpha_func) | (opt.debug_outputs ? 0x100u : 0u) |
                                        (uint32_t(opt.depth_test_func) << 12), opt.unlit_slot,
                                    opt.reforged_shadow_mask, opt.reforged_shadow_wide_mask, opt.reforged_shadow_quality,
                                    opt.reforged_shadow_size,
                                    dsr::reforged_shadows::kFilterVersion, opt.reforged_water_slot,
-                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion, opt.vesper_position_output, uint32_t(opt.vesper_vertex_waves), opt.vesper_material_input, opt.vesper_material_sampler, (opt.phantom_emission ? (opt.phantom_emission | (opt.phantom_quality << 8) | (4u << 16)) : 0u), opt.debug_outputs ? opt.debug_slot : 0u}; // independent shader variants
+                                   opt.reforged_water_quality, dsr::reforged_water::kVariantVersion, opt.vesper_position_output, uint32_t(opt.vesper_vertex_waves), opt.vesper_material_input, opt.vesper_material_sampler, (opt.phantom_emission ? (opt.phantom_emission | (opt.phantom_quality << 8) | (4u << 16)) : 0u), opt.debug_outputs ? opt.debug_slot : 0u};
+    }
+
+    void RememberVesperSource(uint64_t hash,const std::vector<uint8_t>& code,const shader::TranslateOptions& opt) {
+        if (!vesper_sources_enabled_ || code.size()>vesper::kSourceMaxBytes) return;
+        auto signature=vesper::SourceSignature(hash,code.size(),opt);
+        if (vesper_known_sources_.count(signature)) return;
+        auto words=vesper::EncodeSource(hash,code,opt);
+        if (words.empty()) return;
+        bool stored=vesper_sources_.RecordWords(words);
+        if (!stored && vesper_startup_active_ && vesper_sources_.Flush())
+            stored=vesper_sources_.RecordWords(std::move(words));
+        if (stored) vesper_known_sources_.insert(std::move(signature));
+    }
+    void RepairVesperSources() {
+        const auto& rt=dsr::GetRuntime();
+        const std::string& build=rt.main_nso.build_id_hex;
+        const std::string& dir=rt.config.cache_dir;
+        vesper_sources_enabled_=!build.empty() && !dir.empty();
+        auto sources=vesper_sources_.Load(vesper_sources_enabled_ ? dir+"/vesper_sources.vse" : "",build,false);
+        for (const auto& src : sources)
+            vesper_known_sources_.insert(vesper::SourceSignature(src.hash,src.code.size(),src.options));
+        // On first launch, safely learn baseline variants already registered before the
+        // GPU was initialized. Exact draw-dependent variants are still learned lazily.
+        auto discovered=vesper::startup_discovery.Seal();
+        std::set<std::vector<uint32_t>> seen=vesper_known_sources_;
+        for (auto& src : discovered)
+            if (seen.insert(vesper::SourceSignature(src.hash,src.code.size(),src.options)).second)
+                sources.push_back(std::move(src));
+        uint32_t ready=0,rebuilt=0,failed=0,done=0;
+        const uint32_t total=uint32_t(sources.size());
+        if (total) vesper::Progress(4,0,total);
+        for (auto& src : sources) {
+            if (Lost()) break;
+            const auto parts=VesperVariantKey(src.hash,src.options);
+            const std::vector<uint32_t> key(parts.begin(),parts.end());
+            const auto it=shaders_.find(key);
+            if (it!=shaders_.end() && it->second.ok) {
+                RememberVesperSource(src.hash,src.code,src.options);
+                ++ready;
+            } else {
+                ShaderCode code;
+                code.hash=src.hash; code.code=std::move(src.code);
+                Shader* result=GetShader(code,src.options);
+                if (result && result->ok) {
+                    ++rebuilt;
+                } else {
+                    ++failed;
+                    // An optional precompile must not poison the real draw path.
+                    shaders_.erase(key);
+                }
+            }
+            vesper::Progress(4,++done,total);
+        }
+        LOGI(kTag,"Vesper verification: %u cached, %u rebuilt/optimized, %u deferred (%u known source variants)",
+             ready,rebuilt,failed,total);
+    }
+
+    Shader* GetShader(const ShaderCode& code, const shader::TranslateOptions& opt) {
+        const auto parts=VesperVariantKey(code.hash,opt);
         Key64 fk;
-        fk.Add(parts, sizeof(parts));
+        fk.Add(parts.data(), parts.size()*sizeof(uint32_t));
         if (Shader* const* fast = shaders_fast_.Find(fk.h)) return *fast;
-        std::vector<uint32_t> key(parts, parts + vesper::kKeyWords);
+        std::vector<uint32_t> key(parts.begin(),parts.end());
         auto it = shaders_.find(key);
         if (it != shaders_.end()) {
-            shaders_fast_.Insert(fk.h, &it->second);
+            if (it->second.ok) {
+                RememberVesperSource(code.hash,code.code,opt);
+                shaders_fast_.Insert(fk.h, &it->second);
+            }
             return &it->second;
         }
         Shader& s = shaders_[key];
-        shader::TranslateResult r = shader::Translate(code.code.data(), code.code.size(), opt);
+        shader::TranslateResult r = vesper::TranslatePatched(code.code.data(), code.code.size(), opt);
         if (!r.ok) {
             s.error = r.error;
             if (shader_failures_logged_++ < 24)
                 LOGW(kTag, "shader %016llx not translated: %s", (unsigned long long)code.hash, r.error.c_str());
             return &s;
         }
-        // A first-pass optimizer must never prevent an otherwise valid native draw.
-        // Keep the original only until the driver accepts the optimized module.
-        auto original = r.spirv;
-        vesper::Optimize(r);
+        // No copy of the full original module on the hot path. If a driver
+        // rejects a modified module, regenerate the completely unpatched version.
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         ci.codeSize = r.spirv.size() * 4;
         ci.pCode = r.spirv.data();
         VkResult created = vkCreateShaderModule(device_, &ci, nullptr, &s.module);
-        if (created != VK_SUCCESS && created != VK_ERROR_DEVICE_LOST && original != r.spirv) {
-            r.spirv.swap(original);
-            ci.codeSize = r.spirv.size() * 4;
-            ci.pCode = r.spirv.data();
-            created = vkCreateShaderModule(device_, &ci, nullptr, &s.module);
+        if (created != VK_SUCCESS && created != VK_ERROR_DEVICE_LOST &&
+            (r.folded_integer_ops || r.removed_metadata_words)) {
+            auto original=shader::Translate(code.code.data(),code.code.size(),opt);
+            if (original.ok) {
+                r=std::move(original);
+                ci.codeSize=r.spirv.size()*4;
+                ci.pCode=r.spirv.data();
+                created=vkCreateShaderModule(device_,&ci,nullptr,&s.module);
+            }
         }
         if (created != VK_SUCCESS) {
             NoteLost(created, "Vesper shader module");
@@ -6503,7 +6590,11 @@ private:
         s.info = r.info;
         s.ok = true;
         s.vesper_key = key;
-        vesper_cache_.Record(key, r);
+        vesper_folded_ops_ += r.folded_integer_ops;
+        vesper_removed_words_ += r.removed_metadata_words;
+        if (!vesper_cache_.Record(key,r) && vesper_startup_active_ && vesper_cache_.Flush())
+            vesper_cache_.Record(key,r);
+        RememberVesperSource(code.hash,code.code,opt);
         if (++shaders_translated_ <= 8 || shaders_translated_ % 100 == 0)
             LOGI(kTag, "translated %s shader %016llx (%u instructions); %d so far",
                  r.info.stage == shader::Stage::Vertex ? "vertex" : "pixel", (unsigned long long)code.hash,
@@ -9609,29 +9700,36 @@ private:
     void WarmupVesperPipelines() {
         const std::string path=PipelineCachePath();
         if (path.empty()) return;
-        auto recipes=vesper_pipeline_journal_.Load(path+".vse-pipelines",DSR_VSE_PIPELINE_ID,false);
+        // Recipes contain normalized inputs, not driver binaries. They survive
+        // compiler updates; exact module keys, current layouts and recipe schema
+        // must still match. When the schema changes, bump kRecipeVersion.
+        const auto& build=dsr::GetRuntime().main_nso.build_id_hex;
+        auto recipes=vesper_pipeline_journal_.Load(path+".vse-pipelines",build.empty()?DSR_VSE_PIPELINE_ID:build,false);
         for (const auto& words : recipes) vesper_known_recipes_.insert(words);
         // Avoid repeated expensive work when the device is recovering from a driver fault.
         if (generation_ != 1 || recipes.empty()) return;
-        const uint32_t total=uint32_t(std::min(recipes.size(),vesper::kPipelineWarmLimit));
-        const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(vesper::kPipelineWarmBudgetMs);
+        // All known compatible recipes are processed. Limit only retained live
+        // handles, not compilation: further pipelines populate the driver cache.
+        const uint32_t total=uint32_t(recipes.size());
         uint32_t done=0, ready=0;
         vesper::Progress(3,0,total);
         for (const auto& words : recipes) {
-            if (done>=total || std::chrono::steady_clock::now()>=deadline || Lost()) break;
+            if (Lost()) break;
             vesper::PipelineRecipe r;
             PipelineJob j;
             if (!vesper_warm_pipelines_.count(words) && vesper::DecodeRecipe(words,r) && RestoreVesperJob(r,j)) {
                 BuildPipeline(j);
                 if (j.pipeline) {
-                    vesper_warm_pipelines_.emplace(words,j.pipeline);
+                    if (vesper_warm_pipelines_.size()<vesper::kPipelineRetainedLimit)
+                        vesper_warm_pipelines_.emplace(words,j.pipeline);
+                    else vkDestroyPipeline(device_,j.pipeline,nullptr);
                     ++ready;
                 } else NoteLost(j.result,"Vesper pipeline warmup");
             }
             vesper::Progress(3,++done,total);
         }
-        LOGI(kTag,"Vesper Shader Engine: %u real graphics pipelines ready (%u/%zu recipes processed)",
-             ready,done,recipes.size());
+        LOGI(kTag,"Vesper Shader Engine: %u graphics pipelines compiled/verified, %zu live (%u/%zu recipes processed)",
+             ready,vesper_warm_pipelines_.size(),done,recipes.size());
     }
 
     // Background compilers: a few threads taking jobs in order.
@@ -13878,6 +13976,10 @@ private:
     };
     FlatMap<IndexMemo> index_memo_;
     vesper::Cache vesper_cache_;
+    vesper::SourceJournal vesper_sources_;
+    std::set<std::vector<uint32_t>> vesper_known_sources_;
+    bool vesper_sources_enabled_=false, vesper_startup_active_=false;
+    uint64_t vesper_folded_ops_=0, vesper_removed_words_=0;
     vesper::PipelineJournal vesper_pipeline_journal_;
     std::set<std::vector<uint32_t>> vesper_known_recipes_;
     std::map<std::vector<uint32_t>, VkPipeline> vesper_warm_pipelines_;

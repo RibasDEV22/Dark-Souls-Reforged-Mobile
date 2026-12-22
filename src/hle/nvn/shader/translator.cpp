@@ -169,7 +169,7 @@ struct Known {
 
 class Translator {
 public:
-    Translator(const uint8_t* code, size_t size, const TranslateOptions& opt) : code_(code), size_(size), opt_(opt) {}
+    Translator(const uint8_t* code, size_t size, const TranslateOptions& opt, bool fold=false) : code_(code), size_(size), opt_(opt) { b_.fold_integer=fold; }
 
     TranslateResult Run() {
         TranslateResult r;
@@ -243,6 +243,7 @@ public:
             if (info_.writes_depth) b_.ExecutionMode(main_, SpvExecutionModeDepthReplacing);
         }
         r.spirv = b_.Finish(main_, first_label_);
+        r.folded_integer_ops=b_.FoldedIntegerOps();
         r.info = info_;
         r.ok = true;
         return r;
@@ -2168,6 +2169,9 @@ bool GetStage(const uint8_t* code, size_t size, Stage* stage) {
 
 TranslateResult Translate(const uint8_t* code, size_t size, const TranslateOptions& options) {
     return Translator(code, size, options).Run();
+}
+TranslateResult TranslateOptimized(const uint8_t* code,size_t size,const TranslateOptions& options) {
+    return Translator(code,size,options,true).Run();
 }
 
 }  // namespace dsr::hle::nvn::shader

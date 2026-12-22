@@ -25,6 +25,7 @@
 #include "hle/nvn/layout.h"
 #include "hle/nvn/state.h"
 #include "hle/nvn/shader_dump.h"
+#include "hle/nvn/vesper_shader/source_catalog.h"
 #include "hle/nvn/nvn_types.h"
 #include "hle/os/os.h"
 
@@ -348,6 +349,9 @@ bool ProgramSetShaders(void* program, int count, const ShaderData* stages) {
             memcpy(&sph0, p + 0x30, 4);
             const uint32_t type = (sph0 >> 10) & 0xF;
             sc->stage = type == 1 ? 0 : type == 5 ? 1 : -1;
+#if defined(__ANDROID__) || defined(DSR_DESKTOP_RENDERER)
+            vesper::startup_discovery.Submit(sc->hash, sc->code, sc->stage, GetDeviceModes().depth_mode == 0);
+#endif
             SetProgramCode(program, std::move(sc));
         }
     }

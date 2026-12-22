@@ -35,6 +35,7 @@ dsr_vesper_fingerprint(DSR_VSE_SHADER_ID
     src/hle/nvn/reforged_water/vertex_waves.h
     src/hle/nvn/reforged_water/policy.h
     src/hle/nvn/vesper_shader/engine.h
+    src/hle/nvn/vesper_shader/patch_registry.h
     third_party/spirv/spirv.h)
 dsr_vesper_fingerprint(DSR_VSE_BACKEND_ID
     src/hle/nvn/vk_backend.cpp
@@ -166,8 +167,8 @@ if(NOT ANDROID)
     target_link_libraries(dsr_tests PRIVATE dsrcore pthread)
     enable_testing()
     add_test(NAME dsr_tests COMMAND dsr_tests)
-    add_executable(vesper_shader_tests tests/vesper_shader_tests.cpp)
-    target_include_directories(vesper_shader_tests PRIVATE src)
+    add_executable(vesper_shader_tests tests/vesper_shader_tests.cpp src/hle/nvn/shader/translator.cpp)
+    target_include_directories(vesper_shader_tests PRIVATE src third_party/spirv)
     target_link_libraries(vesper_shader_tests PRIVATE pthread)
     target_compile_options(vesper_shader_tests PRIVATE -UNDEBUG)
     add_test(NAME vesper_shader_tests COMMAND vesper_shader_tests

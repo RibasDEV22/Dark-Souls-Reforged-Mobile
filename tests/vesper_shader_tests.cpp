@@ -3,6 +3,9 @@
 #include "hle/nvn/reforged_water/policy.h"
 #include "hle/nvn/reforged_water/perfect_material.h"
 #include "hle/nvn/vesper_shader/pipeline_recipe.h"
+#include "hle/nvn/vesper_shader/source_catalog.h"
+#include "hle/nvn/shader/spirv_builder.h"
+#include "hle/nvn/vesper_shader/patch_registry.h"
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -160,6 +163,88 @@ int main(int argc, char** argv) {
         std::fclose(f);
         vesper::PipelineJournal journal;
         assert(journal.Load(path,"compiler-b",false).empty());
+    }
+    std::remove(path.c_str());
+
+    // Exact source identity, options and startup registration are independent
+    // of the generated SPIR-V fingerprint.
+    std::vector<uint8_t> code(0x90,0);
+    code[0x31]=4; // synthetic vertex SPH
+    const uint64_t hash=vesper::SourceHash(code);
+    shader::TranslateOptions opt;
+    opt.gl_depth_range=false; opt.int_attrib_mask=7; opt.signed_attrib_mask=3;
+    opt.vesper_position_output=2; opt.vesper_vertex_waves=true;
+    opt.reforged_water_slot=3; opt.reforged_water_quality=3;
+    opt.reforged_shadow_mask=0x20; opt.reforged_shadow_wide_mask=0x20;
+    opt.reforged_shadow_size=2048; opt.reforged_shadow_quality=2;
+    auto source_words=vesper::EncodeSource(hash,code,opt);
+    assert(!source_words.empty());
+    vesper::Source source;
+    assert(vesper::DecodeSource(source_words,source));
+    assert(source.hash==hash && source.code==code);
+    assert(vesper::PackOptions(source.options)==vesper::PackOptions(opt));
+    auto bad_source=source_words;
+    bad_source.back()^=1;
+    assert(!vesper::DecodeSource(bad_source,source));
+    bad_source=source_words;
+    bad_source[3+2]=7;
+    assert(!vesper::DecodeSource(bad_source,source));
+    assert(vesper::EncodeSource(hash+1,code,opt).empty());
+    {
+        vesper::SourceJournal journal;
+        assert(journal.Load(path,"installed-build",false).empty());
+        assert(journal.RecordWords(source_words));
+        assert(journal.Flush());
+        auto recovered=journal.Load(path,"installed-build",false);
+        assert(recovered.size()==1 && recovered[0].code==code);
+        assert(journal.Load(path,"another-game-build",false).empty());
+    }
+    {
+        vesper::DiscoveryQueue discovery;
+        assert(discovery.Submit(hash,code,0,false));
+        assert(!discovery.Submit(hash,code,0,false));
+        assert(!discovery.Submit(hash+1,code,0,false));
+        auto list=discovery.Seal();
+        assert(list.size()==1 && !list[0].options.gl_depth_range);
+        assert(!discovery.Submit(hash,code,0,true));
+        assert(discovery.Seal().empty());
+    }
+    // Real SPIR-V builder: scalar integer identities and constant folding
+    // are exact modulo 2^32, while float ops and invalid shifts are not folded.
+    {
+        dsr::spv::Builder b;
+        b.fold_integer=true;
+        auto u=b.TypeUint();
+        auto z=b.ConstUint(0), one=b.ConstUint(1);
+        auto sum=b.OpResult(SpvOpIAdd,u,{b.ConstUint(0xfffffffeu),b.ConstUint(3)});
+        assert(sum==one);
+        auto ptr=b.LocalVariable(b.TypePointer(SpvStorageClassFunction,u),z);
+        auto loaded=b.OpResult(SpvOpLoad,u,{ptr});
+        assert(b.OpResult(SpvOpIAdd,u,{loaded,z})==loaded);
+        assert(b.OpResult(SpvOpBitwiseAnd,u,{loaded,b.ConstUint(0xffffffffu)})==loaded);
+        uint32_t before=b.FoldedIntegerOps();
+        auto shift=b.OpResult(SpvOpShiftLeftLogical,u,{one,b.ConstUint(32)});
+        assert(shift!=one && b.FoldedIntegerOps()==before);
+        auto f=b.TypeFloat();
+        auto a=b.ConstFloat(1.f), fz=b.ConstFloat(0.f);
+        assert(b.OpResult(SpvOpFAdd,f,{a,fz})!=a && b.FoldedIntegerOps()==before);
+        b.fold_integer=false;
+        assert(b.OpResult(SpvOpIAdd,u,{loaded,z})!=loaded);
+    }
+    // Synthetic fragment EXIT smoke test of both actual translators; no game assets.
+    {
+        std::vector<uint8_t> shader_code(0x90,0);
+        const uint32_t stage=5u<<10;
+        const uint64_t exit=0xe30000000007000full;
+        std::memcpy(shader_code.data()+0x30,&stage,4);
+        std::memcpy(shader_code.data()+0x88,&exit,8);
+        auto original=shader::Translate(shader_code.data(),shader_code.size(),{});
+        auto patched=vesper::TranslatePatched(shader_code.data(),shader_code.size(),{});
+        assert(original.ok && patched.ok);
+        assert(vesper::ValidModule(original.spirv) && vesper::ValidModule(patched.spirv));
+        assert(patched.info.stage==original.info.stage && patched.info.output_mask==original.info.output_mask);
+        auto no_patches=vesper::TranslatePatched(shader_code.data(),shader_code.size(),{},0);
+        assert(no_patches.spirv==original.spirv);
     }
     std::remove(path.c_str());
 }

@@ -125,6 +125,7 @@ struct ModuleCodec {
     static constexpr size_t MinWords = kKeyWords, MaxWords = kMaxWords + 256;
     static constexpr size_t MaxEntries = kMaxEntries, MaxBytes = kMaxBytes;
     static constexpr const char* Name = "VesperShaderEngine";
+    static constexpr uint32_t Version = kCompilerVersion;
     static bool Read(const std::vector<uint32_t>& data, Entry& entry) { return Decode(data, entry); }
 };
 template <class Codec>
@@ -162,9 +163,10 @@ class Journal {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 queued_bytes_ -= record.size()*4 + 8;
-                if (!ok) { failed_ = true; queue_.clear(); queued_bytes_ = 0; return; }
+                if (!ok) { failed_ = true; queue_.clear(); queued_bytes_ = 0; wake_.notify_all(); return; }
                 bytes_ += record.size()*4 + 8 + (fresh ? identity_.size() : 0);
                 ++entries_;
+                if (!queued_bytes_) wake_.notify_all();
             }
         }
     }
@@ -175,10 +177,15 @@ public:
         wake_.notify_one();
         if (thread_.joinable()) thread_.join();
     }
+    bool Flush() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        wake_.wait(lock, [&] { return !queued_bytes_ || failed_; });
+        return !failed_;
+    }
     std::vector<typename Codec::EntryType> Load(std::string path, std::string build, bool report_read = true) {
         Stop();
         path_ = std::move(path);
-        identity_ = std::string(Codec::Name) + ":" + std::to_string(kCompilerVersion) + ":" + build + "\n";
+        identity_ = std::string(Codec::Name) + ":" + std::to_string(Codec::Version) + ":" + build + "\n";
         bytes_ = entries_ = queued_bytes_ = 0;
         stopping_ = failed_ = false;
         std::vector<typename Codec::EntryType> result;
@@ -232,8 +239,8 @@ public:
 };
 class Cache : public Journal<ModuleCodec> {
 public:
-    void Record(const std::vector<uint32_t>& key, const shader::TranslateResult& r) {
-        RecordWords(Encode(key, r));
+    bool Record(const std::vector<uint32_t>& key, const shader::TranslateResult& r) {
+        return RecordWords(Encode(key, r));
     }
 };
 } // namespace dsr::hle::nvn::vesper
