@@ -1,5 +1,7 @@
 #include "hle/nvn/vesper_shader/engine.h"
 #include "hle/nvn/reforged_water/native_registry.h"
+#include "hle/nvn/reforged_water/policy.h"
+#include "hle/nvn/reforged_water/perfect_material.h"
 #include "hle/nvn/vesper_shader/pipeline_recipe.h"
 #include <cassert>
 #include <cstdio>
@@ -7,6 +9,22 @@
 using namespace dsr::hle::nvn;
 int main(int argc, char** argv) {
     assert(argc == 2);
+    {
+        using namespace dsr::reforged_water;
+        static_assert(CapturedWaterPair(0x4c6718d0693d2a7full,0x4d1d80bbd7e0c7b5ull));
+        static_assert(!CapturedWaterPair(0,0));
+        static_assert(IndependentWaterLocation(0xffffffffu,16)==0);
+        static_assert(IndependentWaterLocation(8,16)==3);
+        static_assert(IndependentWaterLocation(0,0)==32);
+        Material procedural{1,2,32};
+        // Minimal synthetic SPIR-V decoration stream, no GPU needed.
+        std::vector<uint32_t> words{0x07230203,0,0,0,0,0x0004003b,1,2,1,0x00040047,2,30,0};
+        auto depth=words;
+        depth.insert(depth.end(),{0x00040047,3,33,63});
+        assert(Remap(words,procedural,32,3,true,false,true)&&words.back()==3);
+        assert(Remap(depth,procedural,32,2,true,true,true)&&depth.back()==63);
+        assert(!Remap(words,procedural,32,3,true,true,true));
+    }
     {
         using namespace dsr::reforged_water;
         NativeWaterMaterial m{};

@@ -32,8 +32,8 @@ inline std::vector<Material> LoadMaterials(const std::string& path,const std::st
     return out;
 }
 // Remap two sampler bindings and the one newly emitted vertex varying.
-inline bool Remap(std::vector<uint32_t>& words,const Material& p,uint32_t normal,uint32_t location,bool procedural=false,bool software_depth=false){
-    if(words.size()<5||words[0]!=0x07230203||!p.vs||!p.fs||normal>=32||location>=32)return false;
+inline bool Remap(std::vector<uint32_t>& words,const Material& p,uint32_t normal,uint32_t location,bool procedural=false,bool software_depth=false,bool analytic=false){
+    if(words.size()<5||words[0]!=0x07230203||!p.vs||!p.fs||location>=32||(analytic?normal!=32:normal>=32))return false;
     if(procedural ? p.reflection!=32 : (!p.Valid()||normal==p.reflection))return false;
     if(software_depth&&(normal==31||p.reflection==31))return false;
     std::vector<uint32_t> inputs;
@@ -49,7 +49,7 @@ inline bool Remap(std::vector<uint32_t>& words,const Material& p,uint32_t normal
         if(op==71&&n==4){
             auto& value=words[i+3];
             if(words[i+2]==33&&(value==32||value==33)){
-                if(procedural&&value==32)return false;
+                if((procedural&&value==32)||(analytic&&value==33))return false;
                 bindings|=1u<<(value-32);value=32+(value==32?p.reflection:normal);
             }
             else if(words[i+2]==33&&value==63){if(!software_depth)return false;bindings|=4u;}
@@ -57,7 +57,7 @@ inline bool Remap(std::vector<uint32_t>& words,const Material& p,uint32_t normal
         }
         i+=n;
     }
-    return bindings==((procedural?2u:3u)|(software_depth?4u:0u))&&locations==1;
+    return bindings==((procedural?0u:1u)|(analytic?0u:2u)|(software_depth?4u:0u))&&locations==1;
 }
 // RG = marked surface normal XY; BA = smooth horizontal wave normal XY.
 // Both are linear data. The source fields are periodically resampled once,

@@ -7,7 +7,18 @@
 #include <vector>
 
 namespace dsr::reforged_water {
-inline constexpr uint32_t kVariantVersion = 11;
+inline constexpr uint32_t kVariantVersion = 12;
+// The exact captured shader bytes may be reused by another executable build.
+// Never use this identity to permit executable memory reads on unknown builds.
+inline constexpr bool CapturedWaterPair(uint64_t vs,uint64_t fs){
+    return vs==0x4c6718d0693d2a7full&&(fs==0x4d1d80bbd7e0c7b5ull||fs==0x50187202f97cd66cull||fs==0xd8e9715d0caeb234ull);
+}
+inline constexpr uint32_t IndependentWaterLocation(uint32_t vs_outputs,uint32_t limit){
+    // Independent fragment stage consumes only this varying; repurpose an
+    // existing exported location instead of requiring an extra slot.
+    for(uint32_t i=0;i<std::min(limit,32u);++i)if(vs_outputs&(1u<<i))return i;
+    return limit?0u:32u;
+}
 // Prefer a still-valid proven slot; otherwise use only a unique candidate.
 // A different-size reflection is allowed when it is the sole candidate.
 inline constexpr uint32_t SelectMapReflection(uint32_t mask,uint32_t aspect,uint32_t prior){

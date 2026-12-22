@@ -33,10 +33,16 @@ dsr_vesper_fingerprint(DSR_VSE_SHADER_ID
     src/hle/nvn/shader/spirv_builder.h
     src/hle/nvn/reforged_shadows/policy.h
     src/hle/nvn/reforged_water/vertex_waves.h
+    src/hle/nvn/reforged_water/policy.h
     src/hle/nvn/vesper_shader/engine.h
     third_party/spirv/spirv.h)
 dsr_vesper_fingerprint(DSR_VSE_BACKEND_ID
     src/hle/nvn/vk_backend.cpp
+    src/hle/nvn/reforged_water/perfect_material.h
+    src/hle/nvn/reforged_water/native_registry.h
+    src/hle/nvn/reforged_water/vesper_normal_data.h
+    src/hle/nvn/shaders/reforged_water.frag
+    cmake/build_fsr1_spv.cmake
     src/hle/nvn/nvn_types.h
     src/hle/nvn/backend.h
     src/hle/nvn/vesper_shader/pipeline_recipe.h)

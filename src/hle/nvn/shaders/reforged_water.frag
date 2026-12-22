@@ -1,5 +1,5 @@
 #version 450
-// Vesper Water 4.2 -- adaptive, scene-responsive premultiplied water surface.
+// Vesper Water 4.3 -- adaptive, scene-responsive premultiplied water surface.
 // ABI: mesh-local position, packed linear RG/BA normals, optional planar
 // reflection, host push range (first 16 bytes plus adaptive material at byte 32). Optional copied depth for compatibility;
 // no scene refraction or optical-depth input.
@@ -8,7 +8,9 @@ layout(location=0) out vec4 outColor;
 #ifndef VESPER_PROCEDURAL_REFLECTION
 layout(set=1,binding=32) uniform sampler2D planarReflection;
 #endif
+#ifndef VESPER_ANALYTIC_NORMAL
 layout(set=1,binding=33) uniform sampler2D ripples;
+#endif
 #ifdef VESPER_SOFTWARE_DEPTH
 layout(set=1,binding=63) uniform sampler2D sceneDepth;
 #endif
@@ -38,8 +40,16 @@ float bandFade(float footprint,float frequency){
     return 1.0-smoothstep(.22,.65,footprint*frequency);
 }
 vec2 normalGrad(vec2 uv,vec2 dx,vec2 dy,bool broad){
+#ifdef VESPER_ANALYTIC_NORMAL
+    // Independent texture-free fallback: band-limit two intersecting wave trains.
+    float footprint=max(length(dx),length(dy));
+    float a=cos(TAU*dot(uv,vec2(2.0,1.0)))*bandFade(footprint,2.24);
+    float b=cos(TAU*dot(uv,vec2(-1.0,3.0))+.7)*bandFade(footprint,3.16);
+    return (vec2(.8,.4)*a+vec2(-.32,.94)*b)*(broad?.33:.45);
+#else
     vec4 sampleValue=textureGrad(ripples,uv,dx,dy);
     return decode(broad?sampleValue.ba:sampleValue.rg);
+#endif
 }
 float luminance(vec3 rgb){return dot(rgb,vec3(.2126,.7152,.0722));}
 float fresnelWater(float cosine){return .02037+.97963*pow5(1.0-sat(cosine));}
@@ -70,7 +80,8 @@ void main(){
               (func==4&&zTest<=stored)||(func==5&&zTest>stored)||
               (func==6&&zTest!=stored)||(func==7&&zTest>=stored);
 #endif
-    vec2 xz=finite2(surfaceLocal.xz);
+    // A two-component position uses XY; the old XZ basis collapsed its second axis.
+    vec2 xz=finite2(p.vertexWaveBounds.w<0.0?surfaceLocal.xy:surfaceLocal.xz);
     // Evaluate screen derivatives outside any divergent quality/LOD branch.
     vec2 px=clamp(finite2(dFdx(xz)),vec2(-1e6),vec2(1e6));
     vec2 py=clamp(finite2(dFdy(xz)),vec2(-1e6),vec2(1e6));
@@ -122,8 +133,8 @@ void main(){
         vec2 uv5=turn(xz)*.79+clock*vec2(-41.,29.)+flowWarp*.45;
         detail-=turn(normalGrad(uv5,turn(px)*.79+warpDx*.45,turn(py)*.79+warpDy*.45,false))*.26*extraFade;
     }
-    float strength=mix(.58,.95,q/3.0);
-    vec2 slope=clamp(finite2(broad+wave*mix(.48,.78,q/3.0)+detail*strength*visibility),vec2(-4.0),vec2(4.0));
+    float strength=mix(.82,1.38,q/3.0);
+    vec2 slope=clamp(finite2(broad*1.35+wave*mix(.70,1.05,q/3.0)+detail*strength*visibility),vec2(-4.0),vec2(4.0));
     vec3 n=normalize(vec3(slope.x,1.0,slope.y));
 
     // Projected surface Jacobian: bounded grazing and direction approximation.
@@ -149,9 +160,12 @@ void main(){
         // as a bounded artistic influence rather than replacing reflection.
         F=mix(F,clamp(nativeF,.01,.98),p.materialFresnel.w);
     }
+    // Artistic reflection floor: the derivative-based camera estimate can
+    // otherwise erase almost all reflection on flat/top-down surfaces.
+    F=mix(mix(.10,.18,q/3.0),1.0,F);
     float normalVariance=length(finite2(dFdx(slope)))+length(finite2(dFdy(slope)));
     // Roughness compensates for unresolved ripples, reducing specular aliasing.
-    float roughness=clamp(sqrt(pow(mix(.30,.13,q/3.0),2.0)+min(normalVariance*.16,.25)+(1.0-microFade)*.035),.12,.62);
+    float roughness=clamp(sqrt(pow(mix(.27,.10,q/3.0),2.0)+min(normalVariance*.16,.25)+(1.0-microFade)*.035),.12,.62);
 
     // Reflection is not limited to the old 75% grazing ceiling.
     vec3 reflected;
@@ -172,8 +186,8 @@ void main(){
     float jacobian=abs(ux.x*uy.y-ux.y*uy.x);
     float projectionFade=smoothstep(.025,.20,jacobian);
     // Bounded pixel displacement avoids shearing at grazing angles.
-    vec2 distortion=screenSlope*mix(2.0,7.0,q/3.0)*p.inverseExtent*visibility*projectionFade;
-    distortion=clamp(distortion,-vec2(.012),vec2(.012));
+    vec2 distortion=screenSlope*mix(5.0,17.0,q/3.0)*p.inverseExtent*mix(.45,1.0,visibility)*projectionFade;
+    distortion=clamp(distortion,-vec2(.022),vec2(.022));
     vec2 margin=min(uv,1.0-uv);
     float valid=smoothstep(0.0,.035,min(margin.x,margin.y));
     vec2 refUV=uv+distortion*valid;
@@ -217,10 +231,10 @@ void main(){
     // Clear dark water with a longer optical path at grazing angles.
     // This is material absorption, not bathymetry; the existing destination
     // remains visible. No camera-distance-dependent "shore" or caustic overlay.
-    float opticalPath=.45/max(eyeY,.20);
+    float opticalPath=.58/max(eyeY,.20);
     vec3 transmission=exp(-vec3(1.15,.48,.39)*opticalPath);
-    float bodyAlpha=clamp(1.0-dot(transmission,vec3(.2126,.7152,.0722)),.12,.68);
-    vec3 baseTint=vec3(.052,.111,.094);
+    float bodyAlpha=clamp(1.0-dot(transmission,vec3(.2126,.7152,.0722)),.20,.74);
+    vec3 baseTint=vec3(.045,.128,.113);
     if(p.materialTint.w>0.0){
         // Preserve the Vesper absorption/brightness; borrow native hue.
         vec3 c=clamp(p.materialTint.rgb,vec3(0.0),vec3(1.0));
@@ -238,15 +252,15 @@ void main(){
     vec3 L=normalize(vec3(.32,.89,.31));
     vec3 H=normalize(L+eye);
     float nl=sat(dot(n,L)),nh=sat(dot(n,H)),vh=sat(dot(eye,H));
-    float spec=pow(nh,32.0)*.10*nl;
-    if(q>=1.0)spec=min(ggx(nh,max(nv,.015),nl,roughness)*fresnelWater(vh)*nl,.85);
+    float spec=pow(nh,24.0)*.22*nl;
+    if(q>=1.0)spec=min(ggx(nh,max(nv,.015),nl,roughness)*fresnelWater(vh)*nl*1.55,.95);
     if(detailTier>=3.0){
         float secondRough=clamp(roughness*.54+normalVariance*.17,.075,.45);
         float second=min(ggx(nh,max(nv,.015),nl,secondRough)*fresnelWater(vh)*nl,1.25);
         spec=mix(spec,second,.22);
     }
     float ridge=smoothstep(.08,.48,length(broad+wave*.65));
-    vec3 body=tint*(.66+.62*nl+.22*ridge);
+    vec3 body=tint*(.48+.78*nl+.42*ridge);
     if(q>=2.0){
         // Gentle crest transmission instead of the impossible back-facing SSS term.
         float forward=sat(dot(normalize(vec3(-L.x,.18,-L.z)),eye));
@@ -256,7 +270,7 @@ void main(){
     if(q>=2.0){
         float sparkle=sat(dot(normalize(vec3(slope.x+detail.x*.22,1.0,slope.y+detail.y*.22)),H));
         float width=max(fwidth(sparkle)*2.0,.015);
-        glint=smoothstep(.97-width,.99,sparkle)*nl*microFade*visibility*mix(.022,.065,q-2.0);
+        glint=smoothstep(.97-width,.99,sparkle)*nl*microFade*visibility*mix(.045,.12,q-2.0);
     }
 
     // Native pipeline uses ONE, ONE_MINUS_SRC_ALPHA. Fresnel and absorption
@@ -271,11 +285,11 @@ void main(){
         // streaks with the independent ripple fields. This is surface foam
         // only, deliberately not fake shoreline depth or player wakes.
         float crestEnergy=length(broad+wave*.85);
-        float crest=smoothstep(.29,.66,crestEnergy);
+        float crest=smoothstep(.25,.59,crestEnergy);
         float interference=smoothstep(.08,.40,length(wave-broad*.65));
         float ridgePattern=length(detail)+.16*interference;
         float breakup=smoothstep(.17,.61,ridgePattern);
-        float foam=crest*breakup*visibility*microFade*mix(.17,.34,q-2.0);
+        float foam=crest*breakup*visibility*microFade*mix(.23,.42,q-2.0);
         vec3 foamColor=vec3(.58,.64,.57)*(.70+.30*nl)*ambientColor*ambientGain;
         rgb=mix(rgb,foamColor,foam);
         alpha=mix(alpha,1.0,foam);

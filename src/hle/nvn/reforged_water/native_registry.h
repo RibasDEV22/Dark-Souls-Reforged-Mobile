@@ -139,11 +139,11 @@ inline std::vector<NativeWaterSignature> NativeWaterSignatures(const std::vector
         }
         // Ambiguous integral/zero RGB stays independent. A normalized RGB
         // vector influences hue only; alpha semantics are not established.
-        if(normalized&&maxChannel>=.0001f)s.style.tint[3]=.55f;
+        if(normalized&&maxChannel>=.0001f)s.style.tint[3]=.34f;
         if(std::isfinite(m.fresnel_power)&&m.fresnel_power>=.25f&&m.fresnel_power<=16.f&&
            std::isfinite(m.fresnel_bias)&&m.fresnel_bias>=0.f&&m.fresnel_bias<=1.f&&
            std::isfinite(m.fresnel_scale)&&m.fresnel_scale>=0.f&&m.fresnel_scale<=1.f)
-            s.style.fresnel={m.fresnel_power,m.fresnel_bias,m.fresnel_scale,.5f};
+            s.style.fresnel={m.fresnel_power,m.fresnel_bias,m.fresnel_scale,.25f};
         if(std::none_of(out.begin(),out.end(),[&](const auto& o){return o.words==s.words;}))out.push_back(s);
     }
     return out;

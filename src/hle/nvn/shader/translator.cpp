@@ -897,7 +897,8 @@ private:
         if(stage_==Stage::Vertex&&vesper_original_clip_)BoundVesperProjection();
         if(stage_==Stage::Vertex && opt_.vesper_position_output && opt_.vesper_position_output<=32 && !(opt_.int_attrib_mask&1u)) {
             const uint32_t loc=opt_.vesper_position_output-1;
-            // Chosen by backend from a location absent from the original output mask.
+            // The independent water fragment consumes only this varying. The backend may
+            // repurpose an existing output, after original position computation is complete.
             const Id local=b_.OpResult(SpvOpLoad,t_v4f_,{InputVar(0)});
             b_.Op(SpvOpStore,{OutputVar(loc),local});
         }
