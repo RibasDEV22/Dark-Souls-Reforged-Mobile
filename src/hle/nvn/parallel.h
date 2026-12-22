@@ -43,6 +43,9 @@ public:
         auto b = std::make_shared<Batch>();
         b->fn = &fn;
         b->count = count;
+        // Small batches retain single-task stealing. Larger batches amortize the
+        // shared atomic cursor without giving slow cores a large fixed partition.
+        b->chunk = std::clamp(count / (size_t(workers_ + 1) * 8), size_t(1), size_t(16));
         {
             std::lock_guard<std::mutex> lk(m_);
             batch_ = b;
@@ -67,19 +70,25 @@ private:
     struct Batch {
         const std::function<void(size_t)>* fn = nullptr;
         size_t count = 0;
-        std::atomic<size_t> next{0};
-        std::atomic<size_t> done{0};
+        size_t chunk = 1;
+        alignas(64) std::atomic<size_t> next{0};
+        alignas(64) std::atomic<size_t> done{0};
     };
 
     void Help(Batch& b) {
+        size_t completed = 0;
         for (;;) {
-            const size_t i = b.next.fetch_add(1, std::memory_order_relaxed);
-            if (i >= b.count) break;
-            (*b.fn)(i);
-            if (b.done.fetch_add(1, std::memory_order_acq_rel) + 1 == b.count) {
-                std::lock_guard<std::mutex> lk(done_m_);
-                done_cv_.notify_all();
-            }
+            const size_t first = b.next.fetch_add(b.chunk, std::memory_order_relaxed);
+            if (first >= b.count) break;
+            const size_t n = std::min(b.chunk, b.count - first);
+            for (size_t i = 0; i < n; ++i) (*b.fn)(first + i);
+            completed += n;
+        }
+        // Publish once per participant rather than once per converted tile.
+        // The acq_rel RMW chain publishes all the preceding task writes to Run().
+        if (completed && b.done.fetch_add(completed, std::memory_order_acq_rel) + completed == b.count) {
+            std::lock_guard<std::mutex> lk(done_m_);
+            done_cv_.notify_one();
         }
     }
 

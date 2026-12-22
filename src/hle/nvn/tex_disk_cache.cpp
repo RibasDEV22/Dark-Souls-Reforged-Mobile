@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <memory>
 
 #include "common/log.h"
 #if defined(_WIN32)
@@ -179,23 +180,32 @@ void TexDiskCache::LoadIndex() {
     }
 
     const size_t n = size_t((idx_size - kHeaderBytes) / kEntryBytes);
-    std::vector<DiskEntry> entries(n);
-    if (n && !PReadAll(idx_fd_, entries.data(), n * kEntryBytes, kHeaderBytes)) {
-        LOGW(kTag, "texture disk cache: index unreadable, starting empty");
-        entries.clear();
-        if (!Trunc(data_fd_, 0) || !Trunc(idx_fd_, kHeaderBytes)) writes_ok_ = false;
-        data_end_ = 0;
-        idx_end_ = kHeaderBytes;
-        return;
-    }
+    // Stream the index in blocks instead of allocating a second copy of the
+    // entire index (up to 128 MiB) while building the resident hash table.
+    constexpr size_t kEntriesPerRead = 4096;
+    static_assert(sizeof(DiskEntry) == kEntryBytes);
+    std::vector<DiskEntry> entries(std::min(n, kEntriesPerRead));
     index_.reserve(n);
     uint64_t dropped = 0;
-    for (const DiskEntry& e : entries) {
-        if (e.size == 0 || e.size > kMaxLevelBytes || e.offset > data_size || e.size > data_size - e.offset) {
-            dropped++;  // data never made it to the file (or an entry from a crash): ignore
-            continue;
+    for (size_t start = 0; start < n; start += entries.size()) {
+        const size_t count = std::min(entries.size(), n - start);
+        if (!PReadAll(idx_fd_, entries.data(), count * kEntryBytes, kHeaderBytes + uint64_t(start) * kEntryBytes)) {
+            LOGW(kTag, "texture disk cache: index unreadable, starting empty");
+            index_.clear();
+            index_.rehash(0);
+            if (!Trunc(data_fd_, 0) || !Trunc(idx_fd_, kHeaderBytes)) writes_ok_ = false;
+            data_end_ = 0;
+            idx_end_ = kHeaderBytes;
+            return;
         }
-        index_[e.key] = e;  // a later entry for the same key replaces the earlier one
+        for (size_t i = 0; i < count; ++i) {
+            const DiskEntry& e = entries[i];
+            if (e.size == 0 || e.size > kMaxLevelBytes || e.offset > data_size || e.size > data_size - e.offset) {
+                ++dropped;
+                continue;
+            }
+            index_[e.key] = e;  // later entries replace earlier ones
+        }
     }
     idx_end_ = kHeaderBytes + uint64_t(n) * kEntryBytes;
     if (idx_size != idx_end_ && !Trunc(idx_fd_, idx_end_)) writes_ok_ = false;  // drop a half-written last entry
@@ -220,20 +230,36 @@ bool TexDiskCache::Lookup(uint64_t key, uint64_t tag, uint8_t* out, size_t bytes
     // memory that is slow to read back.
     if (!bytes || bytes > kMaxLevelBytes) return false;
     // Keep ordinary reads hot but don't pin large temporary allocations on every calling thread.
-    thread_local std::vector<uint8_t> scratch;
-    std::vector<uint8_t> large;
-    auto& buf = bytes <= (4u << 20) ? scratch : large;
-    buf.resize(bytes);
-    if (!PReadAll(data_fd_, buf.data(), bytes, e.offset) || Hash64(buf.data(), bytes, kSumSeed) != e.checksum) {
+    struct ReadScratch {
+        std::unique_ptr<uint8_t[]> data;
+        size_t capacity = 0;
+    };
+    thread_local ReadScratch scratch;
+    std::unique_ptr<uint8_t[]> large;
+    uint8_t* buf;
+    if (bytes <= (4u << 20)) {
+        if (scratch.capacity < bytes) {
+            // Geometric growth, bounded by 4 MiB per thread. pread overwrites
+            // every byte before checksum/copy, so zero initialization is wasted.
+            const size_t capacity = std::max(bytes, std::min(scratch.capacity * 2, size_t(4u << 20)));
+            scratch.data.reset(new uint8_t[capacity]);
+            scratch.capacity = capacity;
+        }
+        buf = scratch.data.get();
+    } else {
+        large.reset(new uint8_t[bytes]);
+        buf = large.get();
+    }
+    if (!PReadAll(data_fd_, buf, bytes, e.offset) || Hash64(buf, bytes, kSumSeed) != e.checksum) {
         corrupt_++;
         std::lock_guard<std::mutex> lk(m_);
         auto it = index_.find(key);
         if (it != index_.end() && it->second.offset == e.offset) index_.erase(it);
         return false;
     }
-    memcpy(out, buf.data(), bytes);
+    memcpy(out, buf, bytes);
     // Promote verified disk data directly from ordinary memory, not the GPU mapping.
-    if (promote) promote->Store(key, buf.data(), bytes);
+    if (promote) promote->Store(key, buf, bytes);
     hits_++;
     return true;
 }
