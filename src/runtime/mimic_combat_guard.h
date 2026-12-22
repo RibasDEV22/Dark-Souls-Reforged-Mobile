@@ -54,6 +54,12 @@ inline Source RecoverSource(const Snapshot& s,int layer,const network_animation:
     }
     return best;
 }
+// A queued request is not itself a hit. An already resolved, matching
+// non-loop clock remains usable while the same request is pending; a
+// different queued clip or repeat must still wait for native evidence.
+constexpr bool CoherentPendingAttack(bool pending,int request,bool requestLoop,int resolved,bool trackLoop){
+    return !pending||(!requestLoop&&!trackLoop&&request>=0&&request==resolved);
+}
 struct Native {
     int clip=-1,token=-1,elapsed=-1,duration=-1,state=-1;
     uintptr_t clock=0;

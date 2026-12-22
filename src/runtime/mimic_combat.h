@@ -18,6 +18,11 @@ constexpr HitAuthority LocalAuthority(bool offlineBinding,bool sessionEnabled,bo
         !sessionEnabled?HitAuthority::None:hosting?HitAuthority::Host:HitAuthority::Client;
 }
 constexpr bool ReservedMimicKey(int32_t key){return (key>=32760&&key<=32766);}
+// The native faction matrix does not know the registered network replica's
+// role. Check both PvP and replica-to-NPC; leave ordinary PvE untouched.
+constexpr bool CheckFactionContact(bool playerContact,bool reservedAttacker,bool npcVictim){
+    return playerContact||(reservedAttacker&&npcVictim);
+}
 constexpr uintptr_t NativeHitMode(uintptr_t mode,HitAuthority authority){
     return (authority==HitAuthority::None||authority==HitAuthority::Blocked)?mode:mode&~uintptr_t(1);
 }

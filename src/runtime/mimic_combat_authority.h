@@ -266,7 +266,12 @@ inline uintptr_t FactionAllows(uintptr_t attacker,uintptr_t victim){
     if(!netEnabled.load()||!invasion::SessionRole(int32_t(invasion::localRole.load())))return native;
     Heap heap;
     if(BlockNpcInvaderContact(rt,heap,victim,attacker)){++factionBlocked;return 0;}
-    if(!PlayerContact(rt,heap,victim,attacker))return native;
+    // Previously replica PvE never reached Eligible here. A native
+    // faction denial could discard the contact before Process/Apply
+    // could grant its existing role-checked damage authority.
+    const bool playerContact=PlayerContact(rt,heap,victim,attacker);
+    const bool npcVictim=heap.Contains(victim,0x4b8)&&heap.Read<uintptr_t>(victim)==rt.main.Addr(kNpcVtable);
+    if(!CheckFactionContact(playerContact,ReservedActor(rt,heap,attacker),npcVictim))return native;
     Binding b{};
     const auto decision=Eligible(rt,heap,victim,attacker,&b);
     if(decision==HitAuthority::Blocked){++factionBlocked;return 0;}

@@ -45,17 +45,19 @@ inline guard::Native GuardTrack(const Heap& heap,uintptr_t component,int slot){
     const auto slots=animation::Slots(heap,component);
     if(!slots||slot<0||slot>28)return {};
     const auto record=slots+size_t(slot)*0xa8;
-    if(heap.Read<uint8_t>(record+0xa1)){
-        guard::Native pending{};pending.pending=true;return pending;
-    }
+    const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
     const auto request=heap.Read<int32_t>(record);
+    const bool requestLoop=animation::SlotLoops(heap,slots,slot);
     const auto t=animation::ReadTimeline(heap,component,slot);
-    if(animation::Slots(heap,component)!=slots||heap.Read<uint8_t>(record+0xa1)||heap.Read<int32_t>(record)!=request){
-        guard::Native pending{};pending.pending=true;return pending;
+    if(animation::Slots(heap,component)!=slots||
+       (heap.Read<uint8_t>(record+0xa1)!=0)!=pending||
+       heap.Read<int32_t>(record)!=request||animation::SlotLoops(heap,slots,slot)!=requestLoop||
+       !guard::CoherentPendingAttack(pending,request,requestLoop,t.id,t.loop)){
+        guard::Native unresolved{};unresolved.pending=true;return unresolved;
     }
     if(!t.clock||t.id<0||!std::isfinite(t.time)||!std::isfinite(t.duration)||
        t.time<0.f||t.time>120.25f||t.duration<=0.f||t.duration>120.f)return {};
-    return {t.id,t.token,int(t.time*1000.f),int(t.duration*1000.f),t.state,t.clock,t.loop||animation::SlotLoops(heap,slots,slot)};
+    return {t.id,t.token,int(t.time*1000.f),int(t.duration*1000.f),t.state,t.clock,t.loop||requestLoop};
 }
 // combatMutex owns both the binding and its two fixed-capacity leases.
 // No native function calls or allocation in the hit hot path.
