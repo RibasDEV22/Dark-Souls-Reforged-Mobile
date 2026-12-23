@@ -3209,9 +3209,9 @@ void TickNetwork(const Runtime& rt){
     const bool resetting=enabled&&TickWorldReset(rt,heap,w,map,now);
     const int nativeStage=heap.Read<int32_t>(w.manager+0x544);
     const bool nativeBusy=nativeStage!=0;
-    // Confirmed artificial HP changes are handed off exactly once on the
-    // frame thread. Paired presentation keeps using its existing reciprocal
-    // repair path; no damage or animation is dispatched from this observation.
+    // Confirmed artificial HP changes are handed off once on the frame
+    // thread. A detached paired impact may reuse the verified local source
+    // track and existing recipient playback path without a remote receipt.
     const auto impacts=combat::TakeLocalImpacts();
     for(size_t i=0;i<impacts.count;++i){
         const auto& event=impacts.items[i];
@@ -3233,7 +3233,60 @@ void TickNetwork(const Runtime& rt){
             ++combat::impactPaired;
             const auto observed=animation::native_pair::Read(rt,heap,w.local,b.actor);
             if(observed&&observed.param==uint32_t(event.pairedParameter)&&
-               animation::pair_clip::ActiveFromRecipient(observed.Evidence()))++combat::impactPairObserved;
+               animation::pair_clip::ActiveFromRecipient(observed.Evidence())){
+                ++combat::impactPairObserved;continue; // reciprocal repair owns this occurrence
+            }
+            if(observed||!event.CanRestorePair()||!actionReady)continue;
+            using namespace animation::pair_clip;
+            const auto stamp=combat::GuardStamp(Clock::now());
+            auto& peer=remote[size_t(event.slot)];
+            if(peer.actor.entity!=b.actor||peer.generation!=b.generation||peer.pairReceiptEpoch!=event.epoch||
+               (peer.pairInbox.entry.Valid()&&!peer.pairInbox.closed&&!peer.pairInbox.matched)||
+               std::any_of(remote.begin(),remote.end(),[&](const NetActor& n){return n.pairWatch.Busy(stamp);})||
+               animation::native_pair::ReadEntityClaim(rt,heap,w.local)||
+               animation::native_pair::ReadEntityClaim(rt,heap,b.actor))continue;
+            const auto plan=PhasePlan(ReadPlan(rt,heap,event.pairedParameter),event.visual.phase);
+            const auto track=ExactTrack(heap,b.actor,event.visual.source,event.visual.slot);
+            if(!plan.Valid()||plan.initiator!=event.visual.source||plan.recipient!=event.visual.recipient||
+               !event.visual.Matches(track.id,track.slot,track.token)||!std::isfinite(track.time)||
+               track.time<0.f||track.time>.70f||
+               SameVisualSource(track.id,-1,track.token,peer.pairFallbackSourceId,
+                   peer.pairFallbackToken,peer.pairFallbackReplicaToken))continue;
+            Pose localPose{},remotePose{};
+            if(!ReadPose(heap,w.local,localPose)||!ReadPose(heap,b.actor,remotePose))continue;
+            float distance2=0.f;
+            for(size_t k=0;k<3;++k){const float d=localPose.position[k]-remotePose.position[k];distance2+=d*d;}
+            if(!std::isfinite(distance2)||distance2>6.25f)continue;
+            const auto graph=ReadyGraph(rt,heap,w.local,b.actor,plan.recipient);
+            if(!graph.component)continue;
+            bool attempted=false;
+            const auto result=SubmitLocal(rt,heap,w.local,b.actor,plan.recipient,graph,track,[&]{
+                const auto nowStamp=combat::GuardStamp(Clock::now());
+                const auto current=ExactTrack(heap,b.actor,event.visual.source,event.visual.slot);
+                const auto checked=PhasePlan(ReadPlan(rt,heap,event.pairedParameter),event.visual.phase);
+                if(!event.visual.Matches(current.id,current.slot,current.token)||!std::isfinite(current.time)||
+                   current.time<0.f||current.time>.70f||checked.initiator!=plan.initiator||checked.recipient!=plan.recipient||
+                   !combat::authority::FreshBinding(b)||animation::native_pair::Read(rt,heap,w.local,b.actor)||
+                   !combat::ConsumeImpactPresentation(event,b,w.local,heap.Read<uintptr_t>(w.local+0x508),
+                        w.manager,int32_t(*map),nowStamp))return false;
+                attempted=true;++combat::impactPairAttempts;
+                // Use the existing visual occurrence ledger, so a late
+                // receipt for this source track cannot replay the clip.
+                peer.pairFallbackInstance=0;peer.pairFallbackExplicit=false;
+                peer.pairFallbackPhase=event.visual.phase;peer.pairFallbackConfirmed=false;
+                peer.pairFallbackParam=event.pairedParameter;peer.pairFallbackToken=-1;
+                peer.pairFallbackSourceId=track.id;peer.pairFallbackReplicaToken=track.token;
+                ++pairClipCandidates;pairClipLastId=plan.recipient;
+                return true;
+            });
+            if(attempted&&(result==PlayResult::Submitted||result==PlayResult::Partial)){
+                ++combat::impactPairSubmitted;
+                if(result==PlayResult::Submitted)++pairClipSubmitted;else ++pairClipPartial;
+                peer.watchLocalId=plan.recipient;peer.watchLocalSlot=28;
+                peer.watchRemoteId=track.id;peer.watchRemoteSlot=track.slot;
+                peer.watchLocalComponent=graph.component;peer.watchRemoteComponent=Component(heap,b.actor);
+                peer.pairWatch.Begin(track.token,stamp);
+            }else if(attempted){++combat::impactPairRejected;++pairClipRejected;}
         }else ++combat::impactOrdinary;
     }
     // Receipts below are visual evidence only; local HP is never written here.
@@ -5486,6 +5539,9 @@ std::string NetworkStatus(){
         " · ordinary "+std::to_string(combat::impactOrdinary.load())+
         " · paired "+std::to_string(combat::impactPaired.load())+
         " · paired observed "+std::to_string(combat::impactPairObserved.load())+
+        " · impact repair attempts "+std::to_string(combat::impactPairAttempts.load())+
+        " · impact repair submitted "+std::to_string(combat::impactPairSubmitted.load())+
+        " · impact repair rejected "+std::to_string(combat::impactPairRejected.load())+
         " · last loss "+std::to_string(combat::impactLastLoss.load())+
         " · HP proportion (permille) "+std::to_string(combat::impactLastIntensity.load());
     out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
