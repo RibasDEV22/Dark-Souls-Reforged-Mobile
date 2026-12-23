@@ -289,6 +289,8 @@ jobs:
       - name: Verify isolated Mimic animation policies
         if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
         run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_visual_sync_tests.cpp -o "$RUNNER_TEMP/mimic-visual-sync-tests"
+          "$RUNNER_TEMP/mimic-visual-sync-tests"
           c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_animation_tests.cpp -o "$RUNNER_TEMP/mimic-animation-tests"
           "$RUNNER_TEMP/mimic-animation-tests"
 

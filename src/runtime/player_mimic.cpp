@@ -1,4 +1,5 @@
 #include "runtime/player_mimic.h"
+#include "runtime/mimic_visual_sync.h"
 #include "runtime/rnm_native_player.h"
 #include "runtime/mimic_motion/motion_engine.h"
 #include "runtime/entity_sync/health_registry.h"
@@ -183,7 +184,7 @@ template<class T,size_t N> struct MotionHistoryFifo {
 struct NetActor {
     Instance actor;
     int32_t generation=0;
-    Clock::time_point retry{},nextAppearance{},nextGrip{},lastPose{};
+    Clock::time_point retry{},nextAppearance{},nextGrip{},nextEffects{},lastPose{};
     std::array<int32_t,20> gear{};
     std::array<int32_t,3> selectors{};
     MotionHistoryFifo<Pose,16> history;
@@ -1665,33 +1666,18 @@ void NetAppearance(const Runtime& rt,const Heap& heap,const World& w,NetActor& n
     LOGI("PlayerMimic","P2P appearance applied key=%d face=%d",a.key,int(NetLooks(v)));
 }
 void NetEffects(const Runtime& rt,const Heap& heap,NetActor& n,const NetState& v){
-    if(v[60]==-2)return;
-    auto& a=n.actor;auto mgr=heap.Read<uintptr_t>(a.entity+0x248);
+    const auto wanted=visual_sync::Decode(v,MirrorableEffect);
+    if(!wanted.available)return;
+    auto& a=n.actor;const auto mgr=heap.Read<uintptr_t>(a.entity+0x248);
     const auto live=ReadLivePlayerTable(rt,heap);
     if(!RegisteredMimic(rt,heap,live,a.entity,a.profile,a.key)||
        !mgr||mgr==heap.Read<uintptr_t>(live.local+0x248)){
         ++localIsolationBlocks;return;
     }
-    if(!Effects(heap,mgr))return;
-    auto desired=[&](int id){return std::find(v.begin()+60,v.begin()+68,id)!=v.begin()+68;};
-    for(auto it=a.appliedEffects.begin();it!=a.appliedEffects.end();){
-        auto list=Effects(heap,mgr);if(!list)return;
-        auto node=std::find_if(list->begin(),list->end(),[&](const auto& x){return x.id==it->id&&x.node==it->node;});
-        if(node==list->end()){it=a.appliedEffects.erase(it);continue;}
-        if(desired(it->id)){++it;continue;}
-        Call(rt,kEffectRemove,mgr,node->node,1);it=a.appliedEffects.erase(it);
-    }
-    auto& rejects=a.rejectedEffects;
-    rejects.erase(std::remove_if(rejects.begin(),rejects.end(),[&](int id){return !desired(id);}),rejects.end());
-    for(size_t k=60;k<68;++k){
-        int id=v[k];if(id<0||!MirrorableEffect(id)||std::find(rejects.begin(),rejects.end(),id)!=rejects.end())continue;
-        auto list=Effects(heap,mgr);if(!list)return;
-        if(std::any_of(list->begin(),list->end(),[&](const auto& x){return x.id==id;}))continue;
-        Call(rt,kEffectApply,a.entity,id,0);
-        auto after=Effects(heap,mgr);if(!after)return;
-        auto added=std::find_if(after->begin(),after->end(),[&](const auto& x){return x.id==id;});
-        if(added!=after->end())a.appliedEffects.push_back({id,added->node});else rejects.push_back(id);
-    }
+    visual_sync::Reconcile(wanted,a.appliedEffects,a.rejectedEffects,
+        [&](){return Effects(heap,mgr);},
+        [&](int32_t id){Call(rt,kEffectApply,a.entity,id,0);},
+        [&](const auto& node){Call(rt,kEffectRemove,mgr,node.node,1);});
 }
 // Timeline correction uses only the native clock field confirmed by 9c6fc/9c708.
 // The 5c clock scalar is blend weight, NOT speed. Estimate source speed from
@@ -3861,7 +3847,13 @@ void TickNetwork(const Runtime& rt){
             n.nextGrip=now+std::chrono::milliseconds(100);
             NetAppearance(rt,heap,w,n,v);
         }
-        if(appearanceDue){n.nextAppearance=now+std::chrono::milliseconds(500);NetEffects(rt,heap,n,v);}
+        if(appearanceDue)n.nextAppearance=now+std::chrono::milliseconds(500);
+        // Reconcile persistent effects independently of appearance updates.
+        // A missing snapshot leaves existing owned effects untouched.
+        if(!nativePairOwned&&!independentHold&&now>=n.nextEffects){
+            n.nextEffects=now+std::chrono::milliseconds(100);
+            NetEffects(rt,heap,n,v);
+        }
         if(sampleDue||appearanceDue||gripDue)ApplyCombat(heap,w,a,in.combatAttack);
         if(!Owned(heap,w,a)){combat::Suspend(index);animation::SuspendRemote(index);continue;}
         // Owned validates the registered entity/profile; ApplyCombat keeps
