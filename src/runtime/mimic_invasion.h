@@ -54,6 +54,15 @@ constexpr bool RecoverPlayerHit(bool authorized,bool setterCalled,int32_t before
     return authorized&&!setterCalled&&before>0&&after==before&&damage>0&&damage<=10000000&&
            !hpFlags&&!targetFlags&&!worldFlags;
 }
+// Online recovery is limited to the actual local player in the synchronous,
+// independently admitted contact. Paired and visual-only paths stay native
+// until their full occurrence can be accounted for without double application.
+constexpr bool RecoverLocalPvpHit(bool localOnline,bool scopedContact,bool visualOnly,bool paired,
+                                  bool setterCalled,int32_t before,int32_t after,int32_t damage,
+                                  uint32_t hpFlags,uint32_t targetFlags,uint32_t worldFlags){
+    return localOnline&&scopedContact&&!visualOnly&&!paired&&
+           RecoverPlayerHit(true,setterCalled,before,after,damage,hpFlags,targetFlags,worldFlags);
+}
 // Experimental visual candidate, not a native TeamType.
 constexpr int32_t EffectiveBody(Role role,int32_t source){return role==Role::Invader?2:source;}
 constexpr bool SourceBodyValid(int32_t v){return v==0||v==8;}
