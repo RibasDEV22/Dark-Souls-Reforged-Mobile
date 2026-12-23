@@ -1,29 +1,47 @@
-# Multiplayer architecture
+# Multiplayer architecture and development
 
-Dark Souls: Reforged Mobile (DSRM) develops an independent multiplayer layer for Android, separate from the official Nintendo and FromSoftware services. It combines game-native character behavior with custom session management and network synchronization.
+Reforged develops independent multiplayer services, not official Dark Souls matchmaking. The goal is to reuse game-native character behavior wherever possible while providing custom session management, transport and synchronization.
 
-## Global and local play
+## Network topology
 
-Global mode uses a room directory and regional relays to connect players across networks. Route selection considers latency, jitter and connection reliability. Direct peer communication is preferred where supported, with relay routing available when direct connectivity is unsuitable. A relay transports session information; it does not run a complete copy of the game.
+Global mode uses a room directory and regional relays. The directory helps participants discover sessions; relays carry communication when direct peer connectivity is unsuitable. Route selection considers latency, jitter and reliability. Direct peer communication may reduce unnecessary relay traffic when supported. A relay is not a dedicated simulation of the entire game world.
 
-LAN mode discovers rooms on reachable local IP networks, including Wi-Fi and hotspots. Direct local IP connection is also supported. Internet access is not required for LAN play; Bluetooth pairing alone does not establish an IP network.
+LAN mode supports reachable local IP networks, including Wi-Fi and hotspots, and direct local IP connections. Internet access is not required for local play. Bluetooth pairing alone does not establish a compatible IP connection.
 
-## Sessions and world synchronization
+Connection recovery, bounded network work, compact serialization and snapshot handling are development priorities. Participants should use matching compatible builds. Version mismatches can prevent sessions from opening.
 
-The host provides the session context. Guests join as allies or opposing invaders, subject to the rules of the installed build. The project synchronizes player representations, movement, appearance, equipment, selected animations and gameplay events. Checkpoint alignment and return-to-world behavior are designed to keep session transitions coherent.
+## Session lifecycle and world state
 
-The PlayerMimic technology represents other players using game-native character capabilities rather than merely drawing a remote avatar. Native behavior is reused where possible; custom synchronization bridges the gaps. Coverage of animations, effects and world events is still evolving.
+The host supplies the session context. Joining involves establishing connectivity, selecting a role and aligning the guest with the host's world and checkpoint. Leaving, disconnecting or changing characters requires cleanup so stale session state does not affect subsequent sessions.
 
-## Cooperative play and PvP
+World synchronization aims to cover relevant enemy, boss, item and progression events. Persistent progression is distinct from temporary session state. Save switching and reconciliation remain experimental; do not assume that every event transfers permanently. Back up saves before beta testing.
 
-Cooperative sessions aim to let players explore and fight enemies together. Invasions introduce opposing player roles and dedicated session outcomes. Bonfire restrictions during invasions and return-to-world handling are part of the design. PvP hit handling, damage reconciliation, impact reactions and paired animations remain active development areas; they are not guaranteed to work in every situation.
+## PlayerMimic
 
-## Communication
+PlayerMimic represents remote participants using game-native character capabilities. Unlike a purely visual remote avatar, it aims to reproduce movement, equipment, appearance, actions and relevant gameplay interactions. Custom synchronization bridges gaps in native behavior.
 
-Text chat and opt-in voice communication are integrated into the multiplayer interface. Voice requires microphone permission. World, cooperative and invasion communication options may vary by build. Voice and game volume can be adjusted independently.
+Movement interpolation must balance smoothness against responsiveness. Short actions, transitions and paired animations require special handling so that delayed or duplicated network events do not replay obsolete actions. Offline mimic tools provide a controlled development environment, including optional guard and parry replay; they are not necessarily public gameplay features.
 
-## Compatibility and status
+## Cooperative play and invasions
 
-Multiplayer targets the Nintendo Switch 1.0.0 game executable. All participants should use the same compatible Reforged launcher build. Global availability depends on service status and the public release. LAN availability also depends on local network reachability. Back up personal saves before experimenting with beta multiplayer. This is an unofficial system and does not connect to official Dark Souls matchmaking.
+Cooperative players aim to explore and interact with enemies together. Invasions introduce opposing roles and separate session outcomes. Bonfire restrictions during invasions and return-to-world handling are design elements. Enemy interaction, damage eligibility and progression consistency remain active development areas.
+
+PvP development distinguishes confirmed gameplay outcomes from visual presentation. Native damage is preferred when reliable; scoped recovery is being developed for cases where expected local damage or impact feedback is missing. The goal is to avoid duplicate damage while restoring appropriate reactions and visual feedback. Paired actions such as parries and backstabs require coordinated presentation on both participants. Recent development addresses stale events, duplicate reactions and paired stability. These changes are not a guarantee of fully stable PvP.
+
+## Visual effects synchronization
+
+Character appearance and persistent effects are separate synchronization concerns. A modular effect system is intended to reproduce relevant action-related visuals, temporary effects and persistent status presentation without duplicating effects already produced locally. Healing visuals, equipment effects and action feedback are examples of coverage goals. Exact effect coverage remains under development.
+
+## Communication and interface
+
+Text chat and optional voice communication are integrated into the multiplayer interface. Microphone permission is required for voice. Independent volume controls and communication settings help players balance game audio and speech. Multiplayer should not pause the shared world merely because one participant opens a local menu.
+
+## Nexus and persistent private worlds
+
+Private runtime integration is an active development direction. The longer-term concept is persistent private sessions with server-managed world state, progression, active and inactive areas and configurable world lifecycle rules. This differs from a relay-only service. Recent integration work does not establish that complete 24/7 dedicated worlds are publicly available. Persistence, recovery and authoritative world behavior require further validation.
+
+## Compatibility and known limitations
+
+Multiplayer primarily targets the Nintendo Switch 1.0.0 executable. Use identical compatible launcher builds. Global availability depends on service status and release readiness. Network quality, device performance and game-state differences can affect results. Report reproducible problems without publishing credentials, private network details or game data.
 
 [Return to documentation index](../README.md)
