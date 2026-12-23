@@ -42,12 +42,20 @@ struct PairAnimationScope {
 inline std::atomic<bool> pairContactHook{false};
 inline std::atomic<unsigned> pairContactCalls{0},pairContactValidated{0},pairContactOutgoing{0},pairContactIncoming{0},
     pairContactResiduals{0},pairContactIncomingHp{0},pairNativeRecoverySkipped{0};
-// Track nested, already-reported damage without ever issuing an HP write.
+// Track nested damage and the single eligible local paired hit.
 struct PairDamageScope {
     uintptr_t victim=0,attacker=0;
     PairDamageScope* previous=nullptr;
     int32_t accounted=0;
     bool logicalZero=false;
+    bool localIncoming=false,setterCalled=false;
+    unsigned candidates=0;
+    int32_t candidateDamage=0;
+    void Offer(int32_t value){
+        if(!localIncoming)return;
+        if(candidates<2)++candidates;
+        candidateDamage=value;
+    }
     static inline thread_local PairDamageScope* current=nullptr;
     PairDamageScope(uintptr_t v,uintptr_t a):victim(v),attacker(a),previous(current){current=this;}
     ~PairDamageScope(){current=previous;}
@@ -89,6 +97,11 @@ struct NativeContactScope {
     static bool Matches(uintptr_t v,uintptr_t a,const void* payload,const Binding& b){
         for(auto* s=current;s;s=s->previous)
             if(s->key.Matches(v,a,reinterpret_cast<uintptr_t>(payload))&&SameBinding(s->binding,b))return true;
+        return false;
+    }
+    static bool MatchesPair(uintptr_t v,uintptr_t a,const Binding& b){
+        for(auto* s=current;s;s=s->previous)
+            if(s->key.pairDispatch&&s->key.Matches(v,a,0)&&SameBinding(s->binding,b))return true;
         return false;
     }
 };
@@ -535,6 +548,12 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
         const bool valid=owner&&hpHooks.load()==2&&Eligible(rt,heap,victim,attacker)==authority;
         if(nativePairDamage&&owner&&before==after&&damage>0&&!hit.scope.setterCalled)++pairNativeRecoverySkipped;
         const auto hpFlags=heap.Read<uint32_t>(victim+0x4b0);
+        // Defer paired recovery until the verified outer callback returns.
+        // Visual-only applications cannot supply a damage candidate.
+        if(incoming&&OnlineHit(authority)&&pairLedger&&pairLedger->localIncoming&&
+           NativeContactScope::MatchesPair(victim,attacker,accepted))
+            pairLedger->Offer((mode&1u)||hit.scope.setterCalled||after!=before||
+                hpFlags||targetFlags||worldFlags?0:damage);
         bool localOnline=false;
         if(OnlineHit(authority)&&incoming&&!nativePairDamage&&hpHooks.load()==2){
             const auto live=ReadLivePlayerTable(rt,heap);
@@ -646,6 +665,7 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
     else ++pairContactOutgoing;
     IncomingPairScope visual(victim,attacker,incoming);
     PairDamageScope damage(victim,attacker);
+    damage.localIncoming=incoming;
     // Pass the original ABI/flag unchanged. Known nested Process/Apply
     // hooks still enforce their own authority; no synthetic hit is called.
     const auto result=[&](){
@@ -661,6 +681,19 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
         // Direct native reductions are observable, but must
         // not be turned into another outgoing damage receipt.
         if(observed>=0&&observed<before)++pairContactIncomingHp;
+        // The outer native callback has finished. Revalidate the local
+        // identity and protections before applying a missing HP change.
+        Binding checked{};
+        const bool localOnline=hpHooks.load()==2&&observed==before&&
+            Eligible(rt,heap,victim,attacker,&checked,nullptr,true)==authority&&SameBinding(b,checked)&&FreshBinding(checked);
+        uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
+        uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
+        const auto hpFlags=heap.Read<uint32_t>(victim+0x4b0);
+        if(invasion::RecoverLocalPairedPvpHit(localOnline,verified,(mode&1u)!=0,
+            damage.candidates,damage.setterCalled,before,observed,damage.candidateDamage,hpFlags,targetFlags,worldFlags)){
+            Call(rt,kSetHp,victim,damage.candidateDamage>=before?0:before-damage.candidateDamage);
+            if(heap.Read<int32_t>(victim+0x388)<before){++pairContactIncomingHp;++pvpRecovery;++pvpLocalRecovery;}
+        }
         return result;
     }
     const int after=damage.logicalZero?0:observed;
@@ -673,6 +706,8 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
 }
 inline void ObserveHp(uintptr_t victim,int32_t value){
     const auto& rt=GetRuntime();
+    for(auto* p=PairDamageScope::current;p;p=p->previous)
+        if(p->victim==victim&&p->localIncoming)p->setterCalled=true;
     if(currentHit&&currentHit->victim==victim){
         currentHit->setterCalled=true;++setterCalls;
         if(value<=0&&currentHit->deferReplica){
