@@ -3209,6 +3209,33 @@ void TickNetwork(const Runtime& rt){
     const bool resetting=enabled&&TickWorldReset(rt,heap,w,map,now);
     const int nativeStage=heap.Read<int32_t>(w.manager+0x544);
     const bool nativeBusy=nativeStage!=0;
+    // Confirmed artificial HP changes are handed off exactly once on the
+    // frame thread. Paired presentation keeps using its existing reciprocal
+    // repair path; no damage or animation is dispatched from this observation.
+    const auto impacts=combat::TakeLocalImpacts();
+    for(size_t i=0;i<impacts.count;++i){
+        const auto& event=impacts.items[i];
+        if(!enabled||!map||resetting||nativeBusy||!heap.Contains(w.local,0x510)){
+            ++combat::impactDropped;continue;
+        }
+        combat::Binding b{};
+        {std::lock_guard lock(combat::combatMutex);b=combat::targets[size_t(event.slot)];}
+        if(!combat::MatchesLocalImpact(event,b,w.local,heap.Read<uintptr_t>(w.local+0x508),w.manager,
+                int32_t(*map),combat::GuardStamp(Clock::now()))||
+           !combat::authority::FreshBinding(b)||!combat::authority::Registered(rt,heap,b,w.manager,w.entries,w.local,false)||
+           invasion::DecideHit(b.role,netLocalRole.load(),invasion::Target::Player,true,false)!=invasion::HitDecision::Authorize){
+            ++combat::impactDropped;continue;
+        }
+        ++combat::impactAccepted;
+        combat::impactLastLoss=event.change.Loss();
+        combat::impactLastIntensity=event.change.IntensityPermille();
+        if(event.route==combat::impact::Route::Paired){
+            ++combat::impactPaired;
+            const auto observed=animation::native_pair::Read(rt,heap,w.local,b.actor);
+            if(observed&&observed.param==uint32_t(event.pairedParameter)&&
+               animation::pair_clip::ActiveFromRecipient(observed.Evidence()))++combat::impactPairObserved;
+        }else ++combat::impactOrdinary;
+    }
     // Receipts below are visual evidence only; local HP is never written here.
     if(enabled&&map&&!resetting&&!nativeBusy){
         for(const auto& hit:combat::TakePvp()){
@@ -5453,6 +5480,14 @@ std::string NetworkStatus(){
         " · native HP reductions "+std::to_string(combat::authority::invaderOutgoingApplied.load())+
         " · receipts "+std::to_string(combat::authority::invaderReceipts.load());
     out+=animation::PassiveGraphStatus()+animation::pair_clip::LocalPairStatus();
+    out+="\nPvP local impact · queued "+std::to_string(combat::impactQueued.load())+
+        " · accepted "+std::to_string(combat::impactAccepted.load())+
+        " · dropped "+std::to_string(combat::impactDropped.load())+
+        " · ordinary "+std::to_string(combat::impactOrdinary.load())+
+        " · paired "+std::to_string(combat::impactPaired.load())+
+        " · paired observed "+std::to_string(combat::impactPairObserved.load())+
+        " · last loss "+std::to_string(combat::impactLastLoss.load())+
+        " · HP proportion (permille) "+std::to_string(combat::impactLastIntensity.load());
     out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+
         " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+
