@@ -4,6 +4,8 @@
 #include "runtime/player_mimic.h"
 #include "runtime/join_landing.h"
 #include <cassert>
+#include <limits>
+#include <cstring>
 using namespace dsr::player_mimic;
 using namespace invasion;
 static_assert(EffectiveBody(Role::Offline,0)==0);
@@ -192,6 +194,30 @@ constexpr bool LocalImpactChangeTests(){
         Change{10000000,0,10000000}.IntensityPermille()==1000;
 }
 static_assert(LocalImpactChangeTests());
+void NativeImpactTests(){
+    using namespace combat::impact;
+    assert(CalculatedAmount(125.f)==125&&CalculatedAmount(42.9f)==42);
+    assert(CalculatedAmount(0.f)==0&&CalculatedAmount(-1.f)==0&&CalculatedAmount(10000001.f)==0);
+    assert(CalculatedAmount(std::numeric_limits<float>::quiet_NaN())==0);
+    assert(CalculatedAmount(std::numeric_limits<float>::infinity())==0);
+    // Regression: 125.0f has a very large integer bit representation.
+    float calculated=125.f;int32_t raw=0;std::memcpy(&raw,&calculated,sizeof(raw));
+    assert(raw>10000000&&CalculatedAmount(calculated)==125);
+    assert(!ProtectedHp(1u,1u,false,false,false,false));
+    assert(ProtectedHp(1u<<6,0,false,false,false,false));
+    assert(ProtectedHp(0,1u<<18,false,false,false,false));
+    assert(ProtectedHp(0,0,true,false,false,false));
+    assert(ProtectedHp(0,0,false,true,false,false));
+    assert(ProtectedHp(0,0,false,false,true,false));
+    assert(ProtectedHp(0,0,false,false,false,true));
+    assert(MissingStability(true,false,40,40,60,25)==15);
+    assert(MissingStability(true,false,10,10,60,100)==-50);
+    assert(MissingStability(true,false,40,15,60,25)==15);
+    assert(MissingStability(true,true,40,40,60,25)==40);
+    assert(MissingStability(false,false,40,40,60,25)==40);
+    Feedback feedback{};feedback.Mark(Stage::Effects);feedback.Mark(Stage::Effects);feedback.Mark(Stage::Reaction);
+    assert(feedback.Dispatched(Stage::Effects)&&feedback.Dispatched(Stage::Reaction)&&!feedback.Dispatched(Stage::Impulse));
+}
 void LocalImpactJournalTests(){
     using namespace combat::impact;
     Journal<2> queue{};
@@ -217,6 +243,7 @@ void LocalImpactJournalTests(){
     hit.route=Route::Ordinary;hit.recipient=hit.peer;assert(!queue.Push(hit));
 }
 int main(){
+    NativeImpactTests();
     LocalImpactJournalTests();
     using dsr::join_landing::AlreadyNearby;
     assert(AlreadyNearby({0,0,0,1},{0,0,0,1}));
