@@ -1,4 +1,5 @@
 #include "runtime/mimic_invasion.h"
+#include "runtime/mimic_impact.h"
 #include "runtime/mimic_faction.h"
 #include "runtime/player_mimic.h"
 #include "runtime/join_landing.h"
@@ -182,7 +183,32 @@ constexpr bool NativeFactionMatrixTests(){
     return !faction::NativeRelations(attack,hostile);
 }
 static_assert(NativeFactionMatrixTests());
+constexpr bool LocalImpactChangeTests(){
+    using combat::impact::Change;
+    return Change{100,70,100}.Valid()&&Change{100,70,100}.Loss()==30&&
+        Change{100,70,100}.IntensityPermille()==300&&Change{20,0,100}.Terminal()&&
+        !Change{100,100,100}.Valid()&&!Change{100,101,100}.Valid()&&
+        !Change{101,50,100}.Valid()&&!Change{10,-1,100}.Valid()&&
+        Change{10000000,0,10000000}.IntensityPermille()==1000;
+}
+static_assert(LocalImpactChangeTests());
+void LocalImpactJournalTests(){
+    using namespace combat::impact;
+    Journal<2> queue{};
+    Event hit{1,2,3,4,5,0,1,1,7,1,1000,Route::Ordinary,-1,{100,90,100}};
+    assert(hit.Valid()&&hit.Fresh(1350)&&!hit.Fresh(1351)&&!hit.Fresh(999));
+    assert(queue.Push(hit));
+    hit.slot=1;hit.route=Route::Paired;hit.pairedParameter=17;
+    assert(queue.Push(hit)&&!queue.Push(hit));
+    queue.RemoveSlot(0);
+    auto batch=queue.Take();
+    assert(batch.count==1&&batch.items[0].pairedParameter==17&&queue.count==0);
+    assert(queue.Take().count==0);
+    hit.pairedParameter=-1;assert(!queue.Push(hit));
+    hit.route=Route::Ordinary;hit.recipient=hit.peer;assert(!queue.Push(hit));
+}
 int main(){
+    LocalImpactJournalTests();
     using dsr::join_landing::AlreadyNearby;
     assert(AlreadyNearby({0,0,0,1},{0,0,0,1}));
     assert(AlreadyNearby({0,0,0,1},{3,1,4,1}));
