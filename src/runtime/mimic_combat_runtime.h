@@ -1,5 +1,6 @@
 #pragma once
 #include "runtime/mimic_combat.h"
+#include "runtime/mimic_impact.h"
 #include "runtime/mimic_combat_guard.h"
 #include "runtime/mimic_animation/animation_native.h"
 #include "runtime/mimic_animation/animation_continuous.h"
@@ -132,6 +133,30 @@ struct IncomingContact {
     Clock::time_point at{};
 };
 inline std::array<IncomingContact,5> incomingContacts{};
+inline impact::Journal<> localImpacts{};
+inline std::atomic<unsigned> impactQueued{0},impactDropped{0},impactAccepted{0},
+    impactOrdinary{0},impactPaired{0},impactPairObserved{0};
+inline std::atomic<int32_t> impactLastLoss{0},impactLastIntensity{0};
+inline void RecordLocalImpact(const Binding& b,uintptr_t victim,uintptr_t victimProfile,
+                              impact::Change change,impact::Route route,int32_t param=-1){
+    const impact::Event event{victim,victimProfile,b.actor,b.profile,b.manager,b.logicalSlot,
+        b.generation,b.map,b.key,b.receiptEpoch,GuardStamp(Clock::now()),route,param,change};
+    std::lock_guard lock(pvpMutex);
+    if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||!localImpacts.Push(event)){
+        ++impactDropped;return;
+    }
+    ++impactQueued;
+}
+inline impact::Journal<> TakeLocalImpacts(){
+    std::lock_guard lock(pvpMutex);return localImpacts.Take();
+}
+inline bool MatchesLocalImpact(const impact::Event& event,const Binding& b,uintptr_t victim,
+                               uintptr_t profile,uintptr_t manager,int32_t map,int64_t now){
+    return event.Fresh(now)&&netEnabled.load()&&event.epoch==receiptEpoch.load()&&
+        event.epoch==b.receiptEpoch&&event.recipient==victim&&event.recipientProfile==profile&&
+        event.manager==manager&&event.manager==b.manager&&event.peer==b.actor&&event.peerProfile==b.profile&&
+        event.map==map&&event.map==b.map&&event.slot==b.logicalSlot&&event.generation==b.generation&&event.key==b.key;
+}
 // Only the frame thread records this after a validated damage receipt
 // actually reduced local HP. It is not another damage operation.
 struct AppliedPairDamage {
@@ -367,7 +392,7 @@ inline bool DeferPair(const PvpPending& hit,Clock::time_point now){
     if(!netEnabled.load()||hit.epoch!=receiptEpoch.load()||pvpPending.size()>=32)return false;
     pvpPending.push_back(hit);++pairDeferred;return true;
 }
-inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();incomingContacts={};appliedPairDamage={};detachedReactions={};pairPublications={};}
+inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();localImpacts.Clear();incomingContacts={};appliedPairDamage={};detachedReactions={};pairPublications={};}
 inline void ClearReceipts(){std::lock_guard lock(receiptMutex);++receiptEpoch;receipts={};}
 // Offline diagnostics have their own lifecycle. Network resets must never
 // clear the local mirror or require a P2P room for its native combat path.
@@ -390,7 +415,7 @@ inline void Suspend(std::size_t index){
     if(index<targets.size()){
         targets[index]={};
         for(auto& w:attackGuards[index].layers)w.Stop(guard::Verdict::NoAction);
-        std::lock_guard contactLock(pvpMutex);incomingContacts[index]={};appliedPairDamage[index]={};detachedReactions[index]={};pairPublications[index]={};
+        std::lock_guard contactLock(pvpMutex);localImpacts.RemoveSlot(int32_t(index));incomingContacts[index]={};appliedPairDamage[index]={};detachedReactions[index]={};pairPublications[index]={};
     }
 }
 inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at,
