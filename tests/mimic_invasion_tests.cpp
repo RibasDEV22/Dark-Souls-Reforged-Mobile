@@ -217,6 +217,10 @@ void NativeImpactTests(){
     assert(MissingStability(false,false,40,40,60,25)==40);
     Feedback feedback{};feedback.Mark(Stage::Effects);feedback.Mark(Stage::Effects);feedback.Mark(Stage::Reaction);
     assert(feedback.Dispatched(Stage::Effects)&&feedback.Dispatched(Stage::Reaction)&&!feedback.Dispatched(Stage::Impulse));
+    assert(!feedback.HasReactionTrack());
+    feedback.reactionTrack=120200;feedback.reactionSlot=14;feedback.reactionToken=9;
+    assert(feedback.HasReactionTrack());
+    feedback.reactionSlot=29;assert(!feedback.HasReactionTrack());
 }
 void LocalImpactJournalTests(){
     using namespace combat::impact;

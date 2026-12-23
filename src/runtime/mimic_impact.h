@@ -16,10 +16,12 @@ inline int32_t CalculatedAmount(float amount){
 enum class Stage : uint8_t { Effects=1, Impulse=2, Reaction=4 };
 struct Feedback {
     int32_t calculatedImpact=0,stabilityBefore=0,stabilityAfter=0;
+    int32_t reactionTrack=-1,reactionSlot=-1,reactionToken=-1;
     uint8_t stages=0;
     bool stabilityRecovered=false,hpRecovered=false;
     constexpr void Mark(Stage stage){stages|=uint8_t(stage);}
     constexpr bool Dispatched(Stage stage)const{return (stages&uint8_t(stage))!=0;}
+    constexpr bool HasReactionTrack()const{return reactionTrack>=0&&reactionSlot>=0&&reactionSlot<29&&reactionToken>=0;}
 };
 // Native stability is signed and clamps at -50 and the actor's cap.
 // Never repeat a write that the native application has already made.

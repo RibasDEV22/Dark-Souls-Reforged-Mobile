@@ -3229,6 +3229,7 @@ void TickNetwork(const Runtime& rt){
         ++combat::impactAccepted;
         combat::impactLastLoss=event.change.Loss();
         combat::impactLastIntensity=event.change.IntensityPermille();
+        if(event.feedback.HasReactionTrack())++combat::impactReactionTrackObserved;
         if(event.route==combat::impact::Route::Paired){
             ++combat::impactPaired;
             const auto observed=animation::native_pair::Read(rt,heap,w.local,b.actor);
@@ -5557,7 +5558,8 @@ std::string NetworkStatus(){
         " · native effects dispatch "+std::to_string(combat::impactEffectsDispatched.load())+
         " · native impulse dispatch "+std::to_string(combat::impactImpulseDispatched.load())+
         " · native reaction dispatch "+std::to_string(combat::impactReactionDispatched.load())+
-        " · missing reaction dispatch "+std::to_string(combat::impactNoReactionDispatch.load());
+        " · missing reaction dispatch "+std::to_string(combat::impactNoReactionDispatch.load())+
+        " · native critical track observed "+std::to_string(combat::impactReactionTrackObserved.load());
     out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+
         " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+
