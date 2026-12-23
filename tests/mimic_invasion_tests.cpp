@@ -189,6 +189,7 @@ constexpr bool LocalImpactChangeTests(){
     using combat::impact::Change;
     return Change{100,70,100}.Valid()&&Change{100,70,100}.Loss()==30&&
         Change{100,70,100}.IntensityPermille()==300&&Change{20,0,100}.Terminal()&&
+        Change{100,90,100}.Valid()&&Change{100,90,100}.Loss()==10&&
         !Change{100,100,100}.Valid()&&!Change{100,101,100}.Valid()&&
         !Change{101,50,100}.Valid()&&!Change{10,-1,100}.Valid()&&
         Change{10000000,0,10000000}.IntensityPermille()==1000;

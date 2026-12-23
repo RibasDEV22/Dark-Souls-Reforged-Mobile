@@ -686,10 +686,11 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
                     feedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
                     feedback.stabilityRecovered=feedback.stabilityAfter==expected;
                 }
-                if(artificialHp||feedback.stabilityRecovered){
-                    contact->recovered={before,after,heap.Read<int32_t>(victim+0x38c)};
-                    contact->recoveredProfile=live.profile;
-                }
+                // Publish every independently confirmed ordinary local loss.
+                // Native HP application and artificial HP recovery share the
+                // same presentation evidence and must not replay a reaction.
+                contact->recovered={before,after,heap.Read<int32_t>(victim+0x38c)};
+                contact->recoveredProfile=live.profile;
             }
         }
         if(after==before){
@@ -845,14 +846,15 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
                 artificialHp=true;
             }
         }
-        if(after>=0&&after<before&&!protectedPair&&!(mode&1u)&&damage.candidates==1){
-            pairedFeedback.calculatedImpact=damage.candidateImpact;
+        const bool nativePairLoss=observed>=0&&observed<before;
+        if(after>=0&&after<before&&!protectedPair&&!(mode&1u)&&(damage.candidates==1||nativePairLoss)){
+            pairedFeedback.calculatedImpact=nativePairLoss?0:damage.candidateImpact;
             pairedFeedback.stabilityBefore=stabilityBefore;
             pairedFeedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
             pairedFeedback.hpRecovered=artificialHp;
             uint8_t stabilityGate=0;std::memcpy(&stabilityGate,reinterpret_cast<const void*>(rt.main.Addr(0x22cf65a)),1);
             const auto cap=heap.Read<int32_t>(victim+0x39c);
-            const bool suppress=damage.impactSuppressed||stabilityGate||cap!=stabilityCapBefore||after<=0;
+            const bool suppress=nativePairLoss||damage.impactSuppressed||stabilityGate||cap!=stabilityCapBefore||after<=0;
             const auto expected=impact::MissingStability(true,suppress,stabilityBefore,pairedFeedback.stabilityAfter,
                 cap,pairedFeedback.calculatedImpact);
             if(expected!=pairedFeedback.stabilityAfter){
@@ -860,7 +862,7 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
                 pairedFeedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
                 pairedFeedback.stabilityRecovered=pairedFeedback.stabilityAfter==expected;
             }
-            if(artificialHp||pairedFeedback.stabilityRecovered){
+            if(artificialHp||pairedFeedback.stabilityRecovered||nativePairLoss){
                 const auto current=ReadLivePlayerTable(rt,heap);
                 if(current&&current.local==victim&&current.manager==b.manager&&current.profile==live.profile&&verifiedParameter>=0){
                     using namespace animation::pair_clip;
