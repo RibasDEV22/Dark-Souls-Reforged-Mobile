@@ -645,6 +645,7 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
     // before using that contact as alternative action evidence.
     bool verified=false;
     int32_t verifiedParameter=-1;
+    unsigned verifiedSourceState=0;
     if(parameter&&localEndpoint){
         const auto pair=animation::native_pair::Read(rt,heap,local,replica);
         if(pair&&IsolatedAnimation(rt,heap,local,replica)&&
@@ -655,7 +656,9 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
             std::memcpy(&row,reinterpret_cast<const void*>(parameter),sizeof(row));
             std::memcpy(&id,reinterpret_cast<const void*>(parameter+8),sizeof(id));
             verified=node.address&&row==node.parameter&&id==node.param&&id==pair.param;
-            if(verified&&id<=0x7fffffffu)verifiedParameter=int32_t(id);
+            if(verified&&id<=0x7fffffffu){
+                verifiedParameter=int32_t(id);verifiedSourceState=pair.remoteState;
+            }
         }
     }
     Binding b{};
@@ -672,6 +675,20 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
     const int before=heap.Read<int32_t>(victim+0x388);
     const auto hp=heap.Read<int32_t>(victim+0x38c);
     if(before<=0||before>hp||hp>10000000)return rejected();
+    // Capture the exact local replica track, and only nominate a missing
+    // recipient clip if neither native recipient slot owns a request.
+    impact::PairVisual missingVisual{};
+    if(incoming&&verifiedParameter>=0){
+        using namespace animation::pair_clip;
+        const auto base=ReadPlan(rt,heap,verifiedParameter);
+        const auto source=CapturePairedTrack(heap,attacker,base,verifiedSourceState,28);
+        const auto plan=PhasePlan(base,source.phase);
+        if(source.phase>=0&&source.track.token>=0&&plan.Valid()&&source.track.time>=0.f&&source.track.time<=.70f){
+            const auto slots=InspectEntrySlots(heap,animation::Component(heap,victim),plan.recipient);
+            if(!slots.pending&&!slots.occupied&&!slots.matching)
+                missingVisual={source.track.id,plan.recipient,source.track.slot,source.track.token,source.phase};
+        }
+    }
     if(incoming){++pairContactIncoming;RecordIncomingContact(b,victim);}
     else ++pairContactOutgoing;
     IncomingPairScope visual(victim,attacker,incoming);
@@ -708,7 +725,16 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
                 ++pairContactIncomingHp;++pvpRecovery;++pvpLocalRecovery;
                 const auto current=ReadLivePlayerTable(rt,heap);
                 if(current&&current.local==victim&&current.manager==b.manager&&current.profile==live.profile&&verifiedParameter>=0)
-                    RecordLocalImpact(b,victim,current.profile,{before,after,hp},impact::Route::Paired,verifiedParameter);
+                {
+                    using namespace animation::pair_clip;
+                    if(missingVisual.Valid()){
+                        const auto track=ExactTrack(heap,attacker,missingVisual.source,missingVisual.slot);
+                        const auto slots=InspectEntrySlots(heap,animation::Component(heap,victim),missingVisual.recipient);
+                        if(!missingVisual.Matches(track.id,track.slot,track.token)||!std::isfinite(track.time)||track.time<0.f||track.time>.70f||
+                           slots.pending||slots.occupied||slots.matching)missingVisual={};
+                    }
+                    RecordLocalImpact(b,victim,current.profile,{before,after,hp},impact::Route::Paired,verifiedParameter,missingVisual);
+                }
             }
         }
         return result;
