@@ -6,6 +6,7 @@
 // in each local world. No forced HP writes or global protection overrides.
 namespace dsr::player_mimic::combat::authority {
 inline constexpr uint64_t kHitProcess=0x2d6b88,kHitApply=0x2d7adc,kSetHp=0x2cf8cc;
+inline constexpr uint64_t kHitEffects=0x2d85e0,kHitImpulse=0x2d9170,kHitReaction=0x2d9428;
 inline constexpr uint64_t kPairContact=0x2d6364,kPairContactCaller=0x319454,kPairContactCallerEnd=0x319568;
 inline constexpr uint64_t kHitEligibility=0x2d5eec,kHitEligibilityEnd=0x2d6020,kNativeFactionAllows=0x378884;
 inline std::atomic<unsigned> factionHooks{0},factionAllowed{0},factionBlocked{0},factionNativeRejected{0};
@@ -79,13 +80,16 @@ inline std::atomic<unsigned> npcInvaderLocalBlocked{0},npcInvaderReplicaBlocked{
 inline std::atomic<unsigned> pvpIncoming{0},pvpOutgoing{0},pvpIncomingReduced{0},pvpOutgoingReduced{0},pvpProcessed{0};
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
 inline std::atomic<unsigned> pvpNativeEntries{0},pvpNativeApply{0},pvpPolicyNative{0},pvpRecovery{0},pvpNoHp{0};
-inline std::atomic<unsigned> pvpLocalRecovery{0};
+inline std::atomic<unsigned> pvpLocalRecovery{0},presentationHooks{0};
 inline std::atomic<unsigned> pvpScopedAdmission{0},pvpPairAdmission{0},pvpIncomingNoHp{0},pvpOutgoingNoHp{0};
 // Authority is scoped to the actual native call stack, never a network
 // receipt or a wall-clock grace period. Identity is checked again on use.
 struct NativeContactScope {
     NativeContactKey key{};
     Binding binding{};
+    impact::Change recovered{};
+    impact::Feedback feedback{};
+    uintptr_t recoveredProfile=0;
     NativeContactScope* previous=nullptr;
     static inline thread_local NativeContactScope* current=nullptr;
     NativeContactScope(uintptr_t v,uintptr_t a,const void* payload,const Binding& b,bool enabled,bool pairDispatch=false):
@@ -98,6 +102,17 @@ struct NativeContactScope {
         for(auto* s=current;s;s=s->previous)
             if(s->key.Matches(v,a,reinterpret_cast<uintptr_t>(payload))&&SameBinding(s->binding,b))return true;
         return false;
+    }
+    static NativeContactScope* FindOrdinary(uintptr_t v,uintptr_t a,const void* payload,const Binding& b){
+        for(auto* s=current;s;s=s->previous)
+            if(!s->key.pairDispatch&&s->key.Matches(v,a,reinterpret_cast<uintptr_t>(payload))&&SameBinding(s->binding,b))return s;
+        return nullptr;
+    }
+    static void Presented(uintptr_t v,uintptr_t a,uintptr_t payload,impact::Stage stage){
+        for(auto* s=current;s;s=s->previous)
+            if(!s->key.pairDispatch&&s->key.Matches(v,a,payload)&&s->recovered.Valid()){
+                s->feedback.Mark(stage);return;
+            }
     }
     static bool MatchesPair(uintptr_t v,uintptr_t a,const Binding& b){
         for(auto* s=current;s;s=s->previous)
@@ -325,6 +340,27 @@ inline uintptr_t FactionAllows(uintptr_t attacker,uintptr_t victim){
     }
     return native;
 }
+inline int32_t CalculatedWord(const void* payload,size_t offset){
+    float value=0.f;std::memcpy(&value,static_cast<const std::byte*>(payload)+offset,sizeof(value));
+    return impact::CalculatedAmount(value);
+}
+inline bool LocalHpProtected(const Runtime& rt,const Heap& heap,uintptr_t victim,const void* payload,
+                             uint32_t hpFlags,uint32_t targetFlags,uint8_t worldFlags){
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId||!heap.Contains(victim,0x510))return true;
+    const auto controller=animation::Controller(heap,victim);
+    if(!controller)return true;
+    const auto flag=[](uintptr_t address){uint8_t value=0;std::memcpy(&value,reinterpret_cast<const void*>(address),1);return value!=0;};
+    const auto* bytes=static_cast<const uint8_t*>(payload);
+    const auto effects=heap.Read<uintptr_t>(victim+0x248);
+    // Native Apply also clamps protected terminal HP through this effect
+    // lookup. Use the same read-only query, with the original local manager.
+    const bool effectProtected=effects&&(!heap.Contains(effects,0x28)||!TextTarget(rt,rt.main.Addr(0x33e24c))||
+        (Call<uint64_t>(rt,0x33e24c,effects,0xebu)&1u));
+    return impact::ProtectedHp(hpFlags,targetFlags,
+        worldFlags||flag(rt.main.Addr(0x22cf658))||flag(rt.main.Addr(0x22cf661)),
+        (heap.Read<uint8_t>(controller+0xa0)&4u)!=0,
+        bytes&&(bytes[0x179]||bytes[0x17a]),effectProtected);
+}
 inline void Capture(const Runtime& rt,const Heap& heap,uintptr_t victim,const void* payload,uintptr_t flags){
     lastMode=uint32_t(flags);
     lastProtect=heap.Read<uint32_t>(victim+0x4b0);
@@ -336,14 +372,7 @@ inline void Capture(const Runtime& rt,const Heap& heap,uintptr_t victim,const vo
     lastWorldProtect=global;
     uint32_t bits=0;std::memcpy(&bits,static_cast<const std::byte*>(payload)+0x18c,4);
     lastDamageBits=bits;
-    int32_t value=0;std::memcpy(&value,&bits,4);
-    // Native packet serialization reads this word as a signed integer.
-    // Retain the raw bits; tolerate float representation for display only.
-    if(value<0||value>1000000){
-        float v=0;std::memcpy(&v,&bits,4);
-        value=std::isfinite(v)&&v>=0.f&&v<=1000000.f?int32_t(v):0;
-    }
-    lastDamage=value;
+    lastDamage=CalculatedWord(payload,0x18c);
 }
 inline bool IdlePairNode(const Heap& heap,uintptr_t actor){
     if(!heap.Contains(actor,0x510))return false;
@@ -451,6 +480,15 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
         // middle of an already authorized incoming native contact.
         NativeContactScope contact(victim,attacker,payload,accepted,incomingPvp);
         original(NativeHitMode(mode,authority));
+        // Apply recovers HP before the remaining native Process operations.
+        // Publish only after those operations return, with their actual
+        // dispatch evidence, and never replay their original descriptor.
+        if(contact.recovered.Valid()&&contact.recoveredProfile){
+            const auto live=ReadLivePlayerTable(rt,heap);
+            if(live&&live.local==victim&&live.profile==contact.recoveredProfile&&live.manager==accepted.manager&&
+               RegisteredMimic(rt,heap,live,attacker,accepted.profile,accepted.key)&&FreshBinding(accepted))
+                RecordLocalImpact(accepted,victim,live.profile,contact.recovered,impact::Route::Ordinary,-1,{},contact.feedback);
+        }
     }
     // Capture real reciprocal entry immediately; the frame sampler can
     // miss state 1/2 if the native controller advances in this same frame.
@@ -519,6 +557,13 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     const int accountedBefore=pairLedger?pairLedger->accounted:0;
     const bool nativePairDamage=pvp&&NativePairDamagePath(static_cast<const uint8_t*>(payload)[0xb5],
         bool(livePair),pairLedger!=nullptr);
+    const int32_t stabilityBefore=pvp&&incoming?heap.Read<int32_t>(victim+0x398):0;
+    const int32_t stabilityCapBefore=pvp&&incoming?heap.Read<int32_t>(victim+0x39c):0;
+    const auto hpFlagsBefore=heap.Read<uint32_t>(victim+0x4b0);
+    uint32_t targetFlagsBefore=0;std::memcpy(&targetFlagsBefore,reinterpret_cast<const void*>(victim+0x275),4);
+    uint8_t worldFlagsBefore=0;std::memcpy(&worldFlagsBefore,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
+    const auto* payloadBytes=static_cast<const uint8_t*>(payload);
+    const bool descriptorProtectedBefore=pvp&&incoming&&(payloadBytes[0x179]||payloadBytes[0x17a]);
     Capture(rt,heap,victim,payload,mode);
     // No reinterpretation or threshold can veto a legitimate native hit.
     // Preserve invulnerability and all other native checks. Apply only once.
@@ -539,12 +584,15 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
         // Offline diagnostics retain their existing recovery. Online recovery
         // is scoped to the actual local player and the current native contact.
         const bool owner=authority==HitAuthority::Offline;
-        int32_t damage=0;std::memcpy(&damage,static_cast<const std::byte*>(payload)+0x18c,4);
+        int32_t legacyDamage=0;std::memcpy(&legacyDamage,static_cast<const std::byte*>(payload)+0x18c,4);
+        // Preserve the offline diagnostic path. Online PvP uses the actual
+        // calculated float field consumed by the native application.
+        const int32_t damage=owner?legacyDamage:CalculatedWord(payload,0x18c);
         uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
         uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
         // Revalidate the registered pair after the native call. A native
         // setter (including an unchanged value) is authoritative; do not
-        // bypass it. Unknown/nonzero protection words disable recovery.
+        // bypass it. The online gate uses the verified native protection bits.
         const bool valid=owner&&hpHooks.load()==2&&Eligible(rt,heap,victim,attacker)==authority;
         if(nativePairDamage&&owner&&before==after&&damage>0&&!hit.scope.setterCalled)++pairNativeRecoverySkipped;
         const auto hpFlags=heap.Read<uint32_t>(victim+0x4b0);
@@ -553,7 +601,8 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
         if(incoming&&OnlineHit(authority)&&pairLedger&&pairLedger->localIncoming&&
            NativeContactScope::MatchesPair(victim,attacker,accepted))
             pairLedger->Offer((mode&1u)||hit.scope.setterCalled||after!=before||
-                hpFlags||targetFlags||worldFlags?0:damage);
+                descriptorProtectedBefore||LocalHpProtected(rt,heap,victim,payload,hpFlags|hpFlagsBefore,
+                    targetFlags|targetFlagsBefore,worldFlags|worldFlagsBefore)?0:damage);
         bool localOnline=false;
         if(OnlineHit(authority)&&incoming&&!nativePairDamage&&hpHooks.load()==2){
             const auto live=ReadLivePlayerTable(rt,heap);
@@ -562,23 +611,52 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
             localOnline=live&&live.local==victim&&before>0&&before<=maxHp&&maxHp<=10000000&&
                 Eligible(rt,heap,victim,attacker,&checked,payload)==authority&&SameBinding(accepted,checked);
         }
-        const bool scoped=localOnline&&NativeContactScope::Matches(victim,attacker,payload,accepted);
+        auto* contact=localOnline?NativeContactScope::FindOrdinary(victim,attacker,payload,accepted):nullptr;
+        const bool scoped=contact&&!contact->recovered.Valid();
+        const bool protectedLocal=scoped&&(descriptorProtectedBefore||
+            LocalHpProtected(rt,heap,victim,payload,hpFlags|hpFlagsBefore,targetFlags|targetFlagsBefore,
+                worldFlags|worldFlagsBefore));
         const bool recoverLocal=invasion::RecoverLocalPvpHit(localOnline,scoped,(mode&1u)!=0,nativePairDamage,
-            hit.scope.setterCalled,before,after,damage,hpFlags,targetFlags,worldFlags);
+            hit.scope.setterCalled,before,after,damage,protectedLocal?1u:0u,0,0);
         const bool recoverOffline=invasion::RecoverPlayerHit(valid&&!nativePairDamage,
             hit.scope.setterCalled,before,after,damage,hpFlags,targetFlags,worldFlags);
+        bool artificialHp=false;
         if(recoverOffline||recoverLocal){
             const bool terminal=damage>=before&&hit.scope.deferReplica&&StageTerminal(heap,accepted);
             Call(rt,kSetHp,victim,terminal?1:damage>=before?0:before-damage);
             after=terminal?0:heap.Read<int32_t>(victim+0x388);
             if(after<before){
                 ++pvpRecovery;
-                if(recoverLocal){
-                    ++pvpLocalRecovery;
-                    const auto live=ReadLivePlayerTable(rt,heap);
-                    if(live&&live.local==victim&&live.manager==accepted.manager)
-                        RecordLocalImpact(accepted,victim,live.profile,{before,after,heap.Read<int32_t>(victim+0x38c)},
-                            impact::Route::Ordinary);
+                if(recoverLocal){++pvpLocalRecovery;artificialHp=true;}
+            }
+        }
+        // Impact recovery is independent of whether HP was native or
+        // artificial. Both require an actual confirmed local HP loss and
+        // the very same independently validated ordinary contact.
+        if(scoped&&!protectedLocal&&!(mode&1u)&&after>=0&&after<before){
+            const auto live=ReadLivePlayerTable(rt,heap);
+            if(live&&live.local==victim&&live.manager==accepted.manager){
+                const auto* bytes=static_cast<const uint8_t*>(payload);
+                const auto stabilityAfter=heap.Read<int32_t>(victim+0x398);
+                const auto cap=heap.Read<int32_t>(victim+0x39c);
+                impact::Feedback feedback{CalculatedWord(payload,0x190),stabilityBefore,stabilityAfter};
+                feedback.hpRecovered=artificialHp;
+                uint8_t stabilityGate=0;std::memcpy(&stabilityGate,reinterpret_cast<const void*>(rt.main.Addr(0x22cf65a)),1);
+                // Native stability is retained whenever it changed, or
+                // when the native calculation marked guard/stagger/reset.
+                const bool suppress=stabilityGate||cap!=stabilityCapBefore||
+                    ((hpFlags|hpFlagsBefore)&(1u<<10))||bytes[0x114]||
+                    bytes[0x174]||bytes[0x175]||bytes[0x179]||bytes[0x17a]||after<=0;
+                const auto expected=impact::MissingStability(true,suppress,stabilityBefore,stabilityAfter,
+                    cap,feedback.calculatedImpact);
+                if(expected!=stabilityAfter){
+                    Write<int32_t>(victim+0x398,expected);
+                    feedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
+                    feedback.stabilityRecovered=feedback.stabilityAfter==expected;
+                }
+                if(artificialHp||feedback.stabilityRecovered){
+                    contact->recovered={before,after,heap.Read<int32_t>(victim+0x38c)};
+                    contact->recoveredProfile=live.profile;contact->feedback=feedback;
                 }
             }
         }
@@ -717,8 +795,9 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
         uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
         uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
         const auto hpFlags=heap.Read<uint32_t>(victim+0x4b0);
+        const bool protectedPair=LocalHpProtected(rt,heap,victim,nullptr,hpFlags,targetFlags,worldFlags);
         if(invasion::RecoverLocalPairedPvpHit(localOnline,verified,(mode&1u)!=0,
-            damage.candidates,damage.setterCalled,before,observed,damage.candidateDamage,hpFlags,targetFlags,worldFlags)){
+            damage.candidates,damage.setterCalled,before,observed,damage.candidateDamage,protectedPair?1u:0u,0,0)){
             Call(rt,kSetHp,victim,damage.candidateDamage>=before?0:before-damage.candidateDamage);
             const auto after=heap.Read<int32_t>(victim+0x388);
             if(after<before){
@@ -733,7 +812,8 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
                         if(!missingVisual.Matches(track.id,track.slot,track.token)||!std::isfinite(track.time)||track.time<0.f||track.time>.70f||
                            slots.pending||slots.occupied||slots.matching)missingVisual={};
                     }
-                    RecordLocalImpact(b,victim,current.profile,{before,after,hp},impact::Route::Paired,verifiedParameter,missingVisual);
+                    impact::Feedback feedback{};feedback.hpRecovered=true;
+                    RecordLocalImpact(b,victim,current.profile,{before,after,hp},impact::Route::Paired,verifiedParameter,missingVisual,feedback);
                 }
             }
         }
@@ -762,6 +842,13 @@ inline void ObserveHp(uintptr_t victim,int32_t value){
         }
     }
     Call(rt,kSetHp,victim,value);
+}
+template<uint64_t Offset,impact::Stage Stage>
+inline void Present(uintptr_t victim,uintptr_t attacker,uintptr_t payload,uintptr_t arg4,
+                    uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
+    const auto& rt=GetRuntime();
+    dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(Offset)),victim,attacker,payload,arg4,arg5,arg6,arg7,arg8);
+    NativeContactScope::Presented(victim,attacker,payload,Stage);
 }
 inline bool Patch(Runtime& rt,uint64_t site,uint64_t target,const void* hook,bool tail=false){
     if(!site||!TextTarget(rt,rt.main.Addr(target)))return false;
@@ -819,6 +906,24 @@ inline void Install(Runtime& rt){
             if(pc>=kHitProcess&&pc<0x2d6ea0)pairProcessApplyHook=true;
         }
     }
+    // Observe the original Process continuation only. All three native
+    // routines receive the original descriptor/arguments and run once at
+    // their original call sites; never dispatch a second effect or reaction.
+    if(rt.main_nso.build_id_hex==player_reader::kSwitch100BuildId){
+        for(uint64_t pc=kHitProcess;pc<0x2d6ea0;pc+=4){
+            if(!TextTarget(rt,rt.main.Addr(pc))||pc+4>rt.main_nso.image.size())break;
+            uint32_t op=0,pristine=0;
+            std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+            std::memcpy(&pristine,rt.main_nso.image.data()+pc,4);
+            if(op!=pristine||(op&0xfc000000u)!=0x94000000u)continue;
+            const auto target=int64_t(pc)+int64_t(static_cast<int32_t>(op<<6)>>6)*4;
+            const void* observer=nullptr;
+            if(target==int64_t(kHitEffects))observer=reinterpret_cast<const void*>(&Present<kHitEffects,impact::Stage::Effects>);
+            else if(target==int64_t(kHitImpulse))observer=reinterpret_cast<const void*>(&Present<kHitImpulse,impact::Stage::Impulse>);
+            else if(target==int64_t(kHitReaction))observer=reinterpret_cast<const void*>(&Present<kHitReaction,impact::Stage::Reaction>);
+            if(observer&&Patch(rt,pc,uint64_t(target),observer))++presentationHooks;
+        }
+    }
     // Observe both native HP-setter call sites inside application, not globally.
     for(uint64_t pc=0x2d7adc;pc<0x2d807c;pc+=4){
         if(!TextTarget(rt,rt.main.Addr(pc)))break;
@@ -849,6 +954,7 @@ inline std::string StatusLine(){
         " · entradas "+std::to_string(processHits.load())+" · hits "+std::to_string(applyHits.load())+
         " · modo visual "+std::to_string(visualHits.load())+
         " · setters "+std::to_string(setterCalls.load())+" (hooks "+std::to_string(hpHooks.load())+"/2)"+
+        " · presentation hooks "+std::to_string(presentationHooks.load())+"/4"+
         " · HP reduzido "+std::to_string(hpChanged.load())+" · HP inalterado "+std::to_string(hpUnchanged.load())+
         "\nHit online · autoridade "+std::string(netEnabled.load()?(netHosting.load()?"host":"cliente local"):"sem sessão")+
         " · entradas "+std::to_string(hostProcessHits.load())+" · hits "+std::to_string(hostApplyHits.load())+
