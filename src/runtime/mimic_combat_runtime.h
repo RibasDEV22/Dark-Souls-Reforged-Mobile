@@ -245,7 +245,7 @@ inline bool ConsumeAppliedReaction(const Binding& b,uintptr_t victim,Clock::time
        contact.generation!=b.generation||contact.map!=b.map||
        contact.at==Clock::time_point{}||now<contact.at||now-contact.at>std::chrono::milliseconds(900))return false;
     const auto joined=ExactAppliedWitness(r,b,victim,now)?r:AppliedPairDamage{};
-    if(joined.sequence!=seq||joined.reaction!=reaction)return false;
+    if(!ExactAppliedWitness(joined,b,victim,now)||joined.sequence!=seq||joined.reaction!=reaction)return false;
     // Visual authorization only, backed by a fresh local native contact.
     if(d.reaction<0)++detachedReactionUsed;
     d={};r={};contact={};++pairProofNative;return true;
