@@ -88,7 +88,16 @@ template<std::size_t Capacity=16> struct Journal {
     std::array<Event,Capacity> items{};
     std::size_t count=0;
     bool Push(const Event& e){
-        if(!e.Valid()||count>=Capacity)return false;
+        if(!e.Valid())return false;
+        // A full queue must not let expired presentation events starve fresh hits.
+        std::size_t write=0;
+        for(std::size_t i=0;i<count;++i){
+            const auto& prior=items[i];
+            if(prior.epoch==e.epoch&&prior.Fresh(e.at))items[write++]=prior;
+        }
+        for(std::size_t i=write;i<count;++i)items[i]={};
+        count=write;
+        if(count>=Capacity)return false;
         items[count++]=e;return true;
     }
     Journal Take(){auto result=*this;Clear();return result;}
