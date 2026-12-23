@@ -41,6 +41,9 @@ struct LocalState {
     std::array<int32_t,2> lastClipLayer{-1,-1};
     std::array<Clock::time_point,2> lastClipAttempt{};
     std::array<int32_t,29> lastEventIds{};
+    std::array<int32_t,2> defenseRequest{-1,-1},defenseToken{-1,-1};
+    std::array<bool,2> defenseLoop{};
+    std::array<Clock::time_point,2> defenseRetry{};
     std::array<int32_t,2> attackTrackToken{-1,-1},attackTrackId{-1,-1};
     pair_clip::VisualRepair localPairVisual{};
     int lastUnpairedToken=-1;

@@ -121,3 +121,9 @@ A missing timed source sample or unresolved/pending native clock temporarily den
 
 ### Recipient echo handoff
 A locally observed reciprocal recipient clip now records its actual destination track(s) per phase. The passive writer retires matching timed victim snapshots in the existing per-layer token ledger, and the ordinary writer filters a delayed copy of the same occurrence before arbitration. Correlation requires the exact phase recipient clip, special slot, one-shot clock and bounded relative start; a new source action or unrelated layer is not globally blocked. If the native nodes release before the confirmed recipient clock, the passive writer retains presentation only for that actual track within the existing 3.5 s cap. Graph/peer/session changes clear visual correlation; ordinary same-graph lease resets retain it. No damage, packet, native dispatch or clip-selection changes. The passive graph diagnostics expose retired recipient echo tokens.
+
+
+### Offline defensive replay
+The Runtime panel offers an independent defensive replay toggle. Spawn a normal offline bot, then capture guard and parry separately while standing still. Each capture starts after 800 ms and lasts four seconds. Hold guard or repeat parry during the window. Reopen the panel and enable defensive synchronization. Repeat the capture when changing equipment if its animation requests differ. Captures are bounded and kept only for the current game process.
+
+Only observed native requests on the principal body slots are eligible. The bot releases owned guard loops when the source leaves the captured action. Paired actions retain native ownership, and multiplayer behavior is unchanged. This is animation replay; it does not synthesize damage, parry success, stamina or effects. Verify guard hold/release and repeated parry on device.

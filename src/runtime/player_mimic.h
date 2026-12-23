@@ -22,6 +22,8 @@ inline constexpr size_t kNetworkActionFrameWords=kNetworkRoleFrameWords+1+kNetwo
 bool SetWanted(bool wanted,bool invader=false,int palette=-1);
 bool MimicPendingOrPresent();
 void SetReplayAttacks(bool enabled);
+void SetReplayDefense(bool enabled);
+int DefenseCapture(int kind); // 0 status, 1 guard, 2 parry
 void SetNetwork(bool enabled);
 int32_t ClientReturn(int32_t action);
 int32_t VictoryBanner(int32_t action);

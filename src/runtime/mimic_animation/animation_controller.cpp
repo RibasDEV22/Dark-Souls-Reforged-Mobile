@@ -26,7 +26,7 @@ bool OfflineAttackKey(int id){
         default:return false;
     }
 }
-void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& active,bool following,Clock::time_point now) {
+void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& active,bool following,Clock::time_point now,const DefenseCatalog* reserved=nullptr) {
     if(!IsolatedAnimation(rt,heap,local,entity)){ClearAnimation();return;}
     const auto sc=Component(heap,local),dc=Component(heap,entity);
     const auto src=Slots(heap,sc),dst=Slots(heap,dc);
@@ -50,6 +50,7 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
         if(active.attackTrackToken[layer]==t.token&&active.attackTrackId[layer]==t.id)continue;
         const int slot=layer==0?0:14;
         const auto key=heap.Read<int32_t>(src+size_t(slot)*0xa8);
+        if(reserved&&reserved->Contains({slot,key}))continue;
         const int request=OfflineAttackKey(key)&&Call<int>(rt,kAnimationKeyValid,dp,key)?key:t.id;
         if(!Call<int>(rt,kAnimationKeyValid,dp,request))continue;
         if(active.lastEvents[slot]!=Clock::time_point{}&&now-active.lastEvents[slot]<std::chrono::milliseconds(200))continue;
@@ -76,7 +77,7 @@ void ReplayAnimations(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr
     }
     for(const auto& cmd:due){
         if(cmd.source!=src||now-cmd.time>std::chrono::milliseconds(300)||
-           !OfflineAttackKey(cmd.key)||(cmd.flag&1)||cmd.kind==AnimationCommand::Kind::Overlay){
+           (reserved&&reserved->Contains({cmd.slot,cmd.key}))||!OfflineAttackKey(cmd.key)||(cmd.flag&1)||cmd.kind==AnimationCommand::Kind::Overlay){
             ++animationSkipped;continue;
         }
         if(cmd.key>=0&&!Call<int>(rt,kAnimationKeyValid,dp,cmd.key)){
@@ -327,10 +328,70 @@ void ReconcileTimeline(const Heap& heap,uintptr_t local,uintptr_t dc,uintptr_t d
 } // namespace
 void ResetLocalHistory(LocalState& state,bool full){
     state.clips.clear();state.lastClip.fill(-1);
-    if(full){state.localPairVisual={};state.lastUnpairedToken=-1;state.lastManualSourceTick=0;state.lastEvents.fill({});state.lastReplay={};state.lastCommands.fill(std::nullopt);state.attackTrackId.fill(-1);state.attackTrackToken.fill(-1);}
+    if(full){state.defenseRequest.fill(-1);state.defenseToken.fill(-1);state.defenseLoop.fill(false);state.defenseRetry={};state.localPairVisual={};state.lastUnpairedToken=-1;state.lastManualSourceTick=0;state.lastEvents.fill({});state.lastReplay={};state.lastCommands.fill(std::nullopt);state.attackTrackId.fill(-1);state.attackTrackToken.fill(-1);}
 }
-void ReplayLocalAttacks(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,Clock::time_point spawned,Clock::time_point now){
-    ReplayAnimations(rt,heap,local,entity,state,false,now);
+// Capture only the local player's observed native requests after the user
+// explicitly labels a stationary guard or parry demonstration.
+void SampleOfflineDefense(const Heap& heap,uintptr_t local,DefenseSet& destination,
+                          std::array<DefenseKey,2>& baseline,bool& initialized){
+    const auto component=Component(heap,local), slots=Slots(heap,component);
+    if(!slots||!SlotPool(heap,slots))return;
+    std::array<DefenseKey,2> current{};
+    for(size_t i=0;i<2;++i){
+        const int slot=i==0?0:14;
+        const auto t=ReadTimeline(heap,component,slot);
+        const int key=heap.Read<int32_t>(slots+size_t(slot)*0xa8);
+        if(!initialized||(t.id>=0&&t.state>=0&&t.state<3&&t.token>=0))
+            current[i]={slot,key};
+    }
+    if(!initialized){baseline=current;initialized=true;return;}
+    for(size_t i=0;i<2;++i)
+        if(current[i].Valid()&&!(current[i]==baseline[i]))destination.Add(current[i]);
+}
+
+void ReplayLocalDefense(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,
+                        LocalState& state,const DefenseCatalog& catalog,Clock::time_point now){
+    if(!IsolatedAnimation(rt,heap,local,entity))return;
+    const auto sc=Component(heap,local),dc=Component(heap,entity);
+    const auto src=Slots(heap,sc),dst=Slots(heap,dc),pool=SlotPool(heap,dst);
+    if(!src||!dst||src==dst||!pool)return;
+    const auto owned=[&](){return IsolatedAnimation(rt,heap,local,entity)&&
+        Component(heap,local)==sc&&Component(heap,entity)==dc&&
+        Slots(heap,sc)==src&&Slots(heap,dc)==dst&&SlotPool(heap,dst)==pool;};
+    for(size_t i=0;i<2;++i){
+        const int slot=i==0?0:14;
+        const auto record=dst+size_t(slot)*0xa8;
+        const int key=heap.Read<int32_t>(src+size_t(slot)*0xa8);
+        const auto t=ReadTimeline(heap,sc,slot);
+        const bool live=t.id>=0&&t.token>=0&&t.state>=0&&t.state<3;
+        if(!live||!catalog.Contains({slot,key})){
+            // Release only a loop that this path actually submitted, and only
+            // while the destination still contains that exact request.
+            if(state.defenseLoop[i]&&state.defenseRequest[i]>=0&&
+               heap.Read<int32_t>(record)==state.defenseRequest[i]&&SlotLoops(heap,dst,slot)&&owned())
+                Call<uint64_t>(rt,kNativePlay,dst,-1,slot,0,0,0.f,0.f);
+            state.defenseRequest[i]=-1;state.defenseToken[i]=-1;state.defenseLoop[i]=false;
+            continue;
+        }
+        const bool loop=SlotLoops(heap,src,slot);
+        if(state.defenseRequest[i]==key&&state.defenseToken[i]==t.token)continue;
+        if(now<state.defenseRetry[i])continue;
+        // One-shots must be observed near entry. Never restart a late clip.
+        if(!loop&&(t.time<0.f||t.time>.45f))continue;
+        if(!Call<int>(rt,kAnimationKeyValid,pool,key)||!owned())continue;
+        const auto current=ReadTimeline(heap,dc,slot);
+        if(heap.Read<int32_t>(record)==key&&current.id>=0&&current.state>=0&&current.state<3&&current.loop==loop){
+            state.defenseRequest[i]=key;state.defenseToken[i]=t.token;state.defenseLoop[i]=loop;
+            continue;
+        }
+        const auto handle=Call<uint64_t>(rt,kNativePlay,dst,key,slot,int(loop),0,.1f,0.f);
+        if(uint32_t(handle>>32)>28){state.defenseRetry[i]=now+std::chrono::milliseconds(150);continue;}
+        state.defenseRequest[i]=key;state.defenseToken[i]=t.token;state.defenseLoop[i]=loop;
+        ++animationReplayed;
+    }
+}
+void ReplayLocalAttacks(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,Clock::time_point spawned,Clock::time_point now,const DefenseCatalog* reserved){
+    ReplayAnimations(rt,heap,local,entity,state,false,now,reserved);
     EnsureAnimationUpdate(rt,heap,local,entity,state,spawned,now);
 }
 void TickLocalPassive(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,Clock::time_point spawned,Clock::time_point now){

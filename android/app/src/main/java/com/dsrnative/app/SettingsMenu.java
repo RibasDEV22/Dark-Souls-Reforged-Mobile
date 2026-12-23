@@ -139,6 +139,8 @@ public final class SettingsMenu {
     static native boolean nativePlayerMimicMode(boolean enabled,int palette);
     static native boolean nativePlayerMimicPresent();
     static native void nativePlayerMimicAttacks(boolean enabled);
+    static native void nativePlayerMimicDefense(boolean enabled);
+    static native int nativePlayerMimicDefenseCapture(int kind);
     static native long[] nativePlayerHealth();
     static native void nativeNetworkEnabled(boolean enabled);
     static native int nativeClientReturn(int action);

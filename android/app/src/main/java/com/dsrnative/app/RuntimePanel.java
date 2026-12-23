@@ -30,7 +30,7 @@ final class RuntimePanel {
     private int estusScanToken;
     private String estusAssets = "RomFS ainda não verificado.";
     private boolean wanted, foreground, pinned, closed;
-    private boolean mimicDraft, mimicAttacks;
+    private boolean mimicDraft, mimicAttacks, mimicDefense;
     private static final int[] PHANTOM_PALETTES={-1,3,2,16,20,1,4,5,7,8,9,10,11,12,13,14,15,17,18,19,21};
     private int mimicMode=0;
     private String mimicModeLabel(){
@@ -216,11 +216,28 @@ final class RuntimePanel {
             SettingsMenu.nativePlayerMimicAttacks(mimicAttacks);
             follow.setText(attackLabel());
         });
-        body.addView(EnhancedDialog.text(activity, "Bot offline independente. Copia a ficha apenas no spawn; vida, posição, equipamentos e efeitos não são espelhados. Repetir ataques é opcional.", 12, SettingsMenu.TEXT));
+        LinearLayout defenseRow = new LinearLayout(activity);
+        body.addView(defenseRow);
+        TextView defense = button(defenseRow, defenseLabel(), null);
+        defense.setOnClickListener(v -> {
+            if(!activity.developerActive()||activity.multiplayer().room!=null)return;
+            mimicDefense=!mimicDefense;
+            SettingsMenu.nativePlayerMimicDefense(mimicDefense);
+            defense.setText(defenseLabel());
+        });
+        LinearLayout captureRow = new LinearLayout(activity);
+        body.addView(captureRow);
+        button(captureRow,"Capturar defesa",()->beginDefenseCapture(1));
+        button(captureRow,"Capturar parry",()->beginDefenseCapture(2));
+        int defenseInfo=SettingsMenu.nativePlayerMimicDefenseCapture(0);
+        body.addView(EnhancedDialog.text(activity,"Defesa capturada: "+(defenseInfo&255)+
+            " · Parry: "+((defenseInfo>>8)&255)+
+            ". Com o bot ativo, capture cada ação separadamente, parado e sem atacar. Os dados duram até fechar o jogo.",12,SettingsMenu.TEXT));
+        body.addView(EnhancedDialog.text(activity, "Bot offline independente. Copia a ficha apenas no spawn; vida, posição, equipamentos e efeitos não são espelhados. Ataques e defesa têm opções separadas.", 12, SettingsMenu.TEXT));
         body.addView(EnhancedDialog.text(activity,"World Research: com a aquisição ligada, teste portas/alavancas e consulte as transições ObjAct e animações solicitadas no relatório. Somente leitura, inclusive offline.",12,SettingsMenu.TEXT));
         LinearLayout hacRow=new LinearLayout(activity);body.addView(hacRow);
         button(hacRow,"HAC · testar EZ1 (bot)",()->{
-            if(!activity.developerActive()||activity.multiplayer().room!=null||!mimicDraft||mimicMode!=0||mimicAttacks){android.widget.Toast.makeText(activity,"Teste exige bot normal offline, ataques OFF e nenhuma sala.",android.widget.Toast.LENGTH_LONG).show();return;}
+            if(!activity.developerActive()||activity.multiplayer().room!=null||!mimicDraft||mimicMode!=0||mimicAttacks||mimicDefense){android.widget.Toast.makeText(activity,"Teste exige bot normal offline, ataques OFF e nenhuma sala.",android.widget.Toast.LENGTH_LONG).show();return;}
             start(false);SettingsMenu.nativeHacTrial();if(dialog!=null)dialog.dismiss();
             android.widget.Toast.makeText(activity,"Teste experimental armado por 8 s. Movimente-se normalmente.",android.widget.Toast.LENGTH_LONG).show();
         });
@@ -253,6 +270,32 @@ final class RuntimePanel {
         return mimicDraft ? "Remover bot offline" : "Spawnar bot offline";
     }
 
+    private String defenseLabel() {
+        return mimicDefense ? "Sincronizar defesa: ON" : "Sincronizar defesa: OFF";
+    }
+
+    private void beginDefenseCapture(int kind) {
+        if(!activity.developerActive()||activity.multiplayer().room!=null||!mimicDraft||mimicMode!=0){
+            android.widget.Toast.makeText(activity,"Ative o bot normal offline primeiro.",android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        if(SettingsMenu.nativePlayerMimicDefenseCapture(kind)<0){
+            android.widget.Toast.makeText(activity,"Aguarde o bot aparecer e tente novamente.",android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        if(dialog!=null)dialog.dismiss();
+        android.widget.Toast.makeText(activity,kind==1?
+            "Fique parado e segure a defesa por alguns segundos.":
+            "Fique parado e faça parry algumas vezes.",android.widget.Toast.LENGTH_LONG).show();
+        ui.postDelayed(()->{
+            int result=SettingsMenu.nativePlayerMimicDefenseCapture(0);
+            String message=(result&(1<<16))!=0?"Captura ainda aguardando o jogo.":
+                (result&(1<<17))!=0?"Nenhuma ação nova capturada. Tente novamente.":
+                "Captura concluída. Defesa "+(result&255)+" · Parry "+((result>>8)&255);
+            android.widget.Toast.makeText(activity,message,android.widget.Toast.LENGTH_LONG).show();
+        },5500);
+    }
+
     private String attackLabel() {
         return mimicAttacks ? "Reproduzir ataques: ON" : "Reproduzir ataques: OFF";
     }
@@ -263,6 +306,7 @@ final class RuntimePanel {
         }
         if(enabled)SettingsMenu.refreshDeveloperAccess(activity);
         SettingsMenu.nativePlayerMimicAttacks(mimicAttacks);
+        SettingsMenu.nativePlayerMimicDefense(mimicDefense);
         if(!SettingsMenu.nativePlayerMimicMode(enabled,PHANTOM_PALETTES[mimicMode])){
             if(enabled)android.widget.Toast.makeText(activity,"Pedido recusado. Confira o diagnóstico e a versão do jogo.",android.widget.Toast.LENGTH_LONG).show();
             return !enabled;
@@ -382,8 +426,9 @@ final class RuntimePanel {
     void stopOfflineBot(){
         SettingsMenu.nativeWalkingEstus(0);
         if(activity.multiplayer().room!=null) { if(estusCapture.active()) pinned=false; estusCapture.stop(); cancelEstusScan(); updateOverlay(); }
-        try {setMimic(false);if(mimicAttacks)SettingsMenu.nativePlayerMimicAttacks(false);} catch(RuntimeException|UnsatisfiedLinkError ignored){}
-        mimicDraft=false;mimicAttacks=false;
+        try {setMimic(false);if(mimicAttacks)SettingsMenu.nativePlayerMimicAttacks(false);
+            if(mimicDefense)SettingsMenu.nativePlayerMimicDefense(false);} catch(RuntimeException|UnsatisfiedLinkError ignored){}
+        mimicDraft=false;mimicAttacks=false;mimicDefense=false;
         if(mimicButton!=null)mimicButton.setText(mimicLabel());
         schedule();
     }

@@ -92,7 +92,15 @@ bool wantedInvader=false; // mutex
 int wantedPalette=-1; // render-only debug palette, never a save/body value
 Clock::time_point offlineRetry{},offlineDeadline{};
 bool spawnRetryable=false; // frame thread
-std::atomic<bool> replayBotAttacks{false};
+std::atomic<bool> replayBotAttacks{false},replayBotDefense{false};
+animation::DefenseCatalog defenseCatalog;
+struct DefenseRecording {
+    int kind=0;
+    Clock::time_point begin{},end{};
+    animation::DefenseSet sample{};
+    std::array<animation::DefenseKey,2> baseline{};
+    bool initialized=false,failed=false;
+} defenseRecording;
 struct Pose {
     Clock::time_point time;
     std::array<float, 4> rotation, position;
@@ -1152,10 +1160,30 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
     }
     if(now-active.spawned<std::chrono::milliseconds(500))return;
     const bool attacks=replayBotAttacks.load();
+    const bool defense=replayBotDefense.load();
+    if(defenseRecording.kind){
+        if(now>=defenseRecording.end){
+            defenseRecording.failed=defenseRecording.sample.count==0;
+            if(!defenseRecording.failed){
+                if(defenseRecording.kind==1)defenseCatalog.guard=defenseRecording.sample;
+                else defenseCatalog.parry=defenseRecording.sample;
+            }
+            defenseRecording.kind=0;
+        }else if(now>=defenseRecording.begin){
+            animation::SampleOfflineDefense(heap,world.local,defenseRecording.sample,
+                defenseRecording.baseline,defenseRecording.initialized);
+        }
+    }
     if(active.following!=attacks){
         active.following=attacks;
         animation::ClearAnimation();
+        const auto defenseRequests=active.animation.defenseRequest;
+        const auto defenseTokens=active.animation.defenseToken;
+        const auto defenseLoops=active.animation.defenseLoop;
         animation::ResetLocalHistory(active.animation,true);
+        active.animation.defenseRequest=defenseRequests;
+        active.animation.defenseToken=defenseTokens;
+        active.animation.defenseLoop=defenseLoops;
     }
     // Refresh only the bot binding lifetime, never the player's attributes.
     // The imported inventory has no native index, so retain the bot's own
@@ -1176,16 +1204,27 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
         // Drop queued mirror commands instead of interrupting its timeline.
         animation::ClearAnimation();
         animation::TickLocalPassive(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
-    }else if(attacks&&heap.Read<int32_t>(world.local+0x388)>0)
-        animation::ReplayLocalAttacks(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
-    else if(attacks)animation::ClearAnimation();
+    }else if(defenseRecording.kind){
+        const animation::DefenseCatalog empty{};
+        animation::ReplayLocalDefense(runtime,heap,world.local,active.entity,active.animation,empty,now);
+        animation::ClearAnimation();
+    }else if(heap.Read<int32_t>(world.local+0x388)>0){
+        if(attacks)animation::ReplayLocalAttacks(runtime,heap,world.local,active.entity,active.animation,active.spawned,now,defense?&defenseCatalog:nullptr);
+        else animation::ClearAnimation();
+        const animation::DefenseCatalog empty{};
+        if(defense||active.animation.defenseRequest[0]>=0||active.animation.defenseRequest[1]>=0)
+            animation::ReplayLocalDefense(runtime,heap,world.local,active.entity,active.animation,defense?defenseCatalog:empty,now);
+        if(!attacks&&defense)animation::TickLocalPassive(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
+    }else animation::ClearAnimation();
     // No pose, HP, equipment, effects or locomotion copying after spawn.
     if(now>=active.nextReport){
         active.nextReport=now+std::chrono::seconds(2);
         const auto hp=heap.Read<std::array<int32_t,2>>(active.entity+0x388);
         LOGI("PlayerMimic","offline bot key=%d hp=%d/%d attacks=%d",active.key,hp[0],hp[1],int(attacks));
     }
-    status=attacks?"bot offline · repetir ataques ON":"bot offline · independente";
+    status=defenseRecording.kind?"bot offline · capturando defesa":
+        defense?"bot offline · sincronização defensiva ON":
+        attacks?"bot offline · repetir ataques ON":"bot offline · independente";
 }
 
 void Tick(const Runtime& runtime) {
@@ -5244,7 +5283,7 @@ bool SetWanted(bool enabled,bool invader,int palette) {
     wantedInvader=enabled&&invader;
     wantedPalette=enabled?palette:-1;
     offlineRetry={};offlineDeadline=Clock::now()+std::chrono::seconds(15);
-    if(!enabled){invasion::ClearOfflinePalette();combat::SuspendOffline();animation::ClearAnimation();}
+    if(!enabled){defenseRecording={};invasion::ClearOfflinePalette();combat::SuspendOffline();animation::ClearAnimation();}
     request.reset();
     pending=enabled||hasInstance;
     status=enabled?"aguardando frame estável do jogo":(hasInstance?"retirada solicitada":"desativado");
@@ -5262,6 +5301,23 @@ void SubmitLocal(const MimicSource& source) {
 }
 
 void SetReplayAttacks(bool enabled) { replayBotAttacks.store(enabled); }
+void SetReplayDefense(bool enabled) { replayBotDefense.store(enabled); }
+int DefenseCapture(int kind){
+    std::lock_guard lock(mutex);
+    if(kind!=0){
+        if((kind!=1&&kind!=2)||netEnabled.load()||!hasInstance.load()||!wanted||defenseRecording.kind)return -1;
+        defenseRecording={};
+        defenseRecording.kind=kind;
+        defenseRecording.begin=Clock::now()+std::chrono::milliseconds(800);
+        defenseRecording.end=defenseRecording.begin+std::chrono::seconds(4);
+        animation::ClearAnimation();
+    }
+    if(defenseRecording.kind&&!hasInstance.load()){
+        defenseRecording.kind=0;defenseRecording.failed=true;
+    }
+    return int(defenseCatalog.guard.count)|(int(defenseCatalog.parry.count)<<8)|
+        (defenseRecording.kind?1<<16:0)|(defenseRecording.failed?1<<17:0);
+}
 uint64_t Health(bool mimic) { return mimic?mimicHealth.load():localHealth.load(); }
 bool HasMimic() { return hasInstance.load(); }
 bool ValidateNetworkState(const int32_t* words,size_t count){

@@ -1524,6 +1524,12 @@ jlongArray JNICALL MenuPlayerHealth(JNIEnv* env,jclass) {
 void JNICALL MenuPlayerMimicAttacks(JNIEnv*, jclass, jboolean enabled) {
     dsr::player_mimic::SetReplayAttacks(enabled == JNI_TRUE);
 }
+void JNICALL MenuPlayerMimicDefense(JNIEnv*, jclass, jboolean enabled) {
+    dsr::player_mimic::SetReplayDefense(enabled == JNI_TRUE);
+}
+jint JNICALL MenuPlayerMimicDefenseCapture(JNIEnv*, jclass, jint kind) {
+    return dsr::player_mimic::DefenseCapture(kind);
+}
 
 std::string FromBytes(JNIEnv* env, jbyteArray a) {
     if (!a) return std::string();
@@ -1699,6 +1705,8 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativePlayerMimicMode"), const_cast<char*>("(ZI)Z"), reinterpret_cast<void*>(&MenuPlayerMimicMode)},
         {const_cast<char*>("nativePlayerMimicPresent"), const_cast<char*>("()Z"), reinterpret_cast<void*>(&MenuPlayerMimicPresent)},
         {const_cast<char*>("nativePlayerMimicAttacks"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimicAttacks)},
+        {const_cast<char*>("nativePlayerMimicDefense"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuPlayerMimicDefense)},
+        {const_cast<char*>("nativePlayerMimicDefenseCapture"), const_cast<char*>("(I)I"), reinterpret_cast<void*>(&MenuPlayerMimicDefenseCapture)},
         {const_cast<char*>("nativePlayerHealth"), const_cast<char*>("()[J"), reinterpret_cast<void*>(&MenuPlayerHealth)},
         {const_cast<char*>("nativeNetworkReport"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&MenuNetworkReport)},
         {const_cast<char*>("nativeNetworkEnabled"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&MenuNetworkEnabled)},
