@@ -197,8 +197,17 @@ void LocalImpactJournalTests(){
     Journal<2> queue{};
     Event hit{1,2,3,4,5,0,1,1,7,1,1000,Route::Ordinary,-1,{100,90,100}};
     assert(hit.Valid()&&hit.Fresh(1350)&&!hit.Fresh(1351)&&!hit.Fresh(999));
+    assert(hit.ContactFits(650)&&!hit.ContactFits(649)&&!hit.ContactFits(1001));
+    assert(!hit.CanRestorePair());
     assert(queue.Push(hit));
     hit.slot=1;hit.route=Route::Paired;hit.pairedParameter=17;
+    assert(!hit.CanRestorePair());
+    hit.visual={101,102,28,77,0};
+    assert(!hit.CanRestorePair());
+    hit.contactSerial=1;
+    assert(hit.CanRestorePair()&&hit.visual.Matches(101,28,77));
+    assert(!hit.visual.Matches(101,12,77)&&!hit.visual.Matches(101,28,78));
+    auto terminal=hit;terminal.change.after=0;assert(!terminal.CanRestorePair());
     assert(queue.Push(hit)&&!queue.Push(hit));
     queue.RemoveSlot(0);
     auto batch=queue.Take();
