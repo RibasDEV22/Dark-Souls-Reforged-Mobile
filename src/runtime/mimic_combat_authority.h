@@ -71,6 +71,7 @@ inline std::atomic<unsigned> npcInvaderLocalBlocked{0},npcInvaderReplicaBlocked{
 inline std::atomic<unsigned> pvpIncoming{0},pvpOutgoing{0},pvpIncomingReduced{0},pvpOutgoingReduced{0},pvpProcessed{0};
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
 inline std::atomic<unsigned> pvpNativeEntries{0},pvpNativeApply{0},pvpPolicyNative{0},pvpRecovery{0},pvpNoHp{0};
+inline std::atomic<unsigned> pvpLocalRecovery{0};
 inline std::atomic<unsigned> pvpScopedAdmission{0},pvpPairAdmission{0},pvpIncomingNoHp{0},pvpOutgoingNoHp{0};
 // Authority is scoped to the actual native call stack, never a network
 // receipt or a wall-clock grace period. Identity is checked again on use.
@@ -522,8 +523,8 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     if(pvp&&incoming&&authority!=HitAuthority::Offline&&after>0)
         RecordIncomingContact(accepted,victim);
     if(pvp){
-        // Only offline diagnostic contacts may recover a skipped HP application.
-        // All online PvP contacts must respect the native result.
+        // Offline diagnostics retain their existing recovery. Online recovery
+        // is scoped to the actual local player and the current native contact.
         const bool owner=authority==HitAuthority::Offline;
         int32_t damage=0;std::memcpy(&damage,static_cast<const std::byte*>(payload)+0x18c,4);
         uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
@@ -533,12 +534,25 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
         // bypass it. Unknown/nonzero protection words disable recovery.
         const bool valid=owner&&hpHooks.load()==2&&Eligible(rt,heap,victim,attacker)==authority;
         if(nativePairDamage&&owner&&before==after&&damage>0&&!hit.scope.setterCalled)++pairNativeRecoverySkipped;
-        if(invasion::RecoverPlayerHit(valid&&!nativePairDamage,hit.scope.setterCalled,before,after,damage,
-              heap.Read<uint32_t>(victim+0x4b0),targetFlags,worldFlags)){
+        const auto hpFlags=heap.Read<uint32_t>(victim+0x4b0);
+        bool localOnline=false;
+        if(OnlineHit(authority)&&incoming&&!nativePairDamage&&hpHooks.load()==2){
+            const auto live=ReadLivePlayerTable(rt,heap);
+            const auto maxHp=heap.Read<int32_t>(victim+0x38c);
+            Binding checked{};
+            localOnline=live&&live.local==victim&&before>0&&before<=maxHp&&maxHp<=10000000&&
+                Eligible(rt,heap,victim,attacker,&checked,payload)==authority&&SameBinding(accepted,checked);
+        }
+        const bool scoped=localOnline&&NativeContactScope::Matches(victim,attacker,payload,accepted);
+        const bool recoverLocal=invasion::RecoverLocalPvpHit(localOnline,scoped,(mode&1u)!=0,nativePairDamage,
+            hit.scope.setterCalled,before,after,damage,hpFlags,targetFlags,worldFlags);
+        const bool recoverOffline=invasion::RecoverPlayerHit(valid&&!nativePairDamage,
+            hit.scope.setterCalled,before,after,damage,hpFlags,targetFlags,worldFlags);
+        if(recoverOffline||recoverLocal){
             const bool terminal=damage>=before&&hit.scope.deferReplica&&StageTerminal(heap,accepted);
             Call(rt,kSetHp,victim,terminal?1:damage>=before?0:before-damage);
             after=terminal?0:heap.Read<int32_t>(victim+0x388);
-            if(after<before)++pvpRecovery;
+            if(after<before){++pvpRecovery;if(recoverLocal)++pvpLocalRecovery;}
         }
         if(after==before){
             ++pvpNoHp;
@@ -782,6 +796,7 @@ inline std::string StatusLine(){
         " · aplicação nativa "+std::to_string(pvpNativeApply.load())+
         " · política nativa "+std::to_string(pvpPolicyNative.load())+
         " · recuperados "+std::to_string(pvpRecovery.load())+
+        " · recuperação local online "+std::to_string(pvpLocalRecovery.load())+
         " · sem HP "+std::to_string(pvpNoHp.load())+
         " (recebido "+std::to_string(pvpIncomingNoHp.load())+" / causado "+std::to_string(pvpOutgoingNoHp.load())+")"+
         " · autorização em cadeia "+std::to_string(pvpScopedAdmission.load())+
