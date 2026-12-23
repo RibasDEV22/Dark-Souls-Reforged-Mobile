@@ -131,17 +131,26 @@ struct IncomingContact {
     int32_t generation=0,map=0,key=0;
     uint64_t epoch=0;
     Clock::time_point at{};
+    uint64_t serial=0;
 };
 inline std::array<IncomingContact,5> incomingContacts{};
+inline uint64_t incomingContactSerial=0;
 inline impact::Journal<> localImpacts{};
 inline std::atomic<unsigned> impactQueued{0},impactDropped{0},impactAccepted{0},
-    impactOrdinary{0},impactPaired{0},impactPairObserved{0};
+    impactOrdinary{0},impactPaired{0},impactPairObserved{0},impactPairAttempts{0},impactPairSubmitted{0},impactPairRejected{0};
 inline std::atomic<int32_t> impactLastLoss{0},impactLastIntensity{0};
 inline void RecordLocalImpact(const Binding& b,uintptr_t victim,uintptr_t victimProfile,
-                              impact::Change change,impact::Route route,int32_t param=-1){
-    const impact::Event event{victim,victimProfile,b.actor,b.profile,b.manager,b.logicalSlot,
-        b.generation,b.map,b.key,b.receiptEpoch,GuardStamp(Clock::now()),route,param,change};
+                              impact::Change change,impact::Route route,int32_t param=-1,impact::PairVisual visual={}){
+    impact::Event event{victim,victimProfile,b.actor,b.profile,b.manager,b.logicalSlot,
+        b.generation,b.map,b.key,b.receiptEpoch,GuardStamp(Clock::now()),route,param,change,visual};
     std::lock_guard lock(pvpMutex);
+    if(event.Valid()&&route==impact::Route::Paired){
+        const auto& contact=incomingContacts[size_t(event.slot)];
+        if(contact.victim==victim&&contact.attacker==b.actor&&contact.profile==b.profile&&
+           contact.manager==b.manager&&contact.key==b.key&&contact.generation==b.generation&&
+           contact.map==b.map&&contact.epoch==event.epoch&&event.ContactFits(GuardStamp(contact.at)))
+            event.contactSerial=contact.serial;
+    }
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||!localImpacts.Push(event)){
         ++impactDropped;return;
     }
@@ -243,7 +252,24 @@ inline void RecordIncomingContact(const Binding& b,uintptr_t victim){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return;
-    incomingContacts[size_t(b.logicalSlot)]={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,b.receiptEpoch,Clock::now()};
+    if(++incomingContactSerial==0)++incomingContactSerial;
+    incomingContacts[size_t(b.logicalSlot)]={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,
+        b.receiptEpoch,Clock::now(),incomingContactSerial};
+}
+// Share the same one-shot contact witness with receipt-backed presentation.
+// A newer contact is never consumed by a delayed impact.
+inline bool ConsumeImpactPresentation(const impact::Event& event,const Binding& b,uintptr_t victim,
+                                      uintptr_t profile,uintptr_t manager,int32_t map,int64_t now){
+    if(!event.CanRestorePair()||!MatchesLocalImpact(event,b,victim,profile,manager,map,now))return false;
+    std::lock_guard lock(pvpMutex);
+    if(!netEnabled.load()||event.epoch!=receiptEpoch.load())return false;
+    const auto index=size_t(event.slot);
+    auto& c=incomingContacts[index];
+    if(c.victim!=victim||c.attacker!=b.actor||c.profile!=b.profile||c.manager!=b.manager||
+       c.key!=b.key||c.generation!=b.generation||c.map!=b.map||c.epoch!=event.epoch||
+       c.serial!=event.contactSerial||!event.ContactFits(GuardStamp(c.at)))return false;
+    c={};appliedPairDamage[index]={};detachedReactions[index]={};++pairProofNative;
+    return true;
 }
 // Contact-backed presentation proof requires a one-shot local witness.
 // Explicit visual-only entry proof is a separate policy, never combat authority.
