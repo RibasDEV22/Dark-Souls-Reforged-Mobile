@@ -2,11 +2,43 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
 
 namespace dsr::player_mimic::combat::impact {
 // This describes a confirmed local HP change. The amount is useful for
 // presentation intensity, but is not evidence of a particular reaction clip.
 enum class Route : uint8_t { Ordinary, Paired };
+// The native calculation writes integral-valued floats for both HP and
+// impact. Neither word uses the integer bit representation of the value.
+inline int32_t CalculatedAmount(float amount){
+    return std::isfinite(amount)&&amount>=1.f&&amount<=10000000.f?int32_t(amount):0;
+}
+enum class Stage : uint8_t { Effects=1, Impulse=2, Reaction=4 };
+struct Feedback {
+    int32_t calculatedImpact=0,stabilityBefore=0,stabilityAfter=0;
+    uint8_t stages=0;
+    bool stabilityRecovered=false,hpRecovered=false;
+    constexpr void Mark(Stage stage){stages|=uint8_t(stage);}
+    constexpr bool Dispatched(Stage stage)const{return (stages&uint8_t(stage))!=0;}
+};
+// Native stability is signed and clamps at -50 and the actor's cap.
+// Never repeat a write that the native application has already made.
+constexpr int32_t MissingStability(bool authorized,bool suppressed,int32_t before,int32_t after,
+                                   int32_t cap,int32_t amount){
+    if(!authorized||suppressed||amount<=0||amount>10000000||before!=after||
+       cap<-50||cap>10000000||before<-50||before>cap)return after;
+    const int64_t value=int64_t(before)-amount;
+    return value<-50?-50:value>cap?cap:int32_t(value);
+}
+// Only protection bits corroborated by the native HP / reaction branches
+// enter this online recovery gate. Other actor flags can describe ordinary
+// animation, equipment or unrelated state.
+constexpr bool ProtectedHp(uint32_t hpFlags,uint32_t targetFlags,bool worldProtected,
+                           bool controllerProtected,bool descriptorProtected,bool effectProtected){
+    return (hpFlags&((1u<<5)|(1u<<6)))||
+           (targetFlags&((1u<<8)|(1u<<17)|(1u<<18)))||
+           worldProtected||controllerProtected||descriptorProtected||effectProtected;
+}
 struct Change {
     int32_t before=0,after=0,maximum=0;
     constexpr bool Valid() const {
@@ -39,6 +71,7 @@ struct Event {
     Change change{};
     PairVisual visual{};
     uint64_t contactSerial=0;
+    Feedback feedback{};
     constexpr bool CanRestorePair() const {return Valid()&&route==Route::Paired&&!change.Terminal()&&visual.Valid()&&contactSerial!=0;}
     constexpr bool Valid() const {
         return recipient&&recipientProfile&&peer&&peerProfile&&recipient!=peer&&manager&&
