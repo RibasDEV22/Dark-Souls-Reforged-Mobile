@@ -138,11 +138,13 @@ inline uint64_t incomingContactSerial=0;
 inline impact::Journal<> localImpacts{};
 inline std::atomic<unsigned> impactQueued{0},impactDropped{0},impactAccepted{0},
     impactOrdinary{0},impactPaired{0},impactPairObserved{0},impactPairAttempts{0},impactPairSubmitted{0},impactPairRejected{0};
-inline std::atomic<int32_t> impactLastLoss{0},impactLastIntensity{0};
+inline std::atomic<int32_t> impactLastLoss{0},impactLastIntensity{0},impactLastCalculated{0};
+inline std::atomic<unsigned> impactStabilityRecovered{0},impactEffectsDispatched{0},impactImpulseDispatched{0},
+    impactReactionDispatched{0},impactNoReactionDispatch{0};
 inline void RecordLocalImpact(const Binding& b,uintptr_t victim,uintptr_t victimProfile,
-                              impact::Change change,impact::Route route,int32_t param=-1,impact::PairVisual visual={}){
+                              impact::Change change,impact::Route route,int32_t param=-1,impact::PairVisual visual={},impact::Feedback feedback={}){
     impact::Event event{victim,victimProfile,b.actor,b.profile,b.manager,b.logicalSlot,
-        b.generation,b.map,b.key,b.receiptEpoch,GuardStamp(Clock::now()),route,param,change,visual};
+        b.generation,b.map,b.key,b.receiptEpoch,GuardStamp(Clock::now()),route,param,change,visual,0,feedback};
     std::lock_guard lock(pvpMutex);
     if(event.Valid()&&route==impact::Route::Paired){
         const auto& contact=incomingContacts[size_t(event.slot)];
