@@ -3287,7 +3287,15 @@ void TickNetwork(const Runtime& rt){
                 peer.watchLocalComponent=graph.component;peer.watchRemoteComponent=Component(heap,b.actor);
                 peer.pairWatch.Begin(track.token,stamp);
             }else if(attempted){++combat::impactPairRejected;++pairClipRejected;}
-        }else ++combat::impactOrdinary;
+        }else{
+            ++combat::impactOrdinary;
+            combat::impactLastCalculated=event.feedback.calculatedImpact;
+            if(event.feedback.stabilityRecovered)++combat::impactStabilityRecovered;
+            if(event.feedback.Dispatched(combat::impact::Stage::Effects))++combat::impactEffectsDispatched;
+            if(event.feedback.Dispatched(combat::impact::Stage::Impulse))++combat::impactImpulseDispatched;
+            if(event.feedback.Dispatched(combat::impact::Stage::Reaction))++combat::impactReactionDispatched;
+            else ++combat::impactNoReactionDispatch;
+        }
     }
     // Receipts below are visual evidence only; local HP is never written here.
     if(enabled&&map&&!resetting&&!nativeBusy){
@@ -5543,7 +5551,13 @@ std::string NetworkStatus(){
         " · impact repair submitted "+std::to_string(combat::impactPairSubmitted.load())+
         " · impact repair rejected "+std::to_string(combat::impactPairRejected.load())+
         " · last loss "+std::to_string(combat::impactLastLoss.load())+
-        " · HP proportion (permille) "+std::to_string(combat::impactLastIntensity.load());
+        " · HP proportion (permille) "+std::to_string(combat::impactLastIntensity.load())+
+        " · last calculated impact "+std::to_string(combat::impactLastCalculated.load())+
+        " · artificial stability "+std::to_string(combat::impactStabilityRecovered.load())+
+        " · native effects dispatch "+std::to_string(combat::impactEffectsDispatched.load())+
+        " · native impulse dispatch "+std::to_string(combat::impactImpulseDispatched.load())+
+        " · native reaction dispatch "+std::to_string(combat::impactReactionDispatched.load())+
+        " · missing reaction dispatch "+std::to_string(combat::impactNoReactionDispatch.load());
     out+="\nPvP critical evidence · recorded "+std::to_string(combat::pvpReactionsSent.load())+
         " · received "+std::to_string(combat::pvpReactionsSeen.load())+
         " · native local match "+std::to_string(combat::pvpReactionsMatched.load())+
