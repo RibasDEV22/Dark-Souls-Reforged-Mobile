@@ -571,7 +571,16 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
             const bool terminal=damage>=before&&hit.scope.deferReplica&&StageTerminal(heap,accepted);
             Call(rt,kSetHp,victim,terminal?1:damage>=before?0:before-damage);
             after=terminal?0:heap.Read<int32_t>(victim+0x388);
-            if(after<before){++pvpRecovery;if(recoverLocal)++pvpLocalRecovery;}
+            if(after<before){
+                ++pvpRecovery;
+                if(recoverLocal){
+                    ++pvpLocalRecovery;
+                    const auto live=ReadLivePlayerTable(rt,heap);
+                    if(live&&live.local==victim&&live.manager==accepted.manager)
+                        RecordLocalImpact(accepted,victim,live.profile,{before,after,heap.Read<int32_t>(victim+0x38c)},
+                            impact::Route::Ordinary);
+                }
+            }
         }
         if(after==before){
             ++pvpNoHp;
@@ -635,6 +644,7 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
     // source animation. Validate its reciprocal nodes and exact parameter
     // before using that contact as alternative action evidence.
     bool verified=false;
+    int32_t verifiedParameter=-1;
     if(parameter&&localEndpoint){
         const auto pair=animation::native_pair::Read(rt,heap,local,replica);
         if(pair&&IsolatedAnimation(rt,heap,local,replica)&&
@@ -645,6 +655,7 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
             std::memcpy(&row,reinterpret_cast<const void*>(parameter),sizeof(row));
             std::memcpy(&id,reinterpret_cast<const void*>(parameter+8),sizeof(id));
             verified=node.address&&row==node.parameter&&id==node.param&&id==pair.param;
+            if(verified&&id<=0x7fffffffu)verifiedParameter=int32_t(id);
         }
     }
     Binding b{};
@@ -692,7 +703,13 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
         if(invasion::RecoverLocalPairedPvpHit(localOnline,verified,(mode&1u)!=0,
             damage.candidates,damage.setterCalled,before,observed,damage.candidateDamage,hpFlags,targetFlags,worldFlags)){
             Call(rt,kSetHp,victim,damage.candidateDamage>=before?0:before-damage.candidateDamage);
-            if(heap.Read<int32_t>(victim+0x388)<before){++pairContactIncomingHp;++pvpRecovery;++pvpLocalRecovery;}
+            const auto after=heap.Read<int32_t>(victim+0x388);
+            if(after<before){
+                ++pairContactIncomingHp;++pvpRecovery;++pvpLocalRecovery;
+                const auto current=ReadLivePlayerTable(rt,heap);
+                if(current&&current.local==victim&&current.manager==b.manager&&current.profile==live.profile&&verifiedParameter>=0)
+                    RecordLocalImpact(b,victim,current.profile,{before,after,hp},impact::Route::Paired,verifiedParameter);
+            }
         }
         return result;
     }
