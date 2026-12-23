@@ -54,13 +54,21 @@ constexpr bool RecoverPlayerHit(bool authorized,bool setterCalled,int32_t before
     return authorized&&!setterCalled&&before>0&&after==before&&damage>0&&damage<=10000000&&
            !hpFlags&&!targetFlags&&!worldFlags;
 }
-// Online recovery is limited to the actual local player in the synchronous,
-// independently admitted contact. Paired and visual-only paths stay native
-// until their full occurrence can be accounted for without double application.
+// Ordinary online recovery is limited to the actual local player in the
+// synchronous, independently admitted contact. Paired hits use a separate gate.
 constexpr bool RecoverLocalPvpHit(bool localOnline,bool scopedContact,bool visualOnly,bool paired,
                                   bool setterCalled,int32_t before,int32_t after,int32_t damage,
                                   uint32_t hpFlags,uint32_t targetFlags,uint32_t worldFlags){
     return localOnline&&scopedContact&&!visualOnly&&!paired&&
+           RecoverPlayerHit(true,setterCalled,before,after,damage,hpFlags,targetFlags,worldFlags);
+}
+// A paired callback may contain several nested applications. Only a single
+// scoped, non-visual calculated hit can be recovered after the outer call.
+constexpr bool RecoverLocalPairedPvpHit(bool localOnline,bool verifiedPair,bool visualOnly,
+                                       unsigned candidates,bool setterCalled,int32_t before,
+                                       int32_t after,int32_t damage,uint32_t hpFlags,
+                                       uint32_t targetFlags,uint32_t worldFlags){
+    return localOnline&&verifiedPair&&!visualOnly&&candidates==1&&
            RecoverPlayerHit(true,setterCalled,before,after,damage,hpFlags,targetFlags,worldFlags);
 }
 // Experimental visual candidate, not a native TeamType.
