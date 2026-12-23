@@ -75,6 +75,15 @@ static_assert(DecideOfflineHit(Role::Host,Role::Offline,Target::Player,false,tru
 static_assert(DecideOfflineHit(Role::Invader,Role::Host,Target::Player,true,false)==HitDecision::Authorize);
 static_assert(DecideOfflineHit(Role::Invader,Role::Offline,Target::Npc,true,false)==HitDecision::Block);
 static_assert(DecideHit(Role::Host,Role::Ally,Target::Player,true,false)==HitDecision::Native);
+static_assert(RecoverLocalPairedPvpHit(true,true,false,1,false,100,100,30,0,0,0));
+static_assert(!RecoverLocalPairedPvpHit(false,true,false,1,false,100,100,30,0,0,0));
+static_assert(!RecoverLocalPairedPvpHit(true,false,false,1,false,100,100,30,0,0,0));
+static_assert(!RecoverLocalPairedPvpHit(true,true,true,1,false,100,100,30,0,0,0));
+static_assert(!RecoverLocalPairedPvpHit(true,true,false,0,false,100,100,30,0,0,0));
+static_assert(!RecoverLocalPairedPvpHit(true,true,false,2,false,100,100,30,0,0,0));
+static_assert(!RecoverLocalPairedPvpHit(true,true,false,1,true,100,100,30,0,0,0));
+static_assert(!RecoverLocalPairedPvpHit(true,true,false,1,false,100,70,30,0,0,0));
+static_assert(!RecoverLocalPairedPvpHit(true,true,false,1,false,100,100,30,0,1,0));
 static_assert(RecoverLocalPvpHit(true,true,false,false,false,100,100,30,0,0,0));
 static_assert(!RecoverLocalPvpHit(false,true,false,false,false,100,100,30,0,0,0));
 static_assert(!RecoverLocalPvpHit(true,false,false,false,false,100,100,30,0,0,0));
