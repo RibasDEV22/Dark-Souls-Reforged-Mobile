@@ -31,6 +31,9 @@ Public technical descriptions of the development architecture. Implementation do
 
 - [Launcher and controls](mobile-controls.md)
 
+- [PlayerMimic combat authority](combat-authority.md)
+- [Native paired actions and defensive animation](paired-actions.md)
+
 ## Additional guides
 
 - [Runtime architecture](../runtime-architecture.md)
