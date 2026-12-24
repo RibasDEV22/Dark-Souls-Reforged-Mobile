@@ -56,6 +56,6 @@ inline float VertexWaveHeight(float x,float z,float seconds,int quality,WaveBoun
     for(const auto& w:kVertexWaves)if(quality>=w.min_quality)
         h+=w.amplitude*std::sin(kWaveTau*((u*w.x+v*w.z)*w.frequency+seconds*.001f*w.cycles));
     const float edge=std::max(0.f,std::sin(kWaveTau*.5f*u))*std::max(0.f,std::sin(kWaveTau*.5f*v));
-    return h*edge*kVertexAmplitude[quality]/std::max(bounds.inv_x,bounds.inv_z);
+    return h*edge*kVertexAmplitude[quality]*std::min(12.f,1.f/std::max(bounds.inv_x,bounds.inv_z));
 }
 }
