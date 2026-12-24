@@ -64,6 +64,30 @@ The documentation describes the development architecture, not a guarantee that e
 
 Reforged Mobile is under active development. Features documented here may exist in development builds before they become available in public releases. Multiplayer combat, world synchronization, visual effects and compatibility are evolving. The enhanced runtime primarily targets Nintendo Switch game version 1.0.0; general loader compatibility also includes 1.0.3. Windows support is experimental.
 
+### Technology status overview
+
+The following describes implementation maturity in development, not release certification.
+
+| Technology | Current status |
+| --- | --- |
+| Enhanced Post-Processing | Implemented; device-specific validation remains necessary |
+| Vesper Water | In development |
+| Integrated ReShade-style effects | In development; not desktop ReShade |
+| Enhanced Lighting | Proposed |
+| Enhanced Frame Generation | Partial / experimental |
+| Advanced ESR upscaling | Partial / experimental |
+| Nexus single-master signaling | Implemented in the server |
+| Revisioned directory and global presence | Implemented in the server |
+| WebRTC and optional TURN | Implemented transport foundation |
+| ZeroTier integration | Experimental; not enabled in documented production configuration |
+| Cooperative world synchronization and PvP | Active development; incomplete validation |
+| Persistent private worlds | Proposed |
+| Native achievement notifications | Implemented bridge for supported 1.0.0 requests; coverage under validation |
+| Shareable optimization packages | Implemented in development launcher |
+| Windows support | Experimental |
+
+Implementation status does not establish performance, compatibility with every device, or availability in the latest public APK. The release notes remain the reference for distributed builds.
+
 ## About the developer and credits
 
 Reforged Mobile is developed independently by RibasDEV22, with a focus on native runtime integration, multiplayer networking, graphics programming and mobile optimization. The project builds on **dsr-native by kvse**. AI-assisted development has been used extensively.
