@@ -41,6 +41,18 @@ Reforged extends the native ARM64 compatibility runtime with Vulkan rendering co
 
 A useful conceptual pipeline is scene rendering, depth-aware effects, image reconstruction, final presentation and interface composition. Actual ordering varies by effect and build; interface elements should remain sharp and should not accidentally receive gameplay blur.
 
+### Understanding the performance budget
+
+At 30 real FPS, each frame has approximately 33.3 ms; at 60 FPS, 16.7 ms. These are mathematical frame budgets, not measured Reforged results. CPU submission, GPU execution and presentation can overlap, so their timings should not simply be added. A lower average GPU time does not necessarily improve FPS when the CPU or frame limiter is the bottleneck.
+
+| Control | What it changes | Important distinction |
+| --- | --- | --- |
+| Internal render scale | Game scene buffer dimensions | Usually requires resource reinitialization |
+| Output scale | Presentation image dimensions | Can adapt without resizing the game scene |
+| Shading rate | Shading frequency for eligible draws | Requires compatible Vulkan hardware |
+| Frame cap | Target real-frame cadence | Does not increase rendering throughput |
+| Frame generation | Additional presentation images | Does not increase simulation frequency |
+
 ## Upscaling and anti-aliasing
 
 FXAA reduces visible edge aliasing with a relatively inexpensive image-space filter. FSR 1 provides spatial reconstruction from a lower-resolution frame; RCAS sharpening can restore perceived detail but excessive sharpening exaggerates noise and halos. Neither technique creates genuine additional geometry detail.
@@ -49,11 +61,17 @@ ESR is a partially implemented, experimental Reforged reconstruction system. Its
 
 Spatial reconstruction does not require previous frames; temporal reconstruction does. Camera cuts, rapidly moving objects, transparency and missing depth information can reduce temporal reliability. ESR should fall back to a suitable spatial path when temporal inputs are unavailable. Earlier temporal smoothing experiments were removed; their presence in historical development does not imply current support.
 
+### ESR mobile optimization
+
+The experimental reconstruction path includes precision selection, quality specialization and adaptive quality management. Reduced precision is a driver-dependent optimization, not a guarantee of hardware FP16 execution. High precision remains important for coordinates and depth calculations. The adaptive mode uses available GPU timing to adjust reconstruction quality within a selected ceiling; it does not dynamically resize the game's internal scene buffers. Compatible fallback paths preserve rendering when an optimized variant cannot be used.
+
 ## Enhanced Frame Generation (EFG)
 
 EFG is a partially implemented, experimental presentation technology intended to estimate intermediate images between real rendered frames. A 30 FPS baseline can theoretically produce a 60 FPS presentation cadence, but the simulation and input sampling do not become 60 FPS simply because extra images are displayed.
 
 Development has addressed final-color capture, FIFO presentation phases, recovery, asynchronous GPU profiling, adaptive budgets and mobile shader efficiency. The goal is smooth delivery rather than merely increasing an FPS counter. Generated frames can contain artifacts around moving characters, particles, occlusion boundaries and interface elements. Additional GPU work and latency may outweigh benefits on slower devices.
+
+The experimental architecture separates real-frame capture, motion estimation, intermediate-image synthesis and presentation scheduling. Hybrid optical flow estimates image-space movement from consecutive frames. Confidence and quality checks are important when movement cannot be reliably inferred. Resource pressure, invalid history and failed preparation must favor real-frame presentation rather than forcing synthetic output. These are implemented development components and safeguards, not proof of production-ready interpolation.
 
 Use a stable baseline before enabling EFG. Compare frame pacing, responsiveness and heat, not just displayed FPS. Frame duplication is not equivalent to interpolation. Public availability and quality remain build-dependent.
 
@@ -62,6 +80,10 @@ Use a stable baseline before enabling EFG. Compare frame pacing, responsiveness 
 Existing enhanced effects include bloom, ambient occlusion, depth of field, color grading, vignette and subtle camera motion blur. Bloom spreads bright highlights; ambient occlusion emphasizes contact shading; depth of field changes perceived focus; grading adjusts color and contrast. These are separate effects with different costs.
 
 The planned integrated ReShade-style suite aims to unify these controls into a modular, mobile-aware visual pipeline. This is a roadmap, not a claim that desktop ReShade is bundled or that its add-ons are compatible. Proposed priorities include configurable effect ordering, independent quality controls, reusable presets, predictable color handling and adaptive performance budgets. Applying ambient occlusion before optical blur is a design goal where appropriate. Interface and title screens must remain protected from unintended full-screen blur.
+
+### Effect-specific optimization
+
+Development includes low-resolution bloom extraction and blur, reusable intermediate buffers and pre-interface composition. Enhanced depth effects use depth-aware reconstruction where compatible; their ambient occlusion and focus approximations are not necessarily equivalent to the original game's algorithms. Independent effect controls allow comparisons without disabling unrelated native effects. Optional adaptive brightness is an experimental display-space adjustment, not a replacement for native HDR exposure.
 
 ## Vesper Water
 
@@ -82,6 +104,16 @@ A shader cache is not a universal precompiled library: GPU architecture, driver 
 Development has targeted shared pipeline caches, framebuffer reuse, redundant binding reduction, submission waits, occlusion query management, texture decoding, texture worker scheduling and memory cache efficiency. These changes aim to reduce CPU overhead, GPU stalls and allocation pressure while preserving correct rendering.
 
 Adaptive output can reduce presentation cost during sustained GPU pressure and restore quality when headroom returns. Compatible hardware may use reduced shading rates for eligible geometry while protecting transparent surfaces, UI and sensitive passes. Frame caps, presentation modes and thermal-aware settings help stabilize delivery. No optimization guarantees identical gains on every device.
+
+### Adaptive output and thermal management
+
+Adaptive output can reduce presentation resolution and bypass selected presentation filters during sustained GPU pressure, then restore quality after a longer period of headroom. It does not resize internal game buffers during play. Compatible hardware shading-rate support can reduce shading frequency for opaque world geometry while excluding HUD, transparent, alpha-tested and depth-only draws.
+
+Optional thermal control responds to Android thermal status by limiting the real-frame cap, bounded by the user's selected cap. Supported Android versions may additionally expose thermal forecasting. Refresh-grid pacing is used only at compatible display/FPS ratios; ordinary deadline pacing remains available. Low-latency presentation requests a smaller swapchain where supported.
+
+### Live versus restart-required settings
+
+Supported presentation and post-processing settings can be applied at frame boundaries. Changes to internal resolution, shadow-map resources, GPU drivers and initialization-only memory policies can require restarting. First use of a new shader variant can still cause compilation work. A live setting is not evidence that every game version or driver supports its underlying feature.
 
 ## Drivers, presets and diagnostics
 
