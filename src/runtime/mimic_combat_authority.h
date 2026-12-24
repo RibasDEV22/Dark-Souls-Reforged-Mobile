@@ -49,8 +49,8 @@ struct PairDamageScope {
     uintptr_t victim=0,attacker=0;
     PairDamageScope* previous=nullptr;
     int32_t accounted=0;
-    bool logicalZero=false;
-    bool localIncoming=false,setterCalled=false;
+    bool logicalZero=false,receiptPublished=false;
+    bool localIncoming=false,setterCalled=false,suppressNativeIncoming=false;
     unsigned candidates=0;
     int32_t candidateDamage=0,candidateImpact=0;
     bool impactSuppressed=false;
@@ -71,6 +71,15 @@ struct PairDamageScope {
         return nullptr;
     }
     static bool Matches(uintptr_t v,uintptr_t a){return Find(v,a)!=nullptr;}
+    static bool Published(uintptr_t v,uintptr_t a){
+        for(auto* p=current;p;p=p->previous)
+            if(p->victim==v&&p->attacker==a&&p->receiptPublished)return true;
+        return false;
+    }
+    static void MarkPublished(uintptr_t v,uintptr_t a){
+        for(auto* p=current;p;p=p->previous)
+            if(p->victim==v&&p->attacker==a)p->receiptPublished=true;
+    }
     static void Account(uintptr_t v,uintptr_t a,int32_t damage,bool terminal){
         for(auto* p=current;p;p=p->previous)if(p->victim==v&&p->attacker==a){
             if(damage>0&&p->accounted<=10000000-damage)p->accounted+=damage;
@@ -85,6 +94,7 @@ inline std::atomic<unsigned> pvpIncoming{0},pvpOutgoing{0},pvpIncomingReduced{0}
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
 inline std::atomic<unsigned> pvpNativeEntries{0},pvpNativeApply{0},pvpPolicyNative{0},pvpRecovery{0},pvpNoHp{0};
 inline std::atomic<unsigned> pvpLocalRecovery{0},presentationHooks{0};
+inline std::atomic<unsigned> pvpCalculated{0},pvpProduced{0},pvpProducerRejected{0},pvpNativeSuppressed{0};
 inline std::atomic<unsigned> pvpScopedAdmission{0},pvpPairAdmission{0},pvpIncomingNoHp{0},pvpOutgoingNoHp{0};
 // Authority is scoped to the actual native call stack, never a network
 // receipt or a wall-clock grace period. Identity is checked again on use.
@@ -95,6 +105,7 @@ struct NativeContactScope {
     impact::Change recovered{};
     impact::Feedback feedback{};
     uintptr_t recoveredProfile=0;
+    bool impactCaptured=false;
     NativeContactScope* previous=nullptr;
     static inline thread_local NativeContactScope* current=nullptr;
     NativeContactScope(uintptr_t v,uintptr_t a,const void* payload,const Binding& b,bool enabled,bool pairDispatch=false,
@@ -182,7 +193,7 @@ struct Scope {
     uintptr_t victim=0;
     Scope* parent=nullptr;
     bool setterCalled=false;
-    bool deferReplica=false,logicalZero=false;
+    bool deferReplica=false,logicalZero=false,suppressNativeIncoming=false;
     Binding replica{};
 };
 inline thread_local Scope* currentHit=nullptr;
@@ -493,17 +504,19 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     const bool admitEntityVisual=entityContact&&CanAdmitPair(rt,heap,accepted,victim,attacker,payload,arg5,false,true);
     IncomingPairScope scope(victim,attacker,admitPair);
     PairAnimationScope animationScope((canAdmit||admitEntityVisual)?accepted.actor:0);
-    PairDamageScope damage(outgoingPvp&&canAdmit?victim:0,outgoingPvp&&canAdmit?attacker:0);
+    PairDamageScope damage((outgoingPvp||incomingPvp)?victim:0,(outgoingPvp||incomingPvp)?attacker:0);
+    damage.localIncoming=incomingPvp;
+    damage.suppressNativeIncoming=incomingPvp;
     if(admitPair)++pairAdmissions;
     {
         // Do not make Apply sample a different animation occurrence in the
         // middle of an already authorized incoming native contact.
-        NativeContactScope contact(victim,attacker,payload,accepted,incomingPvp,false,
+        NativeContactScope contact(victim,attacker,payload,accepted,incomingPvp||outgoingPvp,false,
             incomingPvp?animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{});
-        original(NativeHitMode(mode,authority));
-        // Apply recovers HP before the remaining native Process operations.
-        // Publish only after those operations return, with their actual
-        // dispatch evidence, and never replay their original descriptor.
+        original(incomingPvp&&OnlineHit(authority)?IncomingProcessMode(mode,admitPair):
+            NativeHitMode(mode,authority));
+        // Collect impact evidence only after native Process returns; never
+        // replay its original descriptor.
         if(contact.recovered.Valid()&&contact.recoveredProfile){
             const auto live=ReadLivePlayerTable(rt,heap);
             if(live&&live.local==victim&&live.profile==contact.recoveredProfile&&live.manager==accepted.manager&&
@@ -520,8 +533,8 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
            live.manager==accepted.manager&&RegisteredMimic(rt,heap,live,victim,accepted.profile,accepted.key)){
             PublishPair(accepted,attacker,before,pair.Evidence(),{},true,true);
             const auto after=damage.logicalZero?0:heap.Read<int32_t>(victim+0x388);
-            if(ConfirmedPairResidual(before,after,damage.accounted)>0&&
-               RecordPvp(accepted,before-damage.accounted,after,{})){
+            const auto residual=ConfirmedPairResidual(before,after,damage.accounted);
+            if(residual>0){
                 PairDamageScope::Account(victim,attacker,before-after-damage.accounted,damage.logicalZero);
                 ++pairContactResiduals;
             }
@@ -575,27 +588,29 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     const auto livePair=pvp?animation::native_pair::Read(rt,heap,incoming?victim:attacker,incoming?attacker:victim):
         animation::native_pair::Observation{};
     auto* pairLedger=pvp?PairDamageScope::Find(victim,attacker):nullptr;
-    const int accountedBefore=pairLedger?pairLedger->accounted:0;
     const bool nativePairDamage=pvp&&NativePairDamagePath(static_cast<const uint8_t*>(payload)[0xb5],
         bool(livePair),pairLedger!=nullptr);
-    const int32_t stabilityBefore=pvp&&incoming?heap.Read<int32_t>(victim+0x398):0;
+    const int32_t stabilityBefore=pvp?heap.Read<int32_t>(victim+0x398):0;
     const int32_t stabilityCapBefore=pvp&&incoming?heap.Read<int32_t>(victim+0x39c):0;
     const auto hpFlagsBefore=heap.Read<uint32_t>(victim+0x4b0);
     uint32_t targetFlagsBefore=0;std::memcpy(&targetFlagsBefore,reinterpret_cast<const void*>(victim+0x275),4);
     uint8_t worldFlagsBefore=0;std::memcpy(&worldFlagsBefore,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
     const auto* payloadBytes=static_cast<const uint8_t*>(payload);
-    const bool descriptorProtectedBefore=pvp&&incoming&&(payloadBytes[0x179]||payloadBytes[0x17a]);
+    const bool descriptorProtectedBefore=pvp&&(payloadBytes[0x179]||payloadBytes[0x17a]);
     Capture(rt,heap,victim,payload,mode);
     // No reinterpretation or threshold can veto a legitimate native hit.
     // Preserve invulnerability and all other native checks. Apply only once.
     ScopedHit hit(victim);
+    hit.scope.suppressNativeIncoming=pvp&&incoming&&OnlineHit(authority);
     // Keep a registered replica renderable while its terminal animation
     // plays. Logical damage and outgoing PvP receipts still report zero.
     hit.scope.deferReplica=pvp&&!incoming&&accepted.actor==victim;
     if(hit.scope.deferReplica)hit.scope.replica=accepted;
-    // Authorized incoming PvP uses the same native hit mode as PvE.
-    // Expired bindings remain visual-only.
-    original(NativeHitMode(mode,authority));
+    // The remote sender's validated receipt owns online incoming PvP HP.
+    // Keep native contact/reaction processing, but suppress this local write.
+    if(incoming&&OnlineHit(authority))++pvpNativeSuppressed;
+    original(incoming&&OnlineHit(authority)?IncomingApplyMode(mode):
+        NativeHitMode(mode,authority));
     // A disappearing/recycled target must never be interpreted as zero HP.
     if(!heap.Contains(victim,0x4b8)||heap.Read<uintptr_t>(victim)!=targetTable)return;
     int32_t after=hit.scope.logicalZero?0:heap.Read<int32_t>(victim+0x388);
@@ -633,39 +648,31 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
             pairLedger->Offer(reject?0:damage,CalculatedWord(payload,0x190),
                 (mode&1u)||suppressImpact||protectedPair);
         }
-        bool localOnline=false;
-        if(OnlineHit(authority)&&incoming&&!nativePairDamage&&hpHooks.load()==2){
-            const auto live=ReadLivePlayerTable(rt,heap);
-            const auto maxHp=heap.Read<int32_t>(victim+0x38c);
-            Binding checked{};
-            localOnline=live&&live.local==victim&&before>0&&before<=maxHp&&maxHp<=10000000&&
-                Eligible(rt,heap,victim,attacker,&checked,payload)==authority&&SameBinding(accepted,checked);
-        }
-        auto* contact=localOnline?NativeContactScope::FindOrdinary(victim,attacker,payload,accepted):nullptr;
-        const bool scoped=contact&&!contact->recovered.Valid();
+        auto* contact=incoming&&OnlineHit(authority)?
+            NativeContactScope::FindOrdinary(victim,attacker,payload,accepted):nullptr;
+        const bool scoped=contact&&!contact->impactCaptured&&!contact->recovered.Valid();
         const bool protectedLocal=scoped&&(descriptorProtectedBefore||
             LocalHpProtected(rt,heap,victim,payload,hpFlags|hpFlagsBefore,targetFlags|targetFlagsBefore,
                 worldFlags|worldFlagsBefore));
-        const bool recoverLocal=invasion::RecoverLocalPvpHit(localOnline,scoped,(mode&1u)!=0,nativePairDamage,
-            hit.scope.setterCalled,before,after,damage,protectedLocal?1u:0u,0,0);
         const bool recoverOffline=invasion::RecoverPlayerHit(valid&&!nativePairDamage,
             hit.scope.setterCalled,before,after,damage,hpFlags,targetFlags,worldFlags);
         bool artificialHp=false;
-        if(recoverOffline||recoverLocal){
+        if(recoverOffline){
             const bool terminal=damage>=before&&hit.scope.deferReplica&&StageTerminal(heap,accepted);
             Call(rt,kSetHp,victim,terminal?1:damage>=before?0:before-damage);
             after=terminal?0:heap.Read<int32_t>(victim+0x388);
             if(after<before){
                 ++pvpRecovery;
-                if(recoverLocal){++pvpLocalRecovery;artificialHp=true;}
+                artificialHp=true;
             }
         }
-        // Impact recovery is independent of whether HP was native or
-        // artificial. Both require an actual confirmed local HP loss and
-        // the very same independently validated ordinary contact.
-        if(scoped&&!protectedLocal&&!(mode&1u)&&after>=0&&after<before){
+        // Stability is calculated from the validated contact, independently
+        // of which peer later applies the authoritative HP change.
+        if(scoped&&!protectedLocal&&!nativePairDamage&&!(mode&1u)&&
+           !hit.scope.setterCalled&&after==before){
             const auto live=ReadLivePlayerTable(rt,heap);
-            if(live&&live.local==victim&&live.manager==accepted.manager){
+            if(live&&live.local==victim&&live.manager==accepted.manager&&
+               damage>0&&damage<=10000000){
                 const auto* bytes=static_cast<const uint8_t*>(payload);
                 const auto stabilityAfter=heap.Read<int32_t>(victim+0x398);
                 const auto cap=heap.Read<int32_t>(victim+0x39c);
@@ -673,7 +680,7 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
                 feedback.calculatedImpact=CalculatedWord(payload,0x190);
                 feedback.stabilityBefore=stabilityBefore;
                 feedback.stabilityAfter=stabilityAfter;
-                feedback.hpRecovered=artificialHp;
+                feedback.hpRecovered=false;
                 uint8_t stabilityGate=0;std::memcpy(&stabilityGate,reinterpret_cast<const void*>(rt.main.Addr(0x22cf65a)),1);
                 // Native stability is retained whenever it changed, or
                 // when the native calculation marked guard/stagger/reset.
@@ -687,11 +694,7 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
                     feedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
                     feedback.stabilityRecovered=feedback.stabilityAfter==expected;
                 }
-                // Publish every independently confirmed ordinary local loss.
-                // Native HP application and artificial HP recovery share the
-                // same presentation evidence and must not replay a reaction.
-                contact->recovered={before,after,heap.Read<int32_t>(victim+0x38c)};
-                contact->recoveredProfile=live.profile;
+                contact->impactCaptured=true;
             }
         }
         if(after==before){
@@ -715,17 +718,51 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
             const auto observed=Eligible(rt,heap,victim,attacker)==authority?
                 animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{};
             const auto reaction=animation::NewCritical(priorReaction,observed)?observed:animation::CriticalObservation{};
-            // A nested callback may already have published part of this
-            // loss. Keep reaction observations independent of that loss.
-            const int nested=pairLedger?pairLedger->accounted-accountedBefore:0;
-            const int loss=pairLedger?ConfirmedPairResidual(before,after,nested):std::max(0,before-after);
-            const int receiptBefore=loss>0?after+loss:before;
-            const int receiptAfter=loss>0?after:before;
-            if(loss>0||reaction.Valid()){
-                if(RecordPvp(accepted,receiptBefore,receiptAfter,reaction)){
-                    if(loss>0)PairDamageScope::Account(victim,attacker,loss,hit.scope.logicalZero);
-                    if(localInvader&&loss>0)++invaderReceipts;
+            const auto hpFlags=heap.Read<uint32_t>(victim+0x4b0);
+            uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
+            uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
+            const bool protectedHit=descriptorProtectedBefore||
+                LocalHpProtected(rt,heap,victim,payload,hpFlags|hpFlagsBefore,
+                    targetFlags|targetFlagsBefore,worldFlags|worldFlagsBefore);
+            const bool validDamage=!(mode&1u)&&damage>0&&!protectedHit&&
+                !PairDamageScope::Published(victim,attacker);
+            if(validDamage){
+                ++pvpCalculated;
+                const int32_t receiptAfter=damage>=before?0:before-damage;
+                const auto observedPair=livePair.Evidence();
+                if(!incoming&&animation::pair_clip::ActiveFromInitiator(observedPair))
+                    PublishPair(accepted,attacker,before,observedPair,{},true,false);
+                const auto activePairInstance=!incoming?CurrentPairInstance(accepted,attacker,observedPair):0;
+                auto pairEvidence=activePairInstance>0?observedPair:animation::PairEvidence{};
+                const auto pairReaction=reaction.Valid()&&reaction.PairValid()?reaction:animation::CriticalObservation{};
+                if(pairEvidence.Valid()&&!animation::PairFields(damage,
+                       pairReaction.Valid()?pairReaction.id:-1,pairReaction.Valid()?pairReaction.slot:-1,pairEvidence)){
+                    pairEvidence={};
                 }
+                const auto receiptPairInstance=pairEvidence.Valid()?activePairInstance:0;
+                const bool repeatedPairDamage=activePairInstance>0&&
+                    PairDamagePublished(accepted,attacker,activePairInstance);
+                const auto stabilityAfter=heap.Read<int32_t>(victim+0x398);
+                const int32_t impactValue=CalculatedWord(payload,0x190);
+                const auto receiptReaction=pairEvidence.Valid()?pairReaction:reaction;
+                const auto* presentation=NativeContactScope::FindOrdinary(victim,attacker,payload,accepted);
+                const auto receiptSequence=repeatedPairDamage?0:RecordPvp(accepted,before,receiptAfter,receiptReaction,
+                       pairEvidence,receiptPairInstance,impactValue,stabilityBefore,stabilityAfter,
+                       receiptReaction.Valid()?receiptReaction.token:-1,
+                       presentation?presentation->feedback.stages:0);
+                if(receiptSequence){
+                    ++pvpProduced;
+                    if(activePairInstance>0)MarkPairDamagePublished(accepted,attacker,activePairInstance,int32_t(receiptSequence));
+                    if(pairLedger){
+                        PairDamageScope::MarkPublished(victim,attacker);
+                        PairDamageScope::Account(victim,attacker,std::min(damage,before),damage>=before);
+                    }
+                    if(localInvader)++invaderReceipts;
+                }else if(repeatedPairDamage)++pvpDuplicates;
+                else ++pvpProducerRejected;
+            }else if(reaction.Valid()){
+                RecordPvp(accepted,before,before,reaction,{},0,0,stabilityBefore,
+                    heap.Read<int32_t>(victim+0x398),reaction.token);
             }
         }
         return;
@@ -744,10 +781,10 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
 inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parameter,uintptr_t mode,
                             uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
     const auto& rt=GetRuntime();
-    const auto original=[&](){return dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kPairContact)),
-        victim,attacker,parameter,mode,arg5,arg6,arg7,arg8);};
+    const auto original=[&](uintptr_t flags){return dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kPairContact)),
+        victim,attacker,parameter,flags,arg5,arg6,arg7,arg8);};
     Heap heap;
-    if(!PlayerContact(rt,heap,victim,attacker))return original();
+    if(!PlayerContact(rt,heap,victim,attacker))return original(mode);
     const auto live=ReadLivePlayerTable(rt,heap);
     const bool localEndpoint=live&&(live.local==victim||live.local==attacker);
     const bool incoming=localEndpoint&&live.local==victim;
@@ -776,9 +813,9 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
     Binding b{};
     const auto authority=Eligible(rt,heap,victim,attacker,&b,nullptr,verified&&incoming);
     if(authority==HitAuthority::Blocked)return 0;
-    if(!OnlineHit(authority))return original();
+    if(!OnlineHit(authority))return original(mode);
     ++pairContactCalls;
-    const auto rejected=[&]()->uint64_t{return b.actor==attacker?0:original();};
+    const auto rejected=[&]()->uint64_t{return b.actor==attacker?0:original(mode);};
     if(!verified||!localEndpoint||incoming!=(b.actor==attacker))return rejected();
     if(b.actor!=replica||b.manager!=live.manager||
        !RegisteredMimic(rt,heap,live,replica,b.profile,b.key)||
@@ -808,13 +845,14 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
     IncomingPairScope visual(victim,attacker,incoming);
     PairDamageScope damage(victim,attacker);
     damage.localIncoming=incoming;
+    damage.suppressNativeIncoming=incoming;
     // Pass the original ABI/flag unchanged. Known nested Process/Apply
     // hooks still enforce their own authority; no synthetic hit is called.
     impact::Feedback pairedFeedback{};
     const auto result=[&](){
         NativeContactScope contact(victim,attacker,nullptr,b,incoming,true,
             incoming?animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{});
-        const auto result=original();
+        const auto result=original(mode);
         pairedFeedback=contact.feedback;
         return result;
     }();
@@ -827,35 +865,23 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
         // Direct native reductions are observable, but must
         // not be turned into another outgoing damage receipt.
         if(observed>=0&&observed<before)++pairContactIncomingHp;
-        // The outer native callback has finished. Revalidate the local
-        // identity and protections before applying a missing HP change.
-        Binding checked{};
-        const bool localOnline=hpHooks.load()==2&&observed==before&&
-            Eligible(rt,heap,victim,attacker,&checked,nullptr,true)==authority&&SameBinding(b,checked)&&FreshBinding(checked);
+        // The remote receipt owns HP; preserve calculated pair stability
+        // without depending on a native reduction.
         uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
         uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
         const auto hpFlags=heap.Read<uint32_t>(victim+0x4b0);
         const bool protectedPair=LocalHpProtected(rt,heap,victim,nullptr,hpFlags,targetFlags,worldFlags);
-        int32_t after=observed;
-        bool artificialHp=false;
-        if(invasion::RecoverLocalPairedPvpHit(localOnline,verified,(mode&1u)!=0,
-            damage.candidates,damage.setterCalled,before,observed,damage.candidateDamage,protectedPair?1u:0u,0,0)){
-            Call(rt,kSetHp,victim,damage.candidateDamage>=before?0:before-damage.candidateDamage);
-            after=heap.Read<int32_t>(victim+0x388);
-            if(after<before){
-                ++pairContactIncomingHp;++pvpRecovery;++pvpLocalRecovery;
-                artificialHp=true;
-            }
-        }
+        const int32_t after=observed;
         const bool nativePairLoss=observed>=0&&observed<before;
-        if(after>=0&&after<before&&!protectedPair&&!(mode&1u)&&(damage.candidates==1||nativePairLoss)){
-            pairedFeedback.calculatedImpact=nativePairLoss?0:damage.candidateImpact;
+        if(!protectedPair&&!(mode&1u)&&!nativePairLoss&&damage.candidates==1&&
+           damage.candidateImpact>0&&!damage.impactSuppressed){
+            pairedFeedback.calculatedImpact=damage.candidateImpact;
             pairedFeedback.stabilityBefore=stabilityBefore;
             pairedFeedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
-            pairedFeedback.hpRecovered=artificialHp;
+            pairedFeedback.hpRecovered=false;
             uint8_t stabilityGate=0;std::memcpy(&stabilityGate,reinterpret_cast<const void*>(rt.main.Addr(0x22cf65a)),1);
             const auto cap=heap.Read<int32_t>(victim+0x39c);
-            const bool suppress=nativePairLoss||damage.impactSuppressed||stabilityGate||cap!=stabilityCapBefore||after<=0;
+            const bool suppress=stabilityGate||cap!=stabilityCapBefore||after<=0;
             const auto expected=impact::MissingStability(true,suppress,stabilityBefore,pairedFeedback.stabilityAfter,
                 cap,pairedFeedback.calculatedImpact);
             if(expected!=pairedFeedback.stabilityAfter){
@@ -863,7 +889,7 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
                 pairedFeedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
                 pairedFeedback.stabilityRecovered=pairedFeedback.stabilityAfter==expected;
             }
-            if(artificialHp||pairedFeedback.stabilityRecovered||nativePairLoss){
+            if(pairedFeedback.stabilityRecovered){
                 const auto current=ReadLivePlayerTable(rt,heap);
                 if(current&&current.local==victim&&current.manager==b.manager&&current.profile==live.profile&&verifiedParameter>=0){
                     using namespace animation::pair_clip;
@@ -882,7 +908,7 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
     }
     const int after=damage.logicalZero?0:observed;
     const auto remainder=ConfirmedPairResidual(before,after,damage.accounted);
-    if(remainder>0&&RecordPvp(b,before-damage.accounted,after,{})){
+    if(remainder>0){
         ++pairContactResiduals;
         if(damage.previous)PairDamageScope::Account(victim,attacker,remainder,damage.logicalZero);
     }
@@ -890,18 +916,30 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
 }
 inline void ObserveHp(uintptr_t victim,int32_t value){
     const auto& rt=GetRuntime();
+    bool suppress=false;
     for(auto* p=PairDamageScope::current;p;p=p->previous)
-        if(p->victim==victim&&p->localIncoming)p->setterCalled=true;
-    if(currentHit&&currentHit->victim==victim){
-        currentHit->setterCalled=true;++setterCalls;
-        if(value<=0&&currentHit->deferReplica){
+        if(p->victim==victim&&p->localIncoming){
+            p->setterCalled=true;
+            if(p->suppressNativeIncoming){
+                Heap heap;
+                if(heap.Contains(victim,0x390)&&value<heap.Read<int32_t>(victim+0x388))suppress=true;
+            }
+        }
+    for(auto* scope=currentHit;scope;scope=scope->parent)if(scope->victim==victim){
+        scope->setterCalled=true;++setterCalls;
+        if(scope->suppressNativeIncoming){
             Heap heap;
-            if(StageTerminal(heap,currentHit->replica)){
-                currentHit->logicalZero=true;
+            if(heap.Contains(victim,0x390)&&value<heap.Read<int32_t>(victim+0x388))suppress=true;
+        }
+        if(value<=0&&scope->deferReplica){
+            Heap heap;
+            if(StageTerminal(heap,scope->replica)){
+                scope->logicalZero=true;
                 value=1;
             }
         }
     }
+    if(suppress)return;
     Call(rt,kSetHp,victim,value);
 }
 template<uint64_t Offset,impact::Stage Stage>
@@ -1040,6 +1078,10 @@ inline std::string StatusLine(){
         "\nPvP diagnóstico · contatos "+std::to_string(pvpNativeEntries.load())+
         " · aplicação nativa "+std::to_string(pvpNativeApply.load())+
         " · política nativa "+std::to_string(pvpPolicyNative.load())+
+        " · HP nativo suprimido "+std::to_string(pvpNativeSuppressed.load())+
+        " · dano calculado "+std::to_string(pvpCalculated.load())+
+        " · eventos produzidos "+std::to_string(pvpProduced.load())+
+        " · produção rejeitada "+std::to_string(pvpProducerRejected.load())+
         " · recuperados "+std::to_string(pvpRecovery.load())+
         " · recuperação local online "+std::to_string(pvpLocalRecovery.load())+
         " · sem HP "+std::to_string(pvpNoHp.load())+
@@ -1071,7 +1113,8 @@ inline std::string StatusLine(){
         " · aguardando evidência "+std::to_string(guardCounts[size_t(guard::Verdict::AwaitingEvidence)].load())+
         " · track incompatível "+std::to_string(guardCounts[size_t(guard::Verdict::TrackMismatch)].load())+
         " · replay "+std::to_string(guardCounts[size_t(guard::Verdict::Replay)].load())+
-        "\nPvP rede · fila "+std::to_string(pvpQueued.load())+" · aplicados "+std::to_string(pvpApplied.load())+" · descartados "+std::to_string(pvpDiscarded.load())+
+        "\nPvP rede · fila "+std::to_string(pvpQueued.load())+" · aplicados "+std::to_string(pvpApplied.load())+
+        " · descartados "+std::to_string(pvpDiscarded.load())+" · duplicados "+std::to_string(pvpDuplicates.load())+
         "\nÚltimo dano · "+std::to_string(lastDamage.load())+" · bits "+std::to_string(lastDamageBits.load())+
         " · HP "+std::to_string(lastBefore.load())+" → "+std::to_string(lastAfter.load())+
         " · modo "+std::to_string(lastMode.load())+

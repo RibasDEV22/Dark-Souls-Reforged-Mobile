@@ -38,7 +38,9 @@ void SetEnemyHealthAccess(bool enabled);
 bool EnemyHealthSubmit(const int32_t* words,size_t count);
 std::vector<int32_t> PvpReceipts();
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage,int32_t reaction,int32_t reactionSlot,
-               int32_t pairParam,int32_t pairStates,int32_t age,int32_t sequence,int32_t pairInstance);
+               int32_t pairParam,int32_t pairStates,int32_t age,int32_t sequence,int32_t pairInstance,
+               int32_t impact,int32_t stabilityBefore,int32_t stabilityAfter,int32_t reactionToken,int32_t presentationStages,
+               const std::string& participant,const std::string& session);
 void SetWorldDiagnostics(bool enabled);
 void SetEntityLabAccess(bool enabled);
 bool PrepareEntityLab();

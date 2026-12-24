@@ -50,10 +50,8 @@ struct PairEvidence {
     constexpr bool operator==(const PairEvidence& b)const{return param==b.param&&states==b.states;}
 };
 constexpr bool PairFields(int damage,int id,int slot,PairEvidence pair){
-    // Pair-only observations cannot carry HP damage. The ordinary hit
-    // receipt remains independently validated and authoritative.
     return pair.Empty()?ValidPvpReaction(damage,id,slot):
-        pair.Valid()&&damage==0&&((id==-1&&slot==-1)||
+        pair.Valid()&&damage>=0&&damage<=10000000&&((id==-1&&slot==-1)||
             (((pair.Local()==1&&pair.Remote()==2)||(pair.Local()==3&&pair.Remote()==4))&&
              id>=0&&id<=0xffffff&&(slot==12||slot==28)));
 }

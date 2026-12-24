@@ -3298,7 +3298,8 @@ void TickNetwork(const Runtime& rt){
             else ++combat::impactNoReactionDispatch;
         }
     }
-    // Receipts below are visual evidence only; local HP is never written here.
+    // Apply validated damage receipts on the frame thread; zero-damage pair
+    // evidence remains presentation-only.
     if(enabled&&map&&!resetting&&!nativeBusy){
         for(const auto& hit:combat::TakePvp()){
             const auto receiptNow=Clock::now();
@@ -3320,7 +3321,8 @@ void TickNetwork(const Runtime& rt){
                 // can justify a bounded visual-only retry.
                 const bool pendingGeneration=!b.actor||b.receiptEpoch!=hit.epoch||b.generation<=hit.generation||
                     (b.generation>=INT32_MAX-2&&hit.generation==1);
-                if(pendingGeneration&&combat::DeferPair(hit,receiptNow))continue;
+                if(pendingGeneration&&
+                   (hit.damage>0?combat::DeferDamage(hit,receiptNow):combat::DeferPair(hit,receiptNow)))continue;
                 ++combat::pvpDiscarded;continue;
             }
             if(invasion::DecideHit(b.role,netLocalRole.load(),invasion::Target::Player,true,false)!=invasion::HitDecision::Authorize){
@@ -3347,8 +3349,9 @@ void TickNetwork(const Runtime& rt){
                 const int reactionPhase=hit.pair.Local()==3?1:0;
                 const int previousReactionSequence=inbox.ReactionSequence(reactionPhase);
                 const int previousInstance=inbox.instance;
-                if(!inbox.Accept(hit.pairInstance,hit.sequence,hit.pair,hit.reaction,hit.reactionSlot,captured))continue;
-                if(inbox.ReactionSequence(reactionPhase)>0&&
+                const bool pairAccepted=inbox.Accept(hit.pairInstance,hit.sequence,hit.pair,hit.reaction,hit.reactionSlot,captured);
+                if(!pairAccepted&&hit.damage==0)continue;
+                if(pairAccepted&&inbox.ReactionSequence(reactionPhase)>0&&
                    (inbox.instance!=previousInstance||inbox.ReactionSequence(reactionPhase)!=previousReactionSequence)){
                     ++combat::pvpReactionsSeen;combat::pvpLastReaction=inbox.Reaction(reactionPhase);
                     if(reactionPhase==1)++pairContinuationReceived;
@@ -3356,9 +3359,11 @@ void TickNetwork(const Runtime& rt){
                 // Evidence is visual only. A reciprocal native pair remains
                 // the authority and cannot be replayed by late receipts.
                 const auto observed=animation::native_pair::Read(rt,heap,w.local,b.actor).Evidence();
-                if(inbox.Match(observed))++combat::pairEvidenceMatched;
-                else if(observed.Valid()&&inbox.entry.Valid()&&observed.param==inbox.entry.param)inbox.Close();
-                continue;
+                if(pairAccepted){
+                    if(inbox.Match(observed))++combat::pairEvidenceMatched;
+                    else if(observed.Valid()&&inbox.entry.Valid()&&observed.param==inbox.entry.param)inbox.Close();
+                }
+                if(hit.damage==0)continue;
             }
             if(hit.reaction>=0){
                 // Generic hit reactions are observational only. Never
@@ -3372,13 +3377,40 @@ void TickNetwork(const Runtime& rt){
                 // A distinct native Apply can report the resolved special
                 // track after the damage callback. Join only correlated
                 // observations; this cannot authorize or repeat HP loss.
-                combat::RecordDetachedReaction(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,hit.evidenceAt,receiptNow);
+                combat::RecordDetachedReaction(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,
+                    hit.reactionToken,hit.evidenceAt,receiptNow);
                 continue;
             }
-            // Online PvP receipts are observational only. Local health is
-            // owned by the victim's native combat pipeline, never by a
-            // remote damage amount. Keep reaction evidence independent.
-            combat::RecordDetachedReaction(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,hit.evidenceAt,receiptNow);
+            if(hit.damage<0||hit.damage>10000000){++combat::pvpDiscarded;continue;}
+            uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(w.local+0x275),4);
+            uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
+            if(combat::authority::LocalHpProtected(rt,heap,w.local,nullptr,
+                   heap.Read<uint32_t>(w.local+0x4b0),targetFlags,worldFlags)){
+                ++combat::pvpDiscarded;continue;
+            }
+            const int32_t localStabilityBefore=heap.Read<int32_t>(w.local+0x398);
+            Call(rt,kSetHp,w.local,std::max(0,hp[0]-hit.damage));
+            const auto after=heap.Read<int32_t>(w.local+0x388);
+            if(after>=0&&after<hp[0]){
+                ++combat::pvpApplied;
+                impact::Feedback feedback{};
+                feedback.calculatedImpact=hit.impact;
+                feedback.stabilityBefore=hit.stabilityBefore==combat::kUnknownPvpStability?
+                    localStabilityBefore:hit.stabilityBefore;
+                feedback.stabilityAfter=hit.stabilityAfter==combat::kUnknownPvpStability?
+                    heap.Read<int32_t>(w.local+0x398):hit.stabilityAfter;
+                feedback.reactionTrack=hit.reaction;
+                feedback.reactionSlot=hit.reactionSlot;
+                feedback.reactionToken=hit.reactionToken;
+                feedback.stages=uint8_t(hit.presentationStages);
+                feedback.hpRecovered=true;
+                combat::RecordLocalImpact(b,w.local,heap.Read<uintptr_t>(w.local+0x508),
+                    {hp[0],after,hp[1]},impact::Route::Ordinary,-1,{},feedback);
+            }else{
+                ++combat::pvpDiscarded;
+            }
+            combat::RecordDetachedReaction(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,
+                hit.reactionToken,hit.evidenceAt,receiptNow);
         }
     }
     // Local sampling runs before optional world synchronization.
@@ -5416,8 +5448,11 @@ bool EnemyHealthSubmit(const int32_t* words,size_t count){
 }
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage,int32_t reaction,int32_t reactionSlot,
-               int32_t pairParam,int32_t pairStates,int32_t age,int32_t sequence,int32_t pairInstance){
-    return installed&&combat::QueuePvp(slot,generation,map,damage,reaction,reactionSlot,{pairParam,pairStates},age,sequence,pairInstance);
+               int32_t pairParam,int32_t pairStates,int32_t age,int32_t sequence,int32_t pairInstance,
+               int32_t impact,int32_t stabilityBefore,int32_t stabilityAfter,int32_t reactionToken,int32_t presentationStages,
+               const std::string& participant,const std::string& session){
+    return installed&&combat::QueuePvp(slot,generation,map,damage,reaction,reactionSlot,{pairParam,pairStates},age,
+        sequence,pairInstance,impact,stabilityBefore,stabilityAfter,reactionToken,presentationStages,participant,session);
 }
 void SetEntityLabAccess(bool enabled){entity_lab::SetAccess(enabled);}
 bool PrepareEntityLab(){return entity_lab::Arm();}
@@ -5542,6 +5577,11 @@ std::string NetworkStatus(){
         " · native HP reductions "+std::to_string(combat::authority::invaderOutgoingApplied.load())+
         " · receipts "+std::to_string(combat::authority::invaderReceipts.load());
     out+=animation::PassiveGraphStatus()+animation::pair_clip::LocalPairStatus();
+    out+="\nPvP receipt · queued "+std::to_string(combat::pvpQueued.load())+
+        " · applied "+std::to_string(combat::pvpApplied.load())+
+        " · discarded "+std::to_string(combat::pvpDiscarded.load())+
+        " · duplicates "+std::to_string(combat::pvpDuplicates.load())+
+        " · awaiting binding "+std::to_string(combat::pvpDeferred.load());
     out+="\nPvP local impact · queued "+std::to_string(combat::impactQueued.load())+
         " · accepted "+std::to_string(combat::impactAccepted.load())+
         " · dropped "+std::to_string(combat::impactDropped.load())+
