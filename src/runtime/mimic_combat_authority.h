@@ -1,6 +1,7 @@
 #pragma once
 #include "runtime/mimic_death/death_resolver.h"
 #include "runtime/mimic_animation/native_pair_observer.h"
+#include "runtime/mimic_animation/pair_clip_runtime.h"
 // Included after the combat runtime's binding and verified call-site helpers.
 // Native authority adapter for offline Mimics and registered remote Mimics
 // in each local world. No forced HP writes or global protection overrides.
