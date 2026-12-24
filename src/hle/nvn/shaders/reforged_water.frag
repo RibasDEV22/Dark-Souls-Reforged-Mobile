@@ -276,7 +276,13 @@ void main(){
     // do not multiply it by the approximate surface grazing factor again.
     if(p.opticalDepth.z>0.5 && stored<0.9999995){
         float surfaceDistance=vesperColumnDistance(gl_FragCoord.z,stored,p.opticalDepth.xy);
-        float fog=vesperOpticalCoverage(max(surfaceDistance-.015,0.0),1.0);
+        // Check the native perspective parameters against the actual rasterized
+        // reciprocal clip W. Fade out on mismatched projections.
+        float expectedW=p.opticalDepth.x/max(1.0-gl_FragCoord.z*(1.0-p.opticalDepth.x/p.opticalDepth.y),1e-8);
+        float actualW=1.0/max(gl_FragCoord.w,1e-8);
+        float mismatch=abs(expectedW-actualW)/max(max(expectedW,actualW),1e-6);
+        float confidence=1.0-smoothstep(.025,.10,mismatch);
+        float fog=vesperOpticalCoverage(max(surfaceDistance-.015,0.0),1.0)*confidence;
         vec3 fogTint=clamp(tint*.65,vec3(0.0),vec3(1.0));
         float remaining=1.0-outColor.a;
         outColor.rgb+=remaining*fog*fogTint;
