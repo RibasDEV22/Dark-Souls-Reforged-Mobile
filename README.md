@@ -116,6 +116,18 @@ The following describes implementation maturity in development, not release cert
 
 Implementation status does not establish performance, compatibility with every device, or availability in the latest public APK. The release notes remain the reference for distributed builds.
 
+## Future Source Availability & Attribution
+
+Reforged Mobile is not intended to remain closed-source permanently.
+
+The project is currently developed privately to establish its identity, recognition, and authorship of its original technological contributions.
+
+Once Reforged has established sufficient recognition within the community, the intention is to make its source code publicly available, allowing other developers to study, adapt, reuse, and improve its technologies, provided that appropriate credit is given to the original contributors.
+
+The goal is not technological exclusivity, but recognition, collaboration, and innovation.
+
+No specific release date has been established. Future source availability and reuse terms remain subject to applicable upstream permissions and licensing. This statement is a development intention, not a current software license.
+
 ## About the developer and credits
 
 Reforged Mobile is developed independently by RibasDEV22, with a focus on native runtime integration, multiplayer networking, graphics programming and mobile optimization. The project builds on **dsr-native by kvse**. AI-assisted development has been used extensively.
