@@ -3393,12 +3393,13 @@ void TickNetwork(const Runtime& rt){
             const auto after=heap.Read<int32_t>(w.local+0x388);
             if(after>=0&&after<hp[0]){
                 ++combat::pvpApplied;
+                combat::RecordAppliedPairDamage(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,
+                    hit.reactionToken,hit.evidenceAt);
                 impact::Feedback feedback{};
                 feedback.calculatedImpact=hit.impact;
-                feedback.stabilityBefore=hit.stabilityBefore==combat::kUnknownPvpStability?
-                    localStabilityBefore:hit.stabilityBefore;
-                feedback.stabilityAfter=hit.stabilityAfter==combat::kUnknownPvpStability?
-                    heap.Read<int32_t>(w.local+0x398):hit.stabilityAfter;
+                // Sender replica stability is evidence, not recipient state.
+                feedback.stabilityBefore=localStabilityBefore;
+                feedback.stabilityAfter=heap.Read<int32_t>(w.local+0x398);
                 feedback.reactionTrack=hit.reaction;
                 feedback.reactionSlot=hit.reactionSlot;
                 feedback.reactionToken=hit.reactionToken;
