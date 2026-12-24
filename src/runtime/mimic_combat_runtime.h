@@ -7,6 +7,7 @@
 #include "runtime/mimic_invasion.h"
 #include "runtime/mimic_runtime_access.h"
 #include "runtime/mimic_animation/animation_controller.h"
+#include "runtime/mimic_animation/pair_alignment.h"
 #include "common/log.h"
 #include <algorithm>
 #include <mutex>
@@ -443,6 +444,8 @@ struct PairPublication {
     uintptr_t local=0,actor=0,profile=0,manager=0;
     int32_t generation=0,map=0,key=0,instance=0;
     std::array<int32_t,3> damageSequences{};
+    animation::pair_alignment::Transform initialVictimPose{};
+    bool hasInitialVictimPose=false;
     uint64_t epoch=0;
     animation::PairEvidence phase{};
     std::array<animation::PairEvidence,2> phaseEvidence{};
@@ -476,7 +479,8 @@ inline std::atomic<unsigned> pairHookEvidence{0},pairFrameEvidence{0},pairReacti
 // The entry may occur and transition inside one native frame. This single
 // publisher preserves its sequence across both observation paths.
 inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::PairEvidence evidence,
-                        animation::CriticalObservation reaction={},bool fromHook=false,bool newOccurrence=false,int reactionPhase=-1){
+                        animation::CriticalObservation reaction={},bool fromHook=false,bool newOccurrence=false,int reactionPhase=-1,
+                        const animation::pair_alignment::Transform* initialVictimPose=nullptr){
     if(!local||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return false;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return false;
@@ -486,12 +490,16 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
         state.generation=b.generation;state.map=b.map;state.key=b.key;state.epoch=b.receiptEpoch;
     }
     const auto clearOccurrence=[&](){state.phase={};state.phaseEvidence={};state.instance=0;
-        state.damageSequences.fill(0);state.reactionTokens.fill(-1);};
+        state.damageSequences.fill(0);state.reactionTokens.fill(-1);
+        state.initialVictimPose={};state.hasInitialVictimPose=false;};
     if(!evidence.Valid()){clearOccurrence();return false;}
     const bool entry=evidence.Local()==1&&evidence.Remote()==2;
     const bool priorEntry=state.phase.Local()==1&&state.phase.Remote()==2;
     if(newOccurrence||evidence.param!=state.phase.param||(entry&&!priorEntry)){
         clearOccurrence();
+    }
+    if(entry&&state.instance==0&&!state.hasInitialVictimPose&&initialVictimPose&&initialVictimPose->Valid()){
+        state.initialVictimPose=*initialVictimPose;state.hasInitialVictimPose=true;
     }
     if(animation::pair_clip::ActiveFromInitiator(evidence))state.phaseEvidence[entry?0:1]=evidence;
     const bool newPhase=!(state.phase==evidence)||state.instance==0;
