@@ -173,60 +173,9 @@ void main(){
     // the verified reflection, never treat it as a true light probe.
     vec3 ambientColor=vec3(1.0);
     float ambientGain=1.0;
-#ifndef VESPER_PROCEDURAL_REFLECTION
-    // The native reflection is a separate image, often downsampled.
-    // Use its texel size, not the destination's, for filtering and edges.
-    vec2 texel=1.0/vec2(max(textureSize(planarReflection,0),ivec2(1)));
-    vec2 edge=texel*.5;
-    vec2 uv=clamp(gl_FragCoord.xy*p.inverseExtent,vec2(0.0),vec2(1.0));
-    // Project local XZ normal slopes onto the screen axes. Directly adding
-    // XZ to screen UV rotates the apparent distortion as the camera turns.
-    vec2 ux=unit2(px),uy=unit2(py);
-    vec2 screenSlope=vec2(dot(slope,ux),dot(slope,uy));
-    float jacobian=abs(ux.x*uy.y-ux.y*uy.x);
-    float projectionFade=smoothstep(.025,.20,jacobian);
-    // Bounded pixel displacement avoids shearing at grazing angles.
-    vec2 distortion=screenSlope*mix(5.0,17.0,q/3.0)*p.inverseExtent*mix(.45,1.0,visibility)*projectionFade;
-    distortion=clamp(distortion,-vec2(.022),vec2(.022));
-    vec2 margin=min(uv,1.0-uv);
-    float valid=smoothstep(0.0,.035,min(margin.x,margin.y));
-    vec2 refUV=uv+distortion*valid;
-    reflected=reflectionTap(refUV,edge);
-    // Reuse the first native sample for ambient response; no extra texture tap.
-    vec3 nativeAmbientSample=reflected;
-    // Only spend extra taps where distortion/roughness and a valid image
-    // warrant it. A symmetric filter follows the screen-space wave direction.
-    float filterWeight=smoothstep(.14,.40,roughness)*valid;
-    if(detailTier>=2.0 && filterWeight>.015){
-        vec2 spread=texel*mix(.70,2.10,roughness);
-        vec2 direction=unit2(screenSlope+vec2(.12,.05));
-        vec2 axis=spread*direction;
-        vec3 filtered=.5*reflected+.25*(reflectionTap(refUV+axis,edge)+reflectionTap(refUV-axis,edge));
-        if(detailTier>=3.0 && extraFade>0.0){
-            vec2 other=spread*turn(direction);
-            vec3 cross=.5*reflected+.25*(reflectionTap(refUV+other,edge)+reflectionTap(refUV-other,edge));
-            filtered=mix(filtered,cross,.5*extraFade);
-        }
-        reflected=mix(reflected,filtered,filterWeight);
-    }
-    // Do not smear a cropped reflection indefinitely beyond reliable UVs.
-    // Match the procedural material at the edges, preserving native RGB inside.
-    vec3 environment=analyticReflection(eye,n);
-    float sceneWeight=smoothstep(0.0,.045,min(margin.x,margin.y));
-    reflected=mix(environment,finite3(reflected,environment),sceneWeight);
-    // Use the verified native reflection as environmental evidence only.
-    // Do not treat the procedural edge blend as native material data.
-    vec3 sceneColor=clamp(finite3(nativeAmbientSample,environment),vec3(0.0),vec3(4.0));
-    float sceneLuma=luminance(sceneColor);
-    float chromaConfidence=smoothstep(.015,.12,sceneLuma)*sceneWeight;
-    ambientGain=mix(1.0,mix(.42,1.30,smoothstep(.015,.65,sceneLuma)),sceneWeight*.90);
-    vec3 chroma=clamp((sceneColor+vec3(.06))/(sceneLuma+.06),vec3(.60),vec3(1.40));
-    ambientColor=mix(vec3(1.0),chroma,chromaConfidence*.65);
-    // The native reflection image remains environmental evidence only;
-    // per-draw material adaptation is supplied separately by the host.
-#else
+    // Vesper-only reflection; do not sample the original planar reflection.
     reflected=analyticReflection(eye,n);
-#endif
+
 
     // Clear dark water with a longer optical path at grazing angles.
     // This is material absorption, not bathymetry; the existing destination
