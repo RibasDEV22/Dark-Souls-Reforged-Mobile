@@ -3431,7 +3431,7 @@ void TickNetwork(const Runtime& rt){
                         }
                     }
                     combat::RecordLocalImpact(b,w.local,heap.Read<uintptr_t>(w.local+0x508),
-                        {hp[0],hp[0],hp[1]},hit.pair.Valid()?combat::impact::Route::Paired:impact::Route::Ordinary,
+                        {hp[0],hp[0],hp[1]},hit.pair.Valid()?combat::impact::Route::Paired:combat::impact::Route::Ordinary,
                         hit.pair.Valid()?hit.pair.param:-1,visual,feedback,hit.sequence,
                         hit.pair.Valid()?hit.pairInstance:0,
                         hit.pair.Valid()?combat::PvpPairPhase(hit.pair):-1);
@@ -3487,7 +3487,7 @@ void TickNetwork(const Runtime& rt){
                     }
                 }
                 combat::RecordLocalImpact(b,w.local,heap.Read<uintptr_t>(w.local+0x508),
-                    {hp[0],after,hp[1]},hit.pair.Valid()?combat::impact::Route::Paired:impact::Route::Ordinary,
+                    {hp[0],after,hp[1]},hit.pair.Valid()?combat::impact::Route::Paired:combat::impact::Route::Ordinary,
                     hit.pair.Valid()?hit.pair.param:-1,visual,feedback,hit.sequence,pairInstance,
                     hit.pair.Valid()?pairPhase:-1);
                 settlement.Applied();
