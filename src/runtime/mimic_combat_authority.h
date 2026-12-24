@@ -669,7 +669,7 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
         // Stability is calculated from the validated contact, independently
         // of which peer later applies the authoritative HP change.
         if(scoped&&!protectedLocal&&!nativePairDamage&&!(mode&1u)&&
-           !hit.scope.setterCalled&&after==before){
+           (!hit.scope.setterCalled||hit.scope.suppressNativeIncoming)&&after==before){
             const auto live=ReadLivePlayerTable(rt,heap);
             if(live&&live.local==victim&&live.manager==accepted.manager&&
                damage>0&&damage<=10000000){
