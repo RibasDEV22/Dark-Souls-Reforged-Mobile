@@ -21,6 +21,7 @@ Dark Souls: Reforged Mobile is an independent, unofficial native Android compati
 
 | Guide | Topics |
 | --- | --- |
+| [PlayerMimic](docs/player-mimic.md) | Native remote actors, appearance, movement, layered animation, combat integration and development limitations |
 | [Native runtime and launcher](docs/runtime-architecture.md) | ARM64 execution, compatibility layers, gameplay integration, launcher lifecycle, optimization packages and release validation |
 | [Multiplayer architecture](docs/multiplayer.md) | Global and LAN networking, Nexus single-master architecture, historical regional relays, peer communication, PlayerMimic, cooperative play, invasions, world synchronization and voice chat |
 | [Graphics and performance](docs/graphics-performance.md) | Vulkan, FSR, ESR, Vesper Water, post-processing, frame generation, adaptive output, shader caching and diagnostics |
