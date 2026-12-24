@@ -4874,7 +4874,7 @@ private:
         VkPipelineLayout layout = VK_NULL_HANDLE;
         VkDescriptorSetLayout set_layouts[2] = {};
         DynState dyn{};
-        float push[16] = {};
+        float push[20] = {};
         VkBuffer index_buf = VK_NULL_HANDLE;
         VkDeviceSize index_off = 0;
         VkIndexType index_type = VK_INDEX_TYPE_UINT32;
@@ -6654,7 +6654,7 @@ private:
         auto it = pipeline_layouts_.find(key);
         if (it != pipeline_layouts_.end()) return it->second;
         VkDescriptorSetLayout sets[2] = {vs, fs};
-        VkPushConstantRange pc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64};
+        VkPushConstantRange pc{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};
         VkPipelineLayoutCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         ci.setLayoutCount = 2;
         ci.pSetLayouts = sets;
@@ -14105,7 +14105,7 @@ private:
     std::pair<VkBuffer, VkDeviceSize> bound_vb_[16] = {};
     std::pair<VkBuffer, VkDeviceSize> bound_ib_ = {};
     VkIndexType bound_ib_type_ = VK_INDEX_TYPE_MAX_ENUM;
-    float bound_push_[16] = {};
+    float bound_push_[20] = {};
     bool push_valid_ = false;
     VkPipelineLayout bound_layout_ = VK_NULL_HANDLE;
     VkDescriptorSet bound_sets_[2] = {};
