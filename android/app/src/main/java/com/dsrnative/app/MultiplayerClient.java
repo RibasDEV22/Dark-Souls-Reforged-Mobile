@@ -587,16 +587,16 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         String relay=null;
         if(!host())for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){relay=m.id;break;}
         for(int i=0;i<raw.length;i+=17){
-            int slot=raw[i+2],gen=raw[i+3],before=raw[i+4],after=raw[i+5],age=raw[i+6];
+            int slot=raw[i+2],gen=raw[i+3],damage=raw[i+4],after=raw[i+5],age=raw[i+6];
             int reaction=raw[i+7],reactionSlot=raw[i+8],pairParam=raw[i+9],pairStates=raw[i+10],pairInstance=raw[i+11];
             int impact=raw[i+12],stabilityBefore=raw[i+13],stabilityAfter=raw[i+14],reactionToken=raw[i+15];
             int presentationStages=raw[i+16];
             if(raw[i]<=0||raw[i+1]!=map||slot<0||slot>=STATE_SLOTS||nativeIds[slot]==null||
-               nativeGenerations[slot]!=gen||before<=0||before>10000000||after<0||after>before||age<0||age>2500||
+               nativeGenerations[slot]!=gen||damage<0||damage>10000000||after!=0||age<0||age>1500||
                impact<0||impact>10000000||!validPvpStability(stabilityBefore,stabilityAfter)||
                reactionToken<-1||presentationStages<0||presentationStages>7||
                (reactionToken>=0&&reaction<0)||
-               !validPvpEvidence(before-after,reaction,reactionSlot,pairParam,pairStates)||
+               !validPvpEvidence(damage,reaction,reactionSlot,pairParam,pairStates,impact)||
                (pairParam>=0?(age>1500||pairInstance<=0||pairInstance>raw[i]):pairInstance!=0))continue;
             String victim=nativeIds[slot];
             if(!pvpOpponents(member(self),member(victim))||!pvpMap(victim,map,now))continue;
@@ -613,7 +613,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             if(previous!=null&&!previous.stillDue(map,gen,victim,dest,link,now,retry))continue;
             PvpSendBatch batch=batches.computeIfAbsent(dest,k->new PvpSendBatch());
             if(batch.rows.length()>=32)continue;
-            batch.rows.put(json("seq",raw[i],"victim",victim,"damage",before-after,"impact",impact,
+            batch.rows.put(json("seq",raw[i],"victim",victim,"damage",damage,"impact",impact,
                           "stabilityBefore",stabilityBefore,"stabilityAfter",stabilityAfter,"age",age,
                           "reaction",reaction,"reactionSlot",reactionSlot,"reactionToken",reactionToken,
                           "presentationStages",presentationStages,
@@ -647,8 +647,9 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         return before==Integer.MIN_VALUE&&after==Integer.MIN_VALUE||
                before>=-50&&before<=10000000&&after>=-50&&after<=10000000;
     }
-    private static boolean validPvpEvidence(int damage,int reaction,int slot,int pairParam,int states){
-        if(pairParam==-1&&states==0)return validPvpReaction(damage,reaction,slot);
+    private static boolean validPvpEvidence(int damage,int reaction,int slot,int pairParam,int states,int impact){
+        if(pairParam==-1&&states==0)return validPvpReaction(damage,reaction,slot)||
+            (damage==0&&reaction==-1&&slot==-1&&impact>0);
         if(pairParam<0||states<=0||states>0xffff||damage<0||damage>10000000)return false;
         int a=states&255,b=(states>>>8)&255;
         boolean phases=(a==1&&b==2)||(a==2&&b==1)||(a==3&&b==4)||(a==4&&b==3)||(a==5&&b==6)||(a==6&&b==5);
@@ -672,7 +673,7 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             int impact=row.optInt("impact",-1),stabilityBefore=row.optInt("stabilityBefore",Integer.MIN_VALUE);
             int stabilityAfter=row.optInt("stabilityAfter",Integer.MIN_VALUE),reactionToken=row.optInt("reactionToken",-1);
             int presentationStages=row.optInt("presentationStages",-1);
-            if(seq<=0||!validPvpEvidence(damage,reaction,reactionSlot,pairParam,pairStates)||age<0||age>2500||
+            if(seq<=0||!validPvpEvidence(damage,reaction,reactionSlot,pairParam,pairStates,impact)||age<0||age>1500||
                impact<0||impact>10000000||!validPvpStability(stabilityBefore,stabilityAfter)||
                reactionToken<-1||presentationStages<0||presentationStages>7||
                (reactionToken>=0&&reaction<0)||

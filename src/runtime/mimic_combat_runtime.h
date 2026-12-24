@@ -131,13 +131,40 @@ struct PvpPending {
     uint64_t epoch=0;
 };
 inline std::vector<PvpPending> pvpPending;
+enum class PvpReceiptState:uint8_t { Empty, Pending, Applied, Discarded };
 struct PvpSeenEntry {
     int32_t slot=-1,generation=0,map=0,sequence=0;
+    int32_t pairInstance=0,pairPhase=-1,damage=0;
     std::string participant,session;
     uint64_t epoch=0;
+    PvpReceiptState state=PvpReceiptState::Empty;
 };
 inline std::array<PvpSeenEntry,128> pvpSeen{};
 inline size_t pvpSeenCursor=0;
+constexpr int32_t PvpPairPhase(animation::PairEvidence pair){
+    if(!pair.Valid())return -1;
+    return pair.Local()==1||pair.Local()==2?0:
+        pair.Local()==3||pair.Local()==4?1:2;
+}
+inline bool SamePvpIdentity(const PvpSeenEntry& prior,const PvpPending& hit){
+    return prior.state!=PvpReceiptState::Empty&&prior.epoch==hit.epoch&&prior.slot==hit.slot&&
+        prior.generation==hit.generation&&prior.map==hit.map&&prior.sequence==hit.sequence&&
+        prior.participant==hit.participant&&prior.session==hit.session;
+}
+inline void SetPvpReceiptState(const PvpPending& hit,PvpReceiptState state){
+    std::lock_guard lock(pvpMutex);
+    for(auto& prior:pvpSeen)if(SamePvpIdentity(prior,hit)){
+        prior.state=state;return;
+    }
+}
+struct PvpReceiptSettlement {
+    const PvpPending& hit;
+    PvpReceiptState state=PvpReceiptState::Discarded;
+    explicit PvpReceiptSettlement(const PvpPending& value):hit(value){}
+    ~PvpReceiptSettlement(){SetPvpReceiptState(hit,state);}
+    void Deferred(){state=PvpReceiptState::Pending;}
+    void Applied(){state=PvpReceiptState::Applied;}
+};
 // Local native contact is independent of network claims. Never serialize it.
 struct IncomingContact {
     uintptr_t victim=0,attacker=0,profile=0,manager=0;
@@ -149,15 +176,27 @@ struct IncomingContact {
 inline std::array<IncomingContact,5> incomingContacts{};
 inline uint64_t incomingContactSerial=0;
 inline impact::Journal<> localImpacts{};
+struct PvpPresentationObservation {
+    uintptr_t peer=0,profile=0,manager=0;
+    int32_t slot=-1,generation=0,map=0,key=0,param=-1,phase=-1,reaction=-1;
+    uint64_t epoch=0;
+    Clock::time_point at{};
+    impact::Feedback feedback{};
+};
+inline std::array<PvpPresentationObservation,32> pvpPresentations{};
+inline size_t pvpPresentationCursor=0;
 inline std::atomic<unsigned> impactQueued{0},impactDropped{0},impactAccepted{0},
     impactOrdinary{0},impactPaired{0},impactPairObserved{0},impactPairAttempts{0},impactPairSubmitted{0},impactPairRejected{0};
 inline std::atomic<int32_t> impactLastLoss{0},impactLastIntensity{0},impactLastCalculated{0};
 inline std::atomic<unsigned> impactStabilityRecovered{0},impactEffectsDispatched{0},impactImpulseDispatched{0},
     impactReactionDispatched{0},impactNoReactionDispatch{0},impactReactionTrackObserved{0};
 inline void RecordLocalImpact(const Binding& b,uintptr_t victim,uintptr_t victimProfile,
-                              impact::Change change,impact::Route route,int32_t param=-1,impact::PairVisual visual={},impact::Feedback feedback={}){
+                              impact::Change change,impact::Route route,int32_t param=-1,impact::PairVisual visual={},
+                              impact::Feedback feedback={},int32_t receiptSequence=0,int32_t pairInstance=0,
+                              int32_t pairPhase=-1){
     impact::Event event{victim,victimProfile,b.actor,b.profile,b.manager,b.logicalSlot,
-        b.generation,b.map,b.key,b.receiptEpoch,GuardStamp(Clock::now()),route,param,change,visual,0,feedback};
+        b.generation,b.map,b.key,b.receiptEpoch,GuardStamp(Clock::now()),route,param,change,visual,0,feedback,
+        receiptSequence,pairInstance,pairPhase};
     std::lock_guard lock(pvpMutex);
     if(event.Valid()&&route==impact::Route::Paired){
         const auto& contact=incomingContacts[size_t(event.slot)];
@@ -169,7 +208,36 @@ inline void RecordLocalImpact(const Binding& b,uintptr_t victim,uintptr_t victim
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||!localImpacts.Push(event)){
         ++impactDropped;return;
     }
+    if(feedback.stages||feedback.HasReactionTrack()){
+        pvpPresentations[pvpPresentationCursor++%pvpPresentations.size()]={
+            b.actor,b.profile,b.manager,b.logicalSlot,b.generation,b.map,b.key,
+            route==impact::Route::Paired?param:-1,route==impact::Route::Paired?pairPhase:-1,
+            feedback.reactionTrack,b.receiptEpoch,Clock::now(),feedback};
+    }
     ++impactQueued;
+}
+inline impact::Feedback ConsumePvpPresentation(const Binding& b,int32_t param,int32_t phase,
+                                               int32_t reaction,Clock::time_point evidenceAt){
+    const bool paired=param>=0&&phase>=0&&phase<=1;
+    if(b.logicalSlot<0||b.logicalSlot>=5||(!paired&&(param!=-1||phase!=-1))||
+       evidenceAt==Clock::time_point{})return {};
+    std::lock_guard lock(pvpMutex);
+    const auto now=Clock::now();
+    for(auto& observed:pvpPresentations){
+        if(observed.peer!=b.actor||observed.profile!=b.profile||observed.manager!=b.manager||
+           observed.slot!=b.logicalSlot||observed.generation!=b.generation||observed.map!=b.map||
+           observed.key!=b.key||observed.epoch!=b.receiptEpoch||observed.param!=param||
+           observed.phase!=phase||observed.at==Clock::time_point{}||now<observed.at||
+           now-observed.at>std::chrono::milliseconds(1500)||
+           evidenceAt>now||now-evidenceAt>std::chrono::milliseconds(1500)||
+           (observed.at<evidenceAt?evidenceAt-observed.at:observed.at-evidenceAt)>
+               std::chrono::milliseconds(1200)||
+           (reaction>=0&&observed.reaction>=0&&observed.reaction!=reaction))continue;
+        auto feedback=observed.feedback;
+        observed={};
+        return feedback;
+    }
+    return {};
 }
 inline impact::Journal<> TakeLocalImpacts(){
     std::lock_guard lock(pvpMutex);return localImpacts.Take();
@@ -185,7 +253,7 @@ inline bool MatchesLocalImpact(const impact::Event& event,const Binding& b,uintp
 // actually reduced local HP. It is not another damage operation.
 struct AppliedPairDamage {
     uintptr_t victim=0,attacker=0,profile=0,manager=0;
-    int32_t generation=0,map=0,key=0,sequence=0,reaction=-1,reactionSlot=-1,reactionToken=-1;
+    int32_t generation=0,map=0,key=0,sequence=0,pairInstance=0,reaction=-1,reactionSlot=-1,reactionToken=-1;
     uint64_t epoch=0;
     Clock::time_point captured{};
 };
@@ -194,14 +262,16 @@ inline std::array<AppliedPairDamage,5> appliedPairDamage{};
 inline std::array<AppliedPairDamage,5> detachedReactions{};
 inline std::atomic<unsigned> pairProofNative{0},pairProofDamage{0};
 inline std::atomic<unsigned> detachedReactionSeen{0},detachedReactionUsed{0};
-inline void RecordAppliedPairDamage(const Binding& b,uintptr_t victim,int seq,int reaction,int reactionSlot,int reactionToken,
+inline void RecordAppliedPairDamage(const Binding& b,uintptr_t victim,int seq,int pairInstance,
+                                    int reaction,int reactionSlot,int reactionToken,
                                     Clock::time_point captured){
     if(!victim||!b.actor||b.logicalSlot<0||b.logicalSlot>=5||seq<=0)return;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return;
     auto& d=appliedPairDamage[size_t(b.logicalSlot)];
     if(d.epoch==b.receiptEpoch&&d.generation==b.generation&&d.attacker==b.actor&&d.sequence>=seq)return;
-    d={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,seq,reaction,reactionSlot,reactionToken,b.receiptEpoch,captured};
+    d={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,seq,pairInstance,reaction,reactionSlot,
+        reactionToken,b.receiptEpoch,captured};
 }
 inline bool FreshDamageIdentity(const AppliedPairDamage& d,const Binding& b,uintptr_t victim,Clock::time_point now){
     return netEnabled.load()&&d.epoch==receiptEpoch.load()&&d.epoch==b.receiptEpoch&&d.victim==victim&&
@@ -282,10 +352,16 @@ inline bool ConsumeImpactPresentation(const impact::Event& event,const Binding& 
     if(!netEnabled.load()||event.epoch!=receiptEpoch.load())return false;
     const auto index=size_t(event.slot);
     auto& c=incomingContacts[index];
-    if(c.victim!=victim||c.attacker!=b.actor||c.profile!=b.profile||c.manager!=b.manager||
-       c.key!=b.key||c.generation!=b.generation||c.map!=b.map||c.epoch!=event.epoch||
-       c.serial!=event.contactSerial||!event.ContactFits(GuardStamp(c.at)))return false;
-    c={};appliedPairDamage[index]={};detachedReactions[index]={};++pairProofNative;
+    auto& d=appliedPairDamage[index];
+    const bool contact=c.victim==victim&&c.attacker==b.actor&&c.profile==b.profile&&c.manager==b.manager&&
+       c.key==b.key&&c.generation==b.generation&&c.map==b.map&&c.epoch==event.epoch&&
+       c.serial==event.contactSerial&&event.ContactFits(GuardStamp(c.at));
+    const bool receipt=event.receiptSequence>0&&event.pairInstance>0&&
+       FreshDamageIdentity(d,b,victim,Clock::now())&&d.sequence==event.receiptSequence&&
+       d.pairInstance==event.pairInstance;
+    if(!contact&&!receipt)return false;
+    if(contact)c={};
+    d={};detachedReactions[index]={};++pairProofNative;
     return true;
 }
 // Contact-backed presentation proof requires a one-shot local witness.
@@ -323,24 +399,27 @@ inline uint32_t RecordPvpLocked(const Binding& b,int32_t before,int32_t after,an
                       animation::PairEvidence pair={},int32_t pairInstance=0,int32_t impactValue=0,
                       int32_t stabilityBefore=kUnknownPvpStability,int32_t stabilityAfter=kUnknownPvpStability,
                       int32_t reactionToken=-1,
-                      int32_t presentationStages=0){
+                      int32_t presentationStages=0,int32_t damageValue=0){
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||pvpSequence>=0x7fffffffu)return false;
-    HitReceipt row{int32_t(pvpSequence+1),b.map,b.logicalSlot,b.generation,before,after,0};
     const bool validReaction=pair.Valid()?reaction.PairValid():reaction.Valid();
     const int id=validReaction?reaction.id:-1,slot=validReaction?reaction.slot:-1;
     if(!ValidPvpStability(stabilityBefore,stabilityAfter))
         stabilityBefore=stabilityAfter=kUnknownPvpStability;
-    if(before<=0||before>10000000||after<0||after>before||b.map<=0||
+    if(before<0||before>10000000||after<0||after>before||b.map<=0||
        b.logicalSlot<0||b.logicalSlot>=5||b.generation<=0||
+       damageValue<0||damageValue>10000000||
        impactValue<0||impactValue>10000000||!ValidPvpStability(stabilityBefore,stabilityAfter)||
        presentationStages<0||presentationStages>7||
        (reactionToken<-1)||(reactionToken>=0&&!validReaction)||
-       !animation::PairFields(before-after,id,slot,pair))return false;
+       (!animation::PairFields(damageValue,id,slot,pair)&&
+        !(damageValue==0&&id==-1&&slot==-1&&impactValue>0&&pair.Empty()))||
+       (damageValue==0&&before>0&&after>0&&after!=before))return false;
     if(pair.Valid()){
-        if(pairInstance==0)pairInstance=row[0];
-        if(pairInstance<0||pairInstance>row[0])return 0;
+        if(pairInstance==0)pairInstance=int32_t(pvpSequence+1);
+        if(pairInstance<0||pairInstance>int32_t(pvpSequence+1))return 0;
     }else if(pairInstance!=0)return 0;
     if(reactionToken<0&&validReaction)reactionToken=reaction.token;
+    const HitReceipt row{int32_t(pvpSequence+1),b.map,b.logicalSlot,b.generation,damageValue,0,0};
     ++pvpSequence;
     auto& entry=pvpReceipts[(pvpSequence-1)%kReceiptLimit];
     entry={};entry.values=row;entry.at=Clock::now();entry.reaction=id;entry.reactionSlot=slot;
@@ -355,14 +434,15 @@ inline uint32_t RecordPvp(const Binding& b,int32_t before,int32_t after,animatio
                       animation::PairEvidence pair={},int32_t pairInstance=0,int32_t impactValue=0,
                       int32_t stabilityBefore=kUnknownPvpStability,int32_t stabilityAfter=kUnknownPvpStability,
                       int32_t reactionToken=-1,
-                      int32_t presentationStages=0){
+                      int32_t presentationStages=0,int32_t damageValue=0){
     std::lock_guard lock(pvpMutex);
     return RecordPvpLocked(b,before,after,reaction,pair,pairInstance,impactValue,
-                           stabilityBefore,stabilityAfter,reactionToken,presentationStages);
+                           stabilityBefore,stabilityAfter,reactionToken,presentationStages,damageValue);
 }
 struct PairPublication {
     uintptr_t local=0,actor=0,profile=0,manager=0;
-    int32_t generation=0,map=0,key=0,instance=0,damageSequence=0;
+    int32_t generation=0,map=0,key=0,instance=0;
+    std::array<int32_t,3> damageSequences{};
     uint64_t epoch=0;
     animation::PairEvidence phase{};
     std::array<animation::PairEvidence,2> phaseEvidence{};
@@ -379,18 +459,18 @@ inline int32_t CurrentPairInstance(const Binding& b,uintptr_t local,animation::P
     const auto& state=pairPublications[size_t(b.logicalSlot)];
     return state.Matches(b,local)&&state.phase==observed&&state.instance>0?state.instance:0;
 }
-inline bool PairDamagePublished(const Binding& b,uintptr_t local,int32_t instance){
-    if(!local||instance<=0||b.logicalSlot<0||b.logicalSlot>=5)return false;
+inline bool PairDamagePublished(const Binding& b,uintptr_t local,int32_t instance,int32_t phase){
+    if(!local||instance<=0||phase<0||phase>=3||b.logicalSlot<0||b.logicalSlot>=5)return false;
     std::lock_guard lock(pvpMutex);
     const auto& state=pairPublications[size_t(b.logicalSlot)];
-    return state.Matches(b,local)&&state.instance==instance&&state.damageSequence>0;
+    return state.Matches(b,local)&&state.instance==instance&&state.damageSequences[size_t(phase)]>0;
 }
-inline void MarkPairDamagePublished(const Binding& b,uintptr_t local,int32_t instance,int32_t sequence){
-    if(!local||instance<=0||sequence<=0||b.logicalSlot<0||b.logicalSlot>=5)return;
+inline void MarkPairDamagePublished(const Binding& b,uintptr_t local,int32_t instance,int32_t phase,int32_t sequence){
+    if(!local||instance<=0||phase<0||phase>=3||sequence<=0||b.logicalSlot<0||b.logicalSlot>=5)return;
     std::lock_guard lock(pvpMutex);
     auto& state=pairPublications[size_t(b.logicalSlot)];
-    if(state.Matches(b,local)&&state.instance==instance&&state.damageSequence==0)
-        state.damageSequence=sequence;
+    auto& damageSequence=state.damageSequences[size_t(phase)];
+    if(state.Matches(b,local)&&state.instance==instance&&damageSequence==0)damageSequence=sequence;
 }
 inline std::atomic<unsigned> pairHookEvidence{0},pairFrameEvidence{0},pairReactionEvidence{0},pairContinuationEvidence{0};
 // The entry may occur and transition inside one native frame. This single
@@ -406,7 +486,7 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
         state.generation=b.generation;state.map=b.map;state.key=b.key;state.epoch=b.receiptEpoch;
     }
     const auto clearOccurrence=[&](){state.phase={};state.phaseEvidence={};state.instance=0;
-        state.damageSequence=0;state.reactionTokens.fill(-1);};
+        state.damageSequences.fill(0);state.reactionTokens.fill(-1);};
     if(!evidence.Valid()){clearOccurrence();return false;}
     const bool entry=evidence.Local()==1&&evidence.Remote()==2;
     const bool priorEntry=state.phase.Local()==1&&state.phase.Remote()==2;
@@ -445,7 +525,7 @@ inline std::vector<int32_t> PvpReceipts(){
         if(item.values[0]!=int32_t(seq))continue;
         auto v=item.values;
         const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-item.at).count();
-        if(age<0||age>2500)continue;
+        if(age<0||age>1500)continue;
         v[6]=int32_t(age);out.insert(out.end(),v.begin(),v.end());
         out.push_back(item.reaction);out.push_back(item.reactionSlot);
         out.push_back(item.pair.param);out.push_back(item.pair.states);out.push_back(item.pairInstance);
@@ -458,9 +538,10 @@ inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t
                      animation::PairEvidence pair,int32_t age,int32_t sequence,int32_t pairInstance,
                      int32_t impactValue,int32_t stabilityBefore,int32_t stabilityAfter,int32_t reactionToken,
                      int32_t presentationStages,const std::string& participant,const std::string& session){
-    if(!netEnabled.load()||slot<0||slot>=5||gen<=0||map<=0||age<0||age>2500||
+    if(!netEnabled.load()||slot<0||slot>=5||gen<=0||map<=0||age<0||age>1500||
        participant.empty()||participant.size()>64||session.size()!=36||
-       !animation::PairFields(damage,reaction,reactionSlot,pair)||sequence<=0||
+       (!animation::PairFields(damage,reaction,reactionSlot,pair)&&
+        !(damage==0&&reaction==-1&&reactionSlot==-1&&impactValue>0&&pair.Empty()))||sequence<=0||
        impactValue<0||impactValue>10000000||!ValidPvpStability(stabilityBefore,stabilityAfter)||reactionToken<-1||
        presentationStages<0||presentationStages>7||
        (reactionToken>=0&&reaction<0)||
@@ -468,23 +549,39 @@ inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||pvpPending.size()>=32)return false;
     const auto epoch=receiptEpoch.load();
-    if(std::any_of(pvpSeen.begin(),pvpSeen.end(),[&](const PvpSeenEntry& prior){
-           return prior.epoch==epoch&&prior.slot==slot&&prior.generation==gen&&prior.map==map&&
-               prior.sequence==sequence&&prior.participant==participant&&prior.session==session;
-       })){
-        ++pvpDuplicates;return false;
-    }
-    // Preserve the original capture age for damage and visual evidence.
-    // Retransmission must not renew the receipt lifetime.
     const auto now=Clock::now(),evidenceAt=now-std::chrono::milliseconds(age);
-    const auto at=evidenceAt;
-    PvpPending pending{slot,gen,map,damage,reaction,reactionSlot,pair,at,evidenceAt};
+    PvpPending pending{slot,gen,map,damage,reaction,reactionSlot,pair,evidenceAt,evidenceAt};
     pending.sequence=sequence;pending.pairInstance=pairInstance;pending.impact=impactValue;
     pending.stabilityBefore=stabilityBefore;pending.stabilityAfter=stabilityAfter;
     pending.reactionToken=reactionToken;pending.presentationStages=presentationStages;
     pending.participant=participant;pending.session=session;pending.epoch=epoch;
+    if(std::any_of(pvpSeen.begin(),pvpSeen.end(),[&](const PvpSeenEntry& prior){
+           return SamePvpIdentity(prior,pending);
+       })){
+        ++pvpDuplicates;return false;
+    }
+    const int32_t pairPhase=PvpPairPhase(pair);
+    if(damage>0&&pair.Valid()&&std::any_of(pvpSeen.begin(),pvpSeen.end(),[&](const PvpSeenEntry& prior){
+           return prior.state!=PvpReceiptState::Empty&&prior.damage>0&&
+               prior.epoch==epoch&&prior.slot==slot&&prior.generation==gen&&prior.map==map&&
+               prior.pairInstance==pairInstance&&prior.pairPhase==pairPhase&&
+               prior.participant==participant&&prior.session==session;
+       })){
+        ++pvpDuplicates;return false;
+    }
+    size_t seenIndex=pvpSeen.size();
+    for(size_t offset=0;offset<pvpSeen.size();++offset){
+        const size_t index=(pvpSeenCursor+offset)%pvpSeen.size();
+        if(pvpSeen[index].state==PvpReceiptState::Empty||
+           pvpSeen[index].state!=PvpReceiptState::Pending){seenIndex=index;break;}
+    }
+    if(seenIndex==pvpSeen.size())return false;
+    // Preserve the original capture age for damage and visual evidence.
+    // Retransmission must not renew the receipt lifetime.
     pvpPending.push_back(std::move(pending));
-    pvpSeen[pvpSeenCursor++%pvpSeen.size()]={slot,gen,map,sequence,participant,session,epoch};
+    pvpSeen[seenIndex]={slot,gen,map,sequence,pairInstance,pairPhase,damage,participant,session,epoch,
+        PvpReceiptState::Pending};
+    pvpSeenCursor=(seenIndex+1)%pvpSeen.size();
     ++pvpQueued;return true;
 }
 inline std::vector<PvpPending> TakePvp(){
@@ -493,20 +590,22 @@ inline std::vector<PvpPending> TakePvp(){
 // Retain only visual evidence briefly when a registered peer has not
 // bound yet. Damage receipts never enter this retry path.
 inline bool DeferPair(const PvpPending& hit,Clock::time_point now){
-    const bool visualOnly=hit.damage==0&&(hit.pair.Valid()||
+    const bool visualOnly=hit.damage==0&&(hit.impact>0||hit.pair.Valid()||
         (animation::pair_clip::SpecialSlot(hit.reactionSlot)&&hybrid_animation::CriticalClip(hit.reaction)));
-    if(!visualOnly||now<hit.at||now-hit.at>std::chrono::milliseconds(900))return false;
+    if(!visualOnly||now<hit.at||now-hit.at>std::chrono::milliseconds(1500))return false;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||hit.epoch!=receiptEpoch.load()||pvpPending.size()>=32)return false;
     pvpPending.push_back(hit);++pairDeferred;return true;
 }
 inline bool DeferDamage(const PvpPending& hit,Clock::time_point now){
-    if(hit.damage<=0||now<hit.at||now-hit.at>std::chrono::milliseconds(900))return false;
+    if(hit.damage<=0||now<hit.at||now-hit.at>std::chrono::milliseconds(1500))return false;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||hit.epoch!=receiptEpoch.load()||pvpPending.size()>=32)return false;
     pvpPending.push_back(hit);++pvpDeferred;return true;
 }
-inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();pvpSeen={};pvpSeenCursor=0;localImpacts.Clear();incomingContacts={};appliedPairDamage={};detachedReactions={};pairPublications={};}
+inline void ClearPvp(){std::lock_guard lock(pvpMutex);pvpReceipts={};pvpPending.clear();pvpSeen={};pvpSeenCursor=0;
+    localImpacts.Clear();incomingContacts={};appliedPairDamage={};detachedReactions={};pairPublications={};
+    pvpPresentations={};pvpPresentationCursor=0;}
 inline void ClearReceipts(){std::lock_guard lock(receiptMutex);++receiptEpoch;receipts={};}
 // Offline diagnostics have their own lifecycle. Network resets must never
 // clear the local mirror or require a P2P room for its native combat path.
@@ -529,7 +628,9 @@ inline void Suspend(std::size_t index){
     if(index<targets.size()){
         targets[index]={};
         for(auto& w:attackGuards[index].layers)w.Stop(guard::Verdict::NoAction);
-        std::lock_guard contactLock(pvpMutex);localImpacts.RemoveSlot(int32_t(index));incomingContacts[index]={};appliedPairDamage[index]={};detachedReactions[index]={};pairPublications[index]={};
+        std::lock_guard contactLock(pvpMutex);localImpacts.RemoveSlot(int32_t(index));incomingContacts[index]={};
+        appliedPairDamage[index]={};detachedReactions[index]={};pairPublications[index]={};
+        for(auto& observed:pvpPresentations)if(observed.slot==int32_t(index))observed={};
     }
 }
 inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packet& packet,Clock::time_point at,

@@ -50,7 +50,7 @@ struct PairDamageScope {
     PairDamageScope* previous=nullptr;
     int32_t accounted=0;
     bool logicalZero=false,receiptPublished=false;
-    bool localIncoming=false,setterCalled=false,suppressNativeIncoming=false;
+    bool localIncoming=false,setterCalled=false,suppressNativeIncoming=false,pairedAction=false;
     unsigned candidates=0;
     int32_t candidateDamage=0,candidateImpact=0;
     bool impactSuppressed=false;
@@ -62,7 +62,9 @@ struct PairDamageScope {
         impactSuppressed=suppress||impact<=0;
     }
     static inline thread_local PairDamageScope* current=nullptr;
-    PairDamageScope(uintptr_t v,uintptr_t a):victim(v),attacker(a),previous(current){current=this;}
+    PairDamageScope(uintptr_t v,uintptr_t a,bool paired=false):
+        victim(v),attacker(a),previous(current),
+        pairedAction(paired||(previous&&previous->victim==v&&previous->attacker==a&&previous->pairedAction)){current=this;}
     ~PairDamageScope(){current=previous;}
     PairDamageScope(const PairDamageScope&)=delete;
     static PairDamageScope* Find(uintptr_t v,uintptr_t a){
@@ -105,7 +107,7 @@ struct NativeContactScope {
     impact::Change recovered{};
     impact::Feedback feedback{};
     uintptr_t recoveredProfile=0;
-    bool impactCaptured=false;
+    bool impactCaptured=false,impactJournaled=false;
     NativeContactScope* previous=nullptr;
     static inline thread_local NativeContactScope* current=nullptr;
     NativeContactScope(uintptr_t v,uintptr_t a,const void* payload,const Binding& b,bool enabled,bool pairDispatch=false,
@@ -504,7 +506,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     const bool admitEntityVisual=entityContact&&CanAdmitPair(rt,heap,accepted,victim,attacker,payload,arg5,false,true);
     IncomingPairScope scope(victim,attacker,admitPair);
     PairAnimationScope animationScope((canAdmit||admitEntityVisual)?accepted.actor:0);
-    PairDamageScope damage((outgoingPvp||incomingPvp)?victim:0,(outgoingPvp||incomingPvp)?attacker:0);
+    PairDamageScope damage((outgoingPvp||incomingPvp)?victim:0,(outgoingPvp||incomingPvp)?attacker:0,canAdmit);
     damage.localIncoming=incomingPvp;
     damage.suppressNativeIncoming=incomingPvp;
     if(admitPair)++pairAdmissions;
@@ -513,8 +515,52 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
         // middle of an already authorized incoming native contact.
         NativeContactScope contact(victim,attacker,payload,accepted,incomingPvp||outgoingPvp,false,
             incomingPvp?animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{});
+        const int32_t localHpBefore=incomingPvp?heap.Read<int32_t>(victim+0x388):0;
+        const int32_t stabilityBefore=incomingPvp?heap.Read<int32_t>(victim+0x398):0;
         original(incomingPvp&&OnlineHit(authority)?IncomingProcessMode(mode,admitPair):
             NativeHitMode(mode,authority));
+        if(incomingPvp&&OnlineHit(authority)&&!contact.impactJournaled&&!(mode&1u)&&
+           heap.Contains(victim,0x4b8)){
+            auto feedback=contact.feedback;
+            feedback.calculatedImpact=CalculatedWord(payload,0x190);
+            feedback.stabilityBefore=stabilityBefore;
+            feedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
+            uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
+            uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
+            const auto hpFlags=heap.Read<uint32_t>(victim+0x4b0);
+            const auto* bytes=static_cast<const uint8_t*>(payload);
+            const bool protectedContact=bytes[0x179]||bytes[0x17a]||
+                LocalHpProtected(rt,heap,victim,payload,hpFlags,targetFlags,worldFlags);
+            if(!protectedContact&&feedback.HasPresentationEvidence()){
+                impact::Route route=impact::Route::Ordinary;
+                int32_t parameter=-1;
+                impact::PairVisual visualPair{};
+                const auto observedPair=canAdmit?animation::native_pair::Read(rt,heap,victim,attacker):
+                    animation::native_pair::Observation{};
+                if(observedPair){
+                    const auto evidence=observedPair.Evidence();
+                    const auto base=animation::pair_clip::ReadPlan(rt,heap,int32_t(observedPair.param));
+                    const auto source=base.Valid()?animation::pair_clip::CapturePairedTrack(
+                        heap,attacker,base,observedPair.remoteState,28):animation::pair_clip::PhaseTrack{};
+                    const auto plan=animation::pair_clip::PhasePlan(base,source.phase);
+                    if(source.phase>=0&&source.track.token>=0&&source.track.time>=0.f&&
+                       source.track.time<=.70f&&plan.Valid()){
+                        route=impact::Route::Paired;parameter=int32_t(observedPair.param);
+                        visualPair={source.track.id,plan.recipient,source.track.slot,source.track.token,source.phase};
+                    }else if(evidence.Valid()){
+                        route=impact::Route::Paired;parameter=int32_t(observedPair.param);
+                    }
+                }
+                const auto current=ReadLivePlayerTable(rt,heap);
+                if(current&&current.local==victim&&current.manager==accepted.manager&&
+                   RegisteredMimic(rt,heap,current,attacker,accepted.profile,accepted.key)&&FreshBinding(accepted)){
+                    RecordLocalImpact(accepted,victim,current.profile,
+                        {localHpBefore,heap.Read<int32_t>(victim+0x388),heap.Read<int32_t>(victim+0x38c)},
+                        route,parameter,visualPair,feedback);
+                    contact.impactJournaled=true;
+                }
+            }
+        }
         // Collect impact evidence only after native Process returns; never
         // replay its original descriptor.
         if(contact.recovered.Valid()&&contact.recoveredProfile){
@@ -589,7 +635,7 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
         animation::native_pair::Observation{};
     auto* pairLedger=pvp?PairDamageScope::Find(victim,attacker):nullptr;
     const bool nativePairDamage=pvp&&NativePairDamagePath(static_cast<const uint8_t*>(payload)[0xb5],
-        bool(livePair),pairLedger!=nullptr);
+        bool(livePair),pairLedger&&pairLedger->pairedAction);
     const int32_t stabilityBefore=pvp?heap.Read<int32_t>(victim+0x398):0;
     const int32_t stabilityCapBefore=pvp&&incoming?heap.Read<int32_t>(victim+0x39c):0;
     const auto hpFlagsBefore=heap.Read<uint32_t>(victim+0x4b0);
@@ -614,6 +660,11 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
     // A disappearing/recycled target must never be interpreted as zero HP.
     if(!heap.Contains(victim,0x4b8)||heap.Read<uintptr_t>(victim)!=targetTable)return;
     int32_t after=hit.scope.logicalZero?0:heap.Read<int32_t>(victim+0x388);
+    if(pvp&&incoming&&OnlineHit(authority)&&after<before){
+        Call(rt,kSetHp,victim,before);
+        after=heap.Read<int32_t>(victim+0x388);
+        ++pvpNativeSuppressed;
+    }
     if(pvp&&incoming&&authority!=HitAuthority::Offline&&after>0)
         RecordIncomingContact(accepted,victim);
     if(pvp){
@@ -644,7 +695,8 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
             const bool suppressImpact=stabilityGate||cap!=stabilityCapBefore||
                 ((hpFlags|hpFlagsBefore)&(1u<<10))||payloadBytes[0x114]||
                 payloadBytes[0x174]||payloadBytes[0x175]||payloadBytes[0x179]||payloadBytes[0x17a]||after<=0;
-            const bool reject=(mode&1u)||hit.scope.setterCalled||after!=before||protectedPair;
+            const bool reject=(mode&1u)||(hit.scope.setterCalled&&!hit.scope.suppressNativeIncoming)||
+                after!=before||protectedPair;
             pairLedger->Offer(reject?0:damage,CalculatedWord(payload,0x190),
                 (mode&1u)||suppressImpact||protectedPair);
         }
@@ -741,8 +793,9 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
                     pairEvidence={};
                 }
                 const auto receiptPairInstance=pairEvidence.Valid()?activePairInstance:0;
+                const int32_t pairPhase=PvpPairPhase(pairEvidence);
                 const bool repeatedPairDamage=activePairInstance>0&&
-                    PairDamagePublished(accepted,attacker,activePairInstance);
+                    PairDamagePublished(accepted,attacker,activePairInstance,pairPhase);
                 const auto stabilityAfter=heap.Read<int32_t>(victim+0x398);
                 const int32_t impactValue=CalculatedWord(payload,0x190);
                 const auto receiptReaction=pairEvidence.Valid()?pairReaction:reaction;
@@ -750,10 +803,11 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
                 const auto receiptSequence=repeatedPairDamage?0:RecordPvp(accepted,before,receiptAfter,receiptReaction,
                        pairEvidence,receiptPairInstance,impactValue,stabilityBefore,stabilityAfter,
                        receiptReaction.Valid()?receiptReaction.token:-1,
-                       presentation?presentation->feedback.stages:0);
+                       presentation?presentation->feedback.stages:0,damage);
                 if(receiptSequence){
                     ++pvpProduced;
-                    if(activePairInstance>0)MarkPairDamagePublished(accepted,attacker,activePairInstance,int32_t(receiptSequence));
+                    if(activePairInstance>0)MarkPairDamagePublished(accepted,attacker,activePairInstance,pairPhase,
+                        int32_t(receiptSequence));
                     if(pairLedger){
                         PairDamageScope::MarkPublished(victim,attacker);
                         PairDamageScope::Account(victim,attacker,std::min(damage,before),damage>=before);
@@ -761,9 +815,11 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
                     if(localInvader)++invaderReceipts;
                 }else if(repeatedPairDamage)++pvpDuplicates;
                 else ++pvpProducerRejected;
-            }else if(reaction.Valid()){
-                RecordPvp(accepted,before,before,reaction,{},0,0,stabilityBefore,
-                    heap.Read<int32_t>(victim+0x398),reaction.token);
+            }else if(!(mode&1u)&&!protectedHit&&!PairDamageScope::Published(victim,attacker)&&
+                     (reaction.Valid()||CalculatedWord(payload,0x190)>0)){
+                const int32_t impactValue=CalculatedWord(payload,0x190);
+                RecordPvp(accepted,before,before,reaction,{},0,impactValue,stabilityBefore,
+                    heap.Read<int32_t>(victim+0x398),reaction.Valid()?reaction.token:-1);
             }
         }
         return;
@@ -844,7 +900,7 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
     if(incoming){++pairContactIncoming;RecordIncomingContact(b,victim);}
     else ++pairContactOutgoing;
     IncomingPairScope visual(victim,attacker,incoming);
-    PairDamageScope damage(victim,attacker);
+    PairDamageScope damage(victim,attacker,true);
     damage.localIncoming=incoming;
     damage.suppressNativeIncoming=incoming;
     // Pass the original ABI/flag unchanged. Known nested Process/Apply
@@ -874,23 +930,24 @@ inline uint64_t PairContact(uintptr_t victim,uintptr_t attacker,uintptr_t parame
         const bool protectedPair=LocalHpProtected(rt,heap,victim,nullptr,hpFlags,targetFlags,worldFlags);
         const int32_t after=observed;
         const bool nativePairLoss=observed>=0&&observed<before;
-        if(!protectedPair&&!(mode&1u)&&!nativePairLoss&&damage.candidates==1&&
-           damage.candidateImpact>0&&!damage.impactSuppressed){
-            pairedFeedback.calculatedImpact=damage.candidateImpact;
-            pairedFeedback.stabilityBefore=stabilityBefore;
-            pairedFeedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
-            pairedFeedback.hpRecovered=false;
-            uint8_t stabilityGate=0;std::memcpy(&stabilityGate,reinterpret_cast<const void*>(rt.main.Addr(0x22cf65a)),1);
-            const auto cap=heap.Read<int32_t>(victim+0x39c);
-            const bool suppress=stabilityGate||cap!=stabilityCapBefore||after<=0;
-            const auto expected=impact::MissingStability(true,suppress,stabilityBefore,pairedFeedback.stabilityAfter,
-                cap,pairedFeedback.calculatedImpact);
-            if(expected!=pairedFeedback.stabilityAfter){
-                Write<int32_t>(victim+0x398,expected);
+        if(!protectedPair&&!(mode&1u)&&!nativePairLoss){
+            if(damage.candidates==1&&damage.candidateDamage>0&&damage.candidateImpact>0&&!damage.impactSuppressed){
+                pairedFeedback.calculatedImpact=damage.candidateImpact;
+                pairedFeedback.stabilityBefore=stabilityBefore;
                 pairedFeedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
-                pairedFeedback.stabilityRecovered=pairedFeedback.stabilityAfter==expected;
+                pairedFeedback.hpRecovered=false;
+                uint8_t stabilityGate=0;std::memcpy(&stabilityGate,reinterpret_cast<const void*>(rt.main.Addr(0x22cf65a)),1);
+                const auto cap=heap.Read<int32_t>(victim+0x39c);
+                const bool suppress=stabilityGate||cap!=stabilityCapBefore||after<=0;
+                const auto expected=impact::MissingStability(true,suppress,stabilityBefore,pairedFeedback.stabilityAfter,
+                    cap,pairedFeedback.calculatedImpact);
+                if(expected!=pairedFeedback.stabilityAfter){
+                    Write<int32_t>(victim+0x398,expected);
+                    pairedFeedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
+                    pairedFeedback.stabilityRecovered=pairedFeedback.stabilityAfter==expected;
+                }
             }
-            if(pairedFeedback.stabilityRecovered){
+            if(pairedFeedback.HasPresentationEvidence()){
                 const auto current=ReadLivePlayerTable(rt,heap);
                 if(current&&current.local==victim&&current.manager==b.manager&&current.profile==live.profile&&verifiedParameter>=0){
                     using namespace animation::pair_clip;

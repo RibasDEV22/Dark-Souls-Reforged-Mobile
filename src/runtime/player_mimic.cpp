@@ -3302,6 +3302,7 @@ void TickNetwork(const Runtime& rt){
     // evidence remains presentation-only.
     if(enabled&&map&&!resetting&&!nativeBusy){
         for(const auto& hit:combat::TakePvp()){
+            combat::PvpReceiptSettlement settlement(hit);
             const auto receiptNow=Clock::now();
             if(!netEnabled.load()||hit.epoch!=combat::receiptEpoch.load()||hit.map!=int32_t(*map)||
                receiptNow<hit.at||receiptNow-hit.at>std::chrono::milliseconds(1500)||
@@ -3322,7 +3323,9 @@ void TickNetwork(const Runtime& rt){
                 const bool pendingGeneration=!b.actor||b.receiptEpoch!=hit.epoch||b.generation<=hit.generation||
                     (b.generation>=INT32_MAX-2&&hit.generation==1);
                 if(pendingGeneration&&
-                   (hit.damage>0?combat::DeferDamage(hit,receiptNow):combat::DeferPair(hit,receiptNow)))continue;
+                   (hit.damage>0?combat::DeferDamage(hit,receiptNow):combat::DeferPair(hit,receiptNow))){
+                    settlement.Deferred();continue;
+                }
                 ++combat::pvpDiscarded;continue;
             }
             if(invasion::DecideHit(b.role,netLocalRole.load(),invasion::Target::Player,true,false)!=invasion::HitDecision::Authorize){
@@ -3330,10 +3333,13 @@ void TickNetwork(const Runtime& rt){
             }
             const auto hp=heap.Read<std::array<int32_t,2>>(w.local+0x388);
             if(hp[0]<=0||hp[0]>hp[1]||hp[1]>10000000){++combat::pvpDiscarded;continue;}
+            impact::Feedback localPresentation{};
             if(hit.pair.Valid()){
                 auto& peer=remote[size_t(hit.slot)];
                 if(peer.generation!=hit.generation||peer.actor.entity!=b.actor){
-                    if(hit.damage>0?combat::DeferDamage(hit,receiptNow):combat::DeferPair(hit,receiptNow))continue;
+                    if(hit.damage>0?combat::DeferDamage(hit,receiptNow):combat::DeferPair(hit,receiptNow)){
+                        settlement.Deferred();continue;
+                    }
                     ++combat::pvpDiscarded;continue;
                 }
                 ++combat::pairEvidenceReceived;combat::pairEvidenceLast=hit.pair.param;
@@ -3363,8 +3369,12 @@ void TickNetwork(const Runtime& rt){
                     if(inbox.Match(observed))++combat::pairEvidenceMatched;
                     else if(observed.Valid()&&inbox.entry.Valid()&&observed.param==inbox.entry.param)inbox.Close();
                 }
-                if(hit.damage==0)continue;
+                if(combat::PvpPairPhase(hit.pair)<2)
+                    localPresentation=combat::ConsumePvpPresentation(b,hit.pair.param,
+                        combat::PvpPairPhase(hit.pair),hit.reaction,hit.evidenceAt);
             }
+            if(!hit.pair.Valid())
+                localPresentation=combat::ConsumePvpPresentation(b,-1,-1,hit.reaction,hit.evidenceAt);
             if(hit.reaction>=0){
                 // Generic hit reactions are observational only. Never
                 // overwrite the explicitly correlated paired-entry clip.
@@ -3379,6 +3389,53 @@ void TickNetwork(const Runtime& rt){
                 // observations; this cannot authorize or repeat HP loss.
                 combat::RecordDetachedReaction(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,
                     hit.reactionToken,hit.evidenceAt,receiptNow);
+                uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(w.local+0x275),4);
+                uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
+                const bool protectedContact=combat::authority::LocalHpProtected(rt,heap,w.local,nullptr,
+                    heap.Read<uint32_t>(w.local+0x4b0),targetFlags,worldFlags);
+                const auto localReaction=animation::ReadActiveCritical(heap,w.local);
+                if(!protectedContact&&(hit.impact>0||
+                   (localReaction.Valid()&&localReaction.id==hit.reaction)||
+                   localPresentation.HasPresentationEvidence())){
+                    impact::Feedback feedback{};
+                    feedback.calculatedImpact=hit.impact;
+                    feedback.stages=localPresentation.stages;
+                    if(localPresentation.HasReactionTrack()){
+                        feedback.reactionTrack=localPresentation.reactionTrack;
+                        feedback.reactionSlot=localPresentation.reactionSlot;
+                        feedback.reactionToken=localPresentation.reactionToken;
+                    }else if(localReaction.Valid()&&localReaction.id==hit.reaction){
+                        feedback.reactionTrack=localReaction.id;
+                        feedback.reactionSlot=localReaction.slot;
+                        feedback.reactionToken=localReaction.token;
+                    }
+                    feedback.stabilityBefore=localPresentation.stabilityBefore;
+                    feedback.stabilityAfter=localPresentation.stabilityAfter;
+                    if(!localPresentation.HasPresentationEvidence()){
+                        const auto stability=heap.Read<int32_t>(w.local+0x398);
+                        feedback.stabilityBefore=feedback.stabilityAfter=stability;
+                    }
+                    impact::PairVisual visual{};
+                    const int32_t pairPhase=combat::PvpPairPhase(hit.pair);
+                    if(hit.pair.Valid()&&pairPhase<2&&animation::pair_clip::ActiveFromInitiator(hit.pair)){
+                        const auto base=animation::pair_clip::ReadPlan(rt,heap,hit.pair.param);
+                        const auto plan=animation::pair_clip::PhasePlan(base,pairPhase);
+                        auto& peer=remote[size_t(hit.slot)];
+                        const auto source=plan.Valid()?animation::pair_clip::Source(peer.animation,plan):
+                            animation::pair_clip::SourceClip{};
+                        if(plan.Valid()&&source.token>0){
+                            const auto track=animation::pair_clip::ExactTrack(heap,b.actor,source.id,source.slot);
+                            if(track.token==source.token&&track.time>=0.f&&track.time<=.70f)
+                                visual={source.id,plan.recipient,source.slot,source.token,pairPhase};
+                        }
+                    }
+                    combat::RecordLocalImpact(b,w.local,heap.Read<uintptr_t>(w.local+0x508),
+                        {hp[0],hp[0],hp[1]},hit.pair.Valid()?impact::Route::Paired:impact::Route::Ordinary,
+                        hit.pair.Valid()?hit.pair.param:-1,visual,feedback,hit.sequence,
+                        hit.pair.Valid()?hit.pairInstance:0,
+                        hit.pair.Valid()?combat::PvpPairPhase(hit.pair):-1);
+                }
+                settlement.Applied();
                 continue;
             }
             if(hit.damage<0||hit.damage>10000000){++combat::pvpDiscarded;continue;}
@@ -3393,22 +3450,45 @@ void TickNetwork(const Runtime& rt){
             const auto after=heap.Read<int32_t>(w.local+0x388);
             if(after>=0&&after<hp[0]){
                 ++combat::pvpApplied;
-                combat::RecordAppliedPairDamage(b,w.local,hit.sequence,hit.reaction,hit.reactionSlot,
+                const int32_t pairInstance=hit.pair.Valid()?hit.pairInstance:0;
+                combat::RecordAppliedPairDamage(b,w.local,hit.sequence,pairInstance,hit.reaction,hit.reactionSlot,
                     hit.reactionToken,hit.evidenceAt);
                 impact::Feedback feedback{};
                 feedback.calculatedImpact=hit.impact;
                 // Sender replica stability is evidence, not recipient state.
                 feedback.stabilityBefore=localStabilityBefore;
                 feedback.stabilityAfter=heap.Read<int32_t>(w.local+0x398);
-                feedback.reactionTrack=hit.reaction;
-                feedback.reactionSlot=hit.reactionSlot;
-                feedback.reactionToken=hit.reactionToken;
-                // Remote dispatch flags do not prove local presentation.
-                feedback.stages=0;
+                feedback.stages=localPresentation.stages;
+                const auto observedReaction=animation::ReadActiveCritical(heap,w.local);
+                if(localPresentation.HasReactionTrack()){
+                    feedback.reactionTrack=localPresentation.reactionTrack;
+                    feedback.reactionSlot=localPresentation.reactionSlot;
+                    feedback.reactionToken=localPresentation.reactionToken;
+                }else if(hit.reaction>=0&&observedReaction.Valid()&&observedReaction.id==hit.reaction){
+                    feedback.reactionTrack=observedReaction.id;
+                    feedback.reactionSlot=observedReaction.slot;
+                    feedback.reactionToken=observedReaction.token;
+                }
                 feedback.hpRecovered=true;
+                impact::PairVisual visual{};
+                const int32_t pairPhase=combat::PvpPairPhase(hit.pair);
+                if(hit.pair.Valid()&&pairPhase<2&&animation::pair_clip::ActiveFromInitiator(hit.pair)){
+                    const auto base=animation::pair_clip::ReadPlan(rt,heap,hit.pair.param);
+                    const auto plan=animation::pair_clip::PhasePlan(base,pairPhase);
+                    auto& peer=remote[size_t(hit.slot)];
+                    const auto source=plan.Valid()?animation::pair_clip::Source(peer.animation,plan):
+                        animation::pair_clip::SourceClip{};
+                    if(plan.Valid()&&source.token>0){
+                        const auto track=animation::pair_clip::ExactTrack(heap,b.actor,source.id,source.slot);
+                        if(track.token==source.token&&track.time>=0.f&&track.time<=.70f)
+                            visual={source.id,plan.recipient,source.slot,source.token,pairPhase};
+                    }
+                }
                 combat::RecordLocalImpact(b,w.local,heap.Read<uintptr_t>(w.local+0x508),
                     {hp[0],after,hp[1]},hit.pair.Valid()?impact::Route::Paired:impact::Route::Ordinary,
-                    hit.pair.Valid()?hit.pair.param:-1,{},feedback);
+                    hit.pair.Valid()?hit.pair.param:-1,visual,feedback,hit.sequence,pairInstance,
+                    hit.pair.Valid()?pairPhase:-1);
+                settlement.Applied();
             }else{
                 ++combat::pvpDiscarded;
             }

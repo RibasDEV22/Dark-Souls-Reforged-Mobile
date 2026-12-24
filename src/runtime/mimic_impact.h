@@ -22,6 +22,10 @@ struct Feedback {
     constexpr void Mark(Stage stage){stages|=uint8_t(stage);}
     constexpr bool Dispatched(Stage stage)const{return (stages&uint8_t(stage))!=0;}
     constexpr bool HasReactionTrack()const{return reactionTrack>=0&&reactionSlot>=0&&reactionSlot<29&&reactionToken>=0;}
+    constexpr bool HasPresentationEvidence()const{
+        return calculatedImpact>0||stabilityBefore!=stabilityAfter||stabilityRecovered||
+            HasReactionTrack()||stages!=0;
+    }
 };
 // Native stability is signed and clamps at -50 and the actor's cap.
 // Never repeat a write that the native application has already made.
@@ -44,13 +48,14 @@ constexpr bool ProtectedHp(uint32_t hpFlags,uint32_t targetFlags,bool worldProte
 struct Change {
     int32_t before=0,after=0,maximum=0;
     constexpr bool Valid() const {
-        return maximum>0&&maximum<=10000000&&before>0&&before<=maximum&&after>=0&&after<before;
+        return maximum>0&&maximum<=10000000&&before>0&&before<=maximum&&after>=0&&after<=before;
     }
-    constexpr int32_t Loss() const {return Valid()?before-after:0;}
+    constexpr bool HasHpLoss() const {return Valid()&&after<before;}
+    constexpr int32_t Loss() const {return HasHpLoss()?before-after:0;}
     constexpr int32_t IntensityPermille() const {
         return Valid()?int32_t((int64_t(Loss())*1000)/maximum):0;
     }
-    constexpr bool Terminal() const {return Valid()&&after==0;}
+    constexpr bool Terminal() const {return HasHpLoss()&&after==0;}
 };
 // Optional presentation evidence captured on the recipient's own runtime.
 // A peer packet cannot supply this token or a recipient clip.
@@ -74,11 +79,16 @@ struct Event {
     PairVisual visual{};
     uint64_t contactSerial=0;
     Feedback feedback{};
-    constexpr bool CanRestorePair() const {return Valid()&&route==Route::Paired&&!change.Terminal()&&visual.Valid()&&contactSerial!=0;}
+    int32_t receiptSequence=0,pairInstance=0,pairPhase=-1;
+    constexpr bool CanRestorePair() const {
+        return Valid()&&route==Route::Paired&&!change.Terminal()&&visual.Valid()&&
+            (contactSerial!=0||(receiptSequence>0&&pairInstance>0));
+    }
     constexpr bool Valid() const {
         return recipient&&recipientProfile&&peer&&peerProfile&&recipient!=peer&&manager&&
             slot>=0&&slot<5&&generation>0&&map>0&&at>0&&change.Valid()&&
-            ((route==Route::Ordinary&&pairedParameter==-1)||(route==Route::Paired&&pairedParameter>=0));
+            ((route==Route::Ordinary&&pairedParameter==-1)||(route==Route::Paired&&pairedParameter>=0))&&
+            (change.HasHpLoss()||feedback.HasPresentationEvidence()||visual.Valid());
     }
     constexpr bool Fresh(int64_t now) const {return Valid()&&now>=at&&now-at<=350;}
     constexpr bool ContactFits(int64_t contactAt) const {return contactAt>0&&contactAt<=at&&at-contactAt<=350;}
