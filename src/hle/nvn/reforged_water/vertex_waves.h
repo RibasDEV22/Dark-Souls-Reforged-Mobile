@@ -15,8 +15,8 @@ inline constexpr VertexWave kVertexWaves[]={
     {-.882f,-.471f,1.3f,.055f,-211.f,3},
     {.707f,.707f,3.2f,.025f,273.f,3},
 };
-inline constexpr float kVertexAmplitude[]={.0015f,.003f,.005f,.008f};
-inline constexpr float kVertexPixelLimit[]={1.25f,2.25f,3.5f,5.5f};
+inline constexpr float kVertexAmplitude[]={.006f,.012f,.020f,.032f};
+inline constexpr float kVertexPixelLimit[]={5.f,9.f,14.f,22.f};
 struct WavePoint {float x,z;};
 struct WaveBounds {float min_x=0,min_z=0,inv_x=0,inv_z=0;bool Valid() const{return inv_x>0&&inv_z>0;}};
 inline float HalfPosition(uint16_t h){
