@@ -590,7 +590,10 @@ private:
         for(int i=1;i<=3;++i){scale=select(atLeast(i),cf(kVertexAmplitude[i]),scale);pixels=select(atLeast(i),cf(kVertexPixelLimit[i]),pixels);}
         Id inv=b_.Glsl(t_f32_,G::kFMax,{ix,iz});
         Id valid=b_.OpResult(SpvOpFOrdGreaterThan,t_bool_,{inv,cf(0.f)});
-        Id offset=div(mul(mul(mul(height,edge(u)),edge(v)),scale),b_.Glsl(t_f32_,G::kFMax,{inv,cf(1e-10f)}));
+        Id span=div(cf(1.f),b_.Glsl(t_f32_,G::kFMax,{inv,cf(1e-10f)}));
+        // Cap the effective mesh span so ocean-sized draws cannot amplify displacement.
+        Id amplitude=mul(scale,b_.Glsl(t_f32_,G::kFMin,{span,cf(12.f)}));
+        Id offset=mul(mul(mul(height,edge(u)),edge(v)),amplitude);
         vesper_displaced_y_=BitcastU(select(valid,add(y,offset),y));
         vesper_pixel_limit_=pixels;
     }
