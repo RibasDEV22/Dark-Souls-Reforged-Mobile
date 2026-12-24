@@ -2,6 +2,10 @@
 
 **Beyond the Remaster.**
 
+Dark Souls: Reforged Mobile (DSRM) is an unofficial Android-focused remaster-style enhancement of Dark Souls: Remastered, built on kvse's dsr-native compatibility foundation. It executes the original game rather than recreating or reimagining it. Its goal is to preserve the original world and gameplay while improving mobile rendering, performance, controls, gameplay integration and multiplayer through Reforged-specific technology. It is not an official remaster or a new game.
+
+**Game version compatibility:** the native loader supports Switch 1.0.0 and 1.0.3, but advanced game-specific integrations primarily target 1.0.0. Multiplayer gameplay, native runtime diagnostics, native achievement requests and verified regional depth-effect integration are examples of build-specific features. General Vulkan features have separate hardware and runtime requirements; do not assume complete feature parity between versions.
+
 **Official website:** [ribasdev22.github.io/Dark-Souls-Reforged-Mobile](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/)
 
 Dark Souls: Reforged Mobile is an independent, unofficial native Android compatibility runtime and enhancement project developed by **RibasDEV22**, formerly known as DSR Native Enhanced. Built on dsr-native by kvse, it extends the native ARM64 runtime with mobile-oriented graphics, performance improvements, customizable controls and an independent multiplayer system.
