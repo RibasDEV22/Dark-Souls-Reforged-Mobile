@@ -34,6 +34,11 @@ Public technical descriptions of the development architecture. Implementation do
 - [PlayerMimic combat authority](combat-authority.md)
 - [Native paired actions and defensive animation](paired-actions.md)
 
+- [Reforged Motion Blur](motion-blur.md)
+- [Reforged Shadows](reforged-shadows.md)
+- [Live Graphics Settings](live-graphics.md)
+- [Enhanced Temporal Core](enhanced-temporal-core.md)
+
 ## Additional guides
 
 - [Runtime architecture](../runtime-architecture.md)
