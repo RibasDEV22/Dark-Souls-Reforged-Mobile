@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/sitemap.xml
