@@ -4,7 +4,7 @@
 
 **Official website:** [ribasdev22.github.io/Dark-Souls-Reforged-Mobile](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/)
 
-Dark Souls: Reforged Mobile is an independent, unofficial Android adaptation project developed by **RibasDEV22**, formerly known as DSR Native Enhanced. Built on dsr-native by kvse, it extends the native ARM64 runtime with mobile-oriented graphics, performance improvements, customizable controls and an independent multiplayer system.
+Dark Souls: Reforged Mobile is an independent, unofficial native Android compatibility runtime and enhancement project developed by **RibasDEV22**, formerly known as DSR Native Enhanced. Built on dsr-native by kvse, it extends the native ARM64 runtime with mobile-oriented graphics, performance improvements, customizable controls and an independent multiplayer system.
 
 ## Official resources
 
@@ -30,7 +30,27 @@ Reforged extends this foundation with independent systems for graphics, performa
 
 ## What distinguishes Reforged Mobile from dsr-native?
 
-Reforged Mobile builds on the native execution foundation created by kvse. Its focus is extending that foundation with Android-oriented rendering, scalable performance controls, independent multiplayer and additional player-facing systems. It is not exclusively a graphics mod for flagship phones. The project targets a range of compatible mobile hardware; actual performance depends on the GPU, driver, game scene and selected settings.
+Reforged Mobile builds on the native execution foundation created by kvse. Its focus is extending that foundation with Android-oriented rendering, scalable performance controls, independent multiplayer and additional player-facing systems. It is neither a reimagining of the game nor merely a graphics mod for flagship phones. It runs the original game and retains the underlying native execution and compatibility foundation. Reforged features are cumulative where supported, not a replacement list that excludes inherited functionality. The project targets a range of compatible mobile hardware; actual performance depends on the GPU, driver, game scene and selected settings.
+
+### Retained foundation and expanded functionality
+
+The following capabilities are present in Reforged development, not exclusive to the upstream project:
+
+| Capability | Reforged Mobile |
+| --- | --- |
+| Original ARM64 game execution | Retained native compatibility foundation |
+| Original gameplay, lighting, audio and cutscenes | Retained, subject to runtime compatibility |
+| Physical controllers and touch input | Retained and extended |
+| Configurable aspect ratio, render scale and FPS cap | Retained |
+| Vulkan presentation and mailbox mode | Retained and refined |
+| FSR 1, FXAA, shadow quality | Retained and extended with additional graphics controls |
+| Custom Vulkan drivers, including compatible Mesa Turnip drivers | Retained and extended with driver selection and shareable packages |
+| Performance diagnostics | Expanded with frame-time, GPU, memory and thermal monitoring |
+| Achievement notifications | Reforged bridge with 41 authored presentation definitions; persistent tracking not established |
+
+Upstream support for a feature is not sufficient evidence that the current Reforged release supports it unchanged. External game-mod ZIP installation and dedicated second-screen support have not been verified in the current Reforged documentation. Graphics optimization ZIP packages are a separate feature. Legacy cheat infrastructure exists in the development runtime, but developer-only tooling is not advertised as a public multiplayer feature.
+
+Reforged targets original gameplay compatibility as well as scalable rendering and performance. Cinematic effects are optional enhancements, not the definition of the project. Neither project is established as universally faster or more stable by these documents.
 
 ### Graphics and performance
 
