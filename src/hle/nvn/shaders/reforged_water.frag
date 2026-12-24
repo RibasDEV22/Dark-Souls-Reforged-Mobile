@@ -287,6 +287,18 @@ void main(){
         float remaining=1.0-outColor.a;
         outColor.rgb+=remaining*fog*fogTint;
         outColor.a+=remaining*fog;
+        // Intersection foam: reuse the same verified depth sample and wave fields.
+        // Approximate vertical separation from axial distance; no extra texture reads.
+        float contactDepth=surfaceDistance*clamp(eyeY,.20,1.0);
+        float breakup=clamp(.5+.65*wave.x+.45*broad.y+.25*detail.x,0.0,1.0);
+        float foamWidth=mix(.045,.18,breakup);
+        float contact=1.0-smoothstep(.012,foamWidth,contactDepth);
+        float foamCoverage=contact*mix(.35,.88,breakup)*confidence;
+        // Reject invalid/foreground depth rather than painting an opaque outline.
+        if(stored<=gl_FragCoord.z || isnan(stored) || isinf(stored))foamCoverage=0.0;
+        vec3 contactColor=vec3(.83,.88,.85)*(.78+.22*nl);
+        outColor.rgb=mix(outColor.rgb,contactColor,foamCoverage);
+        outColor.a=mix(outColor.a,1.0,foamCoverage);
     }
 #endif
 }
