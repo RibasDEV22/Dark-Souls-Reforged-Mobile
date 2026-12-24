@@ -3333,7 +3333,7 @@ void TickNetwork(const Runtime& rt){
             }
             const auto hp=heap.Read<std::array<int32_t,2>>(w.local+0x388);
             if(hp[0]<=0||hp[0]>hp[1]||hp[1]>10000000){++combat::pvpDiscarded;continue;}
-            impact::Feedback localPresentation{};
+            combat::impact::Feedback localPresentation{};
             if(hit.pair.Valid()){
                 auto& peer=remote[size_t(hit.slot)];
                 if(peer.generation!=hit.generation||peer.actor.entity!=b.actor){
@@ -3397,7 +3397,7 @@ void TickNetwork(const Runtime& rt){
                 if(!protectedContact&&(hit.impact>0||
                    (localReaction.Valid()&&localReaction.id==hit.reaction)||
                    localPresentation.HasPresentationEvidence())){
-                    impact::Feedback feedback{};
+                    combat::impact::Feedback feedback{};
                     feedback.calculatedImpact=hit.impact;
                     feedback.stages=localPresentation.stages;
                     if(localPresentation.HasReactionTrack()){
@@ -3415,7 +3415,7 @@ void TickNetwork(const Runtime& rt){
                         const auto stability=heap.Read<int32_t>(w.local+0x398);
                         feedback.stabilityBefore=feedback.stabilityAfter=stability;
                     }
-                    impact::PairVisual visual{};
+                    combat::impact::PairVisual visual{};
                     const int32_t pairPhase=combat::PvpPairPhase(hit.pair);
                     if(hit.pair.Valid()&&pairPhase<2&&animation::pair_clip::ActiveFromInitiator(hit.pair)){
                         const auto base=animation::pair_clip::ReadPlan(rt,heap,hit.pair.param);
@@ -3430,7 +3430,7 @@ void TickNetwork(const Runtime& rt){
                         }
                     }
                     combat::RecordLocalImpact(b,w.local,heap.Read<uintptr_t>(w.local+0x508),
-                        {hp[0],hp[0],hp[1]},hit.pair.Valid()?impact::Route::Paired:impact::Route::Ordinary,
+                        {hp[0],hp[0],hp[1]},hit.pair.Valid()?combat::impact::Route::Paired:impact::Route::Ordinary,
                         hit.pair.Valid()?hit.pair.param:-1,visual,feedback,hit.sequence,
                         hit.pair.Valid()?hit.pairInstance:0,
                         hit.pair.Valid()?combat::PvpPairPhase(hit.pair):-1);
@@ -3453,7 +3453,7 @@ void TickNetwork(const Runtime& rt){
                 const int32_t pairInstance=hit.pair.Valid()?hit.pairInstance:0;
                 combat::RecordAppliedPairDamage(b,w.local,hit.sequence,pairInstance,hit.reaction,hit.reactionSlot,
                     hit.reactionToken,hit.evidenceAt);
-                impact::Feedback feedback{};
+                combat::impact::Feedback feedback{};
                 feedback.calculatedImpact=hit.impact;
                 // Sender replica stability is evidence, not recipient state.
                 feedback.stabilityBefore=localStabilityBefore;
@@ -3470,7 +3470,7 @@ void TickNetwork(const Runtime& rt){
                     feedback.reactionToken=observedReaction.token;
                 }
                 feedback.hpRecovered=true;
-                impact::PairVisual visual{};
+                combat::impact::PairVisual visual{};
                 const int32_t pairPhase=combat::PvpPairPhase(hit.pair);
                 if(hit.pair.Valid()&&pairPhase<2&&animation::pair_clip::ActiveFromInitiator(hit.pair)){
                     const auto base=animation::pair_clip::ReadPlan(rt,heap,hit.pair.param);
@@ -3485,7 +3485,7 @@ void TickNetwork(const Runtime& rt){
                     }
                 }
                 combat::RecordLocalImpact(b,w.local,heap.Read<uintptr_t>(w.local+0x508),
-                    {hp[0],after,hp[1]},hit.pair.Valid()?impact::Route::Paired:impact::Route::Ordinary,
+                    {hp[0],after,hp[1]},hit.pair.Valid()?combat::impact::Route::Paired:impact::Route::Ordinary,
                     hit.pair.Valid()?hit.pair.param:-1,visual,feedback,hit.sequence,pairInstance,
                     hit.pair.Valid()?pairPhase:-1);
                 settlement.Applied();
