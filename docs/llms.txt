@@ -13,3 +13,11 @@ Development features and public APK availability differ. Advanced native integra
 - [Multiplayer](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/blob/main/docs/multiplayer.md): Nexus and peer networking.
 - [Runtime architecture](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/blob/main/docs/runtime-architecture.md): Native compatibility and platform integration.
 - [Releases](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/releases): Public build availability and changelogs.
+
+## Technology pages
+- [PlayerMimic](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/player-mimic.html)
+- [Enhanced Frame Generation](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/enhanced-frame-generation.html)
+- [Advanced Upscaling / ESR](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/enhanced-super-resolution.html)
+- [Vesper Water](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/vesper-water.html)
+- [Nexus Multiplayer](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/nexus.html)
+- [Enhanced Occlusion Culling](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/occlusion-culling.html)
