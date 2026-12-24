@@ -14,7 +14,7 @@ layout(set=1,binding=33) uniform sampler2D ripples;
 #ifdef VESPER_SOFTWARE_DEPTH
 layout(set=1,binding=63) uniform sampler2D sceneDepth;
 #endif
-layout(push_constant) uniform WaterParams {float seconds;float quality;vec2 inverseExtent;vec4 vertexWaveBounds;vec4 materialTint;vec4 materialFresnel;} p;
+layout(push_constant) uniform WaterParams {float seconds;float quality;vec2 inverseExtent;vec4 vertexWaveBounds;vec4 materialTint;vec4 materialFresnel;vec4 opticalDepth;} p;
 const float TAU=6.28318530718;
 const float PI=3.14159265359;
 float sat(float x){return clamp(x,0.0,1.0);}
@@ -270,4 +270,17 @@ void main(){
     // A bad varying or texture value must never output NaN/Inf to the scene.
     if(isnan(alpha)||isinf(alpha))alpha=.35;
     outColor=vec4(max(finite3(rgb,vec3(.052,.111,.094)*alpha),vec3(0.0)),sat(alpha))*0.45;
+#ifdef VESPER_SOFTWARE_DEPTH
+    // Composite submerged fog behind the premultiplied surface, not through it.
+    // Reconstructed axial distance already accounts for the depth separation;
+    // do not multiply it by the approximate surface grazing factor again.
+    if(p.opticalDepth.z>0.5 && stored<0.9999995){
+        float surfaceDistance=vesperColumnDistance(gl_FragCoord.z,stored,p.opticalDepth.xy);
+        float fog=vesperOpticalCoverage(max(surfaceDistance-.015,0.0),1.0);
+        vec3 fogTint=clamp(tint*.65,vec3(0.0),vec3(1.0));
+        float remaining=1.0-outColor.a;
+        outColor.rgb+=remaining*fog*fogTint;
+        outColor.a+=remaining*fog;
+    }
+#endif
 }
