@@ -56,6 +56,17 @@ float luminance(vec3 rgb){return dot(rgb,vec3(.2126,.7152,.0722));}
 // Kept independent of surface Fresnel, quality tier and ripple normals.
 // The legacy material path remains active until a valid scene-depth ABI exists.
 const float VESPER_OPTICAL_DENSITY=3.5;
+// Conventional perspective depth, matching Enhanced Depth's native clip ABI.
+// Return zero for invalid projection, foreground or unresolved depth.
+float vesperColumnDistance(float surfaceZ,float sceneZ,vec2 clip){
+    if(any(isnan(vec4(surfaceZ,sceneZ,clip)))||any(isinf(vec4(surfaceZ,sceneZ,clip))))return 0.0;
+    if(clip.x<=0.0||clip.y<=clip.x||surfaceZ<0.0||sceneZ>1.0||sceneZ<=surfaceZ)return 0.0;
+    float ratio=clip.x/clip.y;
+    float a=1.0-surfaceZ*(1.0-ratio);
+    float b=1.0-sceneZ*(1.0-ratio);
+    // Algebraic difference avoids cancellation between large linear depths.
+    return clamp(clip.x*(sceneZ-surfaceZ)*(1.0-ratio)/max(a*b,1e-12),0.0,8.0);
+}
 float vesperOpticalCoverage(float thickness,float incidence){
     if(isnan(thickness)||isinf(thickness))return 0.0;
     float opticalDistance=clamp(thickness,0.0,8.0)/max(clamp(incidence,0.0,1.0),.20);
