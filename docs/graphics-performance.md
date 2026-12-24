@@ -85,6 +85,32 @@ The planned integrated ReShade-style suite aims to unify these controls into a m
 
 Development includes low-resolution bloom extraction and blur, reusable intermediate buffers and pre-interface composition. Enhanced depth effects use depth-aware reconstruction where compatible; their ambient occlusion and focus approximations are not necessarily equivalent to the original game's algorithms. Independent effect controls allow comparisons without disabling unrelated native effects. Optional adaptive brightness is an experimental display-space adjustment, not a replacement for native HDR exposure.
 
+## Enhanced depth effects: AO and DOF
+
+Reforged implements its own mobile-oriented depth-aware effects, not merely stronger settings for the original shaders. The verified native integration targets Switch 1.0.0. It observes compatible world depth and original regional effect controls, preparing replacements before selectively bypassing original AO and DOF. Essential original tone mapping is retained. Unsupported or invalid inputs use compatible fallback behavior; transitions may still briefly lose an effect.
+
+### Enhanced Ambient Occlusion (AO)
+
+The custom contact-shading approximation uses depth-relative curvature and perspective-scaled sampling to emphasize nearby surface contacts while reducing false dark outlines. Depth-aware reconstruction softens contacts and rejects samples across discontinuities. Regional native enable state and captured AO parameters inform the effect on supported builds. User intensity is adjustable from 0 to 200 percent. This is a screen-space approximation, not ray tracing or a claim of full GTAO equivalence.
+
+### Enhanced Depth of Field (DOF)
+
+The custom optical filter uses signed near/far circle-of-confusion estimates, native focal parameters when verified, and adjustable focus presets. A weighted disk filter adapts its sample budget to blur strength. Direction-aware depth rejection protects foreground/background boundaries and sky silhouettes. Supplemental near-surface and background tuning adapts the original effect to Reforged's visual direction without changing camera gameplay.
+
+### Shared mobile pipeline
+
+AO and DOF share reduced-resolution preparation and depth-aware full-resolution composition, avoiding independent full-resolution pipelines for every effect. AO-only preparation can avoid scene-color reads. Both effects operate before HUD composition on compatible frames. The implementation is not identical to the original pre-transparency AO pipeline. Visual quality and net GPU savings require device measurements.
+
+## Enhanced Occlusion Culling
+
+Unlike ambient occlusion, which changes shading, occlusion culling attempts to avoid rendering geometry that is hidden. Reforged's temporal implementation uses recent GPU visibility-query evidence for eligible opaque draws. Missing, stale or inconclusive evidence preserves normal rendering. Sensitive depth-producing, transparent, water and other unsupported draws are excluded.
+
+Off, Adaptive and Performance modes balance query and CPU bookkeeping costs. Work is bounded per frame, and the system can suspend itself when culling yields too little benefit. No additional blocking query waits are intended. Recent visibility is not proof of current visibility: moving occluders and camera transitions can produce brief disocclusion artifacts. The current system is not hierarchical-Z or BVH culling. It is incompatible with the skip-prepass path; compare identical scenes with culling off and on before drawing performance conclusions.
+
+## Enhanced Anti-Aliasing
+
+Reforged extends the inherited FXAA path with directional and hybrid spatial filters, each with multiple quality levels. Compatible composition can combine AA and depth effects without a dedicated AA intermediate. These are spatial methods, not TAA, MSAA or SMAA. Existing FXAA remains a compatibility fallback.
+
 ## Vesper Water
 
 Vesper Water is an independent enhanced water shading system adapted from Lite Core technology. Its goal is to improve surface appearance while preserving the environmental character of the original game. Configurable waves, reflections, tint and opacity can improve visual depth without imposing one identical appearance on every area.
