@@ -3421,7 +3421,8 @@ void TickNetwork(const Runtime& rt){
                         const auto base=animation::pair_clip::ReadPlan(rt,heap,hit.pair.param);
                         const auto plan=animation::pair_clip::PhasePlan(base,pairPhase);
                         auto& peer=remote[size_t(hit.slot)];
-                        const auto source=plan.Valid()?animation::pair_clip::Source(peer.animation,plan):
+                        const auto source=plan.Valid()&&!peer.visualHistory.empty()&&peer.visualHistory.back().generation==hit.generation?
+                            animation::pair_clip::Source(peer.visualHistory.back().state,plan):
                             animation::pair_clip::SourceClip{};
                         if(plan.Valid()&&source.token>0){
                             const auto track=animation::pair_clip::ExactTrack(heap,b.actor,source.id,source.slot);
@@ -3476,7 +3477,8 @@ void TickNetwork(const Runtime& rt){
                     const auto base=animation::pair_clip::ReadPlan(rt,heap,hit.pair.param);
                     const auto plan=animation::pair_clip::PhasePlan(base,pairPhase);
                     auto& peer=remote[size_t(hit.slot)];
-                    const auto source=plan.Valid()?animation::pair_clip::Source(peer.animation,plan):
+                    const auto source=plan.Valid()&&!peer.visualHistory.empty()&&peer.visualHistory.back().generation==hit.generation?
+                            animation::pair_clip::Source(peer.visualHistory.back().state,plan):
                         animation::pair_clip::SourceClip{};
                     if(plan.Valid()&&source.token>0){
                         const auto track=animation::pair_clip::ExactTrack(heap,b.actor,source.id,source.slot);
