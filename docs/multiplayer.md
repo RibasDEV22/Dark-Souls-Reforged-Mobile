@@ -18,7 +18,7 @@ The server protocol supports optional directory subscriptions, suppression of id
 
 Connection recovery uses temporary session identity and renewed peer negotiation. Room admission and a connected gameplay channel are separate milestones. A successful lobby connection alone does not establish synchronized gameplay.
 
-Experimental ZeroTier integration is a research direction, not the active production transport. Its signaling is disabled pending authenticated membership and peer verification, transport integration and device validation.
+Experimental ZeroTier integration is not the documented production transport. The server contains conditional identity and room diagnostics and an experimental gameplay trial path; these are not enabled by the documented production deployment. Their existence does not establish end-to-end overlay compatibility or device validation.
 
 A conceptual view of the current architecture:
 
@@ -37,6 +37,22 @@ LAN mode supports reachable local IP networks, including Wi-Fi and hotspots, and
 
 Connection recovery, bounded network work, compact serialization and snapshot handling are development priorities. Participants should use matching compatible builds. Version mismatches can prevent sessions from opening.
 
+## Nexus service capabilities
+
+The server implementation separates the control plane (room discovery, membership, presence and signaling) from peer gameplay and communication channels.
+
+| Capability | Server implementation and limitations |
+| --- | --- |
+| Global presence | Counts connected player identities, distinguishing normal participants and invaders; disconnected identities in reconnect grace are excluded. |
+| Room directory | Optional subscriptions and revisioned deltas; full snapshots recover missing baselines. |
+| Reconnection | A temporary resume token restores eligible in-memory sessions within the configured grace period (45 seconds by default). Peer links are renegotiated with fresh generations. |
+| Connectivity | STUN and optional external TURN, including Cloudflare TURN integration. Direct connectivity is not guaranteed on restrictive networks. |
+| Network diagnostics | Host-reported peer latency and route information; advisory rather than independently verified measurements. |
+| Build compatibility | Room admission checks matching build identifiers and rejects the same installation as the host. |
+| Service health | A health endpoint reports process availability, not successful peer connectivity or gameplay synchronization. |
+
+The documented deployment uses a single instance. Restarting or redeploying can clear rooms and session identities. The service is not a persistent player-account or world-state database.
+
 ## Session lifecycle and world state
 
 The host supplies the session context. Joining involves establishing connectivity, selecting a role and aligning the guest with the host's world and checkpoint. Leaving, disconnecting or changing characters requires cleanup so stale session state does not affect subsequent sessions.
@@ -51,6 +67,8 @@ Movement interpolation must balance smoothness against responsiveness. Short act
 
 ## Cooperative play and invasions
 
+The server implements password-protected ally admission and passwordless invasion admission, subject to eligibility and capacity. Manual global rooms allow invasions, with up to two invaders within the overall room limit. The spontaneous invasion extension advertises eligible active worlds and can establish a temporary two-player session; build compatibility, cooldown and self-targeting checks apply. These are server-side admission capabilities, not proof that combat or world synchronization is complete in a released APK.
+
 Cooperative players aim to explore and interact with enemies together. Invasions introduce opposing roles and separate session outcomes. Bonfire restrictions during invasions and return-to-world handling are design elements. Enemy interaction, damage eligibility and progression consistency remain active development areas.
 
 PvP development distinguishes confirmed gameplay outcomes from visual presentation. Native damage is preferred when reliable; scoped recovery is being developed for cases where expected local damage or impact feedback is missing. The goal is to avoid duplicate damage while restoring appropriate reactions and visual feedback. Paired actions such as parries and backstabs require coordinated presentation on both participants. Recent development addresses stale events, duplicate reactions and paired stability. These changes are not a guarantee of fully stable PvP.
@@ -61,7 +79,13 @@ Character appearance and persistent effects are separate synchronization concern
 
 ## Communication and interface
 
-Text chat and optional voice communication are integrated into the multiplayer interface. Microphone permission is required for voice. Independent volume controls and communication settings help players balance game audio and speech. Multiplayer should not pause the shared world merely because one participant opens a local menu.
+Text chat and optional voice communication are integrated into the multiplayer interface. Compatible clients negotiate separate peer communication links for text and opt-in voice. Communication groups can distinguish world, cooperative and invader channels. The lobby manages preferences and signaling rather than carrying chat messages or audio itself. Microphone permission is required for voice. Independent volume controls and communication settings help players balance game audio and speech. Multiplayer should not pause the shared world merely because one participant opens a local menu.
+
+## Project announcements
+
+The Nexus server also implements a central announcement service, independent of gameplay rooms. Compatible clients can retrieve published update, maintenance, information and important notices, including available translations. Conditional requests and long polling reduce repeated retrieval of unchanged notices. Translation assistance is optional and administrator-controlled.
+
+Acknowledgment totals are conservative estimates, not exact player counts or proof of reading. Shared networks can cause undercounting. Announcement storage is in memory by default, with optional persistence; the documented free deployment does not guarantee durable history across restarts.
 
 ## Nexus and persistent private worlds
 
