@@ -3333,7 +3333,7 @@ void TickNetwork(const Runtime& rt){
             if(hit.pair.Valid()){
                 auto& peer=remote[size_t(hit.slot)];
                 if(peer.generation!=hit.generation||peer.actor.entity!=b.actor){
-                    if(combat::DeferPair(hit,receiptNow))continue;
+                    if(hit.damage>0?combat::DeferDamage(hit,receiptNow):combat::DeferPair(hit,receiptNow))continue;
                     ++combat::pvpDiscarded;continue;
                 }
                 ++combat::pairEvidenceReceived;combat::pairEvidenceLast=hit.pair.param;
@@ -3403,10 +3403,12 @@ void TickNetwork(const Runtime& rt){
                 feedback.reactionTrack=hit.reaction;
                 feedback.reactionSlot=hit.reactionSlot;
                 feedback.reactionToken=hit.reactionToken;
-                feedback.stages=uint8_t(hit.presentationStages);
+                // Remote dispatch flags do not prove local presentation.
+                feedback.stages=0;
                 feedback.hpRecovered=true;
                 combat::RecordLocalImpact(b,w.local,heap.Read<uintptr_t>(w.local+0x508),
-                    {hp[0],after,hp[1]},impact::Route::Ordinary,-1,{},feedback);
+                    {hp[0],after,hp[1]},hit.pair.Valid()?impact::Route::Paired:impact::Route::Ordinary,
+                    hit.pair.Valid()?hit.pair.param:-1,{},feedback);
             }else{
                 ++combat::pvpDiscarded;
             }
