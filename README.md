@@ -19,6 +19,8 @@ Dark Souls: Reforged Mobile is an independent, unofficial native Android compati
 
 ## Documentation
 
+[Individual technology reference articles](docs/technologies/README.md) — Markdown editions of the official website technology pages.
+
 | Guide | Topics |
 | --- | --- |
 | [PlayerMimic](docs/player-mimic.md) | Native remote actors, appearance, movement, layered animation, combat integration and development limitations |
