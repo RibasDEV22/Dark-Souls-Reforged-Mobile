@@ -39,6 +39,8 @@ Public technical descriptions of the development architecture. Implementation do
 - [Live Graphics Settings](live-graphics.md)
 - [Enhanced Temporal Core](enhanced-temporal-core.md)
 
+- [ESR — eight-module technical reference](esr/README.md)
+
 ## Additional guides
 
 - [Runtime architecture](../runtime-architecture.md)
