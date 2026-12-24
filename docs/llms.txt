@@ -1,0 +1,15 @@
+# Dark Souls: Reforged Mobile (DSRM)
+
+> Unofficial Android-focused remaster-style enhancement of Dark Souls: Remastered, developed by RibasDEV22 on kvse's dsr-native compatibility foundation. Executes the original game rather than recreating it.
+
+Development features and public APK availability differ. Advanced native integrations primarily target Switch 1.0.0; loader support for 1.0.3 does not imply feature parity. Source availability is a future intention subject to upstream permissions. No original game files are distributed.
+
+## Official resources
+- [Website](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/): Official project overview.
+- [Technology overview](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/technology.html): Architecture, graphics, multiplayer and attribution.
+- [Public repository](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile): Documentation and releases.
+- [PlayerMimic](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/blob/main/docs/player-mimic.md): Native remote character representation.
+- [Graphics and performance](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/blob/main/docs/graphics-performance.md): EFG, ESR, AO, DOF, AA and culling.
+- [Multiplayer](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/blob/main/docs/multiplayer.md): Nexus and peer networking.
+- [Runtime architecture](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/blob/main/docs/runtime-architecture.md): Native compatibility and platform integration.
+- [Releases](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/releases): Public build availability and changelogs.
