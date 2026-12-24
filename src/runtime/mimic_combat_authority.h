@@ -724,6 +724,7 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
             const bool protectedHit=descriptorProtectedBefore||
                 LocalHpProtected(rt,heap,victim,payload,hpFlags|hpFlagsBefore,
                     targetFlags|targetFlagsBefore,worldFlags|worldFlagsBefore);
+            const int32_t damage=CalculatedWord(payload,0x18c);
             const bool validDamage=!(mode&1u)&&damage>0&&!protectedHit&&
                 !PairDamageScope::Published(victim,attacker);
             if(validDamage){
