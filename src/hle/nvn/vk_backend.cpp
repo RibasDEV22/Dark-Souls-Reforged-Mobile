@@ -8815,6 +8815,18 @@ private:
             }
             d.push[0]=water_clock_seconds_;d.push[1]=dsr::reforged_water::PackWaterQualityForFrame(config.enhanced_water_quality,shader_depth_test?st_.depth.depth_func:0,config.adaptive_output&&adaptive_low_);
             d.push[2]=1.0f/float(std::max(1u,extent.width));d.push[3]=1.0f/float(std::max(1u,extent.height));
+            // Optical depth is optional: use only the existing current-depth route
+            // and conventional viewport depth with valid native camera parameters.
+            if(shader_depth_test && st_.depth.depth_func==4 &&
+               !st_.depth.depth_write && st_.depth_range[0]==0.f && st_.depth_range[1]==1.f){
+                const auto nf=dsr::GetNativeFxParameters();
+                if((nf.valid&2u) && std::isfinite(nf.clip_near) && std::isfinite(nf.clip_far) &&
+                   nf.clip_near>0.f && nf.clip_far>nf.clip_near){
+                    d.push[16]=nf.clip_near;
+                    d.push[17]=nf.clip_far;
+                    d.push[18]=1.f;
+                }
+            }
             if(water_draw_style.Valid()){
                 std::copy(water_draw_style.tint.begin(),water_draw_style.tint.end(),d.push+8);
                 std::copy(water_draw_style.fresnel.begin(),water_draw_style.fresnel.end(),d.push+12);
