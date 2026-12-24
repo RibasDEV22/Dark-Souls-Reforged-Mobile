@@ -15,9 +15,9 @@ Dark Souls: Reforged Mobile is an independent, unofficial Android adaptation pro
 
 | Guide | Topics |
 | --- | --- |
-| [Multiplayer architecture](docs/multiplayer.md) | Global and LAN networking, regional relays, peer communication, PlayerMimic, cooperative play, invasions, world synchronization and voice chat |
+| [Multiplayer architecture](docs/multiplayer.md) | Global and LAN networking, Nexus single-master architecture, historical regional relays, peer communication, PlayerMimic, cooperative play, invasions, world synchronization and voice chat |
 | [Graphics and performance](docs/graphics-performance.md) | Vulkan, FSR, ESR, Vesper Water, post-processing, frame generation, adaptive output, shader caching and diagnostics |
-| [Compatibility and support](docs/compatibility-and-support.md) | Android requirements, game versions, setup, launcher, controls, drivers and troubleshooting |
+| [Compatibility and support](docs/compatibility-and-support.md) | Android requirements, game versions, setup, launcher, controls, drivers, achievement notifications, optimization packages and troubleshooting |
 
 ## How does Reforged Mobile work?
 
@@ -25,11 +25,33 @@ The project runs the original ARM64 game executable through a native compatibili
 
 Reforged extends this foundation with independent systems for graphics, performance and multiplayer. Its multiplayer design combines native character behavior with custom networking, room management and synchronization. It does not use official Dark Souls servers.
 
+## What distinguishes Reforged Mobile from dsr-native?
+
+Reforged Mobile builds on the native execution foundation created by kvse. Its focus is extending that foundation with Android-oriented rendering, scalable performance controls, independent multiplayer and additional player-facing systems. It is not exclusively a graphics mod for flagship phones. The project targets a range of compatible mobile hardware; actual performance depends on the GPU, driver, game scene and selected settings.
+
+### Graphics and performance
+
+Enhanced Post-Processing includes independent implementations of selected visual effects. The aim is to replace compatible original passes where appropriate rather than simply stack more effects. Vesper Water is an independent scalable water shading system in development. The integrated ReShade-style suite is a development direction, not bundled desktop ReShade. Enhanced Frame Generation and advanced ESR upscaling are partially implemented and experimental. Independent enhanced lighting remains a proposal.
+
+The Vesper Shader Engine, adaptive output, pipeline caching, frame pacing and thermal-aware controls address different sources of rendering cost and stutter. No universal performance advantage over dsr-native is claimed without controlled comparative benchmarks.
+
+### Independent multiplayer
+
+The Nexus architecture replaces the former five-region relay cluster with a single project-operated signaling server. WebRTC supports direct peer connectivity where possible, with optional external TURN for restrictive networks. The host remains responsible for the session; this is not a dedicated world simulation service.
+
+Cooperative gameplay, invasions, PlayerMimic, world events, combat and visual synchronization are active development areas. Text and voice communication are integrated into the multiplayer design. Global service availability and actual feature readiness depend on the installed release. Persistent private worlds are a future direction.
+
+### Gameplay and mobile ecosystem
+
+Reforged includes development of native-event achievement notifications, with presentation definitions for 41 original IDs. The current bridge is limited to supported 1.0.0 award requests and does not provide persistent unlock tracking or guarantee all achievement conditions. Customizable touch controls, physical controller support, shareable graphics packages, driver selection and performance diagnostics extend the mobile experience.
+
 ## Main features
 
 - Configurable Vulkan rendering, resolution scaling, frame pacing and GPU drivers.
 - Enhanced bloom, ambient occlusion, depth of field, color grading and Vesper Water.
-- Experimental ESR image reconstruction and frame generation.
+- Partially implemented experimental ESR image reconstruction and Enhanced Frame Generation.
+- Achievement notification bridge under validation, with 41 authored presentation definitions.
+- Shareable graphics optimization packages in JSON, TXT and ZIP formats.
 - Customizable touch controls, controller support and layout presets.
 - Global and local multiplayer, cooperative sessions, invasions and integrated communication under active development.
 - Performance monitoring, thermal-aware options and diagnostic logging.
