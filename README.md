@@ -37,9 +37,11 @@ The Vesper Shader Engine, adaptive output, pipeline caching, frame pacing and th
 
 ### Independent multiplayer
 
-The Nexus architecture replaces the former five-region relay cluster with a single project-operated signaling server. WebRTC supports direct peer connectivity where possible, with optional external TURN for restrictive networks. The host remains responsible for the session; this is not a dedicated world simulation service.
+The Nexus architecture replaces the former five-region relay cluster with a single project-operated signaling server. WebRTC supports direct peer connectivity where possible, with optional external TURN for restrictive networks. The host remains responsible for the session; this is not a dedicated world simulation service. Nexus implements revisioned room-directory updates, global presence, temporary session recovery, build compatibility checks and optional external TURN credentials. These server capabilities are distinct from client-side gameplay readiness.
 
-Cooperative gameplay, invasions, PlayerMimic, world events, combat and visual synchronization are active development areas. Text and voice communication are integrated into the multiplayer design. Global service availability and actual feature readiness depend on the installed release. Persistent private worlds are a future direction.
+Cooperative gameplay, invasions, PlayerMimic, world events, combat and visual synchronization are active development areas. Text and voice communication are integrated into the multiplayer design. Global service availability and actual feature readiness depend on the installed release. Persistent private worlds are a future direction. Experimental ZeroTier diagnostics and trial paths are not enabled in the documented production configuration.
+
+The server also provides a central announcement service for compatible clients, with localized notices, conditional retrieval and optional persistence.
 
 ### Gameplay and mobile ecosystem
 
@@ -57,6 +59,8 @@ Reforged includes development of native-event achievement notifications, with pr
 - Performance monitoring, thermal-aware options and diagnostic logging.
 
 ## Development status
+
+The documentation describes the development architecture, not a guarantee that every feature is included in the latest downloadable APK. Consult release notes for release-specific availability.
 
 Reforged Mobile is under active development. Features documented here may exist in development builds before they become available in public releases. Multiplayer combat, world synchronization, visual effects and compatibility are evolving. The enhanced runtime primarily targets Nintendo Switch game version 1.0.0; general loader compatibility also includes 1.0.3. Windows support is experimental.
 
