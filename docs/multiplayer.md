@@ -96,3 +96,7 @@ Private runtime integration is an active development direction distinct from the
 Multiplayer primarily targets the Nintendo Switch 1.0.0 executable. Use identical compatible launcher builds. Global availability depends on service status and release readiness. Network quality, device performance and game-state differences can affect results. Report reproducible problems without publishing credentials, private network details or game data.
 
 [Return to documentation index](../README.md)
+
+## PlayerMimic technical overview
+
+For a dedicated explanation of native character representation, movement, animation synchronization, combat presentation and development status, see [PlayerMimic](player-mimic.md).
