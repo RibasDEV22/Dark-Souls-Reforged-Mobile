@@ -52,6 +52,15 @@ vec2 normalGrad(vec2 uv,vec2 dx,vec2 dy,bool broad){
 #endif
 }
 float luminance(vec3 rgb){return dot(rgb,vec3(.2126,.7152,.0722));}
+// Beer-Lambert extinction for a verified water-column thickness in world units.
+// Kept independent of surface Fresnel, quality tier and ripple normals.
+// The legacy material path remains active until a valid scene-depth ABI exists.
+const float VESPER_OPTICAL_DENSITY=3.5;
+float vesperOpticalCoverage(float thickness,float incidence){
+    if(isnan(thickness)||isinf(thickness))return 0.0;
+    float opticalDistance=clamp(thickness,0.0,8.0)/max(clamp(incidence,0.0,1.0),.20);
+    return 1.0-exp2(-min(VESPER_OPTICAL_DENSITY*opticalDistance*1.44269504,24.0));
+}
 float fresnelWater(float cosine){return .02037+.97963*pow5(1.0-sat(cosine));}
 float ggx(float nh,float nv,float nl,float roughness){
     float a=roughness*roughness,a2=a*a;
