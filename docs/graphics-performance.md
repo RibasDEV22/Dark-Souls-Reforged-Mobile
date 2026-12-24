@@ -2,6 +2,39 @@
 
 This guide describes the public-facing rendering architecture of Reforged Mobile. Development features are not necessarily included in the latest downloadable release. Experimental features may be disabled, incomplete or incompatible with particular drivers.
 
+## Performance-first rendering: how Reforged differs from dsr-native
+
+Reforged Mobile builds on kvse's dsr-native foundation. It is not simply a high-end graphics preset or an additional layer of filters. Its rendering direction includes replacing selected original effects with Android-oriented implementations, retaining compatible original paths where needed, and making quality independently configurable. A replacement can be more efficient than the original effect at comparable quality; an additional effect can increase cost. Neither outcome should be assumed without measurement.
+
+Mid-range devices are part of the intended audience alongside flagship hardware. Adreno, Mali and Xclipse have different driver behavior, memory bandwidth and shader execution characteristics. Native Android-oriented design is an optimization opportunity, not proof of universal speed gains. A Snapdragon 8-class device is not a universal requirement established by this project.
+
+| Area | Reforged approach | Development status |
+| --- | --- | --- |
+| Enhanced Post-Processing | Independent configurable effects replacing selected original effects | Implemented; ongoing refinement |
+| Integrated ReShade-style suite | Mobile-aware effect composition and presets | In development; not desktop ReShade |
+| Vesper Water | Independent scalable water shading | In development |
+| Enhanced Lighting | Proposed independent lighting improvements | Proposal |
+| Enhanced Frame Generation | Intermediate frame presentation | Partially implemented |
+| Advanced upscaling / ESR | Image reconstruction beyond basic scaling | Partially implemented / experimental |
+
+These statuses describe development, not guaranteed availability in a downloadable release.
+
+## Why mobile-oriented effects matter
+
+Mobile GPUs operate within sustained power, bandwidth and thermal budgets. Full-screen effects can be limited by texture reads, render-target writes and intermediate allocations rather than arithmetic alone. The design priorities are to avoid unnecessary passes, choose appropriate precision, reuse compatible resources, and scale expensive effects independently. These are engineering objectives, not a claim that every optimization is already deployed.
+
+Enhanced Post-Processing should be evaluated effect by effect. Ambient occlusion can emphasize contact shading without changing the underlying geometry; bloom and grading affect presentation rather than scene complexity. Depth of field and motion blur should remain independently adjustable. Replacing an original pass is different from stacking another pass on top of it. The desired outcome is better quality at a comparable cost, or comparable quality at a lower cost, where measurements support it.
+
+Vesper Water follows the same principle: scalable reflection and surface shading budgets rather than a mandatory maximum-quality effect. Its development presets allow different trade-offs; material compatibility and fallback behavior remain important.
+
+Enhanced Lighting is a proposed direction, not a completed replacement of the original lighting system. Its feasibility and cost must be evaluated separately from existing post-processing and shadow controls.
+
+## Comparing performance fairly
+
+There is no universal winner between dsr-native and Reforged Mobile established by the documentation alone. Compare equivalent game versions, devices, drivers, scenes, internal and output resolutions, frame caps and visual settings. Record the build identifiers, enabled effects, warmup period and sustained test duration. Report real rendered FPS separately from generated presentation FPS, frame-time percentiles, visible artifacts and thermal behavior. A maximum-quality preset should not be compared with a low-quality baseline as though the visual workloads were identical.
+
+Community benchmark submissions should include device model, GPU, driver, build, scene, settings and measurement method. Results should remain device-specific until independently reproduced. No controlled comparative benchmark is supplied in this guide.
+
 ## Rendering pipeline
 
 Reforged extends the native ARM64 compatibility runtime with Vulkan rendering controls. Internal rendering resolution, output resolution and display refresh rate are separate concepts. Lowering internal resolution reduces the number of pixels shaded; reconstruction then attempts to recover a clean output image. Output resolution determines the final image size, while refresh rate determines how often the display can present it.
@@ -12,13 +45,13 @@ A useful conceptual pipeline is scene rendering, depth-aware effects, image reco
 
 FXAA reduces visible edge aliasing with a relatively inexpensive image-space filter. FSR 1 provides spatial reconstruction from a lower-resolution frame; RCAS sharpening can restore perceived detail but excessive sharpening exaggerates noise and halos. Neither technique creates genuine additional geometry detail.
 
-ESR is an experimental Reforged reconstruction system. Its development includes source-grid reconstruction, diagonal edge handling, geometry-guided spatial filtering, precision variants and mobile quality budgets. Optional temporal processing attempts to reuse compatible history to improve stability. Depth validation, reactive rejection and optical consistency checks help prevent invalid history from contaminating the current image. Memory recovery and fallback paths are important on mobile GPUs.
+ESR is a partially implemented, experimental Reforged reconstruction system. Its development includes source-grid reconstruction, diagonal edge handling, geometry-guided spatial filtering, precision variants and mobile quality budgets. Optional temporal processing attempts to reuse compatible history to improve stability. Depth validation, reactive rejection and optical consistency checks help prevent invalid history from contaminating the current image. Memory recovery and fallback paths are important on mobile GPUs.
 
 Spatial reconstruction does not require previous frames; temporal reconstruction does. Camera cuts, rapidly moving objects, transparency and missing depth information can reduce temporal reliability. ESR should fall back to a suitable spatial path when temporal inputs are unavailable. Earlier temporal smoothing experiments were removed; their presence in historical development does not imply current support.
 
 ## Enhanced Frame Generation (EFG)
 
-EFG is an experimental presentation technology intended to estimate intermediate images between real rendered frames. A 30 FPS baseline can theoretically produce a 60 FPS presentation cadence, but the simulation and input sampling do not become 60 FPS simply because extra images are displayed.
+EFG is a partially implemented, experimental presentation technology intended to estimate intermediate images between real rendered frames. A 30 FPS baseline can theoretically produce a 60 FPS presentation cadence, but the simulation and input sampling do not become 60 FPS simply because extra images are displayed.
 
 Development has addressed final-color capture, FIFO presentation phases, recovery, asynchronous GPU profiling, adaptive budgets and mobile shader efficiency. The goal is smooth delivery rather than merely increasing an FPS counter. Generated frames can contain artifacts around moving characters, particles, occlusion boundaries and interface elements. Additional GPU work and latency may outweigh benefits on slower devices.
 
@@ -60,7 +93,9 @@ Measure real frame times, 1% lows, CPU/GPU timings where available, memory and t
 
 - Existing foundation: Vulkan settings, scaling, configurable post-processing, performance diagnostics and driver controls.
 - Development and experimental: ESR, EFG, adaptive Vesper Water and shader-engine startup preparation.
-- Planned direction: unified ReShade-style suite, broader shader preparation, improved temporal stability and more adaptive quality management.
+- In development: integrated ReShade-style suite, Vesper Water and broader shader preparation.
+- Partially implemented: enhanced frame generation and advanced upscaling / ESR.
+- Proposed direction: enhanced lighting, improved temporal stability and more adaptive quality management.
 
 Exact availability depends on the installed build. No universal FPS, image-quality or compatibility guarantee is made.
 
