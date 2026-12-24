@@ -293,7 +293,7 @@ inline void RecordDetachedReaction(const Binding& b,uintptr_t victim,int seq,int
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return;
     auto& r=detachedReactions[size_t(b.logicalSlot)];
     if(FreshDamageIdentity(r,b,victim,now)&&r.sequence>=seq)return;
-    r={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,seq,reaction,slot,reactionToken,b.receiptEpoch,captured};
+    r={victim,b.actor,b.profile,b.manager,b.generation,b.map,b.key,seq,0,reaction,slot,reactionToken,b.receiptEpoch,captured};
     ++detachedReactionSeen;
 }
 // Caller owns pvpMutex. Preserve the original damage sequence, timestamp
