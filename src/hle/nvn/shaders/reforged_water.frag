@@ -300,5 +300,5 @@ void main(){
 #endif
     // A bad varying or texture value must never output NaN/Inf to the scene.
     if(isnan(alpha)||isinf(alpha))alpha=.35;
-    outColor=vec4(max(finite3(rgb,vec3(.052,.111,.094)*alpha),vec3(0.0)),sat(alpha));
+    outColor=vec4(max(finite3(rgb,vec3(.052,.111,.094)*alpha),vec3(0.0)),sat(alpha))*0.45;
 }
