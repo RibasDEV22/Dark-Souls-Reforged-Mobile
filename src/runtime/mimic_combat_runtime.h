@@ -474,10 +474,10 @@ inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t
        })){
         ++pvpDuplicates;return false;
     }
-    // Pair observations use their original capture age; damage retains
-    // the existing receipt lifetime behavior.
+    // Preserve the original capture age for damage and visual evidence.
+    // Retransmission must not renew the receipt lifetime.
     const auto now=Clock::now(),evidenceAt=now-std::chrono::milliseconds(age);
-    const auto at=damage==0?evidenceAt:now;
+    const auto at=evidenceAt;
     PvpPending pending{slot,gen,map,damage,reaction,reactionSlot,pair,at,evidenceAt};
     pending.sequence=sequence;pending.pairInstance=pairInstance;pending.impact=impactValue;
     pending.stabilityBefore=stabilityBefore;pending.stabilityAfter=stabilityAfter;
