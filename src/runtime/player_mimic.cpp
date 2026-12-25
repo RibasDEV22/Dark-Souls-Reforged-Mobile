@@ -5532,12 +5532,24 @@ bool EnemyHealthSubmit(const int32_t* words,size_t count){
     return entity_sync::Submit(words,count);
 }
 std::vector<int32_t> PvpReceipts(){return combat::PvpReceipts();}
+std::vector<int32_t> PvpAlignmentReceipts(){return combat::PvpReceipts(true);}
 bool PvpSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage,int32_t reaction,int32_t reactionSlot,
                int32_t pairParam,int32_t pairStates,int32_t age,int32_t sequence,int32_t pairInstance,
                int32_t impact,int32_t stabilityBefore,int32_t stabilityAfter,int32_t reactionToken,int32_t presentationStages,
                const std::string& participant,const std::string& session){
     return installed&&combat::QueuePvp(slot,generation,map,damage,reaction,reactionSlot,{pairParam,pairStates},age,
         sequence,pairInstance,impact,stabilityBefore,stabilityAfter,reactionToken,presentationStages,participant,session);
+}
+bool PvpAlignmentSubmit(int32_t slot,int32_t generation,int32_t map,int32_t damage,int32_t reaction,int32_t reactionSlot,
+               int32_t pairParam,int32_t pairStates,int32_t age,int32_t sequence,int32_t pairInstance,
+               int32_t impact,int32_t stabilityBefore,int32_t stabilityAfter,int32_t reactionToken,int32_t presentationStages,
+               const std::string& participant,const std::string& session,
+               int32_t valid,int32_t x,int32_t y,int32_t z,int32_t yaw){
+    animation::pair_alignment::Transform pose{};
+    pose.position={x/1000.f,y/1000.f,z/1000.f};pose.yaw=yaw/1000.f;
+    return installed&&combat::QueuePvp(slot,generation,map,damage,reaction,reactionSlot,{pairParam,pairStates},age,
+        sequence,pairInstance,impact,stabilityBefore,stabilityAfter,reactionToken,presentationStages,participant,session,
+        valid==1&&pose.Valid()?&pose:nullptr);
 }
 void SetEntityLabAccess(bool enabled){entity_lab::SetAccess(enabled);}
 bool PrepareEntityLab(){return entity_lab::Arm();}
