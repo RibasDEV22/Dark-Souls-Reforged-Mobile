@@ -555,7 +555,7 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
     }
     return published;
 }
-inline std::vector<int32_t> PvpReceipts(){
+inline std::vector<int32_t> PvpReceipts(bool includeAlignment=false){
     std::lock_guard lock(pvpMutex);std::vector<int32_t> out;
     if(!netEnabled.load())return out;
     const auto now=Clock::now();
@@ -571,6 +571,12 @@ inline std::vector<int32_t> PvpReceipts(){
         out.push_back(item.pair.param);out.push_back(item.pair.states);out.push_back(item.pairInstance);
         out.push_back(item.impact);out.push_back(item.stabilityBefore);out.push_back(item.stabilityAfter);
         out.push_back(item.reactionToken);out.push_back(item.presentationStages);
+        if(includeAlignment){
+            const bool valid=item.hasInitialVictimPose&&item.initialVictimPose.Valid();
+            out.push_back(valid?1:0);
+            for(float v:item.initialVictimPose.position)out.push_back(valid?int32_t(std::lround(v*1000.f)):0);
+            out.push_back(valid?int32_t(std::lround(item.initialVictimPose.yaw*1000.f)):0);
+        }
     }
     return out;
 }
