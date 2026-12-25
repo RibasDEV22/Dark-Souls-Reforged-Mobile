@@ -120,6 +120,8 @@ struct PvpReceiptEntry {
     animation::PairEvidence pair{};
     int32_t pairInstance=0,impact=0,stabilityBefore=kUnknownPvpStability,stabilityAfter=kUnknownPvpStability;
     int32_t reactionToken=-1,presentationStages=0;
+    animation::pair_alignment::Transform initialVictimPose{};
+    bool hasInitialVictimPose=false;
 };
 inline std::array<PvpReceiptEntry,kReceiptLimit> pvpReceipts{};
 inline uint32_t pvpSequence=0;
@@ -526,18 +528,28 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
     const bool newReaction=animation::pair_clip::ActiveFromInitiator(evidence)&&
         reactionPhase>=0&&reactionPhase<=1&&state.phaseEvidence[size_t(reactionPhase)].Valid()&&
         reaction.PairValid()&&state.reactionTokens[size_t(reactionPhase)]<0;
+    const auto attachInitialPose=[&](uint32_t seq){
+        if(!seq||!state.hasInitialVictimPose)return;
+        auto& receipt=pvpReceipts[(seq-1)%kReceiptLimit];
+        if(receipt.values[0]!=int32_t(seq)||receipt.pairInstance!=state.instance)return;
+        receipt.initialVictimPose=state.initialVictimPose;
+        receipt.hasInitialVictimPose=true;
+    };
     bool published=false;
     if(newPhase){
         const auto seq=RecordPvpLocked(b,hp,hp,{},evidence,state.instance);
         if(!seq)return false;
         if(state.instance==0)state.instance=int32_t(seq);
+        if(entry)attachInitialPose(seq);
         state.phase=evidence;published=true;
         if(fromHook)++pairHookEvidence;else ++pairFrameEvidence;
     }
     // Keep the actual phase observation associated with its recipient
     // track, even if a delayed phase-0 track resolves during native 3/4.
     // Phase-only receipts stay separate for older clients and packet loss.
-    if(newReaction&&RecordPvpLocked(b,hp,hp,reaction,state.phaseEvidence[size_t(reactionPhase)],state.instance)){
+    const auto reactionSeq=newReaction?RecordPvpLocked(b,hp,hp,reaction,state.phaseEvidence[size_t(reactionPhase)],state.instance):0;
+    if(reactionSeq){
+        if(reactionPhase==0)attachInitialPose(reactionSeq);
         state.reactionTokens[size_t(reactionPhase)]=reaction.token;++pairReactionEvidence;published=true;
         if(reactionPhase==1)++pairContinuationEvidence;
     }
