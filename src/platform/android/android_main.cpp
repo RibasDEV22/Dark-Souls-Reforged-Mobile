@@ -1752,6 +1752,8 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeCombatReceipts"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuCombatReceipts)},
         {const_cast<char*>("nativePvpReceipts"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuPvpReceipts)},
         {const_cast<char*>("nativePvpSubmit"), const_cast<char*>("(IIIIIIIIIIIIIIIILjava/lang/String;Ljava/lang/String;)Z"), reinterpret_cast<void*>(&MenuPvpSubmit)},
+        {const_cast<char*>("nativePvpAlignmentReceipts"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuPvpAlignmentReceipts)},
+        {const_cast<char*>("nativePvpAlignmentSubmit"), const_cast<char*>("(IIIIIIIIIIIIIIIILjava/lang/String;Ljava/lang/String;IIIII)Z"), reinterpret_cast<void*>(&MenuPvpAlignmentSubmit)},
         {const_cast<char*>("nativeGroundSession"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuGroundSession)},
         {const_cast<char*>("nativeGroundPoll"), const_cast<char*>("(I)[I"), reinterpret_cast<void*>(&MenuGroundPoll)},
         {const_cast<char*>("nativeGroundSubmit"), const_cast<char*>("(I[I)Z"), reinterpret_cast<void*>(&MenuGroundSubmit)},
