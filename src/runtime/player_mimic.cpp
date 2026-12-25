@@ -3914,8 +3914,14 @@ void TickNetwork(const Runtime& rt){
                     alignas(16) auto rot=actualLocal.rotation;
                     for(size_t k=0;k<3;++k)pos[k]=sample.position[k];
                     rot[1]=sample.yaw;
-                    Call(rt,kSetPosition,w.local,pos.data());
-                    Call(rt,kSetRotation,w.local,rot.data());
+                    // Only the initial bounded window owns these writes.
+                    // Recheck the local component before each native setter.
+                    if(n.watchLocalComponent&&n.watchLocalComponent==Component(heap,w.local)){
+                        Call(rt,kSetPosition,w.local,pos.data());
+                        if(n.watchLocalComponent==Component(heap,w.local))
+                            Call(rt,kSetRotation,w.local,rot.data());
+                        else n.victimAlignment.Cancel();
+                    }else n.victimAlignment.Cancel();
                 }
             }
         }
