@@ -1431,6 +1431,28 @@ jboolean JNICALL MenuPvpSubmit(JNIEnv* env,jclass,jint slot,jint generation,jint
         age,sequence,pairInstance,impact,stabilityBefore,stabilityAfter,reactionToken,presentationStages,
         participantId,sessionId)?JNI_TRUE:JNI_FALSE;
 }
+jintArray JNICALL MenuPvpAlignmentReceipts(JNIEnv* env,jclass){
+    auto data=dsr::player_mimic::PvpAlignmentReceipts();
+    auto out=env->NewIntArray(static_cast<jsize>(data.size()));
+    if(out&&!data.empty())env->SetIntArrayRegion(out,0,static_cast<jsize>(data.size()),data.data());
+    return out;
+}
+jboolean JNICALL MenuPvpAlignmentSubmit(JNIEnv* env,jclass,jint slot,jint generation,jint map,jint damage,jint reaction,jint reactionSlot,
+                              jint pairParam,jint pairStates,jint age,jint sequence,jint pairInstance,jint impact,
+                              jint stabilityBefore,jint stabilityAfter,jint reactionToken,jint presentationStages,
+                              jstring participant,jstring session,jint valid,jint x,jint y,jint z,jint yaw){
+    if(!participant||!session)return JNI_FALSE;
+    const char* participantText=env->GetStringUTFChars(participant,nullptr);
+    if(!participantText)return JNI_FALSE;
+    const char* sessionText=env->GetStringUTFChars(session,nullptr);
+    if(!sessionText){env->ReleaseStringUTFChars(participant,participantText);return JNI_FALSE;}
+    const std::string participantId(participantText),sessionId(sessionText);
+    env->ReleaseStringUTFChars(session,sessionText);
+    env->ReleaseStringUTFChars(participant,participantText);
+    return dsr::player_mimic::PvpAlignmentSubmit(slot,generation,map,damage,reaction,reactionSlot,pairParam,pairStates,
+        age,sequence,pairInstance,impact,stabilityBefore,stabilityAfter,reactionToken,presentationStages,
+        participantId,sessionId,valid,x,y,z,yaw)?JNI_TRUE:JNI_FALSE;
+}
 void JNICALL MenuGroundSession(JNIEnv*,jclass,jint token){dsr::ground_items::Session(token);}
 jintArray JNICALL MenuGroundPoll(JNIEnv* env,jclass,jint token){
     auto data=dsr::ground_items::Poll(token);
