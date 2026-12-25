@@ -132,6 +132,8 @@ struct PvpPending {
     int32_t sequence=0,pairInstance=0,impact=0,stabilityBefore=0,stabilityAfter=0,reactionToken=-1,presentationStages=0;
     std::string participant,session;
     uint64_t epoch=0;
+    animation::pair_alignment::Transform initialVictimPose{};
+    bool hasInitialVictimPose=false;
 };
 inline std::vector<PvpPending> pvpPending;
 enum class PvpReceiptState:uint8_t { Empty, Pending, Applied, Discarded };
@@ -583,7 +585,8 @@ inline std::vector<int32_t> PvpReceipts(bool includeAlignment=false){
 inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t reaction,int32_t reactionSlot,
                      animation::PairEvidence pair,int32_t age,int32_t sequence,int32_t pairInstance,
                      int32_t impactValue,int32_t stabilityBefore,int32_t stabilityAfter,int32_t reactionToken,
-                     int32_t presentationStages,const std::string& participant,const std::string& session){
+                     int32_t presentationStages,const std::string& participant,const std::string& session,
+                     const animation::pair_alignment::Transform* initialVictimPose=nullptr){
     if(!netEnabled.load()||slot<0||slot>=5||gen<=0||map<=0||age<0||age>1500||
        participant.empty()||participant.size()>64||session.size()!=36||
        (!animation::PairFields(damage,reaction,reactionSlot,pair)&&
@@ -601,6 +604,9 @@ inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t
     pending.stabilityBefore=stabilityBefore;pending.stabilityAfter=stabilityAfter;
     pending.reactionToken=reactionToken;pending.presentationStages=presentationStages;
     pending.participant=participant;pending.session=session;pending.epoch=epoch;
+    if(initialVictimPose&&pair.Valid()&&pair.Local()==1&&pair.Remote()==2&&initialVictimPose->Valid()){
+        pending.initialVictimPose=*initialVictimPose;pending.hasInitialVictimPose=true;
+    }
     if(std::any_of(pvpSeen.begin(),pvpSeen.end(),[&](const PvpSeenEntry& prior){
            return SamePvpIdentity(prior,pending);
        })){
