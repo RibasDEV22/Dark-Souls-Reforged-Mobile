@@ -265,7 +265,8 @@ void ReleasePairWatch(size_t index,NetActor& n,bool closeEvidence){
     const bool wasWatching=n.pairWatch.start>=0||n.watchLocalComponent!=0||n.watchRemoteComponent!=0;
     n.pairWatch={};n.watchLocalComponent=n.watchRemoteComponent=0;
     n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
-    if(closeEvidence){n.pairInbox.Close();n.pairFallbackConfirmed=false;}
+    n.victimAlignment.Cancel();
+    if(closeEvidence){n.pairInbox.Close();n.pairFallbackConfirmed=false;n.pendingVictimOccurrence=0;}
     if(wasWatching){
         animation::SuspendRemote(index);
         n.animation.nextAnim={};n.animation.lastAnimSample={};
@@ -1529,7 +1530,7 @@ void RetireRemote(const Runtime& rt,const Heap& heap,const World& w,size_t index
     animation::SuspendRemote(index);
     death::ClearDeath(int(index));
     n.ResetMotion();
-    ReleasePairWatch(index,n,true);n.pairInbox={};n.pairReceiptEpoch=0;
+    ReleasePairWatch(index,n,true);n.pairInbox={};n.pairReceiptEpoch=0;n.victimAlignment={};n.pendingVictimOccurrence=0;
     n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;
     if(a.entity){
         if(!w.manager)return;
@@ -3361,7 +3362,7 @@ void TickNetwork(const Runtime& rt){
                 const int previousReactionSequence=inbox.ReactionSequence(reactionPhase);
                 const int previousInstance=inbox.instance;
                 const bool pairAccepted=inbox.Accept(hit.pairInstance,hit.sequence,hit.pair,hit.reaction,hit.reactionSlot,captured);
-                if(pairAccepted&&inbox.instance!=previousInstance)peer.pendingVictimOccurrence=0;
+                if(pairAccepted&&inbox.instance!=previousInstance){peer.pendingVictimOccurrence=0;peer.victimAlignment.Cancel();}
                 if(pairAccepted&&hit.pair.Local()==1&&hit.pair.Remote()==2&&
                    hit.hasInitialVictimPose&&hit.initialVictimPose.Valid()&&
                    peer.pendingVictimOccurrence!=inbox.instance){
@@ -3634,7 +3635,7 @@ void TickNetwork(const Runtime& rt){
             n.watchLocalComponent=n.watchRemoteComponent=0;
             n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
             n.nativePairParam=0xffffffffu;
-            n.pairInbox={};n.pairReceiptEpoch=0;n.nextPairProbe={};
+            n.pairInbox={};n.pairReceiptEpoch=0;n.victimAlignment={};n.pendingVictimOccurrence=0;n.nextPairProbe={};
             n.pairFallbackToken=n.pairFallbackParam=n.pairFallbackSourceId=n.pairFallbackReplicaToken=-1;
             n.pairFallbackInstance=0;n.lastNativePairAt=-1;n.lastVisualOnlyPairAt=-1;n.reactionLookup={};n.pairWatch={};
             n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;
@@ -3691,7 +3692,7 @@ void TickNetwork(const Runtime& rt){
         // Reset per-binding evidence even if the native actor survived a
         // transient world/session reset. Never reopen an expired occurrence.
         const auto receiptEpoch=combat::receiptEpoch.load();
-        if(n.pairReceiptEpoch!=receiptEpoch){ReleasePairWatch(index,n,true);n.pairInbox={};n.reactionLookup={};n.pairReceiptEpoch=receiptEpoch;
+        if(n.pairReceiptEpoch!=receiptEpoch){ReleasePairWatch(index,n,true);n.pairInbox={};n.reactionLookup={};n.pairReceiptEpoch=receiptEpoch;n.victimAlignment={};n.pendingVictimOccurrence=0;
             n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;
             n.animation.recipientEchoes={};
             n.pairFallbackInstance=0;n.pairFallbackPhase=-1;n.pairFallbackExplicit=false;
