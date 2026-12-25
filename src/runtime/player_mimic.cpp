@@ -3881,6 +3881,17 @@ void TickNetwork(const Runtime& rt){
                     n.watchRemoteId=source.id;n.watchRemoteSlot=remoteTrack.slot;
                     n.watchLocalComponent=graph.component;n.watchRemoteComponent=Component(heap,a.entity);
                     n.pairWatch.Begin(remoteTrack.token,pairNow);
+                    if(result==PlayResult::Submitted&&explicitPair&&selectedPhase==0&&
+                       n.pendingVictimOccurrence==occurrence){
+                        Pose localPose{};
+                        if(ReadPose(heap,w.local,localPose)){
+                            animation::pair_alignment::Transform origin{};
+                            origin.position={localPose.position[0],localPose.position[1],localPose.position[2]};
+                            origin.yaw=localPose.rotation[1];
+                            n.victimAlignment.Begin(occurrence,pairNow,origin,n.pendingVictimPose);
+                        }
+                        n.pendingVictimOccurrence=0;
+                    }
                 }else ++pairClipRejected;
             };
             tryPair();
