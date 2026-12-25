@@ -42,6 +42,7 @@
 #include "runtime/mimic_animation/animation_controller.h"
 #include "runtime/mimic_animation/native_pair_observer.h"
 #include "runtime/mimic_animation/pair_clip_runtime.h"
+#include "runtime/mimic_animation/pair_alignment.h"
 #include "runtime/hybrid_animation/observer.h"
 #include "runtime/hybrid_animation/native_trial.h"
 #include "runtime/mimic_death/death_controller.h"
@@ -204,6 +205,7 @@ struct NetActor {
     animation::CriticalMotionHold criticalMotion;
     uint32_t nativePairParam=0xffffffffu;
     animation::pair_clip::PairInbox pairInbox{};
+    animation::pair_alignment::Alignment victimAlignment{};
     uint64_t pairReceiptEpoch=0;
     Clock::time_point nextPairProbe{};
     int32_t pairFallbackToken=-1,pairFallbackParam=-1,pairFallbackInstance=0;
