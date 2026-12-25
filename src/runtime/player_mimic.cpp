@@ -206,6 +206,8 @@ struct NetActor {
     uint32_t nativePairParam=0xffffffffu;
     animation::pair_clip::PairInbox pairInbox{};
     animation::pair_alignment::Alignment victimAlignment{};
+    animation::pair_alignment::Transform pendingVictimPose{};
+    int32_t pendingVictimOccurrence=0;
     uint64_t pairReceiptEpoch=0;
     Clock::time_point nextPairProbe{};
     int32_t pairFallbackToken=-1,pairFallbackParam=-1,pairFallbackInstance=0;
@@ -3348,6 +3350,7 @@ void TickNetwork(const Runtime& rt){
                 auto& inbox=peer.pairInbox;
                 if(peer.pairReceiptEpoch!=hit.epoch){
                     ReleasePairWatch(size_t(hit.slot),peer,true);inbox={};peer.reactionLookup={};peer.pairReceiptEpoch=hit.epoch;
+                    peer.pendingVictimOccurrence=0;peer.victimAlignment={};
                     peer.nativeRecipientRepair={};peer.nativeRecipientLastUnpaired=-1;peer.nativeRecipientPartner=0;
                     peer.animation.recipientEchoes={};
                     peer.pairFallbackInstance=0;peer.pairFallbackPhase=-1;peer.pairFallbackExplicit=false;
@@ -3358,6 +3361,13 @@ void TickNetwork(const Runtime& rt){
                 const int previousReactionSequence=inbox.ReactionSequence(reactionPhase);
                 const int previousInstance=inbox.instance;
                 const bool pairAccepted=inbox.Accept(hit.pairInstance,hit.sequence,hit.pair,hit.reaction,hit.reactionSlot,captured);
+                if(pairAccepted&&inbox.instance!=previousInstance)peer.pendingVictimOccurrence=0;
+                if(pairAccepted&&hit.pair.Local()==1&&hit.pair.Remote()==2&&
+                   hit.hasInitialVictimPose&&hit.initialVictimPose.Valid()&&
+                   peer.pendingVictimOccurrence!=inbox.instance){
+                    peer.pendingVictimPose=hit.initialVictimPose;
+                    peer.pendingVictimOccurrence=inbox.instance;
+                }
                 if(!pairAccepted&&hit.damage==0)continue;
                 if(pairAccepted&&inbox.ReactionSequence(reactionPhase)>0&&
                    (inbox.instance!=previousInstance||inbox.ReactionSequence(reactionPhase)!=previousReactionSequence)){
