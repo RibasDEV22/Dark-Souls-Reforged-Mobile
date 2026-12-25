@@ -498,8 +498,28 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
     if(newOccurrence||evidence.param!=state.phase.param||(entry&&!priorEntry)){
         clearOccurrence();
     }
-    if(entry&&state.instance==0&&!state.hasInitialVictimPose&&initialVictimPose&&initialVictimPose->Valid()){
-        state.initialVictimPose=*initialVictimPose;state.hasInitialVictimPose=true;
+    if(entry&&state.instance==0&&!state.hasInitialVictimPose){
+        animation::pair_alignment::Transform captured{};
+        bool valid=false;
+        if(initialVictimPose){
+            captured=*initialVictimPose;valid=captured.Valid();
+        }else{
+            // Shared entry snapshot for both native hook and frame publishers.
+            Heap heap;
+            const auto component=Component(heap,b.actor);
+            if(component){
+                const auto transform=heap.Read<uintptr_t>(component+0x20);
+                if(heap.Contains(transform,0x20)){
+                    const auto rotation=heap.Read<std::array<float,4>>(transform);
+                    const auto position=heap.Read<std::array<float,4>>(transform+0x10);
+                    captured.position={position[0],position[1],position[2]};
+                    captured.yaw=rotation[1];
+                    valid=captured.Valid()&&Component(heap,b.actor)==component&&
+                        heap.Read<uintptr_t>(component+0x20)==transform;
+                }
+            }
+        }
+        if(valid){state.initialVictimPose=captured;state.hasInitialVictimPose=true;}
     }
     if(animation::pair_clip::ActiveFromInitiator(evidence))state.phaseEvidence[entry?0:1]=evidence;
     const bool newPhase=!(state.phase==evidence)||state.instance==0;
