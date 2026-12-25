@@ -581,12 +581,12 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         // At 24 Hz a 50 ms gate accidentally skipped every other tick.
         // Keep the per-receipt retry budget, but expose new evidence promptly.
         nextPvpPoll=now+40;
-        int[] raw=SettingsMenu.nativePvpReceipts();
-        if(raw==null||raw.length==0||raw.length%17!=0||raw.length>544)return;
+        int[] raw=SettingsMenu.nativePvpAlignmentReceipts();
+        if(raw==null||raw.length==0||raw.length%22!=0||raw.length>704)return;
         Map<String,PvpSendBatch> batches=new HashMap<>();
         String relay=null;
         if(!host())for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){relay=m.id;break;}
-        for(int i=0;i<raw.length;i+=17){
+        for(int i=0;i<raw.length;i+=22){
             int slot=raw[i+2],gen=raw[i+3],damage=raw[i+4],after=raw[i+5],age=raw[i+6];
             int reaction=raw[i+7],reactionSlot=raw[i+8],pairParam=raw[i+9],pairStates=raw[i+10],pairInstance=raw[i+11];
             int impact=raw[i+12],stabilityBefore=raw[i+13],stabilityAfter=raw[i+14],reactionToken=raw[i+15];
@@ -617,7 +617,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                           "stabilityBefore",stabilityBefore,"stabilityAfter",stabilityAfter,"age",age,
                           "reaction",reaction,"reactionSlot",reactionSlot,"reactionToken",reactionToken,
                           "presentationStages",presentationStages,
-                          "pairParam",pairParam,"pairStates",pairStates,"pairInstance",pairInstance));
+                          "pairParam",pairParam,"pairStates",pairStates,"pairInstance",pairInstance,
+                    "poseValid",raw[i+17],"poseX",raw[i+18],"poseY",raw[i+19],"poseZ",raw[i+20],"poseYaw",raw[i+21]));
             batch.stamps.add(new PvpSendStamp(raw[i],map,gen,victim,dest,link,now));
         }
         for(Map.Entry<String,PvpSendBatch> e:batches.entrySet()){
@@ -684,9 +685,10 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                 PvpWindow window=pvpSeen.get(key);
                 if(window!=null&&window.seen(seq))continue;
                 for(int slot=0;slot<STATE_SLOTS;slot++)if(attacker.equals(nativeIds[slot])){
-                    if(SettingsMenu.nativePvpSubmit(slot,nativeGenerations[slot],map,damage,reaction,reactionSlot,
+                    if(SettingsMenu.nativePvpAlignmentSubmit(slot,nativeGenerations[slot],map,damage,reaction,reactionSlot,
                            pairParam,pairStates,age,seq,pairInstance,impact,stabilityBefore,stabilityAfter,
-                           reactionToken,presentationStages,attacker,epoch)){
+                           reactionToken,presentationStages,attacker,epoch,
+                    row.optInt("poseValid",0),row.optInt("poseX",0),row.optInt("poseY",0),row.optInt("poseZ",0),row.optInt("poseYaw",0))){
                         if(window==null){
                             if(pvpSeen.size()>=64)pvpSeen.remove(pvpSeen.keySet().iterator().next());
                             window=new PvpWindow();pvpSeen.put(key,window);
