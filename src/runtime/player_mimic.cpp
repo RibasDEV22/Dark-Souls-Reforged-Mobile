@@ -3896,6 +3896,28 @@ void TickNetwork(const Runtime& rt){
             };
             tryPair();
         }
+        if(n.victimAlignment.active){
+            if(nativePairOwned||localEntityOwned||resetting||
+               n.pairReceiptEpoch!=combat::receiptEpoch.load()||
+               n.pairInbox.closed||n.pairInbox.matched||
+               n.pairInbox.instance!=n.victimAlignment.consumed||
+               !n.pairWatch.Owns(pairNow)){
+                n.victimAlignment.Cancel();
+            }else{
+                Pose actualLocal{};
+                animation::pair_alignment::Transform sample{};
+                if(!ReadPose(heap,w.local,actualLocal)){
+                    n.victimAlignment.Cancel();
+                }else if(n.victimAlignment.Sample(pairNow,sample)){
+                    alignas(16) auto pos=actualLocal.position;
+                    alignas(16) auto rot=actualLocal.rotation;
+                    for(size_t k=0;k<3;++k)pos[k]=sample.position[k];
+                    rot[1]=sample.yaw;
+                    Call(rt,kSetPosition,w.local,pos.data());
+                    Call(rt,kSetRotation,w.local,rot.data());
+                }
+            }
+        }
         const bool independentHold=n.pairWatch.Owns(pairNow);
         if(nativePairOwned){
             const auto& observed=pair?pair:entityPair.pair;
