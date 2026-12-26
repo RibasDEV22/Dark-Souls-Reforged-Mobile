@@ -240,10 +240,14 @@ inline void RecordLocalImpact(const Binding& b,uintptr_t victim,uintptr_t victim
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||!localImpacts.Push(event)){
         ++impactDropped;return;
     }
-    if(feedback.stages||feedback.HasReactionTrack()){
+    // Only native observations may be matched with a later network receipt.
+    // Re-inserting feedback copied from a receipt could consume it again
+    // for an unrelated subsequent hit.
+    if(receiptSequence==0&&(feedback.stages||feedback.HasReactionTrack())){
         pvpPresentations[pvpPresentationCursor++%pvpPresentations.size()]={
             b.actor,b.profile,b.manager,b.logicalSlot,b.generation,b.map,b.key,
-            route==impact::Route::Paired?param:-1,route==impact::Route::Paired?pairPhase:-1,
+            route==impact::Route::Paired?param:-1,
+            route==impact::Route::Paired?(visual.Valid()?visual.phase:pairPhase):-1,
             feedback.reactionTrack,b.receiptEpoch,Clock::now(),feedback};
     }
     ++impactQueued;
@@ -435,6 +439,9 @@ inline uint32_t RecordPvpLocked(const Binding& b,int32_t before,int32_t after,an
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||pvpSequence>=0x7fffffffu)return false;
     const bool validReaction=pair.Valid()?reaction.PairValid():reaction.Valid();
     const int id=validReaction?reaction.id:-1,slot=validReaction?reaction.slot:-1;
+    // Optional animation metadata must never invalidate an otherwise valid
+    // HP receipt. Only export an actual nonnegative track token.
+    if(!validReaction||reactionToken<-1)reactionToken=-1;
     if(!ValidPvpStability(stabilityBefore,stabilityAfter))
         stabilityBefore=stabilityAfter=kUnknownPvpStability;
     if(before<0||before>10000000||after<0||after>before||b.map<=0||
@@ -450,7 +457,7 @@ inline uint32_t RecordPvpLocked(const Binding& b,int32_t before,int32_t after,an
         if(pairInstance==0)pairInstance=int32_t(pvpSequence+1);
         if(pairInstance<0||pairInstance>int32_t(pvpSequence+1))return 0;
     }else if(pairInstance!=0)return 0;
-    if(reactionToken<0&&validReaction)reactionToken=reaction.token;
+    if(reactionToken<0&&validReaction&&reaction.token>=0)reactionToken=reaction.token;
     const HitReceipt row{int32_t(pvpSequence+1),b.map,b.logicalSlot,b.generation,damageValue,0,0};
     ++pvpSequence;
     auto& entry=pvpReceipts[(pvpSequence-1)%kReceiptLimit];
@@ -666,11 +673,11 @@ inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t
 inline std::vector<PvpPending> TakePvp(){
     std::lock_guard lock(pvpMutex);std::vector<PvpPending> out;out.swap(pvpPending);return out;
 }
-// Retain only visual evidence briefly when a registered peer has not
-// bound yet. Damage receipts never enter this retry path.
+// Retain visual evidence briefly when a registered peer has not bound yet.
+// Positive damage has its own bounded retry path below.
 inline bool DeferPair(const PvpPending& hit,Clock::time_point now){
     const bool visualOnly=hit.damage==0&&(hit.impact>0||hit.pair.Valid()||
-        (animation::pair_clip::SpecialSlot(hit.reactionSlot)&&hybrid_animation::CriticalClip(hit.reaction)));
+        (hit.reaction>=0&&animation::ReactionFields(hit.reaction,hit.reactionSlot)));
     if(!visualOnly||now<hit.at||now-hit.at>std::chrono::milliseconds(1500))return false;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||hit.epoch!=receiptEpoch.load()||pvpPending.size()>=32)return false;
