@@ -1,4 +1,5 @@
-#include "hle/nvn/vesper_shader/engine.h"\n#include "hle/nvn/flat_map.h"
+#include "hle/nvn/vesper_shader/engine.h"
+#include "hle/nvn/flat_map.h"
 #include "hle/nvn/reforged_water/native_registry.h"
 #include "hle/nvn/reforged_water/policy.h"
 #include "hle/nvn/reforged_water/perfect_material.h"
@@ -7,6 +8,8 @@
 #include "hle/nvn/shader/spirv_builder.h"
 #include "hle/nvn/vesper_shader/patch_registry.h"
 #include <cassert>
+#include <cstdint>
+#include <vector>
 #include <cstdio>
 #include <string>
 using namespace dsr::hle::nvn;
