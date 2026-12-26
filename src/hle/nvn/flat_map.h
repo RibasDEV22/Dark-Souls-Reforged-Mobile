@@ -59,8 +59,12 @@ public:
     size_t size() const { return count_; }
 
     template <typename F>
-    bool RetainStep(F keep, size_t budget) {
-        if (slots_.empty()) return true;
+    bool RetainStep(F keep, size_t budget, size_t* examined = nullptr) {
+        if (slots_.empty()) {
+            if (examined) *examined = 0;
+            return true;
+        }
+        const size_t start = retain_cursor_;
         const size_t end = retain_cursor_ + std::min(slots_.size() - retain_cursor_, budget);
         for (; retain_cursor_ < end; ++retain_cursor_) {
             Slot& slot = slots_[retain_cursor_];
@@ -68,6 +72,7 @@ public:
                 slot.deleted = true; --count_; ++tombstones_;
             }
         }
+        if (examined) *examined = retain_cursor_ - start;
         if (retain_cursor_ != slots_.size()) return false;
         retain_cursor_ = 0;
         return true;
