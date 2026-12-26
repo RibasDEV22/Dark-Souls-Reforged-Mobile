@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <climits>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -35,7 +36,9 @@ public:
             fn(0);
             return;
         }
-        EnsureStarted();
+        // Grow only to the parallelism this batch can use.
+        // A tiny first conversion must not permanently create six idle threads.
+        EnsureStarted(count - 1);
         if (workers_ == 0) {
             for (size_t i = 0; i < count; i++) fn(i);
             return;
@@ -62,7 +65,7 @@ public:
 
     int Workers() {
         std::lock_guard<std::mutex> lk(run_m_);
-        EnsureStarted();
+        EnsureStarted(MaxWorkers());
         return workers_;
     }
 
@@ -92,15 +95,23 @@ private:
         }
     }
 
-    void EnsureStarted() {
-        if (started_) return;
-        started_ = true;
+    static int MaxWorkers() {
         const unsigned hw = std::thread::hardware_concurrency();
-        workers_ = hw > 1 ? int(std::min(hw - 1, 6u)) : 0;
+        int maximum = hw > 1 ? int(std::min(hw - 1, 6u)) : 0;
 #ifdef DSR_POOL_FORCE_WORKERS  // tests only
-        workers_ = DSR_POOL_FORCE_WORKERS;
+        maximum = DSR_POOL_FORCE_WORKERS;
 #endif
-        for (int i = 0; i < workers_; i++) std::thread([this] { WorkerMain(); }).detach();
+        return std::max(0, maximum);
+    }
+
+    void EnsureStarted(size_t requested) {
+        const int target = std::min<int>(MaxWorkers(),
+            requested > size_t(INT_MAX) ? INT_MAX : int(requested));
+        while (workers_ < target) {
+            // Detached workers retain the pool's existing process-lifetime model.
+            std::thread([this] { WorkerMain(); }).detach();
+            ++workers_;
+        }
     }
 
     void WorkerMain() {
@@ -131,7 +142,6 @@ private:
     std::condition_variable done_cv_;
     std::shared_ptr<Batch> batch_;
     uint64_t gen_ = 0;
-    bool started_ = false;
     int workers_ = 0;
 };
 
