@@ -16,7 +16,10 @@ using namespace dsr::hle::nvn;
 static void TestFlatMapInsertDuringRetain() {
     FlatMap<uint32_t> map(32);
     auto bucket=[](uint64_t key){return size_t((key*0x9E3779B97F4A7C15ull)>>59)&31;};
-    for(uint64_t key=1;key<=4;++key) map.Insert(key,uint32_t(key));
+    uint32_t value=1;
+    for(uint64_t key=1;value<=4;++key) {
+        if(bucket(key)!=0) map.Insert(key,value++);
+    }
     size_t examined=0;
     assert(!map.RetainStep([](uint32_t value){return value!=999;},1,&examined));
     assert(examined==1);
