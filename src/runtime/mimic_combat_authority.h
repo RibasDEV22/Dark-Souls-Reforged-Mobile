@@ -2,6 +2,7 @@
 #include "runtime/mimic_death/death_resolver.h"
 #include "runtime/mimic_animation/native_pair_observer.h"
 #include "runtime/mimic_animation/pair_clip_runtime.h"
+#include "runtime/mimic_parry_policy.h"
 // Included after the combat runtime's binding and verified call-site helpers.
 // Native authority adapter for offline Mimics and registered remote Mimics
 // in each local world. No forced HP writes or global protection overrides.
@@ -457,6 +458,50 @@ inline bool CanAdmitPair(const Runtime& rt,const Heap& heap,const Binding& b,
     if(!IdlePairNode(heap,replica))return RejectPair(PairReject::RemoteNode);
     return true;
 }
+// Read-only evidence from existing, validated animation readers. No clip
+// ID is classified as a parry until confirmed by a native success signal.
+inline constexpr std::array<int,4> kParryProbeSlots{0,14,12,28};
+using ParryProbe=std::array<parry::TrackMark,kParryProbeSlots.size()>;
+inline std::atomic<unsigned> parryCandidates{0},reversedPairEntries{0};
+inline ParryProbe ProbeParryTracks(const Heap& heap,uintptr_t actor){
+    ParryProbe result{};
+    const auto component=animation::Component(heap,actor),slots=animation::Slots(heap,component);
+    if(!component||!slots)return result;
+    for(size_t i=0;i<kParryProbeSlots.size();++i){
+        const int slot=kParryProbeSlots[i];
+        const auto record=slots+size_t(slot)*0xa8;
+        if(!heap.Contains(record,0xa8))continue;
+        const auto track=animation::ReadTimeline(heap,component,slot);
+        result[i]={heap.Read<int32_t>(record),track.id,track.token,
+            heap.Read<uint8_t>(record+0xa1)!=0&&!animation::SlotLoops(heap,slots,slot),
+            !track.loop&&track.state>=1&&track.state<3};
+    }
+    if(animation::Component(heap,actor)!=component||animation::Slots(heap,component)!=slots)return {};
+    return result;
+}
+inline void ObserveParryCandidate(const Runtime& rt,const Heap& heap,const Binding& b,
+                                  uintptr_t victim,uintptr_t attacker,bool incoming,
+                                  const ParryProbe& prior,const ParryProbe& defenseBefore,int32_t hpBefore){
+    const auto local=incoming?victim:attacker,peer=incoming?attacker:victim;
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||!live||live.local!=local||
+       live.manager!=b.manager||!RegisteredMimic(rt,heap,live,peer,b.profile,b.key)||
+       !FreshBinding(b)||!heap.Contains(victim,0x510))return;
+    const auto after=ProbeParryTracks(heap,attacker);
+    for(size_t i=0;i<after.size();++i){
+        if(!parry::NewCandidate(prior[i],after[i]))continue;
+        const auto n=parryCandidates.fetch_add(1,std::memory_order_relaxed)+1;
+        // Stop after the bounded diagnostic sample for this process.
+        if(n<=64){
+            const auto defenseAfter=ProbeParryTracks(heap,victim);
+            LOGI("MimicParry","candidate=%u incoming=%d peer=%d gen=%d map=%d attackerSlot=%d attackerReq=%d->%d clip=%d->%d token=%d->%d defenderReq0=%d->%d defenderReq14=%d->%d hp=%d->%d",
+                n,int(incoming),b.logicalSlot,b.generation,b.map,kParryProbeSlots[i],
+                prior[i].request,after[i].request,prior[i].clip,after[i].clip,prior[i].token,after[i].token,
+                defenseBefore[0].request,defenseAfter[0].request,defenseBefore[1].request,defenseAfter[1].request,
+                hpBefore,heap.Read<int32_t>(victim+0x388));
+        }
+    }
+}
 inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t mode,
                     uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
     const auto& rt=GetRuntime();
@@ -499,6 +544,11 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     const bool outgoingPvp=authority!=HitAuthority::Offline&&accepted.actor==victim&&
         heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable);
     const auto before=outgoingPvp?heap.Read<int32_t>(victim+0x388):0;
+    const bool probeParry=(incomingPvp||outgoingPvp)&&!(mode&1u)&&OnlineHit(authority)&&
+        parryCandidates.load(std::memory_order_relaxed)<64;
+    const auto parryBefore=probeParry?ProbeParryTracks(heap,attacker):ParryProbe{};
+    const auto defenseBefore=probeParry?ProbeParryTracks(heap,victim):ParryProbe{};
+    const int32_t parryHpBefore=probeParry?heap.Read<int32_t>(victim+0x388):0;
     const bool canAdmit=(incomingPvp||outgoingPvp)&&CanAdmitPair(rt,heap,accepted,victim,attacker,payload,arg5,incomingPvp);
     const bool admitPair=incomingPvp&&canAdmit;
     const bool entityContact=authority!=HitAuthority::Offline&&accepted.actor==attacker&&
@@ -570,6 +620,8 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
                 RecordLocalImpact(accepted,victim,live.profile,contact.recovered,impact::Route::Ordinary,-1,{},contact.feedback);
         }
     }
+    if(probeParry)
+        ObserveParryCandidate(rt,heap,accepted,victim,attacker,incomingPvp,parryBefore,defenseBefore,parryHpBefore);
     // Capture real reciprocal entry immediately; the frame sampler can
     // miss state 1/2 if the native controller advances in this same frame.
     if(outgoingPvp&&canAdmit){
@@ -591,6 +643,18 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
         if(pair&&pair.localState==2&&pair.remoteState==1){
             ++pairAdmitted;
             LOGI("MimicCombat","native incoming pair admitted param=%u",pair.param);
+        }else if(pair&&parry::ReversedEntry(incomingPvp,pair.localState,pair.remoteState)){
+            // Defender became the actual initiator. Publish the real native
+            // entry through the existing pair stream before it can advance.
+            // No HP, forced animation or fabricated parry receipt is added.
+            const auto live=ReadLivePlayerTable(rt,heap);
+            if(live&&live.local==victim&&live.manager==accepted.manager&&
+               RegisteredMimic(rt,heap,live,attacker,accepted.profile,accepted.key)&&
+               FreshBinding(accepted)&&accepted.receiptEpoch==receiptEpoch.load()&&
+               PublishPair(accepted,victim,heap.Read<int32_t>(attacker+0x388),pair.Evidence(),{},true,true)){
+                ++reversedPairEntries;
+                LOGI("MimicParry","verified reversed pair entry param=%u peer=%d",pair.param,accepted.logicalSlot);
+            }
         }else ++pairNativeUnobserved;
     }
 }

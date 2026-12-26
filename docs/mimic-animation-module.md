@@ -127,3 +127,12 @@ A locally observed reciprocal recipient clip now records its actual destination 
 The Runtime panel offers an independent defensive replay toggle. Spawn a normal offline bot, then capture guard and parry separately while standing still. Each capture starts after 800 ms and lasts four seconds. Hold guard or repeat parry during the window. Reopen the panel and enable defensive synchronization. Repeat the capture when changing equipment if its animation requests differ. Captures are bounded and kept only for the current game process.
 
 Only observed native requests on the principal body slots are eligible. The bot releases owned guard loops when the source leaves the captured action. Paired actions retain native ownership, and multiplayer behavior is unchanged. This is animation replay; it does not synthesize damage, parry success, stamina or effects. Verify guard hold/release and repeated parry on device.
+
+
+## PvP parry foundation (native evidence pending)
+
+The Process hook now reports bounded, read-only `MimicParry` candidates on authorized player contacts, comparing the attacker's native request/one-shot tracks before and after the original call and the defender's main requests. These observations are diagnostic: zero HP loss, a new clip or a pending request cannot independently establish a successful parry. The diagnostic stops sampling after the initial 64 candidates per process. The original combat pipeline remains authoritative.
+
+A verified reciprocal pair with the defender becoming the initiator is published immediately through the existing pair receipt stream; ordinary and NPC contacts are unchanged. Initial victim alignment and the existing recipient playback validation remain in place. A separate window policy covers identity, expiration, duplicate suppression and one-shot consumption, but is not activated until there is a verified native parry outcome and a measured native opening. No synthetic parry success or riposte damage is produced by a candidate.
+
+Device validation: on the same build and equipment, record missed parry, guard, dodge, successful parry without follow-up, and successful parry with riposte, in both online roles. Collect `adb logcat -s MimicParry` from both devices; compare candidate signatures rather than assuming an animation ID. If there is no candidate, the success path may bypass Process or resolve asynchronously and needs a separately verified observer. Do not use a candidate to open a gameplay window until that observer is validated.

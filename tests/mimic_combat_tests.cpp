@@ -1,6 +1,30 @@
 #include "runtime/mimic_combat.h"
 #include "runtime/mimic_combat_guard.h"
+#include "runtime/mimic_parry_policy.h"
 using namespace dsr::player_mimic::combat;
+static_assert(parry::NewCandidate({1,1,20,false,true},{2,2,21,false,true}));
+static_assert(!parry::NewCandidate({1,1,20,false,true},{1,1,20,false,true}));
+static_assert(!parry::NewCandidate({1,1,20,false,true},{2,2,21,false,false}));
+static_assert(parry::NewCandidate({1,1,20,false,true},{2,1,20,true,true}));
+static_assert(parry::ReversedEntry(true,1,2));
+static_assert(!parry::ReversedEntry(true,2,1)&&!parry::ReversedEntry(false,1,2));
+constexpr bool ParryWindowTests(){
+    parry::Window w{};
+    constexpr parry::Identity a{1,0,2,3},b{1,1,2,3};
+    if(w.Open({},1,1000,400)||w.Open(a,1,1000,0))return false;
+    if(!w.Open(a,1,1000,400)||!w.Available(a,1399)||w.Available(b,1100)||w.Available(a,1400))return false;
+    if(w.Open(a,1,1100,400)||w.Consume(b,1150)||!w.Consume(a,1150)||w.Consume(a,1151))return false;
+    if(w.Open(a,1,1200,400)||!w.Open(a,2,1200,400))return false;
+    w.Update(b,1300);
+    if(w.active||!w.Open(a,3,1500,400))return false;
+    w.Update(a,1499);
+    if(w.active||!w.Open(a,4,2000,300))return false;
+    w.Update(a,2300);
+    if(w.active)return false;
+    w.Reset();
+    return w.Open(a,1,2400,400);
+}
+static_assert(ParryWindowTests());
 static_assert(LocalAuthority(false,false,false)==HitAuthority::None);
 static_assert(LocalAuthority(false,true,true)==HitAuthority::Host);
 static_assert(LocalAuthority(false,true,false)==HitAuthority::Client);
