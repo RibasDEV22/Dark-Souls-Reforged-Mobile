@@ -154,6 +154,7 @@ int main(int argc, char** argv) {
         std::map<std::vector<uint32_t>, uint64_t> restored_usage;
         assert(vesper::DecodeUsageSnapshot(snapshot, restored_usage));
         assert(restored_usage == usage);
+        assert(std::equal(words.begin(), words.end(), snapshot.begin() + 6)); // highest-use recipe is first
         auto corrupt_snapshot = snapshot;
         corrupt_snapshot.back() ^= 1;
         assert(!vesper::DecodeUsageSnapshot(corrupt_snapshot, restored_usage));
