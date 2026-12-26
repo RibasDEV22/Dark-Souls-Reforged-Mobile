@@ -9637,18 +9637,25 @@ private:
     }
     void RememberVesperPipeline(const PipelineJob& j, uint64_t fast_key) {
         if (!j.pipeline || j.vesper_recipe.empty()) return;
-        // The fast cache is keyed by this exact 64-bit key. Keep the normalized
-        // recipe beside it so cache hits can be attributed without rebuilding it.
-        vesper_pipeline_recipes_by_hash_[fast_key] = j.vesper_recipe;
-        if (vesper_known_recipes_.count(j.vesper_recipe)) return;
-        if (vesper_pipeline_journal_.RecordWords(j.vesper_recipe))
+        // Only track recipes that can be replayed from the bounded journal.
+        if (!vesper_known_recipes_.count(j.vesper_recipe)) {
+            if (!vesper_pipeline_journal_.RecordWords(j.vesper_recipe)) return;
             vesper_known_recipes_.insert(j.vesper_recipe);
+        }
+        // Bound the auxiliary hash map as well as the persistent recipe set.
+        if (vesper_pipeline_recipes_by_hash_.size() < vesper::kUsageMaxEntries ||
+            vesper_pipeline_recipes_by_hash_.count(fast_key))
+            vesper_pipeline_recipes_by_hash_[fast_key] = j.vesper_recipe;
     }
     void RecordVesperPipelineUse(uint64_t fast_key) {
         const auto it = vesper_pipeline_recipes_by_hash_.find(fast_key);
         if (it == vesper_pipeline_recipes_by_hash_.end()) return;
-        uint64_t& count = vesper_pipeline_usage_[it->second];
-        if (count != ~uint64_t{0}) ++count;
+        auto count_it = vesper_pipeline_usage_.find(it->second);
+        if (count_it == vesper_pipeline_usage_.end()) {
+            if (vesper_pipeline_usage_.size() >= vesper::kUsageMaxEntries) return;
+            count_it = vesper_pipeline_usage_.emplace(it->second, 0).first;
+        }
+        if (count_it->second != ~uint64_t{0}) ++count_it->second;
         if (vesper_pipeline_usage_total_ != ~uint64_t{0}) ++vesper_pipeline_usage_total_;
     }
     bool RestoreVesperJob(const vesper::PipelineRecipe& r, PipelineJob& j) {
