@@ -36,6 +36,26 @@ static void TestFlatMapInsertDuringRetain() {
     assert(map.size()==4);
 }
 
+static void TestFlatMapSameCapacityCompaction() {
+    FlatMap<uint32_t> map(16);
+    auto bucket=[](uint64_t key){return size_t((key*0x9E3779B97F4A7C15ull)>>60)&15;};
+    uint64_t keys[9]{};
+    for(size_t target=0;target<9;++target) {
+        uint64_t candidate=target;
+        while(bucket(candidate)!=target) ++candidate;
+        keys[target]=candidate;
+        if(target<8) map.Insert(candidate,uint32_t(target+1));
+    }
+    assert(map.size()==8 && map.capacity()==16);
+    assert(map.RetainStep([](uint32_t value){return value>4;},16));
+    assert(map.size()==4);
+    // Bucket 8 is empty and does not encounter a tombstone before its first empty slot.
+    map.Insert(keys[8],99);
+    assert(map.capacity()==16);
+    assert(map.size()==5 && map.Find(keys[8]) && *map.Find(keys[8])==99);
+    for(size_t i=4;i<8;++i) assert(map.Find(keys[i]) && *map.Find(keys[i])==i+1);
+}
+
 static void TestFlatMapIncrementalRetain() {
     FlatMap<uint32_t> map(16);
     auto bucket=[](uint64_t key){return size_t((key*0x9E3779B97F4A7C15ull)>>60)&15;};
@@ -67,6 +87,7 @@ static void TestFlatMapIncrementalRetain() {
 int main(int argc, char** argv) {
     TestFlatMapIncrementalRetain();
     TestFlatMapInsertDuringRetain();
+    TestFlatMapSameCapacityCompaction();
     assert(argc == 2);
     {
         using namespace dsr::reforged_water;
