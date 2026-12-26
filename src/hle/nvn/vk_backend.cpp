@@ -2134,6 +2134,7 @@ public:
             bg_queue_.clear();
             bg_done_.clear();
         }
+        SaveVesperUsage();
         if (!device_) {
             LOGI(kTag, "GPU recovery: renderer %d had no device", generation_);
             return;
@@ -9722,18 +9723,96 @@ private:
         }
         return true;
     }
+    void LoadVesperUsage(const std::string& pipeline_path, const std::string& build) {
+        if (vesper_usage_loaded_) return;
+        vesper_usage_loaded_ = true;
+        const std::string path = pipeline_path + ".vse-usage";
+        const std::string identity = "VesperPipelineUsage:" + std::to_string(vesper::kUsageVersion) +
+                                     ":" + build + "\\n";
+        FILE* f = std::fopen(path.c_str(), "rb");
+        if (!f) return;
+        std::string header(identity.size(), '\\0');
+        uint32_t bytes = 0;
+        bool ok = std::fread(header.data(), 1, header.size(), f) == header.size() && header == identity &&
+                  std::fread(&bytes, sizeof(bytes), 1, f) == 1 &&
+                  bytes >= 4 * sizeof(uint32_t) && bytes <= vesper::kUsageMaxBytes &&
+                  bytes % sizeof(uint32_t) == 0;
+        std::vector<uint32_t> words;
+        if (ok) {
+            words.resize(bytes / sizeof(uint32_t));
+            ok = std::fread(words.data(), 1, bytes, f) == bytes;
+        }
+        if (std::fclose(f) != 0) ok = false;
+        if (ok) ok = vesper::DecodeUsageSnapshot(words, vesper_pipeline_usage_);
+        if (!ok) {
+            vesper_pipeline_usage_.clear();
+            LOGW(kTag, "Vesper pipeline usage snapshot is invalid or incompatible; using discovery order");
+        } else {
+            LOGI(kTag, "Vesper pipeline usage: restored %zu ranked recipes", vesper_pipeline_usage_.size());
+        }
+    }
+    void SaveVesperUsage() {
+        if (!vesper_usage_loaded_ || vesper_pipeline_usage_.empty()) return;
+        const std::string pipeline_path = PipelineCachePath();
+        if (pipeline_path.empty()) return;
+        const auto& runtime = dsr::GetRuntime();
+        const std::string build = runtime.main_nso.build_id_hex.empty()
+                                      ? DSR_VSE_PIPELINE_ID : runtime.main_nso.build_id_hex;
+        const std::string identity = "VesperPipelineUsage:" + std::to_string(vesper::kUsageVersion) +
+                                     ":" + build + "\\n";
+        const auto words = vesper::EncodeUsageSnapshot(vesper_pipeline_usage_);
+        if (words.empty()) return;
+        const uint32_t bytes = uint32_t(words.size() * sizeof(uint32_t));
+        const std::string path = pipeline_path + ".vse-usage";
+        const std::string temp = path + ".tmp";
+        FILE* f = std::fopen(temp.c_str(), "wb");
+        if (!f) {
+            LOGW(kTag, "Vesper pipeline usage: could not open snapshot for writing");
+            return;
+        }
+        bool ok = std::fwrite(identity.data(), 1, identity.size(), f) == identity.size() &&
+                  std::fwrite(&bytes, sizeof(bytes), 1, f) == 1 &&
+                  std::fwrite(words.data(), sizeof(uint32_t), words.size(), f) == words.size();
+        if (std::fflush(f) != 0) ok = false;
+        if (std::fclose(f) != 0) ok = false;
+        if (ok) {
+            // Rename the completed temporary file only; readers never observe a partial snapshot.
+            if (std::rename(temp.c_str(), path.c_str()) != 0) {
+                std::remove(path.c_str());
+                ok = std::rename(temp.c_str(), path.c_str()) == 0;
+            }
+        }
+        if (!ok) {
+            std::remove(temp.c_str());
+            LOGW(kTag, "Vesper pipeline usage: snapshot write failed");
+        } else {
+            LOGI(kTag, "Vesper pipeline usage: saved %zu ranked recipes (%zu bytes)",
+                 std::min(vesper_pipeline_usage_.size(), vesper::kUsageMaxEntries), size_t(bytes));
+        }
+    }
     void WarmupVesperPipelines() {
         const std::string path=PipelineCachePath();
         if (path.empty()) return;
+        // Usage data is advisory only. Any read/validation failure falls back to
+        // the existing first-discovered recipe order.
+        const auto& build=dsr::GetRuntime().main_nso.build_id_hex;
+        const std::string identity_build = build.empty() ? DSR_VSE_PIPELINE_ID : build;
+        LoadVesperUsage(path, identity_build);
         // Recipes contain normalized inputs, not driver binaries. They survive
         // compiler updates; exact module keys, current layouts and recipe schema
         // must still match. When the schema changes, bump kRecipeVersion.
-        const auto& build=dsr::GetRuntime().main_nso.build_id_hex;
-        auto recipes=vesper_pipeline_journal_.Load(path+".vse-pipelines",build.empty()?DSR_VSE_PIPELINE_ID:build,false);
+        auto recipes=vesper_pipeline_journal_.Load(path+".vse-pipelines",identity_build,false);
         for (const auto& words : recipes) vesper_known_recipes_.insert(words);
         // Avoid repeated expensive work when the device is recovering from a driver fault.
         if (generation_ != 1 || recipes.empty()) return;
-        // Journal order is first-seen order, a useful first-use approximation.
+        std::stable_sort(recipes.begin(), recipes.end(), [&](const auto& a, const auto& b) {
+            const auto ai = vesper_pipeline_usage_.find(a);
+            const auto bi = vesper_pipeline_usage_.find(b);
+            const uint64_t ac = ai == vesper_pipeline_usage_.end() ? 0 : ai->second;
+            const uint64_t bc = bi == vesper_pipeline_usage_.end() ? 0 : bi->second;
+            return ac > bc;
+        });
+        // Highest-use recipes are compiled first; ties preserve journal order.
         // Bound startup compilation to the number of handles we can retain. Remaining
         // recipes stay in the journal and compile on demand.
         const uint32_t total=uint32_t(recipes.size());
@@ -14022,6 +14101,7 @@ private:
     std::unordered_map<uint64_t, std::vector<uint32_t>> vesper_pipeline_recipes_by_hash_;
     std::map<std::vector<uint32_t>, uint64_t> vesper_pipeline_usage_;
     uint64_t vesper_pipeline_usage_total_ = 0;
+    bool vesper_usage_loaded_ = false;
     uint64_t vesper_pipeline_hits_ = 0;
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     int new_pipelines_ = 0;
