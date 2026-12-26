@@ -9728,10 +9728,10 @@ private:
         vesper_usage_loaded_ = true;
         const std::string path = pipeline_path + ".vse-usage";
         const std::string identity = "VesperPipelineUsage:" + std::to_string(vesper::kUsageVersion) +
-                                     ":" + build + "\\n";
+                                     ":" + build + "\n";
         FILE* f = std::fopen(path.c_str(), "rb");
         if (!f) return;
-        std::string header(identity.size(), '\\0');
+        std::string header(identity.size(), '\0');
         uint32_t bytes = 0;
         bool ok = std::fread(header.data(), 1, header.size(), f) == header.size() && header == identity &&
                   std::fread(&bytes, sizeof(bytes), 1, f) == 1 &&
@@ -9759,7 +9759,7 @@ private:
         const std::string build = runtime.main_nso.build_id_hex.empty()
                                       ? DSR_VSE_PIPELINE_ID : runtime.main_nso.build_id_hex;
         const std::string identity = "VesperPipelineUsage:" + std::to_string(vesper::kUsageVersion) +
-                                     ":" + build + "\\n";
+                                     ":" + build + "\n";
         const auto words = vesper::EncodeUsageSnapshot(vesper_pipeline_usage_);
         if (words.empty()) return;
         const uint32_t bytes = uint32_t(words.size() * sizeof(uint32_t));
