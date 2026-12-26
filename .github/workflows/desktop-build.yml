@@ -40,7 +40,9 @@ jobs:
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
       - name: Compile native Windows runtime
         shell: msys2 {0}
-        run: cmake --build build-desktop --target dsrm_desktop --parallel 4
+        # Ninja continues independent compile jobs after an error so one run
+        # reports more portability blockers. A failed build still exits nonzero.
+        run: cmake --build build-desktop --target dsrm_desktop --parallel 4 -- -k 0
       - name: Package shared shaders and executable
         shell: msys2 {0}
         run: |
