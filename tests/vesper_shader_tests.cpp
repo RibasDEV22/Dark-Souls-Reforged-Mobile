@@ -23,17 +23,20 @@ static void TestFlatMapIncrementalRetain() {
     assert(map.RetainStep([](uint32_t v){return v!=11;},16));
     assert(map.size()==4);
     for(size_t i=1;i<keys.size();++i) { auto* v=map.Find(keys[i]); assert(v&&*v==i+10); }
-    map.Insert(keys[0],99);
-    assert(map.size()==5 && map.Find(keys[0]) && *map.Find(keys[0])==99);
+    uint64_t replacement=keys.back()+1;
+    while(bucket(replacement)!=bucket(keys[0])) ++replacement;
+    map.Insert(replacement,99);
+    assert(map.size()==5 && map.Find(replacement) && *map.Find(replacement)==99);
+    assert(map.Find(keys[0]) && *map.Find(keys[0])==10);
     assert(map.Find(keys[4]) && *map.Find(keys[4])==14);
     for(uint64_t key=100;key<108;++key) map.Insert(key,uint32_t(key));
     assert(!map.RetainStep([](uint32_t v){return v<104;},2));
     assert(!map.RetainStep([](uint32_t v){return v<104;},2));
     assert(map.RetainStep([](uint32_t v){return v<104;},64));
-    assert(map.Find(keys[0]) && *map.Find(keys[0])==99);
+    assert(map.Find(replacement) && *map.Find(replacement)==99);
     assert(!map.Find(107));
     map.Clear();
-    assert(map.size()==0 && map.Find(keys[0])==nullptr);
+    assert(map.size()==0 && map.Find(replacement)==nullptr);
     map.Insert(7,42);
     assert(map.Find(7) && *map.Find(7)==42);
 }
