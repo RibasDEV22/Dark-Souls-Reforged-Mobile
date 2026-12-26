@@ -1,4 +1,5 @@
 #include "runtime/mimic_combat.h"
+#include "runtime/mimic_combat_state.h"
 #include "runtime/mimic_combat_guard.h"
 #include "runtime/mimic_parry_policy.h"
 using namespace dsr::player_mimic::combat;
@@ -246,7 +247,38 @@ static_assert(GuardSourceGap());
 static_assert(GuardNativeGap());
 static_assert(GuardGapDeadline());
 static_assert(GuardExplicitHandoff());
+namespace mcs=dsr::player_mimic::combat::state_sync;
+static_assert(mcs::ValidBalance({-50,100,mcs::ProtectionKnown,9001}));
+static_assert(!mcs::ValidBalance({-51,100,0,-1}));
+static_assert(!mcs::ValidBalance({101,100,0,-1}));
+static_assert(!mcs::ValidBalance({20,100,mcs::Protected,-1}));
+static_assert(mcs::Balance{0,100,0,9001}.StaggerCandidate());
+static_assert(!mcs::Balance{0,100,mcs::Paired,9001}.StaggerCandidate());
+static_assert(!mcs::Balance{0,0,0,9001}.StaggerCandidate());
+static_assert(mcs::Fresh(300,100)&&!mcs::Fresh(301,100)&&!mcs::Fresh(-1,0));
+static_assert(mcs::ValidResource({100,100})&&!mcs::ValidResource({101,100})&&!mcs::ValidResource({-1,100}));
+bool CombatStatePacketTests(){
+    Packet packet{};
+    mcs::Balance balance{};mcs::Resource resource{};
+    if(mcs::GetBalance(packet,0,balance)||mcs::GetResource(packet,0,resource))return false;
+    const Stats stats{10,11,12,13,14};
+    if(!PutStats(packet,stats)||!PutDurability(packet,3,100,50))return false;
+    if(!mcs::PutBalance(packet,{-20,100,mcs::ProtectionKnown|mcs::StabilityLocked,109001})||
+       !mcs::PutResource(packet,{14,100}))return false;
+    packet=Normalize(packet);
+    if(!mcs::GetBalance(packet,400,balance)||balance.current!=-20||balance.maximum!=100||
+       balance.critical!=109001||!balance.Unprotected()||!balance.StaggerCandidate()||
+       !mcs::GetResource(packet,400,resource)||resource.current!=14||resource.maximum!=100)return false;
+    if(mcs::GetBalance(packet,401,balance)||mcs::GetResource(packet,401,resource))return false;
+    Stats read{};int32_t durability=0;
+    if(!GetStats(packet,read)||read!=stats||!GetDurability(packet,3,100,durability)||durability!=50)return false;
+    packet[mcs::kBalanceSlot*kRecordWords+5]=Bits(float(mcs::Protected));
+    if(mcs::GetBalance(packet,0,balance))return false;
+    if(mcs::PutBalance(packet,{101,100,0,-1})||mcs::GetBalance(packet,0,balance))return false;
+    return mcs::GetResource(packet,0,resource);
+}
 int main(){
+    if(!CombatStatePacketTests())return 8;
     using namespace dsr::network_animation;
     std::array<int,123> snapshot{};snapshot.fill(-1);
     snapshot[1]=100;snapshot[57]=0;snapshot[8]=3000;

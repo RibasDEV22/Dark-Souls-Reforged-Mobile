@@ -1,5 +1,7 @@
 #pragma once
 #include "runtime/mimic_combat.h"
+#include "runtime/mimic_combat_state.h"
+#include "runtime/mimic_animation/native_pair_observer.h"
 #include "runtime/mimic_impact.h"
 #include "runtime/mimic_combat_guard.h"
 #include "runtime/mimic_parry_policy.h"
@@ -718,6 +720,49 @@ inline void BindOffline(uintptr_t actor,uintptr_t profile,const Packet& packet,C
     ++offlineSamples;
 }
 inline std::atomic<unsigned> hooks{0},statReads{0},statWrites{0},durReads{0},durUsed{0},durMisses{0};
+inline std::atomic<unsigned> balanceSamples{0},resourceSamples{0},balanceMirrors{0},resourceMirrors{0},stateSyncHeld{0};
+inline void CaptureCombatState(const Runtime&,const Heap&,uintptr_t,uintptr_t,Packet&);
+inline void MirrorCombatState(const Runtime& rt,const Heap& heap,const Binding& b){
+    using namespace state_sync;
+    const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-b.at).count();
+    Balance balance{};Resource resource{};
+    const bool hasBalance=GetBalance(b.packet,elapsed,balance),hasResource=GetResource(b.packet,elapsed,resource);
+    // A resource-only record cannot establish that the source is outside
+    // paired or critical presentation. Retain it for diagnostics only.
+    if(!hasBalance)return;
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load()||b.generation<=0||b.map<=0||
+       !invasion::SessionRole(int32_t(b.role))||!live||b.manager!=live.manager||
+       !heap.Contains(live.manager,0x548)||heap.Read<int32_t>(live.manager+0x544)!=0||
+       b.slot<1||b.slot>=6||heap.Read<uintptr_t>(live.entries+b.slot*0x38)!=b.actor||
+       !RegisteredMimic(rt,heap,live,b.actor,b.profile,b.key)||heap.Read<int32_t>(b.actor+0x388)<=0)return;
+    // Do not override a native reaction or paired state. Source flags are
+    // evidence only; never write native protection/control flags from a peer.
+    if(balance.Has(Paired)||balance.critical>=0||
+       animation::native_pair::ReadNode(heap,b.actor).address||
+       animation::ReadActiveCritical(heap,b.actor).Valid()){
+        ++stateSyncHeld;return;
+    }
+    const auto hpFlags=heap.Read<uint32_t>(b.actor+0x4b0);
+    if(!balance.Has(StabilityLocked)&&!(hpFlags&(1u<<10))){
+        const std::array<int32_t,2> values{balance.current,balance.maximum};
+        const auto before=heap.Read<std::array<int32_t,2>>(b.actor+0x398);
+        if(ValidBalance({before[0],before[1],0,-1})&&before!=values){
+            Write(b.actor+0x398,values);
+            ++balanceMirrors;
+        }
+    }
+    // The secondary resource pair is the one used by the existing native
+    // rest recovery path. Keep it separate from HP and equilibrium.
+    if(hasResource){
+        const std::array<int32_t,2> values{resource.current,resource.maximum};
+        const auto before=heap.Read<std::array<int32_t,2>>(b.actor+0x390);
+        if(ValidResource({before[0],before[1]})&&before!=values){
+            Write(b.actor+0x390,values);
+            ++resourceMirrors;
+        }
+    }
+}
 inline void Reset(){std::lock_guard lock(combatMutex);targets={};attackGuards={};ClearParryTracesLocked();ClearReceipts();ClearPvp();}
 inline void Suspend(std::size_t index){
     std::lock_guard lock(combatMutex);
@@ -738,9 +783,13 @@ inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packe
     const Binding next{actor,profile,packet,at,key,manager,slot,int32_t(index),generation,map,receiptEpoch.load(),role};
     auto& g=attackGuards[index];
     if(!SameBinding(next,g.identity)){g={};g.identity=next;}
-    if(!SameBinding(next,targets[index]))ClearParryTraceLocked(index);
+    const bool newIdentity=!SameBinding(next,targets[index]);
+    const bool newSample=newIdentity||at>targets[index].at;
+    if(newIdentity)ClearParryTraceLocked(index);
     targets[index]=next;
     if(!state||!heap){g={};return;}
+    // Apply once per fresh source sample, not every rendered frame.
+    if(newSample&&(*state)[0]==map&&(*state)[1]>0)MirrorCombatState(GetRuntime(),*heap,next);
     const auto now=GuardStamp(Clock::now()),sampled=GuardStamp(at);
     const auto component=Component(*heap,actor);
     for(int layer=0;layer<2;++layer){
@@ -770,6 +819,7 @@ inline Packet ReadLocal(const Runtime& rt,const Heap& heap,uintptr_t actor,uintp
     Packet packet{};
     if(!heap.Contains(actor,0x510)||!heap.Contains(profile,0x640)||heap.Read<uintptr_t>(actor+0x508)!=profile)return packet;
     if(PutStats(packet,ReadStats(heap,profile)))++statReads;
+    if(netEnabled.load())CaptureCombatState(rt,heap,actor,profile,packet);
     const auto equip=profile+0x260;
     if(!TextTarget(rt,rt.main.Addr(kWeaponId)))return packet;
     for(std::size_t slot=0;slot<kSlots;++slot){
@@ -840,6 +890,57 @@ inline uint64_t FindNativeCall(const Runtime& rt,uint64_t begin,uint64_t end,uin
 } // namespace dsr::player_mimic::combat
 #include "runtime/mimic_combat_authority.h"
 namespace dsr::player_mimic::combat {
+inline void CaptureCombatState(const Runtime& rt,const Heap& heap,uintptr_t actor,uintptr_t profile,Packet& packet){
+    using namespace state_sync;
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||live.local!=actor||live.profile!=profile||
+       !heap.Contains(live.manager,0x548)||heap.Read<int32_t>(live.manager+0x544)!=0||
+       heap.Read<int32_t>(actor+0x388)<=0)return;
+    const auto hpFlags=heap.Read<uint32_t>(actor+0x4b0);
+    Balance balance{heap.Read<int32_t>(actor+0x398),heap.Read<int32_t>(actor+0x39c),0,-1};
+    if(hpFlags&(1u<<10))balance.flags|=StabilityLocked;
+    if(animation::native_pair::ReadNode(heap,actor).address)balance.flags|=Paired;
+    if(Controller(heap,actor)){
+        uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(actor+0x275),4);
+        uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
+        balance.flags|=ProtectionKnown;
+        if(authority::LocalHpProtected(rt,heap,actor,nullptr,hpFlags,targetFlags,worldFlags))balance.flags|=Protected;
+        const auto observed=animation::ReadActiveCritical(heap,actor);
+        if(observed.Valid())balance.critical=observed.id;
+    }
+    const Resource resource{heap.Read<int32_t>(actor+0x390),heap.Read<int32_t>(actor+0x394)};
+    if(PutBalance(packet,balance))++balanceSamples;
+    if(PutResource(packet,resource))++resourceSamples;
+}
+inline std::string CombatStateReport(){
+    using namespace state_sync;
+    std::string report="\nEstado combate · equilíbrio amostras "+std::to_string(balanceSamples.load())+
+        " / escritas "+std::to_string(balanceMirrors.load())+
+        " · recurso 2 amostras "+std::to_string(resourceSamples.load())+
+        " / escritas "+std::to_string(resourceMirrors.load())+
+        " · reação/par preservado "+std::to_string(stateSyncHeld.load());
+    std::lock_guard lock(combatMutex);
+    const auto now=Clock::now();
+    for(size_t i=0;i<targets.size();++i){
+        const auto& b=targets[i];
+        if(!b.actor||b.receiptEpoch!=receiptEpoch.load())continue;
+        const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-b.at).count();
+        Balance balance{};Resource resource{};
+        const bool hasBalance=GetBalance(b.packet,age,balance),hasResource=GetResource(b.packet,age,resource);
+        if(!hasBalance&&!hasResource)continue;
+        report+="\nMimic "+std::to_string(i)+" · ";
+        if(hasBalance){
+            report+="equilíbrio "+std::to_string(balance.current)+"/"+std::to_string(balance.maximum)+
+                " · "+(balance.Has(ProtectionKnown)?(balance.Unprotected()?std::string("sem proteção HP"):std::string("protegido")):std::string("proteção desconhecida"))+
+                " · reação "+std::to_string(balance.critical)+
+                " · stagger candidato "+(balance.StaggerCandidate()?"sim":"não")+
+                " · par "+(balance.Has(Paired)?"sim":"não")+
+                " · equilíbrio bloqueado "+(balance.Has(StabilityLocked)?"sim":"não");
+        }
+        if(hasResource)report+=" · recurso 2 "+std::to_string(resource.current)+"/"+std::to_string(resource.maximum);
+    }
+    return report;
+}
 inline void Install(Runtime& rt){
     authority::Install(rt);
     if(!TextTarget(rt,rt.main.Addr(kNativeDurability))||!TextTarget(rt,rt.main.Addr(kWeaponId)))return;
@@ -869,6 +970,6 @@ inline std::string StatusLine(){
         " · durabilidades usadas "+std::to_string(durUsed.load())+
         " · usadas offline "+std::to_string(offlineDurUsed.load())+
         " · sem durabilidade correspondente "+std::to_string(durMisses.load())+
-        "\n"+authority::StatusLine();
+        CombatStateReport()+"\n"+authority::StatusLine();
 }
 }
