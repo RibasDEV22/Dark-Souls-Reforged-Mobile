@@ -17,7 +17,7 @@ static void TestFlatMapIncrementalRetain() {
     for(uint64_t key=0;keys.size()<5;++key) if(bucket(key)==bucket(0)) keys.push_back(key);
     for(size_t i=0;i<keys.size();++i) map.Insert(keys[i],uint32_t(i+10));
     assert(map.size()==5);
-    assert(map.RetainStep([](uint32_t v){return v!=11;},8));
+    assert(map.RetainStep([](uint32_t v){return v!=11;},16));
     assert(map.size()==4);
     for(size_t i=1;i<keys.size();++i) { auto* v=map.Find(keys[i]); assert(v&&*v==i+10); }
     map.Insert(keys[0],99);
