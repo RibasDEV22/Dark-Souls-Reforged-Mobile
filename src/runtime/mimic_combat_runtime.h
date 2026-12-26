@@ -44,13 +44,14 @@ struct ParryTrace {
     parry::TraceClock clock{};
     ParryProbe attackerPrior{},defenderPrior{};
     int32_t hpBefore=0;
-    bool incoming=false;
+    bool incoming=false,eligibilityOnly=false;
 };
 // Two directions per logical peer; hooks and frame thread use combatMutex.
 // The bitmask avoids sampling or acquiring a mutex on ordinary idle frames.
 inline std::array<std::array<ParryTrace,2>,5> parryTraces{};
 inline std::atomic<uint32_t> parryTraceMask{0};
 inline std::atomic<uint64_t> parryTraceSerial{0};
+inline std::atomic<unsigned> parryProcessProbes{0},parryEligibilityProbes{0};
 inline void ClearParryTraceLocked(size_t index){
     parryTraces[index]={};
     parryTraceMask.fetch_and(~(uint32_t(1)<<index),std::memory_order_relaxed);
@@ -494,6 +495,14 @@ struct PairPublication {
     }
 };
 inline std::array<PairPublication,5> pairPublications{};
+// Snapshot the occurrence BEFORE a possible new native entry. A nested
+// callback may publish its own evidence before the outer process returns.
+inline int32_t PairInstanceSnapshot(const Binding& b,uintptr_t local){
+    if(!local||b.logicalSlot<0||b.logicalSlot>=5)return 0;
+    std::lock_guard lock(pvpMutex);
+    const auto& state=pairPublications[size_t(b.logicalSlot)];
+    return state.Matches(b,local)?state.instance:0;
+}
 inline int32_t CurrentPairInstance(const Binding& b,uintptr_t local,animation::PairEvidence observed){
     if(!local||!observed.Valid()||b.logicalSlot<0||b.logicalSlot>=5)return 0;
     std::lock_guard lock(pvpMutex);
@@ -518,7 +527,7 @@ inline std::atomic<unsigned> pairHookEvidence{0},pairFrameEvidence{0},pairReacti
 // publisher preserves its sequence across both observation paths.
 inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::PairEvidence evidence,
                         animation::CriticalObservation reaction={},bool fromHook=false,bool newOccurrence=false,int reactionPhase=-1,
-                        const animation::pair_alignment::Transform* initialVictimPose=nullptr){
+                        const animation::pair_alignment::Transform* initialVictimPose=nullptr,int32_t replaceOnlyInstance=-1){
     if(!local||!b.actor||b.logicalSlot<0||b.logicalSlot>=5)return false;
     std::lock_guard lock(pvpMutex);
     if(!netEnabled.load()||b.receiptEpoch!=receiptEpoch.load())return false;
@@ -533,7 +542,8 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
     if(!evidence.Valid()){clearOccurrence();return false;}
     const bool entry=evidence.Local()==1&&evidence.Remote()==2;
     const bool priorEntry=state.phase.Local()==1&&state.phase.Remote()==2;
-    if(newOccurrence||evidence.param!=state.phase.param||(entry&&!priorEntry)){
+    const bool replace=PairResetRequested(newOccurrence,replaceOnlyInstance,state.instance);
+    if(replace||evidence.param!=state.phase.param||(entry&&!priorEntry)){
         clearOccurrence();
     }
     if(entry&&state.instance==0&&!state.hasInitialVictimPose){

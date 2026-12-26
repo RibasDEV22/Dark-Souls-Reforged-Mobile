@@ -34,6 +34,11 @@ constexpr bool ParryTraceClockTests(){
     return true;
 }
 static_assert(ParryTraceClockTests());
+static_assert(PairResetRequested(true,-1,9));
+static_assert(PairResetRequested(true,9,9));
+static_assert(!PairResetRequested(true,9,10));
+static_assert(!PairResetRequested(false,9,9));
+static_assert(!PairResetRequested(true,0,1));
 static_assert(LocalAuthority(false,false,false)==HitAuthority::None);
 static_assert(LocalAuthority(false,true,true)==HitAuthority::Host);
 static_assert(LocalAuthority(false,true,false)==HitAuthority::Client);

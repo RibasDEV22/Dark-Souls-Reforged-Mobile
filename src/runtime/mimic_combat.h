@@ -56,6 +56,11 @@ constexpr int32_t ConfirmedPairResidual(int32_t before,int32_t after,int32_t acc
     if(before<=0||before>10000000||after<0||after>before||accounted<0||accounted>before-after)return 0;
     return before-after-accounted;
 }
+// An outer observer may request a fresh entry only if a nested callback
+// has not already replaced the occurrence since the outer preflight.
+constexpr bool PairResetRequested(bool requested,int32_t expected,int32_t actual){
+    return requested&&(expected<0||expected==actual);
+}
 constexpr bool NativePairDamagePath(uint8_t marker,bool reciprocal,bool scoped){
     return marker==1||marker==2||reciprocal||scoped;
 }

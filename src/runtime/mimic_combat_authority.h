@@ -357,6 +357,7 @@ inline bool PlayerContact(const Runtime& rt,const Heap& heap,uintptr_t victim,ui
 // 0378884, which indexes the native TeamType attack matrix. Body/ghost
 // rendering is unrelated to that matrix. Override only its single call
 // within hit eligibility, never the global faction getter or actor memory.
+inline void ArmParryEligibilityTrace(const Runtime& rt,const Heap& heap,const Binding& b,uintptr_t victim,uintptr_t attacker);
 inline uintptr_t FactionAllows(uintptr_t attacker,uintptr_t victim){
     const auto& rt=GetRuntime();
     const auto native=Call<uintptr_t>(rt,kNativeFactionAllows,attacker,victim);
@@ -375,6 +376,7 @@ inline uintptr_t FactionAllows(uintptr_t attacker,uintptr_t victim){
     if((decision==HitAuthority::Host||decision==HitAuthority::Client)&&invasion::SessionRole(int32_t(b.role))){
         ++factionAllowed;
         if(!(native&1u))++factionNativeRejected;
+        if(playerContact)ArmParryEligibilityTrace(rt,heap,b,victim,attacker);
         return 1;
     }
     return native;
@@ -502,8 +504,8 @@ inline void LogParryChanges(const ParryTrace& trace,const ParryProbe& after,
         if(!parry::NewCandidate(prior,current))continue;
         const auto n=parryCandidates.fetch_add(1,std::memory_order_relaxed)+1;
         if(n>64)break;
-        LOGI("MimicParry","candidate=%u contact=%llu delayed=%d age=%lld incoming=%d peer=%d gen=%d map=%d attackerSlot=%d attackerReq=%d->%d clip=%d->%d token=%d->%d defenderReq0=%d->%d defenderReq14=%d->%d hp=%d->%d",
-            n,static_cast<unsigned long long>(trace.serial),int(delayed),static_cast<long long>(now-trace.clock.contact),
+        LOGI("MimicParry","candidate=%u contact=%llu origin=%s delayed=%d age=%lld incoming=%d peer=%d gen=%d map=%d attackerSlot=%d attackerReq=%d->%d clip=%d->%d token=%d->%d defenderReq0=%d->%d defenderReq14=%d->%d hp=%d->%d",
+            n,static_cast<unsigned long long>(trace.serial),trace.eligibilityOnly?"eligibility":"process",int(delayed),static_cast<long long>(now-trace.clock.contact),
             int(trace.incoming),b.logicalSlot,b.generation,b.map,kParryProbeSlots[i],
             prior.request,current.request,prior.clip,current.clip,prior.token,current.token,
             trace.defenderPrior.tracks[0].request,defenseAfter.tracks[0].request,
@@ -531,6 +533,45 @@ inline void ObserveParryCandidate(const Runtime& rt,const Heap& heap,ParryTrace 
     auto& pending=parryTraces[size_t(index)][trace.incoming?1:0];
     // Nested native callbacks cannot overwrite a newer contact trace.
     if(pending.serial>=trace.serial)return;
+    pending=trace;
+    parryTraceMask.fetch_or(uint32_t(1)<<index,std::memory_order_relaxed);
+}
+// The native eligibility call precedes Process and sometimes no Process
+// follows. Sample only already-authorized PvP participants; do not change
+// the native outcome. Repeated checks must not keep the trace alive.
+inline void ArmParryEligibilityTrace(const Runtime& rt,const Heap& heap,const Binding& b,uintptr_t victim,uintptr_t attacker){
+    constexpr unsigned kEligibilityBudget=32;
+    // Process already owns a more precise before/after sample on this stack.
+    for(auto* scope=NativeContactScope::current;scope;scope=scope->previous)
+        if(scope->key.victim==victim&&scope->key.attacker==attacker&&SameBinding(scope->binding,b))return;
+    if(parryCandidates.load(std::memory_order_relaxed)>=64||
+       parryEligibilityProbes.load(std::memory_order_relaxed)>=kEligibilityBudget||
+       b.logicalSlot<0||size_t(b.logicalSlot)>=targets.size())return;
+    const bool incoming=b.actor==attacker;
+    if(!incoming&&b.actor!=victim)return;
+    const size_t index=size_t(b.logicalSlot),direction=incoming?1:0;
+    const auto now=GuardStamp(Clock::now());
+    {
+        std::unique_lock lock(combatMutex,std::try_to_lock);
+        if(!lock||!SameBinding(b,targets[index]))return;
+        const auto& pending=parryTraces[index][direction];
+        if(pending.serial&&pending.clock.Live(now))return;
+    }
+    ParryTrace trace{};
+    trace.binding=b;trace.local=incoming?victim:attacker;
+    trace.attacker=attacker;trace.victim=victim;trace.incoming=incoming;trace.eligibilityOnly=true;
+    trace.serial=parryTraceSerial.fetch_add(1,std::memory_order_relaxed)+1;
+    if(!trace.clock.Begin(now)||!ValidParryTrace(rt,heap,trace))return;
+    trace.attackerPrior=ProbeParryTracks(heap,attacker);
+    trace.defenderPrior=ProbeParryTracks(heap,victim);
+    trace.hpBefore=heap.Read<int32_t>(victim+0x388);
+    if(!trace.attackerPrior.valid||!trace.defenderPrior.valid||!ValidParryTrace(rt,heap,trace))return;
+    std::lock_guard lock(combatMutex);
+    auto& pending=parryTraces[index][direction];
+    if(!SameBinding(b,targets[index])||pending.serial>=trace.serial||
+       (pending.serial&&pending.clock.Live(now))||
+       parryEligibilityProbes.load(std::memory_order_relaxed)>=kEligibilityBudget)return;
+    ++parryEligibilityProbes;
     pending=trace;
     parryTraceMask.fetch_or(uint32_t(1)<<index,std::memory_order_relaxed);
 }
@@ -637,10 +678,12 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     const bool outgoingPvp=authority!=HitAuthority::Offline&&accepted.actor==victim&&
         heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable);
     const auto before=outgoingPvp?heap.Read<int32_t>(victim+0x388):0;
-    const bool probeParry=(incomingPvp||outgoingPvp)&&!(mode&1u)&&OnlineHit(authority)&&
-        parryCandidates.load(std::memory_order_relaxed)<64&&parryTraceSerial.load(std::memory_order_relaxed)<64;
+    // The original visual mode can be promoted by NativeHitMode; observing
+    // it is harmless and must not exclude an otherwise authorized contact.
+    const bool probeParry=(incomingPvp||outgoingPvp)&&OnlineHit(authority)&&
+        parryCandidates.load(std::memory_order_relaxed)<64&&parryProcessProbes.load(std::memory_order_relaxed)<64;
     ParryTrace parryTrace{};
-    if(probeParry){
+    if(probeParry&&parryProcessProbes.fetch_add(1,std::memory_order_relaxed)<64){
         parryTrace.binding=accepted;parryTrace.local=incomingPvp?victim:attacker;
         parryTrace.attacker=attacker;parryTrace.victim=victim;parryTrace.incoming=incomingPvp;
         parryTrace.serial=parryTraceSerial.fetch_add(1,std::memory_order_relaxed)+1;
@@ -651,6 +694,12 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     }
     const bool canAdmit=(incomingPvp||outgoingPvp)&&CanAdmitPair(rt,heap,accepted,victim,attacker,payload,arg5,incomingPvp);
     const bool admitPair=incomingPvp&&canAdmit;
+    // An ordinary incoming descriptor can still produce a native role
+    // reversal. Only observe a genuinely new reciprocal pair, never open
+    // the native admission gate from this diagnostic.
+    const bool reverseEntryEligible=incomingPvp&&(admitPair||
+        (IdlePairNode(heap,victim)&&IdlePairNode(heap,attacker)));
+    const int32_t reversePriorInstance=reverseEntryEligible?PairInstanceSnapshot(accepted,victim):0;
     const bool entityContact=authority!=HitAuthority::Offline&&accepted.actor==attacker&&
         heap.Read<uintptr_t>(victim)==rt.main.Addr(kNpcVtable);
     const bool admitEntityVisual=entityContact&&CanAdmitPair(rt,heap,accepted,victim,attacker,payload,arg5,false,true);
@@ -755,9 +804,9 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
                 PublishConfirmedPairLoss(accepted,victim,attacker,before,after,pair.Evidence(),damage);
         }
     }
-    if(admitPair){
+    if(reverseEntryEligible){
         const auto pair=animation::native_pair::Read(rt,heap,victim,attacker);
-        if(pair&&pair.localState==2&&pair.remoteState==1){
+        if(admitPair&&pair&&pair.localState==2&&pair.remoteState==1){
             ++pairAdmitted;
             LOGI("MimicCombat","native incoming pair admitted param=%u",pair.param);
         }else if(pair&&parry::ReversedEntry(incomingPvp,pair.localState,pair.remoteState)){
@@ -767,14 +816,14 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
             const auto live=ReadLivePlayerTable(rt,heap);
             if(live&&live.local==victim&&live.manager==accepted.manager&&
                RegisteredMimic(rt,heap,live,attacker,accepted.profile,accepted.key)&&
-               FreshBinding(accepted)&&accepted.receiptEpoch==receiptEpoch.load()&&
-               PublishPair(accepted,victim,heap.Read<int32_t>(attacker+0x388),pair.Evidence(),{},true,true)){
+               LiveOnlineBinding(accepted)&&IsolatedAnimation(rt,heap,victim,attacker)&&
+               PublishPair(accepted,victim,heap.Read<int32_t>(attacker+0x388),pair.Evidence(),{},true,true,-1,nullptr,reversePriorInstance)){
                 ++reversedPairEntries;
                 LOGI("MimicParry","verified reversed pair entry param=%u peer=%d",pair.param,accepted.logicalSlot);
             }
-        }else ++pairNativeUnobserved;
+        }else if(admitPair)++pairNativeUnobserved;
     }
-    if(probeParry&&parryTrace.serial<=64)ObserveParryCandidate(rt,heap,parryTrace);
+    if(parryTrace.serial)ObserveParryCandidate(rt,heap,parryTrace);
 }
 inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t arg4,uintptr_t mode){
     const auto& rt=GetRuntime();
@@ -1324,6 +1373,10 @@ inline std::string StatusLine(){
         "\nPvP facção · hook "+std::to_string(factionHooks.load())+"/1 · autorizados "+std::to_string(factionAllowed.load())+
         " · rejeições nativas corrigidas "+std::to_string(factionNativeRejected.load())+
         " · bloqueados "+std::to_string(factionBlocked.load())+
+        "\nParry diagnóstico · contatos "+std::to_string(parryProcessProbes.load())+
+        " · elegibilidade "+std::to_string(parryEligibilityProbes.load())+
+        " · candidatos "+std::to_string(parryCandidates.load())+
+        " · duplas invertidas "+std::to_string(reversedPairEntries.load())+
         "\nPvP diagnóstico · contatos "+std::to_string(pvpNativeEntries.load())+
         " · aplicação nativa "+std::to_string(pvpNativeApply.load())+
         " · política nativa "+std::to_string(pvpPolicyNative.load())+
