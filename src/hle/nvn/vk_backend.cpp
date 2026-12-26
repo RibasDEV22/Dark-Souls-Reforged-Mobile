@@ -9722,7 +9722,7 @@ private:
         if (generation_ != 1 || recipes.empty()) return;
         // Journal order is first-seen order, a useful first-use approximation.
         // Bound startup compilation to the number of handles we can retain. Remaining
-        // recipes stay in the journal and compile on demand through the async path.
+        // recipes stay in the journal and compile on demand.
         const uint32_t total=uint32_t(recipes.size());
         uint32_t done=0, ready=0;
         vesper::Progress(3,0,total);
