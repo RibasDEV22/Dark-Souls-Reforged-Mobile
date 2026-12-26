@@ -38,7 +38,7 @@ dsr_vesper_fingerprint(DSR_VSE_SHADER_ID
     src/hle/nvn/vesper_shader/patch_registry.h
     third_party/spirv/spirv.h)
 dsr_vesper_fingerprint(DSR_VSE_BACKEND_ID
-    src/hle/nvn/vk_backend.cpp
+    src/hle/nvn/vk_backend.cpp\n    src/hle/nvn/flat_map.h
     src/hle/nvn/reforged_water/perfect_material.h
     src/hle/nvn/reforged_water/native_registry.h
     src/hle/nvn/reforged_water/vesper_normal_data.h
