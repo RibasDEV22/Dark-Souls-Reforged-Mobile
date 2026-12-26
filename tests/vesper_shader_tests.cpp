@@ -66,6 +66,7 @@ static void TestFlatMapIncrementalRetain() {
 
 int main(int argc, char** argv) {
     TestFlatMapIncrementalRetain();
+    TestFlatMapInsertDuringRetain();
     assert(argc == 2);
     {
         using namespace dsr::reforged_water;
