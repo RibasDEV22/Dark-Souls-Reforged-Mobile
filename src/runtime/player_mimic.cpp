@@ -3654,6 +3654,7 @@ void TickNetwork(const Runtime& rt){
             combat::Suspend(index);animation::SuspendRemote(index);
             n.ResetMotion();netPeerStatus[index]="movimento suspenso · isolamento local";continue;
         }
+        if(actionReady&&!resetting)combat::authority::TickParryProbe(rt,heap,index,w.local,a.entity,in.generation,int32_t(*map));
         const auto pair=animation::native_pair::Read(rt,heap,w.local,a.entity);
         const auto entityClaim=pair?animation::native_pair::EntityClaim{}:animation::native_pair::ReadEntityClaim(rt,heap,a.entity);
         const auto entityPair=entityClaim?animation::native_pair::ReadEntity(rt,heap,a.entity):animation::native_pair::EntityPair{};

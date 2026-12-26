@@ -25,6 +25,15 @@ constexpr bool ParryWindowTests(){
     return w.Open(a,1,2400,400);
 }
 static_assert(ParryWindowTests());
+constexpr bool ParryTraceClockTests(){
+    parry::TraceClock trace{};
+    if(trace.Poll(1000)||trace.Begin(-1)||!trace.Begin(1000))return false;
+    if(trace.Poll(1029)||!trace.Poll(1030)||trace.Poll(1030)||trace.Poll(1029))return false;
+    if(!trace.Poll(1060)||trace.Poll(1089)||!trace.Poll(1090))return false;
+    if(!trace.Live(1350)||!trace.Poll(1350)||trace.Live(1351)||trace.Poll(1380))return false;
+    return true;
+}
+static_assert(ParryTraceClockTests());
 static_assert(LocalAuthority(false,false,false)==HitAuthority::None);
 static_assert(LocalAuthority(false,true,true)==HitAuthority::Host);
 static_assert(LocalAuthority(false,true,false)==HitAuthority::Client);

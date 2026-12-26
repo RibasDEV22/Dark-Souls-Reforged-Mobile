@@ -14,6 +14,23 @@ constexpr bool NewCandidate(TrackMark before,TrackMark after){
     return (after.pending&&after.RequestValid()&&(!before.pending||before.request!=after.request))||
         (after.TrackValid()&&(!before.TrackValid()||before.clip!=after.clip||before.token!=after.token));
 }
+// Diagnostic follow-up only: the actual riposte opportunity is a separate
+// native gameplay state. A contact never grants one of those opportunities.
+inline constexpr int64_t kTraceDurationMs=350,kTraceIntervalMs=30;
+struct TraceClock {
+    int64_t contact=-1,next=-1,last=-1;
+    constexpr bool Begin(int64_t now){
+        if(now<0||now>INT64_MAX-kTraceDurationMs-kTraceIntervalMs)return false;
+        contact=last=now;next=now+kTraceIntervalMs;return true;
+    }
+    constexpr bool Live(int64_t now)const{
+        return contact>=0&&now>=last&&now-contact<=kTraceDurationMs;
+    }
+    constexpr bool Poll(int64_t now){
+        if(!Live(now)||now<next)return false;
+        last=now;next=now+kTraceIntervalMs;return true;
+    }
+};
 // The verified native reciprocal pair can reverse the contact's roles.
 // This is paired-action evidence, not a classification of parry success.
 constexpr bool ReversedEntry(bool incoming,unsigned local,unsigned peer){

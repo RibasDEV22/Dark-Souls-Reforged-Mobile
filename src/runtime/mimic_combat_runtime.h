@@ -2,6 +2,7 @@
 #include "runtime/mimic_combat.h"
 #include "runtime/mimic_impact.h"
 #include "runtime/mimic_combat_guard.h"
+#include "runtime/mimic_parry_policy.h"
 #include "runtime/mimic_animation/animation_native.h"
 #include "runtime/mimic_animation/animation_continuous.h"
 #include "runtime/mimic_invasion.h"
@@ -31,6 +32,32 @@ struct Binding {
 };
 inline std::mutex combatMutex;
 inline std::array<Binding,5> targets{};
+inline constexpr std::array<int,4> kParryProbeSlots{0,14,12,28};
+struct ParryProbe {
+    bool valid=false;
+    std::array<parry::TrackMark,kParryProbeSlots.size()> tracks{};
+};
+struct ParryTrace {
+    Binding binding{};
+    uintptr_t local=0,attacker=0,victim=0;
+    uint64_t serial=0;
+    parry::TraceClock clock{};
+    ParryProbe attackerPrior{},defenderPrior{};
+    int32_t hpBefore=0;
+    bool incoming=false;
+};
+// Two directions per logical peer; hooks and frame thread use combatMutex.
+// The bitmask avoids sampling or acquiring a mutex on ordinary idle frames.
+inline std::array<std::array<ParryTrace,2>,5> parryTraces{};
+inline std::atomic<uint32_t> parryTraceMask{0};
+inline std::atomic<uint64_t> parryTraceSerial{0};
+inline void ClearParryTraceLocked(size_t index){
+    parryTraces[index]={};
+    parryTraceMask.fetch_and(~(uint32_t(1)<<index),std::memory_order_relaxed);
+}
+inline void ClearParryTracesLocked(){
+    parryTraces={};parryTraceMask.store(0,std::memory_order_relaxed);
+}
 struct GuardBinding {
     Binding identity{};
     std::array<guard::Window,2> layers{};
@@ -674,11 +701,11 @@ inline void BindOffline(uintptr_t actor,uintptr_t profile,const Packet& packet,C
     ++offlineSamples;
 }
 inline std::atomic<unsigned> hooks{0},statReads{0},statWrites{0},durReads{0},durUsed{0},durMisses{0};
-inline void Reset(){std::lock_guard lock(combatMutex);targets={};attackGuards={};ClearReceipts();ClearPvp();}
+inline void Reset(){std::lock_guard lock(combatMutex);targets={};attackGuards={};ClearParryTracesLocked();ClearReceipts();ClearPvp();}
 inline void Suspend(std::size_t index){
     std::lock_guard lock(combatMutex);
     if(index<targets.size()){
-        targets[index]={};
+        targets[index]={};ClearParryTraceLocked(index);
         for(auto& w:attackGuards[index].layers)w.Stop(guard::Verdict::NoAction);
         std::lock_guard contactLock(pvpMutex);localImpacts.RemoveSlot(int32_t(index));incomingContacts[index]={};
         appliedPairDamage[index]={};detachedReactions[index]={};pairPublications[index]={};
@@ -694,6 +721,7 @@ inline void Bind(std::size_t index,uintptr_t actor,uintptr_t profile,const Packe
     const Binding next{actor,profile,packet,at,key,manager,slot,int32_t(index),generation,map,receiptEpoch.load(),role};
     auto& g=attackGuards[index];
     if(!SameBinding(next,g.identity)){g={};g.identity=next;}
+    if(!SameBinding(next,targets[index]))ClearParryTraceLocked(index);
     targets[index]=next;
     if(!state||!heap){g={};return;}
     const auto now=GuardStamp(Clock::now()),sampled=GuardStamp(at);
