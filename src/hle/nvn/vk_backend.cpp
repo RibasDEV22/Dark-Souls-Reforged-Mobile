@@ -10255,9 +10255,10 @@ private:
         if (geo_thinning_active_) {
             const size_t before = geo_.size();
             constexpr size_t kGeoThinSlotsPerList = 1024;
+            size_t examined = 0;
             const bool complete = geo_.RetainStep(
-                [this](const GeoEntry& e) { return GeoLive(e); }, kGeoThinSlotsPerList);
-            geo_thinning_slots_ += std::min<size_t>(kGeoThinSlotsPerList, 1u << 20);
+                [this](const GeoEntry& e) { return GeoLive(e); }, kGeoThinSlotsPerList, &examined);
+            geo_thinning_slots_ += examined;
             geo_thinning_removed_ += before - geo_.size();
             if (complete) {
                 geo_live_after_thin_ = geo_.size();
