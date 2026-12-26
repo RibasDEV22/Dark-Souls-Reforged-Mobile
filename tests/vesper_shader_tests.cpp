@@ -1,4 +1,4 @@
-#include "hle/nvn/vesper_shader/engine.h"
+#include "hle/nvn/vesper_shader/engine.h"\n#include "hle/nvn/flat_map.h"
 #include "hle/nvn/reforged_water/native_registry.h"
 #include "hle/nvn/reforged_water/policy.h"
 #include "hle/nvn/reforged_water/perfect_material.h"
@@ -10,7 +10,32 @@
 #include <cstdio>
 #include <string>
 using namespace dsr::hle::nvn;
-int main(int argc, char** argv) {
+static void TestFlatMapIncrementalRetain() {
+    FlatMap<uint32_t> map(8);
+    auto bucket=[](uint64_t key){return size_t((key*0x9E3779B97F4A7C15ull)>>61)&7;};
+    std::vector<uint64_t> keys;
+    for(uint64_t key=0;keys.size()<5;++key) if(bucket(key)==bucket(0)) keys.push_back(key);
+    for(size_t i=0;i<keys.size();++i) map.Insert(keys[i],uint32_t(i+10));
+    assert(map.size()==5);
+    assert(map.RetainStep([](uint32_t v){return v!=11;},8));
+    assert(map.size()==4);
+    for(size_t i=1;i<keys.size();++i) { auto* v=map.Find(keys[i]); assert(v&&*v==i+10); }
+    map.Insert(keys[0],99);
+    assert(map.size()==5 && map.Find(keys[0]) && *map.Find(keys[0])==99);
+    assert(map.Find(keys[4]) && *map.Find(keys[4])==14);
+    for(uint64_t key=100;key<108;++key) map.Insert(key,uint32_t(key));
+    assert(!map.RetainStep([](uint32_t v){return v<104;},2));
+    assert(!map.RetainStep([](uint32_t v){return v<104;},2));
+    assert(map.RetainStep([](uint32_t v){return v<104;},64));
+    assert(map.Find(keys[0]) && *map.Find(keys[0])==99);
+    assert(!map.Find(107));
+    map.Clear();
+    assert(map.size()==0 && map.Find(keys[0])==nullptr);
+    map.Insert(7,42);
+    assert(map.Find(7) && *map.Find(7)==42);
+}
+
+int main(int argc, char** argv) {\n    TestFlatMapIncrementalRetain();
     assert(argc == 2);
     {
         using namespace dsr::reforged_water;
