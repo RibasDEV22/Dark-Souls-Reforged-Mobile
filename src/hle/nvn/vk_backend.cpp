@@ -352,7 +352,7 @@ public:
         }
     }
     void Clear() {
-        if (!count_) return;
+        if (!count_ && !used_) { retain_cursor_ = 0; return; }
         count_ = used_ = 0; retain_cursor_ = 0;
         if (++gen_ == 0) {
             for (Slot& s : slots_) { s.gen = 0; s.deleted = false; }
