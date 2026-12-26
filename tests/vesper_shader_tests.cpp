@@ -146,6 +146,25 @@ int main(int argc, char** argv) {
     malformed[1]=2;
     assert(!vesper::DecodeRecipe(malformed,restored));
     {
+        std::map<std::vector<uint32_t>, uint64_t> usage;
+        usage[words] = 17;
+        usage[depth_words] = 4;
+        const auto snapshot = vesper::EncodeUsageSnapshot(usage);
+        assert(!snapshot.empty() && snapshot.size() <= vesper::kUsageMaxBytes / 4);
+        std::map<std::vector<uint32_t>, uint64_t> restored_usage;
+        assert(vesper::DecodeUsageSnapshot(snapshot, restored_usage));
+        assert(restored_usage == usage);
+        auto corrupt_snapshot = snapshot;
+        corrupt_snapshot.back() ^= 1;
+        assert(!vesper::DecodeUsageSnapshot(corrupt_snapshot, restored_usage));
+        auto truncated_snapshot = snapshot;
+        truncated_snapshot.pop_back();
+        assert(!vesper::DecodeUsageSnapshot(truncated_snapshot, restored_usage));
+        auto wrong_version = snapshot;
+        wrong_version[1]++;
+        assert(!vesper::DecodeUsageSnapshot(wrong_version, restored_usage));
+    }
+    {
         vesper::PipelineJournal journal;
         assert(journal.Load(path,"compiler-a",false).empty());
         assert(journal.RecordWords(words));
