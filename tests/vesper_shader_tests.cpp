@@ -13,6 +13,26 @@
 #include <cstdio>
 #include <string>
 using namespace dsr::hle::nvn;
+static void TestFlatMapInsertDuringRetain() {
+    FlatMap<uint32_t> map(32);
+    auto bucket=[](uint64_t key){return size_t((key*0x9E3779B97F4A7C15ull)>>59)&31;};
+    for(uint64_t key=1;key<=4;++key) map.Insert(key,uint32_t(key));
+    size_t examined=0;
+    assert(!map.RetainStep([](uint32_t value){return value!=999;},1,&examined));
+    assert(examined==1);
+    uint64_t inserted=5;
+    while(bucket(inserted)!=0) ++inserted;
+    map.Insert(inserted,999);
+    assert(map.Find(inserted) && *map.Find(inserted)==999);
+    while(!map.RetainStep([](uint32_t value){return value!=999;},3,&examined))
+        assert(examined<=3);
+    // An insertion behind the cursor is deferred, not lost or miscounted.
+    assert(map.Find(inserted) && *map.Find(inserted)==999);
+    assert(map.RetainStep([](uint32_t value){return value!=999;},map.capacity(),&examined));
+    assert(!map.Find(inserted));
+    assert(map.size()==4);
+}
+
 static void TestFlatMapIncrementalRetain() {
     FlatMap<uint32_t> map(16);
     auto bucket=[](uint64_t key){return size_t((key*0x9E3779B97F4A7C15ull)>>60)&15;};
