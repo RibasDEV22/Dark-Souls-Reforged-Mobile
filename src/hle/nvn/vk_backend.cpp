@@ -11056,6 +11056,9 @@ private:
                  (unsigned long long)(geo_seg_size_ >> 20), (unsigned long long)geo_drains_,
                  (unsigned long long)geo_drain_waits_, (unsigned long long)geo_spills_,
                  (unsigned long long)geo_compactions_);
+             LOGI(kTag, "geometry table thinning: %llu slots examined, %llu stale entries removed, %s",
+                  (unsigned long long)geo_thinning_slots_, (unsigned long long)geo_thinning_removed_,
+                  geo_thinning_active_ ? "in progress" : "idle");
             geo_drains_ = geo_drain_waits_ = geo_compactions_ = geo_spills_ = 0;
              geo_thinning_slots_ = geo_thinning_removed_ = 0;
             geo_hits_ = geo_misses_ = geo_bytes_ = geo_volatile_ = 0;
