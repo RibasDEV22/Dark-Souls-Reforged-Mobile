@@ -321,85 +321,72 @@ std::vector<VkFormat> ImageCandidates(int f) {
 template <typename V>
 class FlatMap {
 public:
-    explicit FlatMap(size_t capacity = 1024) { Rehash(capacity); }  // a power of two
+    explicit FlatMap(size_t capacity = 1024) { Rehash(capacity); }
     V* Find(uint64_t key) {
         for (size_t i = Index(key);; i = (i + 1) & mask_) {
             Slot& s = slots_[i];
             if (s.gen != gen_) return nullptr;
-            if (s.key == key) return &s.val;
+            if (!s.deleted && s.key == key) return &s.val;
         }
     }
     V& Insert(uint64_t key, const V& v) {
-        if ((count_ + 1) * 2 > slots_.size()) {
-            if(V* existing=Find(key)) {*existing=v;return *existing;}
-            Rehash(slots_.size() * 2);
-        }
+        if (V* existing = Find(key)) { *existing = v; return *existing; }
+        size_t first_deleted = slots_.size();
         for (size_t i = Index(key);; i = (i + 1) & mask_) {
             Slot& s = slots_[i];
             if (s.gen != gen_) {
-                s.gen = gen_;
-                s.key = key;
-                s.val = v;
-                count_++;
+                if (first_deleted != slots_.size()) {
+                    Slot& dst = slots_[first_deleted];
+                    dst.key = key; dst.val = v; dst.deleted = false; ++count_;
+                    return dst.val;
+                }
+                if ((used_ + 1) * 2 > slots_.size()) {
+                    Rehash(slots_.size() * 2);
+                    return Insert(key, v);
+                }
+                s.gen = gen_; s.key = key; s.val = v; s.deleted = false;
+                ++count_; ++used_;
                 return s.val;
             }
-            if (s.key == key) {
-                s.val = v;
-                return s.val;
-            }
+            if (s.deleted && first_deleted == slots_.size()) first_deleted = i;
         }
     }
     void Clear() {
         if (!count_) return;
-        count_ = 0;
-        if (++gen_ == 0) {  // wrapped: forget every slot for real
-            for (Slot& s : slots_) s.gen = 0;
+        count_ = used_ = 0; retain_cursor_ = 0;
+        if (++gen_ == 0) {
+            for (Slot& s : slots_) { s.gen = 0; s.deleted = false; }
             gen_ = 1;
         }
     }
     size_t size() const { return count_; }
-    // Keeps the entries `keep(value)` accepts (a rebuild: pointers from Find are invalid after it).
     template <typename F>
-    void Retain(F keep) {
-        std::vector<Slot> old;
-        old.swap(slots_);
-        const uint32_t old_gen = gen_;
-        size_t live = 0;
-        for (const Slot& s : old)
-            if (s.gen == old_gen && keep(s.val)) live++;
-        size_t cap = 1024;
-        while (cap < live * 2 + 2) cap *= 2;
-        slots_.assign(cap, Slot{});
-        mask_ = cap - 1;
-        shift_ = 64 - __builtin_ctzll(cap);
-        gen_ = 1;
-        count_ = 0;
-        for (const Slot& s : old)
-            if (s.gen == old_gen && keep(s.val)) Insert(s.key, s.val);
+    bool RetainStep(F keep, size_t budget) {
+        if (slots_.empty()) return true;
+        const size_t end = std::min(slots_.size(), retain_cursor_ + budget);
+        for (; retain_cursor_ < end; ++retain_cursor_) {
+            Slot& s = slots_[retain_cursor_];
+            if (s.gen == gen_ && !s.deleted && !keep(s.val)) { s.deleted = true; --count_; }
+        }
+        if (retain_cursor_ != slots_.size()) return false;
+        retain_cursor_ = 0;
+        return true;
     }
-
 private:
-    struct Slot {
-        uint64_t key = 0;
-        uint32_t gen = 0;
-        V val{};
-    };
+    struct Slot { uint64_t key = 0; uint32_t gen = 0; V val{}; bool deleted = false; };
     std::vector<Slot> slots_;
-    size_t mask_ = 0, count_ = 0;
+    size_t mask_ = 0, count_ = 0, used_ = 0, retain_cursor_ = 0;
     int shift_ = 64;
     uint32_t gen_ = 1;
     size_t Index(uint64_t key) const { return size_t((key * 0x9E3779B97F4A7C15ull) >> shift_); }
     void Rehash(size_t cap) {
-        std::vector<Slot> old;
-        old.swap(slots_);
+        std::vector<Slot> old; old.swap(slots_);
         const uint32_t old_gen = gen_;
         slots_.assign(cap, Slot{});
-        mask_ = cap - 1;
-        shift_ = 64 - __builtin_ctzll(cap);
-        gen_ = 1;
-        count_ = 0;
+        mask_ = cap - 1; shift_ = 64 - __builtin_ctzll(cap);
+        gen_ = 1; count_ = used_ = retain_cursor_ = 0;
         for (const Slot& s : old)
-            if (s.gen == old_gen) Insert(s.key, s.val);
+            if (s.gen == old_gen && !s.deleted) Insert(s.key, s.val);
     }
 };
 
@@ -10223,6 +10210,8 @@ private:
     uint64_t geo_seg_free_after_[kGeoMaxSegs] = {};  // submission after whose completion the segment may be rewritten
     uint64_t geo_drains_ = 0, geo_drain_waits_ = 0, geo_compactions_ = 0, geo_spills_ = 0;
     size_t geo_live_after_thin_ = 0;
+    bool geo_thinning_active_ = false;
+    uint64_t geo_thinning_slots_ = 0, geo_thinning_removed_ = 0;
     bool GeoLive(const GeoEntry& e) const {
         return e.changes >= 2 || e.seg_gen == geo_seg_gen_[std::min<int>(int(e.off / geo_seg_size_), geo_segs_ - 1)];
     }
@@ -10250,10 +10239,23 @@ private:
             // Forgotten copies stay in the table until they are looked up again: thinned out now and then.
             // Only once it has grown well past what was live last time: a rebuild of a big table costs the render
             // thread several ms (done at every segment switch, it made the frames uneven).
-            if (geo_.size() > std::max<size_t>(65536, geo_live_after_thin_ * 3)) {
-                geo_.Retain([this](const GeoEntry& e) { return GeoLive(e); });
-                geo_live_after_thin_ = geo_.size();
-                geo_compactions_++;
+            if (!geo_thinning_active_ &&
+                geo_.size() > std::max<size_t>(65536, geo_live_after_thin_ * 3)) {
+                geo_thinning_active_ = true;
+                geo_thinning_slots_ = geo_thinning_removed_ = 0;
+            }
+            if (geo_thinning_active_) {
+                const size_t before = geo_.size();
+                constexpr size_t kGeoThinSlotsPerSegment = 4096;
+                const bool complete = geo_.RetainStep(
+                    [this](const GeoEntry& e) { return GeoLive(e); }, kGeoThinSlotsPerSegment);
+                geo_thinning_slots_ += kGeoThinSlotsPerSegment;
+                geo_thinning_removed_ += before - geo_.size();
+                if (complete) {
+                    geo_live_after_thin_ = geo_.size();
+                    geo_thinning_active_ = false;
+                    geo_compactions_++;
+                }
             }
         }
         const VkDeviceSize off = VkDeviceSize(geo_cur_seg_) * geo_seg_size_ + geo_seg_off_;
@@ -11055,6 +11057,7 @@ private:
                  (unsigned long long)geo_drain_waits_, (unsigned long long)geo_spills_,
                  (unsigned long long)geo_compactions_);
             geo_drains_ = geo_drain_waits_ = geo_compactions_ = geo_spills_ = 0;
+             geo_thinning_slots_ = geo_thinning_removed_ = 0;
             geo_hits_ = geo_misses_ = geo_bytes_ = geo_volatile_ = 0;
             const uint64_t pre_bytes = prehash_bytes_.exchange(0);
             LOGI(kTag,"geometry prehash: %llu busy lists fell back without waiting",
