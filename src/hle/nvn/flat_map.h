@@ -57,6 +57,7 @@ public:
         }
     }
     size_t size() const { return count_; }
+    size_t capacity() const { return slots_.size(); }
 
     template <typename F>
     bool RetainStep(F keep, size_t budget, size_t* examined = nullptr) {
