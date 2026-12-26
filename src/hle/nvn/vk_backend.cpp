@@ -59,7 +59,8 @@
 #include "common/android_performance.h"
 #include "hle/nvn/backend.h"
 #include "hle/nvn/render_batch_policy.h"
-#include "hle/nvn/stream_memory_policy.h"\n#include "hle/nvn/flat_map.h"
+#include "hle/nvn/stream_memory_policy.h"
+#include "hle/nvn/flat_map.h"
 #include "hle/nvn/async_status_writer.h"
 #include "hle/nvn/vesper_shader/engine.h"
 #include "hle/nvn/vesper_shader/pipeline_recipe.h"
@@ -318,7 +319,8 @@ std::vector<VkFormat> ImageCandidates(int f) {
 // for each of the thousands of entries a frame adds; operator new and free were ~5% of the render thread) and
 // Clear() is O(1) (a generation counter), as the upload cache is emptied at every list and every in-list write.
 // Find()'s pointer is valid until the next Insert().
-// FlatMap is shared with host-side invariant tests.\n
+// FlatMap is shared with host-side invariant tests.
+
 struct VertexFormat {
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t bytes = 0;
