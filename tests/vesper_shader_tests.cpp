@@ -11,8 +11,8 @@
 #include <string>
 using namespace dsr::hle::nvn;
 static void TestFlatMapIncrementalRetain() {
-    FlatMap<uint32_t> map(8);
-    auto bucket=[](uint64_t key){return size_t((key*0x9E3779B97F4A7C15ull)>>61)&7;};
+    FlatMap<uint32_t> map(16);
+    auto bucket=[](uint64_t key){return size_t((key*0x9E3779B97F4A7C15ull)>>60)&15;};
     std::vector<uint64_t> keys;
     for(uint64_t key=0;keys.size()<5;++key) if(bucket(key)==bucket(0)) keys.push_back(key);
     for(size_t i=0;i<keys.size();++i) map.Insert(keys[i],uint32_t(i+10));
