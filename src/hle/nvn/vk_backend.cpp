@@ -9631,11 +9631,21 @@ private:
         for (VkFormat f : j.color_formats) r.colors.push_back(uint32_t(f));
         return vesper::EncodeRecipe(r);
     }
-    void RememberVesperPipeline(const PipelineJob& j) {
-        if (!j.pipeline || j.vesper_recipe.empty() ||
-            vesper_known_recipes_.count(j.vesper_recipe)) return;
+    void RememberVesperPipeline(const PipelineJob& j, uint64_t fast_key) {
+        if (!j.pipeline || j.vesper_recipe.empty()) return;
+        // The fast cache is keyed by this exact 64-bit key. Keep the normalized
+        // recipe beside it so cache hits can be attributed without rebuilding it.
+        vesper_pipeline_recipes_by_hash_[fast_key] = j.vesper_recipe;
+        if (vesper_known_recipes_.count(j.vesper_recipe)) return;
         if (vesper_pipeline_journal_.RecordWords(j.vesper_recipe))
             vesper_known_recipes_.insert(j.vesper_recipe);
+    }
+    void RecordVesperPipelineUse(uint64_t fast_key) {
+        const auto it = vesper_pipeline_recipes_by_hash_.find(fast_key);
+        if (it == vesper_pipeline_recipes_by_hash_.end()) return;
+        uint64_t& count = vesper_pipeline_usage_[it->second];
+        if (count != UINT64_MAX) ++count;
+        ++vesper_pipeline_usage_total_;
     }
     bool RestoreVesperJob(const vesper::PipelineRecipe& r, PipelineJob& j) {
         if (bool(r.dynamic_rate) != (set_rate_ != nullptr) ||
@@ -9835,7 +9845,7 @@ private:
         pipelines_[e.first] = p;
         if (p) {
             pipelines_fast_.Insert(h, p);
-            RememberVesperPipeline(j);
+            RememberVesperPipeline(j, h);
         }
         compiling_.erase(h);
         return p;
@@ -9862,7 +9872,10 @@ private:
         for (size_t i = 0; i < color_formats.size(); i++) fk.Add(&st_.blend[i], sizeof(BlendStateObj));
         fk.Add(layout);
         pipeline_pending_ = false;
-        if (const VkPipeline* fast = pipelines_fast_.Find(fk.h)) return *fast;
+        if (const VkPipeline* fast = pipelines_fast_.Find(fk.h)) {
+            RecordVesperPipelineUse(fk.h);
+            return *fast;
+        }
         auto running = compiling_.find(fk.h);
         if (running != compiling_.end()) {
             VkPipeline p = FinishCompile(fk.h, running->second);
@@ -9871,6 +9884,7 @@ private:
                 pipeline_waits_++;
                 pending_key_ = fk.h;
             }
+            if (p) RecordVesperPipelineUse(fk.h);
             return p;
         }
         std::vector<uint32_t> key;
@@ -9897,6 +9911,7 @@ private:
         auto it = pipelines_.find(key);
         if (it != pipelines_.end()) {
             pipelines_fast_.Insert(fk.h, it->second);
+            RecordVesperPipelineUse(fk.h);
             return it->second;
         }
 
@@ -9964,6 +9979,8 @@ private:
                 vesper_warm_pipelines_.erase(warm); // ownership transfers to the normal cache
                 pipelines_[key] = p;
                 pipelines_fast_.Insert(fk.h, p);
+                vesper_pipeline_recipes_by_hash_[fk.h] = j.vesper_recipe;
+                RecordVesperPipelineUse(fk.h);
                 if (++vesper_pipeline_hits_ <= 4 || vesper_pipeline_hits_ % 32 == 0)
                     LOGI(kTag, "Vesper pipeline reuse: %llu hits, %zu warm handles remaining",
                          (unsigned long long)vesper_pipeline_hits_, vesper_warm_pipelines_.size());
@@ -10011,7 +10028,8 @@ private:
             pipelines_[key] = pipeline;
             if (pipeline) {
                 pipelines_fast_.Insert(fk.h, pipeline);
-                RememberVesperPipeline(j);
+                RememberVesperPipeline(j, fk.h);
+                RecordVesperPipelineUse(fk.h);
             }
         }
         if (pipeline && pipelines_.size() <= 8)
@@ -13996,6 +14014,11 @@ private:
     vesper::PipelineJournal vesper_pipeline_journal_;
     std::set<std::vector<uint32_t>> vesper_known_recipes_;
     std::map<std::vector<uint32_t>, VkPipeline> vesper_warm_pipelines_;
+    // Render-thread-only usage telemetry; no allocations or file I/O on a cache hit
+    // beyond the first recipe association for a newly created pipeline.
+    std::unordered_map<uint64_t, std::vector<uint32_t>> vesper_pipeline_recipes_by_hash_;
+    std::map<std::vector<uint32_t>, uint64_t> vesper_pipeline_usage_;
+    uint64_t vesper_pipeline_usage_total_ = 0;
     uint64_t vesper_pipeline_hits_ = 0;
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     int new_pipelines_ = 0;
