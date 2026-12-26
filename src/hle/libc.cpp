@@ -123,8 +123,17 @@ const LibcEntry kDirect[] = {
     // ctype
     C(tolower, i_i), C(toupper, i_i), C(isupper, i_i), C(islower, i_i), C(isspace, i_i), C(isalnum, i_i),
     C(isalpha, i_i), C(iscntrl, i_i), C(ispunct, i_i), C(isxdigit, i_i),
-    // formatted I/O (variadic: identical AAPCS64 convention on both sides)
-    P(sprintf), P(snprintf), P(vsnprintf), P(vsprintf), P(sscanf), P(swprintf), P(fscanf),
+    // Formatted I/O: Windows uses the explicit guest printf bridges.
+    P(sprintf), P(snprintf), P(vsnprintf), P(vsprintf), P(sscanf),
+#if defined(_WIN32)
+    // MinGW also exposes the legacy swprintf overload without a count.
+    // Select the standard sized signature before TypedTarget deduction;
+    // the desktop wide-printf bridge handles the guest character layout.
+    C(swprintf, int (*)(wchar_t*, size_t, const wchar_t*, ...)),
+#else
+    P(swprintf),
+#endif
+    P(fscanf),
     // stdio on host FILE* handles (opaque to the guest)
     #if defined(_WIN32)
     {"fopen",DSR_HLE_TARGET(dsr::desktop::guest_libc::OpenFile)},
