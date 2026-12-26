@@ -9720,28 +9720,28 @@ private:
         for (const auto& words : recipes) vesper_known_recipes_.insert(words);
         // Avoid repeated expensive work when the device is recovering from a driver fault.
         if (generation_ != 1 || recipes.empty()) return;
-        // All known compatible recipes are processed. Limit only retained live
-        // handles, not compilation: further pipelines populate the driver cache.
+        // Journal order is first-seen order, a useful first-use approximation.
+        // Bound startup compilation to the number of handles we can retain. Remaining
+        // recipes stay in the journal and compile on demand through the async path.
         const uint32_t total=uint32_t(recipes.size());
         uint32_t done=0, ready=0;
         vesper::Progress(3,0,total);
         for (const auto& words : recipes) {
-            if (Lost()) break;
+            if (Lost() || vesper_warm_pipelines_.size() >= vesper::kPipelineRetainedLimit) break;
             vesper::PipelineRecipe r;
             PipelineJob j;
             if (!vesper_warm_pipelines_.count(words) && vesper::DecodeRecipe(words,r) && RestoreVesperJob(r,j)) {
                 BuildPipeline(j);
                 if (j.pipeline) {
-                    if (vesper_warm_pipelines_.size()<vesper::kPipelineRetainedLimit)
-                        vesper_warm_pipelines_.emplace(words,j.pipeline);
-                    else vkDestroyPipeline(device_,j.pipeline,nullptr);
+                    vesper_warm_pipelines_.emplace(words,j.pipeline);
                     ++ready;
                 } else NoteLost(j.result,"Vesper pipeline warmup");
             }
             vesper::Progress(3,++done,total);
         }
-        LOGI(kTag,"Vesper Shader Engine: %u graphics pipelines compiled/verified, %zu live (%u/%zu recipes processed)",
-             ready,vesper_warm_pipelines_.size(),done,recipes.size());
+        const bool capped = vesper_warm_pipelines_.size() >= vesper::kPipelineRetainedLimit && done < total;
+        LOGI(kTag,"Vesper Shader Engine: %u graphics pipelines compiled/verified, %zu live (%u/%zu recipes processed%s)",
+             ready,vesper_warm_pipelines_.size(),done,recipes.size(),capped?", startup limit reached":"");
     }
 
     // Background compilers: a few threads taking jobs in order.
