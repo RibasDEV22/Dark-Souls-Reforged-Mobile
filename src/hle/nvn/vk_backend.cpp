@@ -10112,7 +10112,7 @@ private:
     VkDeviceSize geo_seg_off_ = 0;
     uint32_t geo_seg_gen_[kGeoMaxSegs] = {};
     uint64_t geo_seg_free_after_[kGeoMaxSegs] = {};  // submission after whose completion the segment may be rewritten
-    uint64_t geo_drains_ = 0, geo_drain_waits_ = 0, geo_compactions_ = 0;
+    uint64_t geo_drains_ = 0, geo_drain_waits_ = 0, geo_compactions_ = 0, geo_spills_ = 0;
     size_t geo_live_after_thin_ = 0;
     bool GeoLive(const GeoEntry& e) const {
         return e.changes >= 2 || e.seg_gen == geo_seg_gen_[std::min<int>(int(e.off / geo_seg_size_), geo_segs_ - 1)];
@@ -10124,11 +10124,11 @@ private:
         if (geo_seg_off_ + need > geo_seg_size_) {
             const int next = (geo_cur_seg_ + 1) % geo_segs_;
             if (geo_seg_free_after_[next] > completed_seq_) {
-                // Rare (copies filling a segment and a half within one list): the GPU must be done with it first.
-                if (geo_seg_free_after_[next] > submit_seq_) Flush();
-                WaitGpuIdle();
-                geo_drain_waits_++;
-                *stalled = true;
+                // The next segment is still owned by an in-flight submission. Do not idle the
+                // whole queue for a cache miss: stream this range through the current slot instead.
+                // UploadCached() bounds that spill by the existing per-slot stream and its fences.
+                ++geo_spills_;
+                return VK_WHOLE_SIZE;
             }
             geo_cur_seg_ = next;
             geo_seg_off_ = 0;
@@ -10939,12 +10939,13 @@ private:
         prehash_used_ = prehash_inline_ = 0;
         if (geo_buf_) {
             LOGI(kTag, "geometry cache: %llu reused, %llu copied (%.1f MB), %llu volatile (streamed); segment %d of %d "
-                 "(%llu MB each), %llu emptied ahead, %llu waits for the GPU, %llu table thinnings",
+                 "(%llu MB each), %llu emptied ahead, %llu waits for the GPU, %llu spill-to-stream fallbacks, %llu table thinnings",
                  (unsigned long long)geo_hits_, (unsigned long long)geo_misses_, geo_bytes_ / 1048576.0,
                  (unsigned long long)geo_volatile_, geo_cur_seg_ + 1, geo_segs_,
                  (unsigned long long)(geo_seg_size_ >> 20), (unsigned long long)geo_drains_,
-                 (unsigned long long)geo_drain_waits_, (unsigned long long)geo_compactions_);
-            geo_drains_ = geo_drain_waits_ = geo_compactions_ = 0;
+                 (unsigned long long)geo_drain_waits_, (unsigned long long)geo_spills_,
+                 (unsigned long long)geo_compactions_);
+            geo_drains_ = geo_drain_waits_ = geo_compactions_ = geo_spills_ = 0;
             geo_hits_ = geo_misses_ = geo_bytes_ = geo_volatile_ = 0;
             const uint64_t pre_bytes = prehash_bytes_.exchange(0);
             LOGI(kTag,"geometry prehash: %llu busy lists fell back without waiting",
