@@ -277,7 +277,8 @@ void SuspendPairWatches(){
     ResetLocalEntityRepair();animation::pair_clip::CancelAllPlayback();
     for(size_t i=0;i<remote.size();++i){
         auto& n=remote[i];
-        if(n.pairWatch.start>=0||n.pairInbox.entry.Valid())ReleasePairWatch(i,n,true);
+        if(n.pairWatch.start>=0||n.pairInbox.entry.Valid()||n.victimAlignment.active||n.pendingVictimOccurrence)
+            ReleasePairWatch(i,n,true);
         n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;n.pairFallbackConfirmed=false;
         n.animation.recipientEchoes={};
     }
@@ -3365,6 +3366,9 @@ void TickNetwork(const Runtime& rt){
                 if(pairAccepted&&inbox.instance!=previousInstance){peer.pendingVictimOccurrence=0;peer.victimAlignment.Cancel();}
                 if(pairAccepted&&hit.pair.Local()==1&&hit.pair.Remote()==2&&
                    hit.hasInitialVictimPose&&hit.initialVictimPose.Valid()&&
+                   !inbox.closed&&!inbox.matched&&
+                   inbox.instance>peer.victimAlignment.consumed&&
+                   !(peer.pairFallbackExplicit&&peer.pairFallbackInstance==inbox.instance)&&
                    peer.pendingVictimOccurrence!=inbox.instance){
                     peer.pendingVictimPose=hit.initialVictimPose;
                     peer.pendingVictimOccurrence=inbox.instance;
@@ -3586,7 +3590,7 @@ void TickNetwork(const Runtime& rt){
         // An unreadable map can be a transient load; suspend writes, but
         // still remove expired or disconnected actors if ownership is proven.
         if(!map&&enabled&&in.generation>0&&now-in.at<std::chrono::milliseconds(1500)&&Owned(heap,w,a)){
-            combat::Suspend(index);animation::SuspendRemote(index);++count;n.ResetMotion();continue;
+            ReleasePairWatch(index,n,true);combat::Suspend(index);animation::SuspendRemote(index);++count;n.ResetMotion();continue;
         }
         if(a.entity&&(!Owned(heap,w,a)||a.spawned==Clock::time_point{}||!fresh||n.generation!=in.generation||a.role!=in.role||a.local!=w.local||a.map!=*map)){
             RetireRemote(rt,heap,w,index,n);if(a.entity){++count;continue;}
@@ -3660,7 +3664,7 @@ void TickNetwork(const Runtime& rt){
         const auto pairEvidence=pair.Evidence();
         const auto pairNow=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
         if(n.pairWatch.start>=0){
-            if(nativePairOwned||localEntityOwned||resetting||n.pairReceiptEpoch!=combat::receiptEpoch.load()||
+            if(!actionReady||nativePairOwned||localEntityOwned||resetting||n.pairReceiptEpoch!=combat::receiptEpoch.load()||
                n.watchLocalComponent!=Component(heap,w.local)||
                n.watchRemoteComponent!=Component(heap,a.entity)){
                 ReleasePairWatch(index,n,true);++pairClipUnconfirmed;
@@ -3732,11 +3736,14 @@ void TickNetwork(const Runtime& rt){
         const bool explicitPair=inbox.entry.Valid()&&!inbox.closed&&!inbox.matched;
         const bool possibleReaction=!nativePairOwned&&!localEntityOwned&&!explicitPair&&animation::pair_clip::HasSpecialSource(v);
         const bool freshPairPhase=explicitPair&&(inbox.PhaseFresh(0,pairNow)||inbox.PhaseFresh(1,pairNow));
-        if((freshPairPhase||possibleReaction)&&now>=n.nextPairProbe){
+        if(actionReady&&(freshPairPhase||possibleReaction)&&now>=n.nextPairProbe){
             n.nextPairProbe=now+std::chrono::milliseconds(50);
             const auto tryPair=[&](){
                 using namespace animation::pair_clip;
-                if(nativePairOwned||localEntityOwned||resetting||std::any_of(remote.begin(),remote.end(),[&](const NetActor& peer){return peer.pairWatch.Busy(pairNow);}))
+                if(nativePairOwned||localEntityOwned||resetting||std::any_of(remote.begin(),remote.end(),[&](const NetActor& peer){
+                    return peer.pairWatch.Busy(pairNow)||(peer.actor.entity&&peer.actor.entity!=a.entity&&
+                        animation::native_pair::Read(rt,heap,w.local,peer.actor.entity));
+                }))
                     return RejectPairProbe(PairProbeReject::Busy);
                 const auto sampleAge=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-in.at).count();
                 if(!Fresh(sampleAge,300))return RejectPairProbe(PairProbeReject::Age);
@@ -3881,15 +3888,17 @@ void TickNetwork(const Runtime& rt){
                     n.watchLocalId=plan.recipient;n.watchLocalSlot=28;
                     n.watchRemoteId=source.id;n.watchRemoteSlot=remoteTrack.slot;
                     n.watchLocalComponent=graph.component;n.watchRemoteComponent=Component(heap,a.entity);
-                    n.pairWatch.Begin(remoteTrack.token,pairNow);
+                    const auto submittedAt=combat::GuardStamp(Clock::now());
+                    n.pairWatch.Begin(remoteTrack.token,submittedAt);
                     if(result==PlayResult::Submitted&&explicitPair&&selectedPhase==0&&
                        n.pendingVictimOccurrence==occurrence){
                         Pose localPose{};
-                        if(ReadPose(heap,w.local,localPose)){
+                        if(n.watchLocalComponent&&n.watchLocalComponent==Component(heap,w.local)&&
+                           ReadPose(heap,w.local,localPose)&&n.watchLocalComponent==Component(heap,w.local)){
                             animation::pair_alignment::Transform origin{};
                             origin.position={localPose.position[0],localPose.position[1],localPose.position[2]};
                             origin.yaw=localPose.rotation[1];
-                            n.victimAlignment.Begin(occurrence,pairNow,origin,n.pendingVictimPose);
+                            n.victimAlignment.Begin(occurrence,submittedAt,origin,n.pendingVictimPose);
                         }
                         n.pendingVictimOccurrence=0;
                     }
@@ -3898,34 +3907,49 @@ void TickNetwork(const Runtime& rt){
             tryPair();
         }
         if(n.victimAlignment.active){
-            if(nativePairOwned||localEntityOwned||resetting||
+            const auto alignmentNow=combat::GuardStamp(Clock::now());
+            const bool otherNativePair=animation::native_pair::ReadEntity(rt,heap,w.local)||
+                std::any_of(remote.begin(),remote.end(),[&](const NetActor& peer){
+                    return peer.actor.entity&&animation::native_pair::Read(rt,heap,w.local,peer.actor.entity);
+                });
+            if(!actionReady||nativePairOwned||localEntityOwned||resetting||otherNativePair||
+               !netEnabled.load()||resetPending.load()||
                n.pairReceiptEpoch!=combat::receiptEpoch.load()||
                n.pairInbox.closed||n.pairInbox.matched||
                n.pairInbox.instance!=n.victimAlignment.consumed||
-               !n.pairWatch.Owns(pairNow)){
+               !n.pairWatch.Owns(alignmentNow)){
                 n.victimAlignment.Cancel();
             }else{
                 Pose actualLocal{};
                 animation::pair_alignment::Transform sample{};
-                if(!ReadPose(heap,w.local,actualLocal)){
+                const auto component=Component(heap,w.local);
+                const auto transform=component?heap.Read<uintptr_t>(component+0x20):0;
+                const auto stillOwned=[&](){
+                    return component&&transform&&component==n.watchLocalComponent&&
+                        Component(heap,w.local)==component&&heap.Read<uintptr_t>(component+0x20)==transform&&
+                        n.watchRemoteComponent&&Component(heap,a.entity)==n.watchRemoteComponent&&
+                        netEnabled.load()&&!resetPending.load()&&resetStage.load()<=0&&
+                        n.pairReceiptEpoch==combat::receiptEpoch.load()&&heap.Read<int32_t>(w.local+0x388)>0;
+                };
+                if(!stillOwned()||!ReadPose(heap,w.local,actualLocal)||!stillOwned()){
                     n.victimAlignment.Cancel();
-                }else if(n.victimAlignment.Sample(pairNow,sample)){
+                }else if(n.victimAlignment.Sample(alignmentNow,sample)){
                     alignas(16) auto pos=actualLocal.position;
                     alignas(16) auto rot=actualLocal.rotation;
                     for(size_t k=0;k<3;++k)pos[k]=sample.position[k];
                     rot[1]=sample.yaw;
                     // Only the initial bounded window owns these writes.
                     // Recheck the local component before each native setter.
-                    if(n.watchLocalComponent&&n.watchLocalComponent==Component(heap,w.local)){
+                    if(stillOwned()){
                         Call(rt,kSetPosition,w.local,pos.data());
-                        if(n.watchLocalComponent==Component(heap,w.local))
+                        if(stillOwned())
                             Call(rt,kSetRotation,w.local,rot.data());
                         else n.victimAlignment.Cancel();
                     }else n.victimAlignment.Cancel();
                 }
             }
         }
-        const bool independentHold=n.pairWatch.Owns(pairNow);
+        const bool independentHold=n.pairWatch.Owns(combat::GuardStamp(Clock::now()));
         if(nativePairOwned){
             const auto& observed=pair?pair:entityPair.pair;
             const auto param=observed?observed.param:entityClaim.source.param;

@@ -2,6 +2,7 @@
 #include "runtime/mimic_motion/motion_engine.h"
 #include "runtime/mimic_animation/action_events.h"
 #include "runtime/mimic_animation/pair_clip_policy.h"
+#include "runtime/mimic_animation/pair_alignment.h"
 namespace pc=dsr::player_mimic::animation::pair_clip;
 static_assert(pc::EntryFromInitiator({10,0x0201}));
 constexpr bool RecipientEchoTests(){
@@ -383,6 +384,32 @@ static_assert(!ResolvedSpecialAction(123,123,1,false,true,.2f,1.f));
 #include <iostream>
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "failed at " << __LINE__ << ": " << #condition << '\n'; return EXIT_FAILURE; } } while(false)
 int main(){
+    {
+        namespace pa=dsr::player_mimic::animation::pair_alignment;
+        pa::Alignment alignment{};
+        const pa::Transform from{{0.f,0.f,0.f},3.1f},to{{1.f,0.f,0.f},-3.1f};
+        pa::Transform out{};
+        CHECK(alignment.Begin(1,1000,from,to));
+        CHECK(!alignment.Sample(1000,out)&&alignment.active);
+        CHECK(alignment.Sample(1050,out));
+        CHECK(std::abs(out.position[0]-.5f)<.001f);
+        CHECK(std::abs(std::abs(out.yaw)-3.14159265f)<.001f);
+        CHECK(!alignment.Sample(1050,out)&&alignment.active);
+        CHECK(alignment.Sample(1100,out)&&!alignment.active);
+        CHECK(std::abs(out.position[0]-1.f)<.001f&&std::abs(out.yaw-to.yaw)<.001f);
+        CHECK(!alignment.Sample(1101,out)&&!alignment.Begin(1,1200,from,to));
+        CHECK(alignment.Begin(2,1200,from,to));
+        CHECK(alignment.Sample(1250,out));
+        CHECK(!alignment.Sample(1249,out)&&!alignment.active);
+        CHECK(!alignment.Begin(2,1300,from,to));
+        CHECK(alignment.Begin(3,1300,from,to));
+        CHECK(!alignment.Sample(1501,out)&&!alignment.active);
+        CHECK(alignment.Begin(4,1600,from,to));
+        alignment.Cancel();
+        CHECK(!alignment.Sample(1650,out)&&!alignment.Begin(4,1700,from,to));
+        const pa::Transform tooFar{{3.f,0.f,0.f},0.f};
+        CHECK(!alignment.Begin(5,1800,from,tooFar));
+    }
     {
     namespace mot=dsr::player_mimic::motion;
     mot::AdaptiveDelay stable;
