@@ -35,7 +35,8 @@ static void TestFlatMapIncrementalRetain() {
     assert(map.Find(7) && *map.Find(7)==42);
 }
 
-int main(int argc, char** argv) {\n    TestFlatMapIncrementalRetain();
+int main(int argc, char** argv) {
+    TestFlatMapIncrementalRetain();
     assert(argc == 2);
     {
         using namespace dsr::reforged_water;
