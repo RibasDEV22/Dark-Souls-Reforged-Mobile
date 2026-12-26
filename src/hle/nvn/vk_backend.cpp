@@ -10170,24 +10170,6 @@ private:
             // Forgotten copies stay in the table until they are looked up again: thinned out now and then.
             // Only once it has grown well past what was live last time: a rebuild of a big table costs the render
             // thread several ms (done at every segment switch, it made the frames uneven).
-            if (!geo_thinning_active_ &&
-                geo_.size() > std::max<size_t>(65536, geo_live_after_thin_ * 3)) {
-                geo_thinning_active_ = true;
-                geo_thinning_slots_ = geo_thinning_removed_ = 0;
-            }
-            if (geo_thinning_active_) {
-                const size_t before = geo_.size();
-                constexpr size_t kGeoThinSlotsPerSegment = 4096;
-                const bool complete = geo_.RetainStep(
-                    [this](const GeoEntry& e) { return GeoLive(e); }, kGeoThinSlotsPerSegment);
-                geo_thinning_slots_ += kGeoThinSlotsPerSegment;
-                geo_thinning_removed_ += before - geo_.size();
-                if (complete) {
-                    geo_live_after_thin_ = geo_.size();
-                    geo_thinning_active_ = false;
-                    geo_compactions_++;
-                }
-            }
         }
         const VkDeviceSize off = VkDeviceSize(geo_cur_seg_) * geo_seg_size_ + geo_seg_off_;
         geo_seg_off_ += need;
@@ -10263,6 +10245,26 @@ private:
         // Cancel speculative work; never spin waiting for it on the render
         // thread. If a worker still owns the array, retain it and hash current
         // ranges inline. Late results are unreachable through the cleared index.
+        // Advance geometry-table cleanup once per guest list, not only when a
+        // segment wraps. This guarantees progress even on scenes with low cache churn.
+        if (!geo_thinning_active_ &&
+            geo_.size() > std::max<size_t>(65536, geo_live_after_thin_ * 3)) {
+            geo_thinning_active_ = true;
+            geo_thinning_slots_ = geo_thinning_removed_ = 0;
+        }
+        if (geo_thinning_active_) {
+            const size_t before = geo_.size();
+            constexpr size_t kGeoThinSlotsPerList = 1024;
+            const bool complete = geo_.RetainStep(
+                [this](const GeoEntry& e) { return GeoLive(e); }, kGeoThinSlotsPerList);
+            geo_thinning_slots_ += std::min<size_t>(kGeoThinSlotsPerList, 1u << 20);
+            geo_thinning_removed_ += before - geo_.size();
+            if (complete) {
+                geo_live_after_thin_ = geo_.size();
+                geo_thinning_active_ = false;
+                geo_compactions_++;
+            }
+        }
         std::unique_lock<std::mutex> publish(prehash_mutex_);
         prehash_next_.store(kNoMoreJobs);
         geo_used_prev_.swap(geo_used_now_);
