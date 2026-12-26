@@ -1,5 +1,6 @@
 #pragma once
 #include "hle/nvn/vesper_shader/engine.h"
+#include <map>
 
 // A canonical graphics-pipeline recipe, not a Vulkan handle or an ABI dump.
 // The codec stays host-testable without Vulkan headers. Values are the exact
@@ -99,4 +100,61 @@ struct PipelineCodec {
     }
 };
 using PipelineJournal = Journal<PipelineCodec>;
+
+// Bounded, host-testable usage snapshot. Counts are cumulative; recipe order is
+// deterministic so equal-frequency entries retain a stable ranking.
+inline constexpr uint32_t kUsageMagic = 0x56535531u; // "VSU1"
+inline constexpr uint32_t kUsageVersion = 1;
+inline constexpr size_t kUsageMaxEntries = 512;
+inline constexpr size_t kUsageMaxBytes = 2 * 1024 * 1024;
+inline std::vector<uint32_t> EncodeUsageSnapshot(
+        const std::map<std::vector<uint32_t>, uint64_t>& usage) {
+    std::vector<std::pair<std::vector<uint32_t>, uint64_t>> ranked;
+    ranked.reserve(usage.size());
+    for (const auto& entry : usage) {
+        PipelineRecipe recipe;
+        if (entry.second && DecodeRecipe(entry.first, recipe))
+            ranked.push_back(entry);
+    }
+    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+        if (a.second != b.second) return a.second > b.second;
+        return a.first < b.first;
+    });
+    if (ranked.size() > kUsageMaxEntries) ranked.resize(kUsageMaxEntries);
+    std::vector<uint32_t> words{kUsageMagic, kUsageVersion, uint32_t(ranked.size())};
+    for (const auto& [recipe, count] : ranked) {
+        if (words.size() + 3 + recipe.size() + 1 > kUsageMaxBytes / sizeof(uint32_t)) return {};
+        words.push_back(uint32_t(count));
+        words.push_back(uint32_t(count >> 32));
+        words.push_back(uint32_t(recipe.size()));
+        words.insert(words.end(), recipe.begin(), recipe.end());
+    }
+    words.push_back(Checksum(words.data(), words.size()));
+    return words;
+}
+inline bool DecodeUsageSnapshot(const std::vector<uint32_t>& words,
+                                std::map<std::vector<uint32_t>, uint64_t>& usage) {
+    if (words.size() < 4 || words.size() > kUsageMaxBytes / sizeof(uint32_t) ||
+        words[0] != kUsageMagic || words[1] != kUsageVersion ||
+        words[2] > kUsageMaxEntries || Checksum(words.data(), words.size()-1) != words.back())
+        return false;
+    std::map<std::vector<uint32_t>, uint64_t> decoded;
+    size_t pos = 3;
+    for (uint32_t i = 0; i < words[2]; ++i) {
+        if (words.size() - pos < 4) return false;
+        const uint64_t count = uint64_t(words[pos]) | (uint64_t(words[pos+1]) << 32);
+        const uint32_t size = words[pos+2];
+        pos += 3;
+        if (!count || size < PipelineCodec::MinWords || size > PipelineCodec::MaxWords ||
+            size > words.size() - pos - 1) return false;
+        std::vector<uint32_t> recipe(words.begin()+pos, words.begin()+pos+size);
+        PipelineRecipe decoded_recipe;
+        if (!DecodeRecipe(recipe, decoded_recipe) || !decoded.emplace(std::move(recipe), count).second)
+            return false;
+        pos += size;
+    }
+    if (pos != words.size()-1) return false;
+    usage = std::move(decoded);
+    return true;
+}
 } // namespace dsr::hle::nvn::vesper
