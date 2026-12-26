@@ -2293,6 +2293,9 @@ private:
             if (pl) vkDestroyPipeline(d, pl, nullptr);
         vesper_warm_pipelines_.clear();
         vesper_known_recipes_.clear();
+        // Vulkan handles and their fast hashes are device-generation local.
+        // Keep recipe totals, but discard associations before a renderer rebuild.
+        vesper_pipeline_recipes_by_hash_.clear();
         vesper_pipeline_journal_.Stop();
         for (auto& [h, e] : compiling_)  // finished in the background, not yet taken into pipelines_
             if (e.second->done.load(std::memory_order_acquire) && e.second->pipeline)
@@ -9644,8 +9647,8 @@ private:
         const auto it = vesper_pipeline_recipes_by_hash_.find(fast_key);
         if (it == vesper_pipeline_recipes_by_hash_.end()) return;
         uint64_t& count = vesper_pipeline_usage_[it->second];
-        if (count != UINT64_MAX) ++count;
-        ++vesper_pipeline_usage_total_;
+        if (count != ~uint64_t{0}) ++count;
+        if (vesper_pipeline_usage_total_ != ~uint64_t{0}) ++vesper_pipeline_usage_total_;
     }
     bool RestoreVesperJob(const vesper::PipelineRecipe& r, PipelineJob& j) {
         if (bool(r.dynamic_rate) != (set_rate_ != nullptr) ||
