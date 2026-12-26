@@ -10068,7 +10068,9 @@ private:
                 vesper_warm_pipelines_.erase(warm); // ownership transfers to the normal cache
                 pipelines_[key] = p;
                 pipelines_fast_.Insert(fk.h, p);
-                vesper_pipeline_recipes_by_hash_[fk.h] = j.vesper_recipe;
+                if (vesper_pipeline_recipes_by_hash_.size() < vesper::kUsageMaxEntries ||
+                    vesper_pipeline_recipes_by_hash_.count(fk.h))
+                    vesper_pipeline_recipes_by_hash_[fk.h] = j.vesper_recipe;
                 RecordVesperPipelineUse(fk.h);
                 if (++vesper_pipeline_hits_ <= 4 || vesper_pipeline_hits_ % 32 == 0)
                     LOGI(kTag, "Vesper pipeline reuse: %llu hits, %zu warm handles remaining",
