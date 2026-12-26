@@ -113,13 +113,13 @@ struct NativeContactScope {
     impact::Change recovered{};
     impact::Feedback feedback{};
     uintptr_t recoveredProfile=0;
-    bool impactCaptured=false,impactJournaled=false;
+    bool impactCaptured=false,impactJournaled=false,ordinaryImpactAllowed=false;
     NativeContactScope* previous=nullptr;
     static inline thread_local NativeContactScope* current=nullptr;
     NativeContactScope(uintptr_t v,uintptr_t a,const void* payload,const Binding& b,bool enabled,bool pairDispatch=false,
-                       animation::CriticalObservation prior={}):
+                       animation::CriticalObservation prior={},bool ordinaryImpact=false):
         key{enabled?v:0,enabled?a:0,reinterpret_cast<uintptr_t>(payload),pairDispatch},
-        binding(b),priorReaction(prior),previous(current){current=this;}
+        binding(b),priorReaction(prior),ordinaryImpactAllowed(ordinaryImpact),previous(current){current=this;}
     ~NativeContactScope(){current=previous;}
     NativeContactScope(const NativeContactScope&)=delete;
     NativeContactScope& operator=(const NativeContactScope&)=delete;
@@ -401,6 +401,36 @@ inline bool LocalHpProtected(const Runtime& rt,const Heap& heap,uintptr_t victim
         worldFlags||flag(rt.main.Addr(0x22cf658))||flag(rt.main.Addr(0x22cf661)),
         (heap.Read<uint8_t>(controller+0xa0)&4u)!=0,
         bytes&&(bytes[0x179]||bytes[0x17a]),effectProtected);
+}
+// Frame-thread completion of an ordinary, locally witnessed impact.
+// The validated network receipt owns its amount only if local Apply had
+// no amount. No forced animation or replay of a native descriptor.
+inline bool RecoverReceiptStability(const Runtime& rt,const Heap& heap,const Binding& b,
+                                    uintptr_t victim,const impact::Feedback& witness,int32_t amount,
+                                    impact::Feedback& result){
+    if(amount<=0||!witness.receiptStabilityEligible)return false;
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||live.local!=victim||live.manager!=b.manager||!LiveOnlineBinding(b)||
+       !RegisteredMimic(rt,heap,live,b.actor,b.profile,b.key)||
+       heap.Read<int32_t>(victim+0x388)<=0||animation::native_pair::ReadNode(heap,victim).address||
+       animation::ReadActiveCritical(heap,victim).Valid())return false;
+    uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
+    uint8_t worldFlags=0,stabilityGate=0;
+    std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
+    std::memcpy(&stabilityGate,reinterpret_cast<const void*>(rt.main.Addr(0x22cf65a)),1);
+    const auto hpFlags=heap.Read<uint32_t>(victim+0x4b0);
+    const bool protectedNow=stabilityGate||(hpFlags&(1u<<10))||
+        LocalHpProtected(rt,heap,victim,nullptr,hpFlags,targetFlags,worldFlags);
+    const auto current=heap.Read<int32_t>(victim+0x398),cap=heap.Read<int32_t>(victim+0x39c);
+    const auto expected=impact::ReceiptStability(witness,current,cap,amount,protectedNow);
+    if(expected==current)return false;
+    Write<int32_t>(victim+0x398,expected);
+    if(heap.Read<int32_t>(victim+0x398)!=expected)return false;
+    result.stabilityBefore=current;result.stabilityAfter=expected;
+    result.stabilityRecovered=true;
+    ++impactReceiptStabilityRecovered;
+    if(impact::CrossedBalance(current,expected,cap))++impactReceiptBalanceCrossed;
+    return true;
 }
 inline void Capture(const Runtime& rt,const Heap& heap,uintptr_t victim,const void* payload,uintptr_t flags){
     lastMode=uint32_t(flags);
@@ -713,7 +743,8 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
         // Do not make Apply sample a different animation occurrence in the
         // middle of an already authorized incoming native contact.
         NativeContactScope contact(victim,attacker,payload,accepted,incomingPvp||outgoingPvp,false,
-            (incomingPvp||outgoingPvp)?animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{});
+            (incomingPvp||outgoingPvp)?animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{},
+            incomingPvp&&!(mode&1u)&&!canAdmit);
         const int32_t localHpBefore=incomingPvp?heap.Read<int32_t>(victim+0x388):0;
         const int32_t stabilityBefore=incomingPvp?heap.Read<int32_t>(victim+0x398):0;
         original(incomingPvp&&OnlineHit(authority)?IncomingProcessMode(mode,admitPair):
@@ -724,6 +755,9 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
             feedback.calculatedImpact=std::max(feedback.calculatedImpact,CalculatedWord(payload,0x190));
             feedback.stabilityBefore=stabilityBefore;
             feedback.stabilityAfter=heap.Read<int32_t>(victim+0x398);
+            if(feedback.calculatedImpact>0||feedback.stabilityBefore!=feedback.stabilityAfter||
+               feedback.stabilityRecovered||heap.Read<int32_t>(victim+0x39c)!=feedback.stabilityCap)
+                feedback.receiptStabilityEligible=false;
             uint32_t targetFlags=0;std::memcpy(&targetFlags,reinterpret_cast<const void*>(victim+0x275),4);
             uint8_t worldFlags=0;std::memcpy(&worldFlags,reinterpret_cast<const void*>(rt.main.Addr(0x22cf662)),1);
             const auto hpFlags=heap.Read<uint32_t>(victim+0x4b0);
@@ -951,7 +985,11 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
         }
         // Stability is calculated from the validated contact, independently
         // of which peer later applies the authoritative HP change.
-        if(scoped&&!protectedLocal&&!nativePairDamage&&!(mode&1u)&&
+        // Incoming Process deliberately passes visual-only mode to nested
+        // Apply to protect HP. The original authorized ordinary contact
+        // still owns equilibrium; do not confuse that forced bit with an
+        // originally visual-only contact.
+        if(scoped&&contact->ordinaryImpactAllowed&&!protectedLocal&&!nativePairDamage&&
            (!hit.scope.setterCalled||hit.scope.suppressNativeIncoming)&&after==before){
             const auto live=ReadLivePlayerTable(rt,heap);
             if(live&&live.local==victim&&live.manager==accepted.manager&&
@@ -964,12 +1002,17 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
                 feedback.stabilityBefore=stabilityBefore;
                 feedback.stabilityAfter=stabilityAfter;
                 feedback.hpRecovered=false;
+                feedback.stabilityObserved=true;
+                feedback.stabilityCap=cap;
                 uint8_t stabilityGate=0;std::memcpy(&stabilityGate,reinterpret_cast<const void*>(rt.main.Addr(0x22cf65a)),1);
                 // Native stability is retained whenever it changed, or
                 // when the native calculation marked guard/stagger/reset.
                 const bool suppress=stabilityGate||cap!=stabilityCapBefore||
                     ((hpFlags|hpFlagsBefore)&(1u<<10))||bytes[0x114]||
                     bytes[0x174]||bytes[0x175]||bytes[0x179]||bytes[0x17a]||after<=0;
+                feedback.receiptStabilityEligible=!suppress&&feedback.calculatedImpact==0&&
+                    stabilityBefore==stabilityAfter&&cap>=-50&&cap<=10000000&&
+                    stabilityBefore>=-50&&stabilityBefore<=cap;
                 const auto expected=impact::MissingStability(true,suppress,stabilityBefore,stabilityAfter,
                     cap,feedback.calculatedImpact);
                 if(expected!=stabilityAfter){

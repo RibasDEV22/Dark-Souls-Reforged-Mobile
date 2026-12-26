@@ -19,12 +19,16 @@ struct Feedback {
     int32_t reactionTrack=-1,reactionSlot=-1,reactionToken=-1;
     uint8_t stages=0;
     bool stabilityRecovered=false,hpRecovered=false;
+    // Local-only witness from an authorized ordinary native Apply.
+    // A remote receipt may fill a missing amount, not replace native state.
+    int32_t stabilityCap=-51;
+    bool stabilityObserved=false,receiptStabilityEligible=false;
     constexpr void Mark(Stage stage){stages|=uint8_t(stage);}
     constexpr bool Dispatched(Stage stage)const{return (stages&uint8_t(stage))!=0;}
     constexpr bool HasReactionTrack()const{return reactionTrack>=0&&reactionSlot>=0&&reactionSlot<29&&reactionToken>=0;}
     constexpr bool HasPresentationEvidence()const{
         return calculatedImpact>0||stabilityBefore!=stabilityAfter||stabilityRecovered||
-            HasReactionTrack()||stages!=0;
+            HasReactionTrack()||stages!=0||stabilityObserved;
     }
 };
 // Native stability is signed and clamps at -50 and the actor's cap.
@@ -35,6 +39,18 @@ constexpr int32_t MissingStability(bool authorized,bool suppressed,int32_t befor
        cap<-50||cap>10000000||before<-50||before>cap)return after;
     const int64_t value=int64_t(before)-amount;
     return value<-50?-50:value>cap?cap:int32_t(value);
+}
+// The owner may fill an absent impact amount once, only with a local
+// unsuppressed contact witness. Changed state (including regen, another
+// impact, a cap change or native recovery) invalidates this opportunity.
+constexpr int32_t ReceiptStability(const Feedback& witness,int32_t current,int32_t cap,int32_t amount,bool protectedNow){
+    if(protectedNow||!witness.stabilityObserved||!witness.receiptStabilityEligible||
+       witness.stabilityRecovered||witness.calculatedImpact!=0||witness.stabilityCap!=cap||
+       witness.stabilityBefore!=witness.stabilityAfter||current!=witness.stabilityAfter)return current;
+    return MissingStability(true,false,current,current,cap,amount);
+}
+constexpr bool CrossedBalance(int32_t before,int32_t after,int32_t cap){
+    return cap>0&&before>0&&before<=cap&&after<=0&&after>=-50;
 }
 // Only protection bits corroborated by the native HP / reaction branches
 // enter this online recovery gate. Other actor flags can describe ordinary

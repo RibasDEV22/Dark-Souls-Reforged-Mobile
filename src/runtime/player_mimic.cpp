@@ -3386,12 +3386,14 @@ void TickNetwork(const Runtime& rt){
                     if(inbox.Match(observed))++combat::pairEvidenceMatched;
                     else if(observed.Valid()&&inbox.entry.Valid()&&observed.param==inbox.entry.param)inbox.Close();
                 }
-                if(combat::PvpPairPhase(hit.pair)<2)
+                if(combat::PvpPairPhase(hit.pair)<2&&(hit.damage>0||hit.impact>0||hit.reaction>=0))
                     localPresentation=combat::ConsumePvpPresentation(b,hit.pair.param,
-                        combat::PvpPairPhase(hit.pair),hit.reaction,hit.evidenceAt);
+                        combat::PvpPairPhase(hit.pair),hit.reaction,hit.evidenceAt,w.local,
+                        heap.Read<uintptr_t>(w.local+0x508));
             }
-            if(!hit.pair.Valid())
-                localPresentation=combat::ConsumePvpPresentation(b,-1,-1,hit.reaction,hit.evidenceAt);
+            if(!hit.pair.Valid()&&(hit.damage>0||hit.impact>0))
+                localPresentation=combat::ConsumePvpPresentation(b,-1,-1,hit.reaction,hit.evidenceAt,w.local,
+                    heap.Read<uintptr_t>(w.local+0x508));
             if(hit.reaction>=0){
                 // Generic hit reactions are observational only. Never
                 // overwrite the explicitly correlated paired-entry clip.
@@ -3432,6 +3434,8 @@ void TickNetwork(const Runtime& rt){
                         const auto stability=heap.Read<int32_t>(w.local+0x398);
                         feedback.stabilityBefore=feedback.stabilityAfter=stability;
                     }
+                    if(!hit.pair.Valid())
+                        combat::authority::RecoverReceiptStability(rt,heap,b,w.local,localPresentation,hit.impact,feedback);
                     combat::impact::PairVisual visual{};
                     const int32_t pairPhase=combat::PvpPairPhase(hit.pair);
                     if(hit.pair.Valid()&&pairPhase<2&&animation::pair_clip::ActiveFromInitiator(hit.pair)){
@@ -3488,6 +3492,8 @@ void TickNetwork(const Runtime& rt){
                     feedback.reactionToken=observedReaction.token;
                 }
                 feedback.hpRecovered=true;
+                if(!hit.pair.Valid()&&after>0)
+                    combat::authority::RecoverReceiptStability(rt,heap,b,w.local,localPresentation,hit.impact,feedback);
                 combat::impact::PairVisual visual{};
                 const int32_t pairPhase=combat::PvpPairPhase(hit.pair);
                 if(hit.pair.Valid()&&pairPhase<2&&animation::pair_clip::ActiveFromInitiator(hit.pair)){
@@ -5769,6 +5775,8 @@ std::string NetworkStatus(){
         " · HP proportion (permille) "+std::to_string(combat::impactLastIntensity.load())+
         " · last calculated impact "+std::to_string(combat::impactLastCalculated.load())+
         " · artificial stability "+std::to_string(combat::impactStabilityRecovered.load())+
+        " · receipt stability "+std::to_string(combat::impactReceiptStabilityRecovered.load())+
+        " · receipt balance crossed "+std::to_string(combat::impactReceiptBalanceCrossed.load())+
         " · native effects dispatch "+std::to_string(combat::impactEffectsDispatched.load())+
         " · native impulse dispatch "+std::to_string(combat::impactImpulseDispatched.load())+
         " · native reaction dispatch "+std::to_string(combat::impactReactionDispatched.load())+

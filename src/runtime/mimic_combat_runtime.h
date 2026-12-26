@@ -217,6 +217,7 @@ struct PvpPresentationObservation {
     uint64_t epoch=0;
     Clock::time_point at{};
     impact::Feedback feedback{};
+    uintptr_t victim=0,victimProfile=0;
 };
 inline std::array<PvpPresentationObservation,32> pvpPresentations{};
 inline size_t pvpPresentationCursor=0;
@@ -225,6 +226,7 @@ inline std::atomic<unsigned> impactQueued{0},impactDropped{0},impactAccepted{0},
 inline std::atomic<int32_t> impactLastLoss{0},impactLastIntensity{0},impactLastCalculated{0};
 inline std::atomic<unsigned> impactStabilityRecovered{0},impactEffectsDispatched{0},impactImpulseDispatched{0},
     impactReactionDispatched{0},impactNoReactionDispatch{0},impactReactionTrackObserved{0};
+inline std::atomic<unsigned> impactReceiptStabilityRecovered{0},impactReceiptBalanceCrossed{0};
 inline void RecordLocalImpact(const Binding& b,uintptr_t victim,uintptr_t victimProfile,
                               impact::Change change,impact::Route route,int32_t param=-1,impact::PairVisual visual={},
                               impact::Feedback feedback={},int32_t receiptSequence=0,int32_t pairInstance=0,
@@ -246,24 +248,29 @@ inline void RecordLocalImpact(const Binding& b,uintptr_t victim,uintptr_t victim
     // Only native observations may be matched with a later network receipt.
     // Re-inserting feedback copied from a receipt could consume it again
     // for an unrelated subsequent hit.
-    if(receiptSequence==0&&(feedback.stages||feedback.HasReactionTrack())){
+    if(receiptSequence==0&&feedback.HasPresentationEvidence()){
         pvpPresentations[pvpPresentationCursor++%pvpPresentations.size()]={
             b.actor,b.profile,b.manager,b.logicalSlot,b.generation,b.map,b.key,
             route==impact::Route::Paired?param:-1,
             route==impact::Route::Paired?(visual.Valid()?visual.phase:pairPhase):-1,
-            feedback.reactionTrack,b.receiptEpoch,Clock::now(),feedback};
+            feedback.reactionTrack,b.receiptEpoch,Clock::now(),feedback,victim,victimProfile};
     }
     ++impactQueued;
 }
 inline impact::Feedback ConsumePvpPresentation(const Binding& b,int32_t param,int32_t phase,
-                                               int32_t reaction,Clock::time_point evidenceAt){
+                                               int32_t reaction,Clock::time_point evidenceAt,
+                                               uintptr_t victim,uintptr_t victimProfile){
     const bool paired=param>=0&&phase>=0&&phase<=1;
     if(b.logicalSlot<0||b.logicalSlot>=5||(!paired&&(param!=-1||phase!=-1))||
-       evidenceAt==Clock::time_point{})return {};
+       evidenceAt==Clock::time_point{}||!victim||!victimProfile)return {};
     std::lock_guard lock(pvpMutex);
     const auto now=Clock::now();
+    PvpPresentationObservation* best=nullptr;
+    auto bestDistance=Clock::duration::max();
+    std::array<PvpPresentationObservation*,32> closeContacts{};
+    size_t closeCount=0;
     for(auto& observed:pvpPresentations){
-        if(observed.peer!=b.actor||observed.profile!=b.profile||observed.manager!=b.manager||
+        if(observed.victim!=victim||observed.victimProfile!=victimProfile||observed.peer!=b.actor||observed.profile!=b.profile||observed.manager!=b.manager||
            observed.slot!=b.logicalSlot||observed.generation!=b.generation||observed.map!=b.map||
            observed.key!=b.key||observed.epoch!=b.receiptEpoch||observed.param!=param||
            observed.phase!=phase||observed.at==Clock::time_point{}||now<observed.at||
@@ -272,11 +279,21 @@ inline impact::Feedback ConsumePvpPresentation(const Binding& b,int32_t param,in
            (observed.at<evidenceAt?evidenceAt-observed.at:observed.at-evidenceAt)>
                std::chrono::milliseconds(1200)||
            (reaction>=0&&observed.reaction>=0&&observed.reaction!=reaction))continue;
-        auto feedback=observed.feedback;
-        observed={};
-        return feedback;
+        const auto distance=observed.at<evidenceAt?evidenceAt-observed.at:observed.at-evidenceAt;
+        if(distance<=std::chrono::milliseconds(350))closeContacts[closeCount++]=&observed;
+        if(!best||distance<bestDistance){best=&observed;bestDistance=distance;}
     }
-    return {};
+    if(!best)return {};
+    // Once ambiguous, none of these witnesses can authorize a later
+    // mutation just because another receipt consumed its neighbor.
+    if(closeCount>1)for(size_t i=0;i<closeCount;++i)closeContacts[i]->feedback.receiptStabilityEligible=false;
+    auto feedback=best->feedback;
+    // A broad timestamp match is useful for presentation, not for a
+    // mutation. Never guess among multiple nearby contact observations.
+    if(closeCount!=1||bestDistance>std::chrono::milliseconds(350)||
+       now-best->at>std::chrono::milliseconds(400))feedback.receiptStabilityEligible=false;
+    *best={};
+    return feedback;
 }
 inline impact::Journal<> TakeLocalImpacts(){
     std::lock_guard lock(pvpMutex);return localImpacts.Take();

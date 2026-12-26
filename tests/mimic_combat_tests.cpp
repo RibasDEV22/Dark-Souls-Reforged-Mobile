@@ -1,5 +1,6 @@
 #include "runtime/mimic_combat.h"
 #include "runtime/mimic_combat_state.h"
+#include "runtime/mimic_impact.h"
 #include "runtime/mimic_combat_guard.h"
 #include "runtime/mimic_parry_policy.h"
 using namespace dsr::player_mimic::combat;
@@ -277,6 +278,30 @@ bool CombatStatePacketTests(){
     if(mcs::PutBalance(packet,{101,100,0,-1})||mcs::GetBalance(packet,0,balance))return false;
     return mcs::GetResource(packet,0,resource);
 }
+constexpr bool ReceiptImpactTests(){
+    impact::Feedback witness{};
+    witness.stabilityBefore=witness.stabilityAfter=70;
+    witness.stabilityCap=100;
+    witness.stabilityObserved=true;
+    witness.receiptStabilityEligible=true;
+    if(impact::ReceiptStability(witness,70,100,30,false)!=40)return false;
+    if(impact::ReceiptStability(witness,70,100,120,false)!=-50)return false;
+    if(impact::ReceiptStability(witness,69,100,30,false)!=69||
+       impact::ReceiptStability(witness,70,101,30,false)!=70||
+       impact::ReceiptStability(witness,70,100,30,true)!=70||
+       impact::ReceiptStability(witness,70,100,0,false)!=70)return false;
+    witness.stabilityRecovered=true;
+    if(impact::ReceiptStability(witness,70,100,30,false)!=70)return false;
+    witness.stabilityRecovered=false;witness.calculatedImpact=30;
+    if(impact::ReceiptStability(witness,70,100,30,false)!=70)return false;
+    witness.calculatedImpact=0;witness.stabilityAfter=40;
+    if(impact::ReceiptStability(witness,40,100,30,false)!=40)return false;
+    witness.stabilityAfter=70;witness.receiptStabilityEligible=false;
+    return impact::ReceiptStability(witness,70,100,30,false)==70;
+}
+static_assert(ReceiptImpactTests());
+static_assert(impact::CrossedBalance(10,0,100)&&impact::CrossedBalance(10,-50,100));
+static_assert(!impact::CrossedBalance(0,-20,100)&&!impact::CrossedBalance(10,1,100));
 int main(){
     if(!CombatStatePacketTests())return 8;
     using namespace dsr::network_animation;
