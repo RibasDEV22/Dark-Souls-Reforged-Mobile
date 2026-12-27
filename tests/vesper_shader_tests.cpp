@@ -36,6 +36,39 @@ static void TestFlatMapInsertDuringRetain() {
     assert(map.size()==4);
 }
 
+static void TestFlatMapWraparoundAndRepeatedReuse() {
+    FlatMap<uint32_t> map(16);
+    auto bucket=[](uint64_t key){return size_t((key*0x9E3779B97F4A7C15ull)>>60)&15;};
+
+    // Force a collision chain to begin near the end and wrap through slot zero.
+    std::vector<uint64_t> keys;
+    for(uint64_t key=1;keys.size()<6;++key)
+        if(bucket(key)==14) keys.push_back(key);
+    for(size_t i=0;i<keys.size();++i) map.Insert(keys[i],uint32_t(i+1));
+    assert(map.size()==6 && map.capacity()==16);
+    assert(map.Find(keys[0]) && map.Find(keys[5]));
+
+    // Remove entries in the middle of the wrapped probe chain.
+    assert(map.RetainStep([](uint32_t value){return value!=2 && value!=4;},16));
+    assert(map.size()==4);
+    for(size_t i : {size_t(0),size_t(2),size_t(4),size_t(5)})
+        assert(map.Find(keys[i]) && *map.Find(keys[i])==i+1);
+    assert(!map.Find(keys[1]) && !map.Find(keys[3]));
+
+    // Repeatedly reuse the earliest tombstone without breaking later collisions.
+    uint64_t replacement=1000;
+    for(uint32_t cycle=0;cycle<20;++cycle) {
+        while(bucket(replacement)!=14) ++replacement;
+        map.Insert(replacement,100+cycle);
+        assert(map.Find(replacement) && *map.Find(replacement)==100+cycle);
+        assert(map.Find(keys[5]) && *map.Find(keys[5])==6);
+        assert(map.RetainStep([&](uint32_t value){return value<100 || value!=100+cycle;},16));
+        assert(!map.Find(replacement));
+        assert(map.size()==4 && map.capacity()==16);
+        ++replacement;
+    }
+}
+
 static void TestFlatMapGrowthAndUpdate() {
     FlatMap<uint32_t> map(16);
     auto bucket=[](uint64_t key){return size_t((key*0x9E3779B97F4A7C15ull)>>60)&15;};
@@ -110,6 +143,7 @@ int main(int argc, char** argv) {
     TestFlatMapInsertDuringRetain();
     TestFlatMapSameCapacityCompaction();
     TestFlatMapGrowthAndUpdate();
+    TestFlatMapWraparoundAndRepeatedReuse();
     assert(argc == 2);
     {
         using namespace dsr::reforged_water;
