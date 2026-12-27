@@ -51,7 +51,8 @@ static void TestFlatMapWraparoundAndRepeatedReuse() {
     // Remove entries in the middle of the wrapped probe chain.
     assert(map.RetainStep([](uint32_t value){return value!=2 && value!=4;},16));
     assert(map.size()==4);
-    for(size_t i : {size_t(0),size_t(2),size_t(4),size_t(5)})
+    const size_t survivors[] = {0, 2, 4, 5};
+    for(size_t i : survivors)
         assert(map.Find(keys[i]) && *map.Find(keys[i])==i+1);
     assert(!map.Find(keys[1]) && !map.Find(keys[3]));
 
@@ -62,7 +63,7 @@ static void TestFlatMapWraparoundAndRepeatedReuse() {
         map.Insert(replacement,100+cycle);
         assert(map.Find(replacement) && *map.Find(replacement)==100+cycle);
         assert(map.Find(keys[5]) && *map.Find(keys[5])==6);
-        assert(map.RetainStep([&](uint32_t value){return value<100 || value!=100+cycle;},16));
+        assert(map.RetainStep([&](uint32_t value){return value!=100+cycle;},16));
         assert(!map.Find(replacement));
         assert(map.size()==4 && map.capacity()==16);
         ++replacement;
