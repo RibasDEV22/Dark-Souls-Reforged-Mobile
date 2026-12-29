@@ -40,6 +40,10 @@ struct TaskQuota {
 
 struct BudgetPlan {
     Tier tier = Tier::Normal;
+    // Maximum outstanding command-list tasks (queued + currently executing)
+    // allowed in the host render-thread queue. This is backpressure, not GPU
+    // command reordering; every accepted task remains FIFO and lossless.
+    uint16_t max_pending_gpu_tasks = 96;
     std::array<TaskQuota, kWorkloadCount> workloads{};
 
     constexpr const TaskQuota& For(Workload workload) const {
@@ -139,6 +143,12 @@ private:
     static BudgetPlan MakePlan(Tier tier) {
         BudgetPlan plan;
         plan.tier = tier;
+        switch (tier) {
+            case Tier::Normal: plan.max_pending_gpu_tasks = 96; break;
+            case Tier::Elevated: plan.max_pending_gpu_tasks = 64; break;
+            case Tier::High: plan.max_pending_gpu_tasks = 32; break;
+            case Tier::Critical: plan.max_pending_gpu_tasks = 16; break;
+        }
 
         // Initial safety caps, deliberately conservative. They are scheduler
         // admission limits, not measured performance targets; device profiling
