@@ -37,10 +37,14 @@ API. Its scheduled command is intentionally inert and never invokes the APK buil
 script. If the workspace's cron parser rejects the leap-day schedule, use
 `0 0 1 1 *`; the command remains `/bin/true`.
 
-For the base Cron Job, select the lowest available Cron compute plan. Actual builds
-override the job plan through the API. The default dispatcher uses
-`plan-crn-008` (4 CPU / 8 GB RAM) for native compilation; Render's available plans
-and pricing can vary by workspace.
+For the base Cron Job, select the lowest available Cron compute plan. **Cron Jobs
+have a $1/month minimum service charge**, even when the scheduled command is a no-op.
+Active One-Off Job compute is billed separately by usage. The default dispatcher uses
+`plan-crn-008` (4 CPU / 8 GB RAM) for native compilation; the currently listed rate is
+about US$0.00405/minute (about US$0.24/hour), subject to Render pricing and workspace
+terms. Check the dashboard before dispatching. If the contingency period ends and you
+want to avoid the monthly minimum, delete the unused Cron Job; recreate it if Render
+contingency is needed again.
 
 ## Render service environment variables
 
