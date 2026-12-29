@@ -41,6 +41,16 @@ Public technical descriptions of the development architecture. Implementation do
 
 - [ESR — eight-module technical reference](esr/README.md)
 
+## Feature status notes
+
+- **FSR 1** is the existing optional spatial upscaler. **ESR** is a separate Reforged spatial reconstruction path, experimental and off by default.
+- ESR temporal history / accumulation is a separate experimental path and must not be presented as a generally available temporal upscaler.
+- **Enhanced Frame Generation** is experimental presentation interpolation. A 2× 30-to-60 target refers to display presentation, not a doubled game simulation or input rate. 3× and 4× remain experimental.
+- **Nexus** is the room, presence and signaling control plane. Compatible gameplay clients use WebRTC peer channels; STUN and optional external TURN assist connectivity. ZeroTier is not the documented production transport.
+- Room admission, a connected peer channel, PlayerMimic rendering and complete shared-world progression are separate milestones. Full enemy, boss, item, combat and save synchronization is not established.
+
+Always check the release notes for what is actually included in a distributed APK.
+
 ## Additional guides
 
 - [Runtime architecture](../runtime-architecture.md)
