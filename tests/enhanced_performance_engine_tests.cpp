@@ -1,0 +1,59 @@
+#include "hle/nvn/enhanced_performance/engine.h"
+
+#include <cassert>
+#include <cstdint>
+
+using namespace dsr::hle::nvn::enhanced_performance;
+
+static Telemetry Sample(uint64_t cpu, uint64_t gpu, uint16_t thermal = 0, uint16_t memory = 0) {
+    return {true, 16'666'667, cpu, gpu, thermal, memory};
+}
+
+int main() {
+    Engine engine;
+
+    // Missing/stale telemetry must not mutate the current policy state.
+    const BudgetPlan no_data = engine.Update({});
+    assert(no_data.tier == Tier::Normal);
+
+    const BudgetPlan normal = engine.Update(Sample(8'000'000, 9'000'000));
+    assert(normal.tier == Tier::Normal);
+    assert(normal.For(Workload::ShaderPrecompile).Enabled());
+    assert(normal.For(Workload::TexturePrefetch).max_bytes > 0);
+
+    // Pressure rises quickly, but a single noisy frame does not change tiers.
+    engine.Update(Sample(22'000'000, 22'000'000));
+    assert(engine.CurrentTier() == Tier::Normal);
+    const BudgetPlan high = engine.Update(Sample(22'000'000, 22'000'000));
+    assert(high.tier == Tier::High);
+    assert(high.For(Workload::GeometryMaintenance).max_jobs == 0);
+    assert(high.For(Workload::PipelineWarmup).max_jobs == 0);
+
+    // A critical platform signal disables optional background work immediately.
+    const BudgetPlan critical = engine.Update(Sample(8'000'000, 8'000'000, 1000, 0));
+    assert(critical.tier == Tier::Critical);
+    for (const TaskQuota& quota : critical.workloads) {
+        assert(quota.max_jobs == 0);
+        assert(quota.max_time_us == 0);
+        assert(quota.max_bytes == 0);
+    }
+
+    // Recovery is deliberately slow and steps down one tier at a time.
+    const Telemetry calm = Sample(7'000'000, 7'000'000);
+    for (uint32_t i = 0; i < Engine::kRecoveryFrames - 1; ++i)
+        engine.Update(calm);
+    assert(engine.CurrentTier() == Tier::Critical);
+    engine.Update(calm);
+    assert(engine.CurrentTier() == Tier::High);
+    for (uint32_t i = 0; i < Engine::kRecoveryFrames; ++i)
+        engine.Update(calm);
+    assert(engine.CurrentTier() == Tier::Elevated);
+    for (uint32_t i = 0; i < Engine::kRecoveryFrames; ++i)
+        engine.Update(calm);
+    assert(engine.CurrentTier() == Tier::Normal);
+
+    // Reset is deterministic and allocation-free.
+    engine.Reset();
+    assert(engine.CurrentTier() == Tier::Normal);
+    return 0;
+}
