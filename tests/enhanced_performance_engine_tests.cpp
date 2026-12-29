@@ -39,6 +39,15 @@ int main() {
     assert(normal.For(Workload::TextureBackgroundConversion).max_jobs == 3);
     assert(normal.For(Workload::TextureBackgroundConversion).max_bytes == (72u << 20));
 
+    // Elevated pressure halves the permitted pending texture-conversion window.
+    Engine elevated_engine;
+    elevated_engine.Update(Sample(15'000'000, 15'000'000));
+    const BudgetPlan elevated = elevated_engine.Update(Sample(15'000'000, 15'000'000));
+    assert(elevated.tier == Tier::Elevated);
+    assert(elevated.For(Workload::TextureBackgroundConversion).max_jobs == 2);
+    assert(elevated.For(Workload::TextureBackgroundConversion).max_bytes == (48u << 20));
+    assert(elevated.For(Workload::TextureBackgroundConversion).max_time_us == 3000);
+
     // Pressure rises quickly, but a single noisy frame does not change tiers.
     engine.Update(Sample(22'000'000, 22'000'000));
     assert(engine.CurrentTier() == Tier::Normal);
