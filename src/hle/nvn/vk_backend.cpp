@@ -6535,6 +6535,7 @@ private:
         uint32_t loaded = 0, done = 0;
         if (total) vesper::Progress(2, 0, total);
         for (auto& entry : entries) {
+            if (enhanced_optimization::Global().ShouldCancel()) break;
             if (shaders_.find(entry.key) == shaders_.end()) {
                 Shader s;
                 VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -6556,7 +6557,8 @@ private:
             }
             vesper::Progress(2, ++done, total);
         }
-        LOGI(kTag, "Vesper Shader Engine: %u/%u cached modules ready", loaded, total);
+        enhanced_optimization::Global().RecordShaderModules(loaded, total);
+        LOGI(kTag, "Enhanced Optimization Engine: %u/%u cached shader modules restored", loaded, total);
     }
 
     std::array<uint32_t,vesper::kKeyWords> VesperVariantKey(uint64_t hash, const shader::TranslateOptions& opt) const {
@@ -6600,7 +6602,7 @@ private:
         const uint32_t total=uint32_t(sources.size());
         if (total) vesper::Progress(4,0,total);
         for (auto& src : sources) {
-            if (Lost()) break;
+            if (Lost() || enhanced_optimization::Global().ShouldCancel()) break;
             const auto parts=VesperVariantKey(src.hash,src.options);
             const std::vector<uint32_t> key(parts.begin(),parts.end());
             const auto it=shaders_.find(key);
@@ -6621,7 +6623,8 @@ private:
             }
             vesper::Progress(4,++done,total);
         }
-        LOGI(kTag,"Vesper verification: %u cached, %u rebuilt/optimized, %u deferred (%u known source variants)",
+        enhanced_optimization::Global().RecordShaderVariants(ready, rebuilt, failed, total);
+        LOGI(kTag,"Enhanced Optimization Engine: shader variants %u cached, %u rebuilt, %u deferred/failed (%u known)",
              ready,rebuilt,failed,total);
     }
 
@@ -6652,15 +6655,19 @@ private:
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         ci.codeSize = r.spirv.size() * 4;
         ci.pCode = r.spirv.data();
+        const uint32_t translated_patch_mask = r.applied_patch_mask;
         VkResult created = vkCreateShaderModule(device_, &ci, nullptr, &s.module);
-        if (created != VK_SUCCESS && created != VK_ERROR_DEVICE_LOST &&
-            (r.folded_integer_ops || r.removed_metadata_words)) {
+        if (created != VK_SUCCESS && created != VK_ERROR_DEVICE_LOST && translated_patch_mask) {
             auto original=shader::Translate(code.code.data(),code.code.size(),opt);
             if (original.ok) {
-                r=std::move(original);
-                ci.codeSize=r.spirv.size()*4;
-                ci.pCode=r.spirv.data();
+                ci.codeSize=original.spirv.size()*4;
+                ci.pCode=original.spirv.data();
                 created=vkCreateShaderModule(device_,&ci,nullptr,&s.module);
+                if (created == VK_SUCCESS) {
+                    enhanced_optimization::Global().RecordPatches(
+                        0, 0, uint32_t(__builtin_popcount(translated_patch_mask)));
+                }
+                r=std::move(original);
             }
         }
         if (created != VK_SUCCESS) {
@@ -9901,24 +9908,33 @@ private:
         // Bound startup compilation to the number of handles we can retain. Remaining
         // recipes stay in the journal and compile on demand.
         const uint32_t total=uint32_t(recipes.size());
-        uint32_t done=0, ready=0;
+        uint32_t done=0, ready=0, rejected=0;
         vesper::Progress(3,0,total);
         for (const auto& words : recipes) {
-            if (Lost() || vesper_warm_pipelines_.size() >= vesper::kPipelineRetainedLimit) break;
+            if (Lost() || enhanced_optimization::Global().ShouldCancel() ||
+                vesper_warm_pipelines_.size() >= vesper::kPipelineRetainedLimit) break;
             vesper::PipelineRecipe r;
             PipelineJob j;
-            if (!vesper_warm_pipelines_.count(words) && vesper::DecodeRecipe(words,r) && RestoreVesperJob(r,j)) {
-                BuildPipeline(j);
-                if (j.pipeline) {
-                    vesper_warm_pipelines_.emplace(words,j.pipeline);
-                    ++ready;
-                } else NoteLost(j.result,"Vesper pipeline warmup");
+            if (!vesper_warm_pipelines_.count(words)) {
+                if (vesper::DecodeRecipe(words,r) && RestoreVesperJob(r,j)) {
+                    BuildPipeline(j); // actual Vulkan compilation; never synthesize a ready pipeline
+                    if (j.pipeline) {
+                        vesper_warm_pipelines_.emplace(words,j.pipeline);
+                        ++ready;
+                    } else {
+                        ++rejected;
+                        NoteLost(j.result,"Vesper pipeline warmup");
+                    }
+                } else {
+                    ++rejected;
+                }
             }
             vesper::Progress(3,++done,total);
         }
         const bool capped = vesper_warm_pipelines_.size() >= vesper::kPipelineRetainedLimit && done < total;
-        LOGI(kTag,"Vesper Shader Engine: %u graphics pipelines compiled/verified, %zu live (%u/%zu recipes processed%s)",
-             ready,vesper_warm_pipelines_.size(),done,recipes.size(),capped?", startup limit reached":"");
+        enhanced_optimization::Global().RecordPipelines(ready, rejected, total);
+        LOGI(kTag,"Enhanced Optimization Engine: %u real graphics pipelines compiled, %u rejected, %zu retained (%u/%zu recipes processed%s)",
+             ready,rejected,vesper_warm_pipelines_.size(),done,recipes.size(),capped?", startup limit reached":"");
     }
 
     // Background compilers: a few threads taking jobs in order.
