@@ -39,6 +39,13 @@ int main() {
     engine.RecordPipelines(4, 1, 8);
     engine.RecordPatches(2, 5, 1);
 
+    // Device initialization may be entered both from pre-launch and from
+    // renderer recovery. BeginIfIdle must not clear data after the active
+    // preparation window has already started.
+    engine.BeginIfIdle();
+    assert(engine.Read().device.valid);
+    assert(engine.Read().counters.pipeline_cache_bytes == 4096);
+
     const Snapshot snapshot = engine.Read();
     assert(snapshot.device.valid);
     assert(snapshot.device.api == GraphicsApi::Vulkan);
