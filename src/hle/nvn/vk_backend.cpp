@@ -2052,6 +2052,7 @@ public:
             std::lock_guard<std::mutex> blk(bg_mutex_);
             bg_queue_.clear();
             bg_done_.clear();
+            bg_pending_bytes_ = bg_active_ ? bg_active_bytes_ : 0;
         }
         SaveVesperUsage();
         if (!device_) {
@@ -4272,6 +4273,7 @@ private:
         std::vector<uint8_t> blocks, out;
         std::vector<BcJob> jobs;                 // blocks / out point into the vectors above
         std::vector<VkBufferImageCopy> regions;  // bufferOffset: into `out`
+        size_t reserved_bytes = 0;               // blocks + full-quality output, while queued/active/done
         double ms = 0;
     };
     std::mutex bg_mutex_;
@@ -4279,8 +4281,12 @@ private:
     std::deque<std::unique_ptr<BgConversion>> bg_queue_, bg_done_;
     bool bg_started_ = false;
     bool bg_active_ = false;  // under bg_mutex_; includes the conversion removed from the queue
+    size_t bg_pending_bytes_ = 0; // queued + active + completed, until applied/dropped
+    size_t bg_active_bytes_ = 0;  // subset of pending bytes, while BgMain owns one conversion
     uint64_t bg_levels_ = 0, bg_dropped_ = 0;
     double bg_ms_ = 0;
+    uint64_t epe_texture_deferred_ = 0, epe_texture_budget_rejects_ = 0;
+    double epe_texture_staging_ms_ = 0;
 
     void BgMain() {
         hostgfx::ThreadName("dsr-texconv");
@@ -4295,6 +4301,7 @@ private:
                 c = std::move(bg_queue_.front());
                 bg_queue_.pop_front();
                 bg_active_ = true;
+                bg_active_bytes_ = c->reserved_bytes;
             }
             const auto t0 = std::chrono::steady_clock::now();
             MakeTasks(c->jobs, &tasks);
@@ -4311,30 +4318,78 @@ private:
             c->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             std::lock_guard<std::mutex> lk(bg_mutex_);
             bg_active_ = false;
-            if (!quit_.load(std::memory_order_acquire)) bg_done_.push_back(std::move(c));
+            bg_active_bytes_ = 0;
+            if (!quit_.load(std::memory_order_acquire)) {
+                bg_done_.push_back(std::move(c));
+            } else {
+                bg_pending_bytes_ -= std::min(bg_pending_bytes_, c->reserved_bytes);
+            }
         }
     }
 
     // Moves bc_jobs_ (outputs in the stream, copied by `regions`) to a background conversion; they still get a
     // quick encode into the stream (RunBcJobs(true)).
     bool DeferBcJobs(const Image& img, const std::vector<VkBufferImageCopy>& regions) {
+        namespace ep = dsr::hle::nvn::enhanced_performance;
+        const auto& quota = epe_plan_.For(ep::Workload::TextureBackgroundConversion);
+        if (!quota.Enabled() || !epe_texture_jobs_remaining_ ||
+            !epe_texture_bytes_remaining_ || !epe_texture_time_remaining_us_) {
+            ++epe_texture_budget_rejects_;
+            return false;
+        }
+
+        size_t blocks = 0, out = 0;
+        for (const BcJob& j : bc_jobs_) {
+            const int bpb = (j.kind == BcKind::BC1 || j.kind == BcKind::BC4U || j.kind == BcKind::BC4S) ? 8 : 16;
+            const size_t input = size_t(j.bx) * size_t(j.brows) * size_t(j.depth) * size_t(bpb);
+            const size_t output = (j.out_bytes + 15) & ~size_t(15);
+            if (input > (24u << 20) - std::min<size_t>(blocks, 24u << 20) ||
+                output > (24u << 20) - std::min<size_t>(blocks + input + out, 24u << 20))
+                return false;
+            blocks += input;
+            out += output;
+        }
+
+        // Retain the original per-conversion safety ceiling. EPE additionally
+        // bounds the total outstanding work across the queue, worker and done list.
+        constexpr size_t kJobLimit = 24u << 20;
+        if (blocks > kJobLimit || out > kJobLimit - blocks) return false;
+        const size_t reserved = blocks + out;
+        if (reserved > epe_texture_bytes_remaining_ || reserved > quota.max_bytes) {
+            ++epe_texture_budget_rejects_;
+            return false;
+        }
+
+        const size_t pending_limit = std::min<size_t>(3, quota.max_jobs);
         {
             std::lock_guard<std::mutex> lk(bg_mutex_);
-            if (bg_queue_.size() + bg_done_.size() + size_t(bg_active_) >= 3) return false;
+            const size_t pending_jobs = bg_queue_.size() + bg_done_.size() + size_t(bg_active_);
+            if (pending_jobs >= pending_limit || bg_pending_bytes_ > quota.max_bytes - reserved) {
+                ++epe_texture_budget_rejects_;
+                return false;
+            }
         }
+
+        const auto prepare_started = std::chrono::steady_clock::now();
+        auto elapsed_us = [&]() -> uint64_t {
+            return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - prepare_started).count());
+        };
+        auto account_staging = [&](bool accepted) {
+            const uint64_t spent = elapsed_us();
+            epe_texture_staging_ms_ += double(spent) / 1000.0;
+            epe_texture_time_remaining_us_ =
+                spent >= epe_texture_time_remaining_us_ ? 0 :
+                uint16_t(epe_texture_time_remaining_us_ - spent);
+            if (!accepted) ++epe_texture_budget_rejects_;
+            return spent;
+        };
+
         auto c = std::make_unique<BgConversion>();
         c->addr = img.addr;
         c->serial = img.serial;
         c->upload_gen = img.upload_gen;
-        size_t blocks = 0, out = 0;
-        for (const BcJob& j : bc_jobs_) {
-            const int bpb = (j.kind == BcKind::BC1 || j.kind == BcKind::BC4U || j.kind == BcKind::BC4S) ? 8 : 16;
-            blocks += size_t(j.bx) * size_t(j.brows) * size_t(j.depth) * size_t(bpb);
-            out += (j.out_bytes + 15) & ~size_t(15);
-        }
-        // Bound each queued conversion. If busy or oversized, use a full foreground encode.
-        constexpr size_t kJobLimit = 24u << 20;
-        if (blocks > kJobLimit || out > kJobLimit - blocks) return false;
+        c->reserved_bytes = reserved;
         c->blocks.resize(blocks);
         c->out.resize(out);
         size_t bo = 0, oo = 0;
@@ -4356,15 +4411,42 @@ private:
             c->jobs.push_back(bj);
             bo += nb;
             oo += (j.out_bytes + 15) & ~size_t(15);
+            if (elapsed_us() > epe_texture_time_remaining_us_) {
+                account_staging(false);
+                return false;
+            }
         }
+
+        const uint64_t spent = elapsed_us();
+        if (spent > epe_texture_time_remaining_us_) {
+            account_staging(false);
+            return false;
+        }
+
         std::lock_guard<std::mutex> lk(bg_mutex_);
+        const size_t pending_jobs = bg_queue_.size() + bg_done_.size() + size_t(bg_active_);
+        if (pending_jobs >= pending_limit || bg_pending_bytes_ > quota.max_bytes - reserved ||
+            quit_.load(std::memory_order_acquire)) {
+            account_staging(false);
+            return false;
+        }
         if (!bg_started_) {
             bg_started_ = true;
             std::thread([this] { BgMain(); }).detach();
         }
+        bg_pending_bytes_ += reserved;
         bg_queue_.push_back(std::move(c));
+        --epe_texture_jobs_remaining_;
+        epe_texture_bytes_remaining_ -= uint32_t(reserved);
+        account_staging(true);
+        ++epe_texture_deferred_;
         bg_cv_.notify_one();
         return true;
+    }
+
+    void ReleaseBgPending(size_t bytes) {
+        std::lock_guard<std::mutex> lk(bg_mutex_);
+        bg_pending_bytes_ -= std::min(bg_pending_bytes_, bytes);
     }
 
     // Uploads finished background conversions over their previews (start of a command list).
@@ -4380,6 +4462,7 @@ private:
             if (it == images_.end() || it->second.serial != c->serial || it->second.upload_gen != c->upload_gen ||
                 c->out.size() > kStreamSize - kMaxUniformRange) {
                 bg_dropped_++;
+                ReleaseBgPending(c->reserved_bytes);
                 continue;
             }
             Image& img = it->second;
@@ -4401,6 +4484,7 @@ private:
             if (logged++ < 20)
                 LOGI(kTag, "background texture conversion: %dx%d, %zu levels in %.0f ms (a quick preview was shown "
                      "meanwhile)", img.width, img.height, c->jobs.size(), c->ms);
+            ReleaseBgPending(c->reserved_bytes);
         }
     }
 
@@ -10263,13 +10347,19 @@ private:
 
         const ep::Tier previous = epe_plan_.tier;
         epe_plan_ = epe_engine_.Update(telemetry);
+        const auto& texture_quota = epe_plan_.For(ep::Workload::TextureBackgroundConversion);
+        epe_texture_jobs_remaining_ = texture_quota.max_jobs;
+        epe_texture_bytes_remaining_ = texture_quota.max_bytes;
+        epe_texture_time_remaining_us_ = texture_quota.max_time_us;
         if (previous != epe_plan_.tier) {
             const auto& quota = epe_plan_.For(ep::Workload::GeometryPrehash);
             LOGI(kTag, "Enhanced Performance Engine tier %u (GPU %.2f/%.2f ms, thermal cap %d, RAM budget %d MiB); "
-                 "geometry prehash %u ranges / %u KiB / %u us",
+                 "geometry prehash %u ranges / %u KiB / %u us; texture background %u jobs / %u MiB / %u us",
                  unsigned(epe_plan_.tier), gpu_ms, double(target_ns) / 1'000'000.0,
                  thermal_cap, ram_budget, unsigned(quota.max_jobs),
-                 unsigned(quota.max_bytes / 1024), unsigned(quota.max_time_us));
+                 unsigned(quota.max_bytes / 1024), unsigned(quota.max_time_us),
+                 unsigned(texture_quota.max_jobs), unsigned(texture_quota.max_bytes >> 20),
+                 unsigned(texture_quota.max_time_us));
         }
     }
 
@@ -10352,6 +10442,9 @@ private:
     dsr::hle::nvn::enhanced_performance::Engine epe_engine_{};
     dsr::hle::nvn::enhanced_performance::BudgetPlan epe_plan_{};
     std::chrono::steady_clock::time_point epe_updated_at_{};
+    uint16_t epe_texture_jobs_remaining_ = 3;
+    uint16_t epe_texture_time_remaining_us_ = 6000;
+    uint32_t epe_texture_bytes_remaining_ = 72u << 20;
     // Geometry content is checked once per token: a new token with each list, and whenever the list itself
     // writes game memory (buffer-to-buffer copies, inline buffer updates). Draws after such a write in the same
     // list used the copy checked before it: stale particle quads (holes in smoke and dust). Hashes made ahead
@@ -10877,6 +10970,15 @@ private:
                  "every memory pool, %llu replaced another pool's entry (%zu pools: %llu created, %llu destroyed)",
                  (unsigned long long)slow, (unsigned long long)outside, (unsigned long long)evicted, pools,
                  (unsigned long long)added, (unsigned long long)removed);
+        }
+        if (epe_texture_deferred_ || epe_texture_budget_rejects_) {
+            LOGI(kTag, "Enhanced Texture Streaming: %llu background conversions admitted, %llu budget/queue fallbacks, "
+                 "%.1f ms staging-copy time, %.1f MiB pending",
+                 (unsigned long long)epe_texture_deferred_,
+                 (unsigned long long)epe_texture_budget_rejects_, epe_texture_staging_ms_,
+                 double(bg_pending_bytes_) / 1048576.0);
+            epe_texture_deferred_ = epe_texture_budget_rejects_ = 0;
+            epe_texture_staging_ms_ = 0;
         }
         if (bc_converted_levels_ || bc_cache_hits_ || bc_disk_hits_) {
             LOGI(kTag, "BC textures converted on the CPU: %llu levels in %.0f ms, %llu from the memory cache (%.0f MB)",
