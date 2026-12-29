@@ -2686,6 +2686,10 @@ private:
     bool EnsureDeviceOnce() {
         if (device_) return true;
         if (init_failed_) return false;
+        // Start a fresh EOE telemetry window before recording this physical
+        // device/cache profile. On first launch PrepareForLaunch already began
+        // it; on renderer recovery this resets the previous device's counters.
+        enhanced_optimization::Global().BeginIfIdle();
         init_failed_ = true;  // cleared on success
         if (!LoadVulkanLibrary()) {
             LOGE(kTag, "no Vulkan driver — continuing without graphics");
@@ -6519,7 +6523,6 @@ private:
     void RunVesperStartup() {
         UpdateEnhancedPerformancePlan();
         auto& optimization = enhanced_optimization::Global();
-        optimization.BeginIfIdle();
         vesper::ProgressScope progress_scope;
         vesper_startup_active_=true;
         vesper::Progress(1);
