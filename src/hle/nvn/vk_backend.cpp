@@ -14465,6 +14465,7 @@ class RecoveringBackend final : public Backend {
 public:
     RecoveringBackend() : cur_(new VulkanBackend) {}
     const char* Name() const override { return "vulkan"; }
+    bool PrepareForLaunch() override { return Current()->PrepareForLaunch(); }
     void Execute(const CmdList& cmds) override { Current()->Execute(cmds); }
     void Present(const TexRef& texture) override { Current()->Present(texture); }
     void RequestCapture(int delay_s) override { cur_.load(std::memory_order_acquire)->RequestCapture(delay_s); }
