@@ -1,59 +1,125 @@
 # Build and CI Policy
 
-**Status:** Policy approved; implementation pending.
-**Applies to:** Every DSRM build provider, including GitHub Actions and any temporary external builder such as Render.
-**Target branch:** `main`
+**Status:** Build policy approved. Render contingency builder files are implemented in
+\`build-infra/render/\`; Render service provisioning and its first end-to-end build are
+still pending. The GitHub Actions trigger cleanup remains deferred.
+**Applies to:** Every DSRM build provider, including GitHub Actions and the temporary
+Render contingency builder.
+**Target branch:** \`main\`
 
 ## 1. No build on every commit
 
-Builds must not be triggered automatically by ordinary commits, pushes, or pull requests. Small edits, documentation changes, refactors, and incremental changes must not consume build capacity by default.
+Builds must not be triggered automatically by ordinary commits, pushes, or pull
+requests. Small edits, documentation changes, refactors, and incremental changes must
+not consume build capacity by default.
 
-The previous high-frequency behavior (including periods with roughly 100 builds in a day) is explicitly not acceptable.
+The previous high-frequency behavior (including periods with roughly 100 builds in a
+day) is explicitly not acceptable.
 
 ## 2. Intentional, manually dispatched builds
 
-A build is started only when the project owner or an explicitly authorized collaborator decides that a build is useful.
+A build is started only when the project owner or an explicitly authorized collaborator
+decides that a build is useful.
 
 Supported build channels:
 
-- **Development:** Validate a meaningful implementation change that requires an APK/device test.
+- **Development:** Validate a meaningful implementation change that requires an
+  APK/device test.
 - **Beta:** Produce a candidate for testers.
-- **Release:** Produce an official distribution artifact.
+- **Release:** Produce an official distribution candidate.
 
-The build type should be selected deliberately at dispatch time. A commit alone is never sufficient reason to start a build.
+The build type and source revision must be selected deliberately at dispatch time. A
+commit alone is never sufficient reason to start a build.
 
-## 3. Build providers
+## 3. Build provider hierarchy and Render restriction
 
-- **Temporary phase:** Render may be used as an on-demand build worker while GitHub Actions is unavailable.
-- **Long-term provider:** GitHub Actions remains the intended build system when service is available again.
-- The same trigger policy must be applied to both providers. Returning to GitHub Actions must not restore build-on-every-push behavior.
+- **Primary provider:** GitHub Actions remains the official, long-term DSRM build
+  system when it is available and operating normally.
+- **Contingency provider:** Render is strictly an emergency/temporary fallback. It may
+  be used only when GitHub Actions is unavailable, blocked, rate-limited, has exhausted
+  its execution capacity, is affected by a prolonged infrastructure problem, or an
+  urgent APK is genuinely required while the primary provider cannot build it.
+- Render must not become a routine second CI system, a parallel build farm, or a
+  permanent replacement for GitHub Actions.
+- When GitHub Actions returns to normal operation, new builds must return to GitHub
+  Actions. Render should remain unused except for a later, separately justified
+  contingency.
+- The Render service is named \`dsrm-render-builder\` and uses a Docker-based Cron Job
+  only as a base image for manually created One-Off Jobs. Its scheduled command is
+  deliberately inert (\`/bin/true\`); it does not compile APKs.
+- Render auto-deploy must remain disabled. Changes to builder infrastructure require
+  a deliberate manual service deployment.
 
 ## 4. Duplicate and concurrency control
 
 - Avoid starting a second build when an equivalent build is already running.
+- Before dispatching a Render One-Off Job, check the service's One-Off Jobs page for
+  an active equivalent build.
 - Do not automatically queue a build for every small subsequent commit.
-- A new build should use an explicitly selected source revision, preferably the intended `main` HEAD or a specific commit SHA.
-- Failed builds may be retried manually after reviewing the failure; failures must not create automatic retry loops.
+- A new build must use an explicitly selected source revision: the intended \`main\`
+  snapshot or a full 40-character commit SHA.
+- Failed builds may be retried manually after reviewing the failure; failures must
+  not create automatic retry loops.
 
 ## 5. Artifact handling
 
-Build outputs must be exported to a persistent artifact destination before temporary workers are stopped. Logs and build metadata should identify the build type and source commit.
+- Build outputs must be exported to a persistent artifact destination before temporary
+  workers are stopped.
+- Render jobs upload the APK, SHA-256 checksum, and provenance JSON to a new private
+  GitHub draft release. The draft is never published automatically and does not replace
+  the primary GitHub Actions rolling release.
+- Logs and build metadata must identify the build type and exact source commit.
+- Verify the checksum and review the draft before publishing or distributing an APK.
 
-## 6. Implementation requirements
+## 6. Build infrastructure isolation
 
-When CI configuration is next updated:
+- All Render-only files live under \`build-infra/render/\`.
+- This folder is infrastructure/configuration only. It is not an Android module, Gradle
+  source set, CMake target, app asset directory, or APK input.
+- The Render Docker build context is allowlisted to the builder scripts only. It does
+  not bake the DSRM app source into the base image; the One-Off Job checks out the
+  selected source revision at runtime.
+- APK verification rejects any \`build-infra/\` path in the final APK.
+- Never copy builder scripts, credentials, Render configuration, or dispatch tooling
+  into Android assets, JNI libraries, resources, or distributable APKs.
+- No Render API key or GitHub token may be committed to the repository or baked into
+  the Docker image.
 
-1. Remove or disable push, pull-request, and schedule triggers that cause routine APK builds.
-2. Expose an explicit manual trigger (for GitHub Actions, `workflow_dispatch`).
-3. Provide a controlled build-type input: `development`, `beta`, or `release`.
+## 7. Implementation requirements
+
+When the GitHub Actions pipeline is next updated:
+
+1. Remove or disable push, pull-request, and schedule triggers that cause routine APK
+   builds.
+2. Expose an explicit manual trigger (\`workflow_dispatch\`).
+3. Provide a controlled build-type input: \`development\`, \`beta\`, or \`release\`.
 4. Add concurrency protection to prevent accidental duplicate builds.
-5. Preserve the existing Android build environment, validation, and APK integrity checks unless a separately reviewed change is required.
-6. Apply equivalent behavior to the temporary Render worker.
+5. Preserve the existing Android build environment, validation, and APK integrity
+   checks unless a separately reviewed change is required.
+6. Keep the same manual-only policy when GitHub Actions resumes. Do not restore
+   build-on-every-push behavior.
 
-## 7. Deferred implementation
+For Render:
 
-This document records the agreed policy only. **Do not modify the current workflow or introduce CI behavior changes as part of this documentation commit.** Implementation is intentionally deferred until GitHub Actions is available again. Until then, any temporary Render build must be explicitly requested and manually started.
+1. Use the service settings and environment variables documented in
+   \`build-infra/render/README.md\`.
+2. Start compilation only through an explicitly requested One-Off Job.
+3. Use the 4 CPU / 8 GB plan by default for the native compilation, subject to
+   availability and workspace pricing.
+4. Keep all successful artifacts as drafts until reviewed; never publish automatically.
+
+## 8. Deferred and pending work
+
+- The Render builder implementation is committed in the private repository, but the
+  Render service has not been created or deployed and no Render build has been run.
+- GitHub Actions workflow triggers have not been changed as part of this work. The
+  existing workflow is left untouched; its manual-only policy cleanup remains a
+  separate deferred task for when the primary pipeline can be safely restored.
+- The first Render build must be treated as an infrastructure validation, not as proof
+  that the builder is production-ready. Check its logs and compare the resulting APK
+  against the current workflow's package, signing, and ABI requirements.
 
 ---
 
-This policy supersedes any previous expectation that every commit should produce an APK.
+This policy supersedes any previous expectation that every commit should produce an
+APK.
