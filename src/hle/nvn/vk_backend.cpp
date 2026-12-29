@@ -10251,8 +10251,10 @@ private:
         telemetry.valid = target_ns != 0;
         telemetry.target_frame_ns = target_ns;
         const float gpu_ms = dsr::GpuFrameMs();
-        if (gpu_ms > 0.0f && gpu_ms < 1000.0f)
+        if (gpu_ms > 0.0f && gpu_ms < 1000.0f) {
             telemetry.gpu_frame_ns = uint64_t(double(gpu_ms) * 1'000'000.0);
+            telemetry.frame_timing_valid = true;
+        }
 
         const int thermal_cap = dsr::ThermalFrameRateCeiling();
         telemetry.thermal_pressure = thermal_cap <= 30 ? 1000 : thermal_cap <= 45 ? 900 : 0;
