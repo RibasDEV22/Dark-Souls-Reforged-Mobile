@@ -3181,7 +3181,9 @@ private:
             }
             fclose(f);
         }
-        if (!data.empty() && !PipelineCacheMatches(data)) {
+        const size_t loaded_bytes = data.size();
+        const bool cache_valid = !data.empty() && PipelineCacheMatches(data);
+        if (!data.empty() && !cache_valid) {
             LOGW(kTag, "pipeline cache %s was written by another GPU driver: not used", path.c_str());
             data.clear();
         }
@@ -3191,12 +3193,16 @@ private:
         VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         ci.initialDataSize = data.size();
         ci.pInitialData = data.empty() ? nullptr : data.data();
-        if (vkCreatePipelineCache(device_, &ci, nullptr, &pipeline_cache_) != VK_SUCCESS) {
+        VkResult cache_result = vkCreatePipelineCache(device_, &ci, nullptr, &pipeline_cache_);
+        if (cache_result != VK_SUCCESS) {
             ci.initialDataSize = 0;
             ci.pInitialData = nullptr;
-            vkCreatePipelineCache(device_, &ci, nullptr, &pipeline_cache_);
+            cache_result = vkCreatePipelineCache(device_, &ci, nullptr, &pipeline_cache_);
         }
-        LOGI(kTag, "pipeline cache: %zu bytes loaded", data.size());
+        enhanced_optimization::Global().RecordPipelineCache(
+            loaded_bytes, cache_valid, cache_result == VK_SUCCESS);
+        LOGI(kTag, "pipeline cache: %zu bytes loaded (%s)", data.size(),
+             cache_valid ? "validated" : cache_result == VK_SUCCESS ? "new/empty" : "unavailable");
     }
     // Written on a background thread: fetching the cache data (megabytes) and writing the file took the render
     // thread tens of milliseconds, 10 s after new scenery came into view (a stutter).
@@ -6492,27 +6498,34 @@ private:
     // Replay only previously successful exact shader variants. Phase 2 separately
     // restores compatible graphics pipelines from their normalized recipes.
     void RunVesperStartup() {
+        auto& optimization = enhanced_optimization::Global();
+        optimization.BeginIfIdle();
         vesper::ProgressScope progress_scope;
         vesper_startup_active_=true;
         vesper::Progress(1);
-        WarmupVesperShaders();
-        if (!Lost()) RepairVesperSources();
-        if (!Lost()) WarmupVesperPipelines();
-        if (!Lost()) {
+        if (!optimization.ShouldCancel()) WarmupVesperShaders();
+        if (!Lost() && !optimization.ShouldCancel()) RepairVesperSources();
+        if (!Lost() && !optimization.ShouldCancel()) WarmupVesperPipelines();
+        if (!Lost() && !optimization.ShouldCancel()) {
             // A true startup barrier: the known work and its pending cache writes
-            // have finished before the first draw. I/O failure is not a boot loop.
+            // have finished before guest entry. I/O failure is not a boot loop.
             vesper::Progress(5);
             const bool modules_saved=vesper_cache_.Flush();
             const bool sources_saved=vesper_sources_.Flush();
             if (!modules_saved || !sources_saved)
-                LOGW(kTag,"Vesper startup: cache write unavailable; continuing with prepared memory state");
+                LOGW(kTag,"Enhanced Optimization Engine: cache write unavailable; continuing with prepared memory state");
             const auto rev=cache_revision_.load();
             if (rev && rev!=cache_saved_revision_.load() && WritePipelineCache())
                 cache_saved_revision_.store(rev);
-            LOGI(kTag,"Vesper startup verification complete (integer ops folded=%llu, metadata words removed=%llu)",
+            LOGI(kTag,"Enhanced Optimization Engine preparation complete (integer ops folded=%llu, metadata words removed=%llu)",
                  (unsigned long long)vesper_folded_ops_,(unsigned long long)vesper_removed_words_);
+        } else if (optimization.ShouldCancel()) {
+            LOGI(kTag, "Enhanced Optimization Engine: remaining optional preparation cancelled safely");
         }
         vesper_startup_active_=false;
+        optimization.Finish(Lost() ? enhanced_optimization::Status::Fallback :
+            optimization.ShouldCancel() ? enhanced_optimization::Status::Cancelled :
+                                          enhanced_optimization::Status::Ready);
     }
     void WarmupVesperShaders() {
         const std::string pipeline_path = PipelineCachePath();
