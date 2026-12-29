@@ -27,7 +27,7 @@ final class GraphicsPackages {
         rule("gpu_driver","system","driver");
         rule("fps","60","30|45|60|auto|unlocked");
         rule("min_fps",null,"i:15:30");
-        rule("render_scale","1.00","n:0.5:1");
+        rule("render_scale","1.00","n:0.25:1");
         rule("adaptive_output_scale","0.85","n:0.70:1");
         rule("exposure","1.37","n:0.25:4");
         rule("gamma",null,"n:0.5:3");
