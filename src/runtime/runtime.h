@@ -129,7 +129,7 @@ struct RuntimeConfig {
     int skip_hidden = 0;
     int render_width = 1280;  // the game's render size once aspect_ratio and render_scale are applied
     int render_height = 720;
-    float render_scale = 1.0f;  // settings render_scale: 0.5 - 1.0 of the game's 720-line resolution
+    float render_scale = 1.0f;  // settings render_scale: 0.25 - 1.0 of the game's 720-line resolution
     // GPU driver: settings.txt `gpu_driver` (a file in Reforged/GraphicsDrivers, or "system"). The Android front end
     // copies (or unzips) it into the app's private folder: gpu_driver_dir (ends in '/') holds gpu_driver_lib.
     // Empty gpu_driver_lib: the system driver.
