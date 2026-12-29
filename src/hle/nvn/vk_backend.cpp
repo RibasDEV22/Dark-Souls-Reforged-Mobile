@@ -63,6 +63,7 @@
 #include "hle/nvn/flat_map.h"
 #include "hle/nvn/async_status_writer.h"
 #include "hle/nvn/enhanced_performance/engine.h"
+#include "hle/nvn/enhanced_optimization/engine.h"
 #include "hle/nvn/vesper_shader/engine.h"
 #include "hle/nvn/vesper_shader/pipeline_recipe.h"
 #include "hle/nvn/vesper_shader/source_catalog.h"
@@ -714,6 +715,25 @@ VsyncClock g_vsync;
 class VulkanBackend final : public Backend {
 public:
     const char* Name() const override { return "vulkan"; }
+
+    // Called after LoadGame has established the target build identity, but
+    // before RunGame enters guest code. Device/cache failures are non-fatal:
+    // the normal renderer path remains responsible for required game startup.
+    bool PrepareForLaunch() override {
+        auto& optimization = enhanced_optimization::Global();
+        optimization.Begin();
+        bool ready = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            ready = !Lost() && EnsureDevice();
+        }
+        if (ready && optimization.IsPreparing())
+            optimization.Finish(optimization.ShouldCancel()
+                ? enhanced_optimization::Status::Cancelled : enhanced_optimization::Status::Ready);
+        else if (!ready)
+            optimization.Finish(enhanced_optimization::Status::Fallback);
+        return ready;
+    }
 
     struct MsTimer {
         double& total;
@@ -2873,6 +2893,46 @@ private:
                 if ((p.optimalTilingFeatures & need) == need) native_bc = true;
             }
         dsr::SetGpuHasBc(features_.textureCompressionBC || bc_forced_ || native_bc);
+
+        // Capture actual capabilities from the selected physical device. GPU
+        // family is descriptive only; feature flags, not branding, gate work.
+        enhanced_optimization::DeviceProfile optimization_profile{};
+        optimization_profile.api = enhanced_optimization::GraphicsApi::Vulkan;
+        optimization_profile.family = xclipse ? enhanced_optimization::GpuFamily::Xclipse
+            : is_mali_ ? enhanced_optimization::GpuFamily::Mali
+            : props_.vendorID == 0x5143 ? enhanced_optimization::GpuFamily::Adreno
+            : props_.vendorID == 0x1010 ? enhanced_optimization::GpuFamily::PowerVR
+            : props_.vendorID == 0x1002 ? enhanced_optimization::GpuFamily::AMD
+            : enhanced_optimization::GpuFamily::Other;
+        optimization_profile.vendor_id = props_.vendorID;
+        optimization_profile.device_id = props_.deviceID;
+        optimization_profile.driver_version = props_.driverVersion;
+        optimization_profile.api_version = props_.apiVersion;
+        optimization_profile.pipeline_cache_uuid = {};
+        memcpy(optimization_profile.pipeline_cache_uuid.data(), props_.pipelineCacheUUID, VK_UUID_SIZE);
+        optimization_profile.custom_driver = g_custom_driver;
+        optimization_profile.valid = true;
+        snprintf(optimization_profile.device_name, sizeof(optimization_profile.device_name), "%s", props_.deviceName);
+        const std::string& optimization_build = dsr::GetRuntime().main_nso.build_id_hex;
+        snprintf(optimization_profile.game_build_id, sizeof(optimization_profile.game_build_id), "%s",
+                 optimization_build.c_str());
+        if (features_.textureCompressionBC) optimization_profile.capabilities |= enhanced_optimization::TextureBC;
+        if (features_.textureCompressionETC2) optimization_profile.capabilities |= enhanced_optimization::TextureETC2;
+        if (features_.textureCompressionASTC_LDR) optimization_profile.capabilities |= enhanced_optimization::TextureASTC;
+        if (features_.samplerAnisotropy) optimization_profile.capabilities |= enhanced_optimization::SamplerAnisotropy;
+        if (features_.geometryShader) optimization_profile.capabilities |= enhanced_optimization::GeometryShader;
+        if (en13.dynamicRendering) optimization_profile.capabilities |= enhanced_optimization::DynamicRendering;
+        if (memory_budget_) optimization_profile.capabilities |= enhanced_optimization::MemoryBudget;
+        if (display_timing_) optimization_profile.capabilities |= enhanced_optimization::DisplayTiming;
+        if (set_rate_) optimization_profile.capabilities |= enhanced_optimization::FragmentShadingRate;
+        enhanced_optimization::Global().SetDeviceProfile(optimization_profile);
+        LOGI(kTag, "Enhanced Analysis Engine: GPU %s (vendor 0x%x device 0x%x), Vulkan %u.%u, driver 0x%x, "
+             "capabilities 0x%x, custom driver %s",
+             props_.deviceName, props_.vendorID, props_.deviceID,
+             VK_VERSION_MAJOR(props_.apiVersion), VK_VERSION_MINOR(props_.apiVersion),
+             props_.driverVersion, optimization_profile.capabilities,
+             g_custom_driver ? "yes" : "no");
+
         mip_skip_ = dsr::GetRuntime().config.texture_mip_skip > 0;
         load_skip_ = dsr::GetRuntime().config.pass_load_skip;
         ChooseStagingMemory();
