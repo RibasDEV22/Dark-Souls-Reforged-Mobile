@@ -174,4 +174,9 @@ if(NOT ANDROID)
     target_compile_options(vesper_shader_tests PRIVATE -UNDEBUG)
     add_test(NAME vesper_shader_tests COMMAND vesper_shader_tests
              "${CMAKE_CURRENT_BINARY_DIR}/vesper_test_cache.bin")
+
+    add_executable(enhanced_performance_engine_tests tests/enhanced_performance_engine_tests.cpp)
+    target_include_directories(enhanced_performance_engine_tests PRIVATE src)
+    target_compile_options(enhanced_performance_engine_tests PRIVATE -UNDEBUG)
+    add_test(NAME enhanced_performance_engine_tests COMMAND enhanced_performance_engine_tests)
 endif()
