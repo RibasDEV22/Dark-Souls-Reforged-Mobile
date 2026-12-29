@@ -51,6 +51,7 @@
 #include "hle/fs.h"
 #include "hle/nvn/backend.h"
 #include "hle/nvn/vesper_shader/engine.h"
+#include "hle/nvn/enhanced_optimization/engine.h"
 #include "hle/video.h"
 #include "runtime/runtime.h"
 #include "runtime/render_pause.h"
@@ -2313,6 +2314,14 @@ void StartGame(android_app* app) {
             LOGE(kTag, "LoadGame failed: %s", err.c_str());
             CompleteStartup(vm, activity, err.empty() ? "The native game loader failed." : err);
             return;
+        }
+        // LoadGame has now resolved the actual target build ID. Prepare only
+        // artifacts observed and validated in earlier runs before guest entry.
+        // Vulkan/device failure is non-fatal here: normal game startup remains
+        // the fallback and the renderer retains its demand-driven compilation path.
+        if (!dsr::hle::nvn::PrepareBackendForGameLaunch()) {
+            LOGW(kTag, "Enhanced Optimization Engine: pre-launch backend preparation unavailable; "
+                       "continuing with normal runtime fallback");
         }
         CompleteStartup(vm, activity, "");
         dsr::LogImportReport(false);
