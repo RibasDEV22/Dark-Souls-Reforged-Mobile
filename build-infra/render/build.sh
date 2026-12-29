@@ -69,7 +69,7 @@ echo "Requested ref: $REF"
 echo "Repository: $DSRM_REPOSITORY"
 
 gh auth setup-git --hostname github.com
-git clone --filter=blob:none --no-checkout \
+git clone --depth=1 --filter=blob:none --no-checkout \
   "https://github.com/$DSRM_REPOSITORY.git" "$SOURCE_DIR"
 
 if [[ "$REF" == "main" ]]; then
