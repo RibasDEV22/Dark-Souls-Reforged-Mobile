@@ -57,7 +57,7 @@ The documented deployment uses a single instance. Restarting or redeploying can 
 
 The host supplies the session context. Joining involves establishing connectivity, selecting a role and aligning the guest with the host's world and checkpoint. Leaving, disconnecting or changing characters requires cleanup so stale session state does not affect subsequent sessions.
 
-World synchronization aims to cover relevant enemy, boss, item and progression events. Persistent progression is distinct from temporary session state. Save switching and reconciliation remain experimental; do not assume that every event transfers permanently. Back up saves before beta testing.
+World synchronization has separate development paths for enemy health, ground items, world events, registry state, resets and combat receipts. Their presence in the client does not mean that every category is complete or active in every build. In particular, the current WorldSync bootstrap handshake is read-only: it does not apply remote world writes and does not declare gameplay ready. The server is not an authoritative world simulator. Persistent progression, save isolation, interrupted-session recovery and reconciliation remain experimental; do not assume that enemy, boss, item or progression state transfers permanently. Back up saves before beta testing.
 
 ## PlayerMimic
 
