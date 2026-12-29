@@ -1,9 +1,6 @@
 # Build and CI Policy
 
-**Status:** Build policy approved. A paid-only Render contingency implementation is
-stored in `build-infra/render/`. It is **not compatible with the project owner's
-current Render Free plan** and must not be provisioned there. No Render service or
-build has been created. The GitHub Actions trigger cleanup remains deferred.
+**Status:** Build policy approved. The Render contingency builder was removed because it requires paid compute and is incompatible with the project owner's Render Free plan. The GitHub Actions trigger cleanup remains deferred.
 **Applies to:** Every DSRM build provider, including GitHub Actions and the temporary
 Render contingency builder.
 **Target branch:** `main`
@@ -36,16 +33,8 @@ commit alone is never sufficient reason to start a build.
 
 - **Primary provider:** GitHub Actions remains the official, long-term DSRM build
   system when it is available and operating normally.
-- **Contingency provider:** Render is strictly an emergency/temporary fallback. The
-  implementation in `build-infra/render/` requires paid Cron Job and One-Off Job
-  compute. It may be considered only when GitHub Actions is unavailable, blocked,
-  rate-limited, has exhausted its execution capacity, is affected by a prolonged
-  infrastructure problem, or an urgent APK is genuinely required while the primary
-  provider cannot build it—and only if paid compute is explicitly approved.
-- **Render Free restriction:** The owner's current Render Free plan cannot run this
-  builder. Free web services do not support One-Off Jobs; Cron Jobs do not offer a
-  Free compute plan. Do not create a Free Web Service or Cron Job as a supposed
-  no-cost substitute.
+- **Contingency provider:** No Render builder is maintained. Render Free cannot run the required native Android build workload, and paid Render compute was not approved.
+
 - Render must not become a routine second CI system, a parallel build farm, or a
   permanent replacement for GitHub Actions.
 - When GitHub Actions returns to normal operation, new builds must return to GitHub
@@ -108,21 +97,11 @@ When the GitHub Actions pipeline is next updated:
 6. Keep the same manual-only policy when GitHub Actions resumes. Do not restore
    build-on-every-push behavior.
 
-For Render:
-
-1. Use the service settings and environment variables documented in
-   `build-infra/render/README.md`.
-2. Start compilation only through an explicitly requested One-Off Job.
-3. Use the 4 CPU / 8 GB plan by default for the native compilation, subject to
-   availability and workspace pricing.
-4. Keep all successful artifacts as drafts until reviewed; never publish automatically.
 
 ## 8. Deferred and pending work
 
-- The paid-only Render builder implementation is committed in the private repository,
-  but it is incompatible with the owner's current Render Free plan. The Render
-  service has not been created or deployed and no Render build has been run. Do not
-  provision it unless paid Render compute is explicitly approved.
+- The Render contingency implementation was removed from the repository because it is incompatible with the owner's Render Free plan. No Render service was created and no Render build was run.
+
 - GitHub Actions workflow triggers have not been changed as part of this work. The
   existing workflow is left untouched; its manual-only policy cleanup remains a
   separate deferred task for when the primary pipeline can be safely restored.
