@@ -47,6 +47,10 @@ commit alone is never sufficient reason to start a build.
 - The Render service is named `dsrm-render-builder` and uses a Docker-based Cron Job
   only as a base image for manually created One-Off Jobs. Its scheduled command is
   deliberately inert (`/bin/true`); it does not compile APKs.
+- Cron Jobs currently have a minimum service charge of US$1/month; One-Off Job compute
+  is billed separately by usage. Delete the unused base service when the contingency
+  period ends if avoiding that recurring minimum is more important than keeping the
+  contingency image immediately available.
 - Render auto-deploy must remain disabled. Changes to builder infrastructure require
   a deliberate manual service deployment.
 
