@@ -62,6 +62,7 @@
 #include "hle/nvn/stream_memory_policy.h"
 #include "hle/nvn/flat_map.h"
 #include "hle/nvn/async_status_writer.h"
+#include "hle/nvn/enhanced_performance/engine.h"
 #include "hle/nvn/vesper_shader/engine.h"
 #include "hle/nvn/vesper_shader/pipeline_recipe.h"
 #include "hle/nvn/vesper_shader/source_catalog.h"
@@ -10234,8 +10235,45 @@ private:
             prehash_active_.fetch_sub(1);
         }
     }
+    // Update the shared governor at most once per real-frame interval. Missing
+    // GPU timing is not treated as zero cost; thermal and RAM tiers remain valid
+    // platform pressure signals even when timestamp queries are unavailable.
+    void UpdateEnhancedPerformancePlan() {
+        namespace ep = dsr::hle::nvn::enhanced_performance;
+        const auto now = std::chrono::steady_clock::now();
+        const int fps = std::max(1, dsr::FrameRateNow());
+        const uint64_t target_ns = 1'000'000'000ull / uint64_t(fps);
+        if (epe_updated_at_.time_since_epoch().count() &&
+            now - epe_updated_at_ < std::chrono::nanoseconds(target_ns)) return;
+        epe_updated_at_ = now;
+
+        ep::Telemetry telemetry{};
+        telemetry.valid = target_ns != 0;
+        telemetry.target_frame_ns = target_ns;
+        const float gpu_ms = dsr::GpuFrameMs();
+        if (gpu_ms > 0.0f && gpu_ms < 1000.0f)
+            telemetry.gpu_frame_ns = uint64_t(double(gpu_ms) * 1'000'000.0);
+
+        const int thermal_cap = dsr::ThermalFrameRateCeiling();
+        telemetry.thermal_pressure = thermal_cap <= 30 ? 1000 : thermal_cap <= 45 ? 900 : 0;
+        const int ram_budget = dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed);
+        telemetry.memory_pressure = ram_budget <= 24 ? 1000 : ram_budget <= 48 ? 900 : 0;
+
+        const ep::Tier previous = epe_plan_.tier;
+        epe_plan_ = epe_engine_.Update(telemetry);
+        if (previous != epe_plan_.tier) {
+            const auto& quota = epe_plan_.For(ep::Workload::GeometryPrehash);
+            LOGI(kTag, "Enhanced Performance Engine tier %u (GPU %.2f/%.2f ms, thermal cap %d, RAM budget %d MiB); "
+                 "geometry prehash %u ranges / %u KiB / %u us",
+                 unsigned(epe_plan_.tier), gpu_ms, double(target_ns) / 1'000'000.0,
+                 thermal_cap, ram_budget, unsigned(quota.max_jobs),
+                 unsigned(quota.max_bytes / 1024), unsigned(quota.max_time_us));
+        }
+    }
+
     // At the start of a list (render thread): queue the ranges the previous list used.
     void StartPrehash() {
+        UpdateEnhancedPerformancePlan();
         if (!prehash_started_) {
             prehash_started_ = true;
             const unsigned hw = std::thread::hardware_concurrency();
@@ -10272,18 +10310,27 @@ private:
         geo_used_now_.clear();
         prehash_index_.Clear();
         if(prehash_active_.load()!=0) {++prehash_busy_lists_;return;}
-        const size_t n=std::min(geo_used_prev_.size(),size_t(512));
-        if(!n) return;
+        namespace ep = dsr::hle::nvn::enhanced_performance;
+        const auto& quota = epe_plan_.For(ep::Workload::GeometryPrehash);
+        const size_t max_jobs = std::min<size_t>(512, quota.max_jobs);
+        const size_t max_bytes = std::min<size_t>(2u << 20, quota.max_bytes);
+        if (!max_jobs || !max_bytes || !quota.max_time_us) return;
+        const size_t n = std::min(geo_used_prev_.size(), max_jobs);
+        if (!n) return;
         if(n>prehash_capacity_) {
             prehash_jobs_.reset(new PrehashJob[512]);
             prehash_capacity_=512;
         }
         size_t count=0,bytes=0,checked=0;
+        const auto prepare_started = std::chrono::steady_clock::now();
         for (uint64_t key : geo_used_prev_) {
-            if(count>=n || bytes>=2u*1024u*1024u || checked++>=2048) break;
+            if (count >= n || bytes >= max_bytes || checked >= 2048 ||
+                std::chrono::steady_clock::now() - prepare_started >= std::chrono::microseconds(quota.max_time_us))
+                break;
+            ++checked;
             const GeoEntry* e = geo_.Find(key);
             if (!e || e->changes >= 2 || !e->src || e->watch || prehash_index_.Find(key) ||
-                !dsr::performance::PrehashFits(bytes,e->size)) continue;
+                e->size > max_bytes - bytes || !dsr::performance::PrehashFits(bytes,e->size)) continue;
             bytes+=e->size;
             PrehashJob& j = prehash_jobs_[count];
             j.key = key;
@@ -10300,6 +10347,9 @@ private:
         if(count) prehash_cv_.notify_all();
     }
     FlatMap<GeoEntry> geo_;
+    dsr::hle::nvn::enhanced_performance::Engine epe_engine_{};
+    dsr::hle::nvn::enhanced_performance::BudgetPlan epe_plan_{};
+    std::chrono::steady_clock::time_point epe_updated_at_{};
     // Geometry content is checked once per token: a new token with each list, and whenever the list itself
     // writes game memory (buffer-to-buffer copies, inline buffer updates). Draws after such a write in the same
     // list used the copy checked before it: stale particle quads (holes in smoke and dust). Hashes made ahead
