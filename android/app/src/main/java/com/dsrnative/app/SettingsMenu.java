@@ -124,6 +124,8 @@ public final class SettingsMenu {
     static native void nativeMemoryBudget(long avail,long threshold,long total,boolean low);
     static native int nativeWorldActivity();
     static native long nativeVesperProgress();
+    static native String nativeOptimizationSummary();
+    static native void nativeOptimizationCancel();
     static native void nativeWorldDiagnostics(boolean enabled);
     static native boolean nativeEntityLabPrepare();
     static native boolean nativeEntityLabSpawn(int index,int team,int distanceCm);
