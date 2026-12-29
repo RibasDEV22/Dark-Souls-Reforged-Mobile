@@ -36,6 +36,8 @@ dsr_vesper_fingerprint(DSR_VSE_SHADER_ID
     src/hle/nvn/reforged_water/policy.h
     src/hle/nvn/vesper_shader/engine.h
     src/hle/nvn/vesper_shader/patch_registry.h
+    src/hle/nvn/enhanced_optimization/engine.h
+    src/hle/nvn/enhanced_optimization/patch_engine.h
     third_party/spirv/spirv.h)
 dsr_vesper_fingerprint(DSR_VSE_BACKEND_ID
     src/hle/nvn/vk_backend.cpp
@@ -47,7 +49,9 @@ dsr_vesper_fingerprint(DSR_VSE_BACKEND_ID
     cmake/build_fsr1_spv.cmake
     src/hle/nvn/nvn_types.h
     src/hle/nvn/backend.h
-    src/hle/nvn/vesper_shader/pipeline_recipe.h)
+    src/hle/nvn/vesper_shader/pipeline_recipe.h
+    src/hle/nvn/enhanced_optimization/engine.h
+    src/hle/nvn/enhanced_optimization/patch_engine.h)
 string(SHA256 DSR_VSE_PIPELINE_ID "${DSR_VSE_SHADER_ID}:${DSR_VSE_BACKEND_ID}")
 add_compile_definitions(DSR_VSE_SHADER_ID="${DSR_VSE_SHADER_ID}"
                         DSR_VSE_PIPELINE_ID="${DSR_VSE_PIPELINE_ID}")
