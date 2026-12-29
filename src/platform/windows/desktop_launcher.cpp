@@ -61,7 +61,7 @@ const Option options[]={
     {L"Presentation",L"Presentation mode","present_mode","fifo",{{L"VSync / FIFO","fifo"},{L"Mailbox (if supported)","mailbox"}}},
     {L"Presentation",L"Low latency","low_latency","0",onoff},
     {L"Performance",L"Enhanced culling","skip_hidden","0",{{L"Off","0"},{L"Adaptive","1"},{L"Performance","2"}}},
-    {L"Performance",L"Internal resolution (next launch)","render_percent","100",{{L"50% of 720p","50"},{L"75% of 720p","75"},{L"100% / 720p","100"}},false},
+    {L"Performance",L"Internal resolution (next launch)","render_percent","100",{{L"25% of 720p","25"},{L"50% of 720p","50"},{L"75% of 720p","75"},{L"100% / 720p","100"}},false},
     {L"Performance",L"HUD / effects target (next launch)","processing_height","720",{{L"720p","720"},{L"900p","900"},{L"1080p","1080"}},false},
     {L"Performance",L"Background pipeline compilation (next launch)","async_pipelines","1",onoff,false}
 };
