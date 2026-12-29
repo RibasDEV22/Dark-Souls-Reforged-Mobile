@@ -16,7 +16,9 @@ int main(){
     assert(AdmitMultiplier(4,Quality::Adaptive,h)==4);
     h.timed=false;
     assert(AdmitMultiplier(4,Quality::Adaptive,h)==4);
-    assert(!FifoRefreshSupports(2,8333333));
+    assert(FifoRefreshSupports(2,8333333)); // 60 Hz output on a 120 Hz panel
+    assert(FifoRefreshSupports(3,5555556)); // 90 Hz output on a 180 Hz panel
+    assert(!FifoRefreshSupports(3,8333333)); // 90 Hz is not integral on 120 Hz
     assert(AdmitMultiplier(3,Quality::Adaptive,h)==2);
     h.timed=true;
     assert(AdmitMultiplier(3,Quality::Adaptive,h)==2);
