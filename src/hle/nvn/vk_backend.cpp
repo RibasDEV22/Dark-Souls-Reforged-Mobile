@@ -12354,7 +12354,17 @@ private:
         if (&src == &dst || aux == &dst || exposure == &dst ||
             fourth == &dst || fifth == &dst || push_words > 20) return false;
         VkRenderPass rp = VK_NULL_HANDLE;
-        const VkPipeline pipe = PostPipeline(kind, dst.vk_format, &rp,specialization);
+        VkPipeline pipe = PostPipeline(kind, dst.vk_format, &rp,specialization);
+        // Xclipse and other mobile Vulkan drivers may reject a RelaxedPrecision (FP16)
+        // FSR pipeline even though the full-precision shader is valid. Retry the same
+        // pass in FP32 before falling back to the game's bilinear enlargement.
+        if (!pipe && kind == kPostEasu && post_fs_[kPostEasuFull]) {
+            pipe = PostPipeline(kPostEasuFull, dst.vk_format, &rp);
+            if (pipe) LOGW(kTag, "FSR EASU FP16 pipeline unavailable; retrying FP32");
+        } else if (!pipe && kind == kPostRcas && post_fs_[kPostRcasFull]) {
+            pipe = PostPipeline(kPostRcasFull, dst.vk_format, &rp);
+            if (pipe) LOGW(kTag, "FSR RCAS FP16 pipeline unavailable; retrying FP32");
+        }
         if (!pipe) return false;
         static const uint8_t kIdentity[4] = {2, 3, 4, 5};
         Transition(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -13428,9 +13438,12 @@ private:
         const bool same_size = in->width == dst.width && in->height == dst.height;
         const bool sharpen = (c.fsr || c.rcas_only) && c.fsr_sharpness > 0.0f;
         const bool finish = sharpen || c.color_grade != 0;
-        const bool selected_fsr_ready = c.fsr_half ? fsr_ready_ : fsr_full_ready_;
-        const int easu_kind = c.fsr_half ? kPostEasu : kPostEasuFull;
-        const int rcas_kind = c.fsr_half ? kPostRcas : kPostRcasFull;
+        // Prefer the configured precision, but do not mark FSR unavailable when
+        // only the alternate shader pair was compiled successfully.
+        const bool selected_fsr_ready = c.fsr_half ? (fsr_ready_ || fsr_full_ready_) : fsr_full_ready_;
+        const bool use_half_fsr = c.fsr_half && fsr_ready_;
+        const int easu_kind = use_half_fsr ? kPostEasu : kPostEasuFull;
+        const int rcas_kind = use_half_fsr ? kPostRcas : kPostRcasFull;
         if ((c.fsr || c.rcas_only || c.color_grade) && selected_fsr_ready) {
             // EASU is useful only for upscaling. At native size RCAS can read the source directly.
             // AMD's ffxFsrPopulateEasuConstants with the whole image as input; configurable RCAS strength.
