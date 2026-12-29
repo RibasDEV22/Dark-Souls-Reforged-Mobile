@@ -4338,21 +4338,19 @@ private:
             return false;
         }
 
+        // Retain the original per-conversion safety ceiling. EPE additionally
+        // bounds the total outstanding work across the queue, worker and done list.
+        constexpr size_t kJobLimit = 24u << 20;
         size_t blocks = 0, out = 0;
         for (const BcJob& j : bc_jobs_) {
             const int bpb = (j.kind == BcKind::BC1 || j.kind == BcKind::BC4U || j.kind == BcKind::BC4S) ? 8 : 16;
             const size_t input = size_t(j.bx) * size_t(j.brows) * size_t(j.depth) * size_t(bpb);
             const size_t output = (j.out_bytes + 15) & ~size_t(15);
-            if (input > (24u << 20) - std::min<size_t>(blocks, 24u << 20) ||
-                output > (24u << 20) - std::min<size_t>(blocks + input + out, 24u << 20))
-                return false;
+            if (blocks > kJobLimit || input > kJobLimit - blocks) return false;
             blocks += input;
+            if (out > kJobLimit - blocks || output > kJobLimit - blocks - out) return false;
             out += output;
         }
-
-        // Retain the original per-conversion safety ceiling. EPE additionally
-        // bounds the total outstanding work across the queue, worker and done list.
-        constexpr size_t kJobLimit = 24u << 20;
         if (blocks > kJobLimit || out > kJobLimit - blocks) return false;
         const size_t reserved = blocks + out;
         if (reserved > epe_texture_bytes_remaining_ || reserved > quota.max_bytes) {
@@ -4447,6 +4445,10 @@ private:
     void ReleaseBgPending(size_t bytes) {
         std::lock_guard<std::mutex> lk(bg_mutex_);
         bg_pending_bytes_ -= std::min(bg_pending_bytes_, bytes);
+    }
+    size_t PendingBgBytes() {
+        std::lock_guard<std::mutex> lk(bg_mutex_);
+        return bg_pending_bytes_;
     }
 
     // Uploads finished background conversions over their previews (start of a command list).
@@ -10976,7 +10978,7 @@ private:
                  "%.1f ms staging-copy time, %.1f MiB pending",
                  (unsigned long long)epe_texture_deferred_,
                  (unsigned long long)epe_texture_budget_rejects_, epe_texture_staging_ms_,
-                 double(bg_pending_bytes_) / 1048576.0);
+                 double(PendingBgBytes()) / 1048576.0);
             epe_texture_deferred_ = epe_texture_budget_rejects_ = 0;
             epe_texture_staging_ms_ = 0;
         }
