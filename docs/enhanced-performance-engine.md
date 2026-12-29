@@ -2,9 +2,9 @@
 
 ## Purpose
 
-EPE is a shared, allocation-free admission controller for optional background
-rendering work. It does not replace the safety rules or correctness policies
-owned by the existing renderer subsystems.
+EPE is a shared, allocation-free policy for optional background rendering work
+and bounded host-side GPU submission. It does not replace the safety rules or
+correctness policies owned by the existing renderer subsystems.
 
 EPE quotas apply to speculative geometry prehashing and to the optional
 background completion of large BC-to-ETC2/ASTC texture conversions. Geometry
@@ -16,6 +16,26 @@ exact validation path.
 Texture uploads required by a draw remain demand-driven. When the background
 conversion budget is exhausted, the existing full foreground conversion path
 is retained; EPE does not omit or postpone a required texture upload.
+
+## GPU submission scheduling
+
+The Enhanced GPU Scheduler applies a tier-specific ceiling to outstanding host
+render-thread tasks (queued plus the task currently executing):
+
+| Tier | Maximum outstanding command-list tasks |
+|---|---:|
+| Normal | 96 |
+| Elevated | 64 |
+| High | 32 |
+| Critical | 16 |
+
+When the ceiling is reached, the submitting thread waits for the render thread
+to complete work before admitting more. The queue remains FIFO: accepted
+command lists are never dropped, merged, or reordered. The scheduler does not
+insert `vkQueueWaitIdle`, alter GPU synchronization semantics, or reprioritize
+commands inside a list. The limits are initial safety caps, not benchmark-tuned
+values. Runtime diagnostics report pending depth, high-water mark, number of
+backpressure events, and cumulative producer wait time.
 
 ## Existing systems EPE coordinates
 
@@ -51,8 +71,11 @@ always-available renderer-thread sample can be supplied.
 | Critical | Disable speculative geometry prehash and background texture conversion. Demand uploads still use the original foreground path. |
 
 Escalation uses consecutive pressure samples; recovery steps down gradually.
-Critical thermal or memory signals are immediate. EPE performs no GPU waits,
-OS calls, allocations or synchronization.
+Critical thermal or memory signals are immediate. The EPE policy itself
+performs no GPU waits, OS calls, allocations or synchronization. Its separate
+queue adapter may apply condition-variable backpressure to the submitting
+thread only when the host render queue reaches its configured ceiling; this is
+not a GPU-idle wait.
 
 ## Integration invariants
 
@@ -65,7 +88,8 @@ OS calls, allocations or synchronization.
 5. No geometry buffer is resized, destroyed or reused before its GPU fence.
 6. Per-subsystem limits remain authoritative; EPE can only make admission more
    conservative.
-7. Quotas are initial safety caps, not measured performance claims.
+7. GPU submission backpressure is lossless and preserves the original FIFO order.
+8. Quotas and queue depths are initial safety caps, not measured performance claims.
 
 ## Rollout
 
@@ -74,6 +98,7 @@ OS calls, allocations or synchronization.
 - Geometry prehash admission (range count, bytes and preparation-time limits).
 - Background BC texture conversion admission (outstanding jobs/bytes and
   per-frame staging-copy time), retaining the existing foreground fallback.
+- Adaptive FIFO render-queue depth with producer backpressure and runtime counters.
 - Existing Vesper shader persistence and segmented geometry cache reused rather
   than reimplemented.
 
