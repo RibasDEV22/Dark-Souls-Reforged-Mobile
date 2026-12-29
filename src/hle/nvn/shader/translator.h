@@ -96,6 +96,8 @@ struct TranslateResult {
     ShaderInfo info;
     uint32_t folded_integer_ops=0;
     uint32_t removed_metadata_words=0;
+    uint32_t applied_patch_mask=0;
+    uint32_t rolled_back_patch_mask=0;
 };
 
 // Reads the stage from the SPH (type 1 = vertex, 5 = pixel). Returns false for other stages.
