@@ -114,7 +114,7 @@ vec3 edgeAA(highp vec2 uv, vec3 center) {
     // A correction is allowed only when both the selected edge and local contrast agree.
     // This prevents isolated bright/dark texels from creating an arbitrary half-pixel shift.
     float hybridConfidence=0.0;
-    if(family==2u) {
+    if(family==2u && good) {
         float localCoverage=clamp(abs(local-m)/max(contrast,0.0001),0.0,1.0);
         float edgeCoherence=clamp(abs(a-b)/max(contrast,0.0001),0.0,1.0);
         hybridConfidence=smoothstep(0.08,0.62,localCoverage)*
