@@ -6,7 +6,22 @@
 using namespace dsr::hle::nvn::enhanced_performance;
 
 static Telemetry Sample(uint64_t cpu, uint64_t gpu, uint16_t thermal = 0, uint16_t memory = 0) {
-    return {true, 16'666'667, cpu, gpu, thermal, memory};
+    Telemetry sample{};
+    sample.valid = true;
+    sample.frame_timing_valid = true;
+    sample.target_frame_ns = 16'666'667;
+    sample.cpu_frame_ns = cpu;
+    sample.gpu_frame_ns = gpu;
+    sample.thermal_pressure = thermal;
+    sample.memory_pressure = memory;
+    return sample;
+}
+
+static Telemetry MissingFrameTiming() {
+    Telemetry sample{};
+    sample.valid = true;
+    sample.target_frame_ns = 16'666'667;
+    return sample;
 }
 
 int main() {
@@ -32,6 +47,8 @@ int main() {
     assert(high.For(Workload::GeometryPrehash).max_jobs == 64);
     assert(high.For(Workload::GeometryPrehash).max_bytes == (256u << 10));
     assert(high.For(Workload::PipelineWarmup).max_jobs == 0);
+    // No GPU timestamp is unknown, not a low-cost frame; keep the current tier.
+    assert(engine.Update(MissingFrameTiming()).tier == Tier::High);
 
     // A critical platform signal disables optional background work immediately.
     const BudgetPlan critical = engine.Update(Sample(8'000'000, 8'000'000, 1000, 0));
