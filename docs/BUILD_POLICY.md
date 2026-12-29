@@ -1,8 +1,7 @@
 # Build and CI Policy
 
-**Status:** Build policy approved. The Render contingency builder was removed because it requires paid compute and is incompatible with the project owner's Render Free plan. The GitHub Actions trigger cleanup remains deferred.
-**Applies to:** Every DSRM build provider, including GitHub Actions and the temporary
-Render contingency builder.
+**Status:** Approved. The Render contingency builder was removed because Render Free cannot run the required Android native build workload and paid Render compute was not approved. GitHub Actions remains the primary build provider.
+**Applies to:** All DSRM build providers.
 **Target branch:** `main`
 
 ## 1. No build on every commit
@@ -29,30 +28,19 @@ Supported build channels:
 The build type and source revision must be selected deliberately at dispatch time. A
 commit alone is never sufficient reason to start a build.
 
-## 3. Build provider hierarchy and Render restriction
+## 3. Build provider hierarchy
 
 - **Primary provider:** GitHub Actions remains the official, long-term DSRM build
   system when it is available and operating normally.
-- **Contingency provider:** No Render builder is maintained. Render Free cannot run the required native Android build workload, and paid Render compute was not approved.
-
-- Render must not become a routine second CI system, a parallel build farm, or a
-  permanent replacement for GitHub Actions.
-- When GitHub Actions returns to normal operation, new builds must return to GitHub
-  Actions. Render should remain unused except for a later, separately justified
-  contingency.
-- The optional paid Render service is named `dsrm-render-builder` and uses a
-  Docker-based Cron Job only as a base image for manually created One-Off Jobs. Its
-  scheduled command is deliberately inert (`/bin/true`); it does not compile APKs.
-- Paid Cron Jobs have a minimum service charge of US$1/month; One-Off Job compute is
-  billed separately by usage. Render Free cannot use this service design.
-- Render auto-deploy must remain disabled. Changes to builder infrastructure require
-  a deliberate manual service deployment.
+- **Render:** No Render builder or Render-specific build service is maintained.
+  Render Free cannot run the required Android native build workload. Paid Render
+  compute was not approved, so no Render service should be created for this purpose.
+- A future alternative provider must be evaluated separately and must preserve the
+  manual-only build policy.
 
 ## 4. Duplicate and concurrency control
 
 - Avoid starting a second build when an equivalent build is already running.
-- Before dispatching a Render One-Off Job, check the service's One-Off Jobs page for
-  an active equivalent build.
 - Do not automatically queue a build for every small subsequent commit.
 - A new build must use an explicitly selected source revision: the intended `main`
   snapshot or a full 40-character commit SHA.
@@ -63,27 +51,20 @@ commit alone is never sufficient reason to start a build.
 
 - Build outputs must be exported to a persistent artifact destination before temporary
   workers are stopped.
-- Render jobs upload the APK, SHA-256 checksum, and provenance JSON to a new private
-  GitHub draft release. The draft is never published automatically and does not replace
-  the primary GitHub Actions rolling release.
 - Logs and build metadata must identify the build type and exact source commit.
-- Verify the checksum and review the draft before publishing or distributing an APK.
+- Verify artifact checksums and review build outputs before publishing or distributing
+  an APK.
 
 ## 6. Build infrastructure isolation
 
-- All Render-only files live under `build-infra/render/`.
-- This folder is infrastructure/configuration only. It is not an Android module, Gradle
-  source set, CMake target, app asset directory, or APK input.
-- The Render Docker build context is allowlisted to the builder scripts only. It does
-  not bake the DSRM app source into the base image; the One-Off Job checks out the
-  selected source revision at runtime.
-- APK verification rejects any `build-infra/` path in the final APK.
-- Never copy builder scripts, credentials, Render configuration, or dispatch tooling
-  into Android assets, JNI libraries, resources, or distributable APKs.
-- No Render API key or GitHub token may be committed to the repository or baked into
-  the Docker image.
+- Build-only tooling must remain outside Android application source sets, CMake
+  targets, app asset directories, and APK inputs.
+- Never copy CI scripts, credentials, provider configuration, or dispatch tooling into
+  Android assets, JNI libraries, resources, or distributable APKs.
+- No provider API key, GitHub token, or other credential may be committed to the
+  repository or baked into a build image.
 
-## 7. Implementation requirements
+## 7. GitHub Actions implementation requirements
 
 When the GitHub Actions pipeline is next updated:
 
@@ -97,17 +78,13 @@ When the GitHub Actions pipeline is next updated:
 6. Keep the same manual-only policy when GitHub Actions resumes. Do not restore
    build-on-every-push behavior.
 
-
-## 8. Deferred and pending work
-
-- The Render contingency implementation was removed from the repository because it is incompatible with the owner's Render Free plan. No Render service was created and no Render build was run.
+## 8. Deferred work
 
 - GitHub Actions workflow triggers have not been changed as part of this work. The
   existing workflow is left untouched; its manual-only policy cleanup remains a
-  separate deferred task for when the primary pipeline can be safely restored.
-- The first Render build must be treated as an infrastructure validation, not as proof
-  that the builder is production-ready. Check its logs and compare the resulting APK
-  against the current workflow's package, signing, and ABI requirements.
+  separate task for when the primary pipeline can be safely updated.
+- Any future contingency builder must be separately approved, compatible with the
+  selected service plan, and documented before use.
 
 ---
 
