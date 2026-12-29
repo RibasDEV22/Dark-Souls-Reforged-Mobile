@@ -186,6 +186,7 @@ if(NOT ANDROID)
 
     add_executable(enhanced_optimization_engine_tests tests/enhanced_optimization_engine_tests.cpp)
     target_include_directories(enhanced_optimization_engine_tests PRIVATE src)
+    target_link_libraries(enhanced_optimization_engine_tests PRIVATE pthread)
     target_compile_options(enhanced_optimization_engine_tests PRIVATE -UNDEBUG)
     add_test(NAME enhanced_optimization_engine_tests COMMAND enhanced_optimization_engine_tests)
 endif()
