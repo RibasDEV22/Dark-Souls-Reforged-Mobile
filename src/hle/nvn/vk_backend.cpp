@@ -3211,15 +3211,17 @@ private:
         ci.initialDataSize = data.size();
         ci.pInitialData = data.empty() ? nullptr : data.data();
         VkResult cache_result = vkCreatePipelineCache(device_, &ci, nullptr, &pipeline_cache_);
+        const bool cache_accepted = cache_valid && cache_result == VK_SUCCESS;
         if (cache_result != VK_SUCCESS) {
             ci.initialDataSize = 0;
             ci.pInitialData = nullptr;
             cache_result = vkCreatePipelineCache(device_, &ci, nullptr, &pipeline_cache_);
         }
         enhanced_optimization::Global().RecordPipelineCache(
-            loaded_bytes, cache_valid, cache_result == VK_SUCCESS);
-        LOGI(kTag, "pipeline cache: %zu bytes loaded (%s)", data.size(),
-             cache_valid ? "validated" : cache_result == VK_SUCCESS ? "new/empty" : "unavailable");
+            loaded_bytes, cache_accepted, cache_result == VK_SUCCESS);
+        LOGI(kTag, "pipeline cache: %zu bytes loaded (%s)", cache_accepted ? loaded_bytes : size_t(0),
+             cache_accepted ? "validated" : loaded_bytes ? "rejected; using empty cache" :
+             cache_result == VK_SUCCESS ? "new/empty" : "unavailable");
     }
     // Written on a background thread: fetching the cache data (megabytes) and writing the file took the render
     // thread tens of milliseconds, 10 s after new scenery came into view (a stutter).
