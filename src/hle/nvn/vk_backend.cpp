@@ -722,6 +722,7 @@ public:
     bool PrepareForLaunch() override {
         auto& optimization = enhanced_optimization::Global();
         optimization.Begin();
+        UpdateEnhancedPerformancePlan();
         bool ready = false;
         {
             std::lock_guard<std::mutex> lock(m_);
@@ -2912,6 +2913,22 @@ private:
         memcpy(optimization_profile.pipeline_cache_uuid.data(), props_.pipelineCacheUUID, VK_UUID_SIZE);
         optimization_profile.custom_driver = g_custom_driver;
         optimization_profile.valid = true;
+        const auto& runtime_config = dsr::GetRuntime().config;
+        optimization_profile.target_fps = uint32_t(std::max(0, runtime_config.target_fps));
+        optimization_profile.display_hz = uint32_t(std::max(0, runtime_config.display_hz));
+        optimization_profile.memory_ceiling_mib = uint32_t(std::max(0,
+            dsr::performance::memory_ceiling_mib.load(std::memory_order_relaxed)));
+        optimization_profile.thermal_frame_rate_cap = uint32_t(std::max(0, dsr::ThermalFrameRateCeiling()));
+        optimization_profile.pressure_tier = static_cast<uint8_t>(epe_plan_.tier);
+        if (runtime_config.async_pipelines) optimization_profile.runtime_flags |= enhanced_optimization::AsyncPipelines;
+        if (runtime_config.dynamic_fps) optimization_profile.runtime_flags |= enhanced_optimization::DynamicFps;
+        if (runtime_config.unlocked_fps) optimization_profile.runtime_flags |= enhanced_optimization::UnlockedFps;
+        if (runtime_config.enhanced_post_fx) optimization_profile.runtime_flags |= enhanced_optimization::EnhancedPostFx;
+        if (runtime_config.enhanced_ao) optimization_profile.runtime_flags |= enhanced_optimization::EnhancedAO;
+        if (runtime_config.enhanced_dof) optimization_profile.runtime_flags |= enhanced_optimization::EnhancedDOF;
+        if (runtime_config.enhanced_water) optimization_profile.runtime_flags |= enhanced_optimization::EnhancedWater;
+        if (runtime_config.mali_tile_turbo) optimization_profile.runtime_flags |= enhanced_optimization::MaliTileTurbo;
+        if (runtime_config.late_depth) optimization_profile.runtime_flags |= enhanced_optimization::LateDepth;
         snprintf(optimization_profile.device_name, sizeof(optimization_profile.device_name), "%s", props_.deviceName);
         const std::string& optimization_build = dsr::GetRuntime().main_nso.build_id_hex;
         snprintf(optimization_profile.game_build_id, sizeof(optimization_profile.game_build_id), "%s",
@@ -2927,11 +2944,11 @@ private:
         if (set_rate_) optimization_profile.capabilities |= enhanced_optimization::FragmentShadingRate;
         enhanced_optimization::Global().SetDeviceProfile(optimization_profile);
         LOGI(kTag, "Enhanced Analysis Engine: GPU %s (vendor 0x%x device 0x%x), Vulkan %u.%u, driver 0x%x, "
-             "capabilities 0x%x, custom driver %s",
+             "capabilities 0x%x, runtime flags 0x%x, EPE tier %u, custom driver %s",
              props_.deviceName, props_.vendorID, props_.deviceID,
              VK_VERSION_MAJOR(props_.apiVersion), VK_VERSION_MINOR(props_.apiVersion),
-             props_.driverVersion, optimization_profile.capabilities,
-             g_custom_driver ? "yes" : "no");
+             props_.driverVersion, optimization_profile.capabilities, optimization_profile.runtime_flags,
+             unsigned(epe_plan_.tier), g_custom_driver ? "yes" : "no");
 
         mip_skip_ = dsr::GetRuntime().config.texture_mip_skip > 0;
         load_skip_ = dsr::GetRuntime().config.pass_load_skip;
@@ -6498,15 +6515,17 @@ private:
     // Replay only previously successful exact shader variants. Phase 2 separately
     // restores compatible graphics pipelines from their normalized recipes.
     void RunVesperStartup() {
+        UpdateEnhancedPerformancePlan();
         auto& optimization = enhanced_optimization::Global();
         optimization.BeginIfIdle();
         vesper::ProgressScope progress_scope;
         vesper_startup_active_=true;
         vesper::Progress(1);
-        if (!optimization.ShouldCancel()) WarmupVesperShaders();
-        if (!Lost() && !optimization.ShouldCancel()) RepairVesperSources();
-        if (!Lost() && !optimization.ShouldCancel()) WarmupVesperPipelines();
-        if (!Lost() && !optimization.ShouldCancel()) {
+        const bool critical_pressure = epe_plan_.tier == dsr::hle::nvn::enhanced_performance::Tier::Critical;
+        if (!optimization.ShouldCancel() && !critical_pressure) WarmupVesperShaders();
+        if (!Lost() && !optimization.ShouldCancel() && !critical_pressure) RepairVesperSources();
+        if (!Lost() && !optimization.ShouldCancel() && !critical_pressure) WarmupVesperPipelines();
+        if (!Lost() && !optimization.ShouldCancel() && !critical_pressure) {
             // A true startup barrier: the known work and its pending cache writes
             // have finished before guest entry. I/O failure is not a boot loop.
             vesper::Progress(5);
@@ -6519,7 +6538,11 @@ private:
                 cache_saved_revision_.store(rev);
             LOGI(kTag,"Enhanced Optimization Engine preparation complete (integer ops folded=%llu, metadata words removed=%llu)",
                  (unsigned long long)vesper_folded_ops_,(unsigned long long)vesper_removed_words_);
+        } else if (critical_pressure) {
+            vesper::Progress(5);
+            LOGW(kTag, "Enhanced Optimization Engine: optional pre-launch work skipped under critical thermal/memory pressure; demand compilation remains available");
         } else if (optimization.ShouldCancel()) {
+            vesper::Progress(5);
             LOGI(kTag, "Enhanced Optimization Engine: remaining optional preparation cancelled safely");
         }
         vesper_startup_active_=false;
@@ -10438,6 +10461,7 @@ private:
 
         const ep::Tier previous = epe_plan_.tier;
         epe_plan_ = epe_engine_.Update(telemetry);
+        enhanced_optimization::Global().SetPressureTier(static_cast<uint8_t>(epe_plan_.tier));
         // The Enhanced GPU Scheduler bounds host-side render-thread backlog.
         // It preserves NVN FIFO order and never drops a submitted command list.
         SetGpuQueueDepthLimit(epe_plan_.max_pending_gpu_tasks);
