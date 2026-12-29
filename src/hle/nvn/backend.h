@@ -166,6 +166,9 @@ public:
     // Show the window texture (null ref: nothing rendered yet).
     virtual void Present(const TexRef& texture) = 0;
     virtual const char* Name() const = 0;
+    // Optional pre-launch backend preparation. It may restore persistent shader modules and
+    // compile only previously observed, validated pipeline recipes. Failure must not block game launch.
+    virtual bool PrepareForLaunch() { return false; }
     // Diagnostics: capture a frame `delay_s` seconds from now (e.g. during a video). Thread-safe.
     virtual void RequestCapture(int /*delay_s*/) {}
     // A new picture (linear RGBA8, w x h) for the texture whose storage is at `addr` (a video frame): used as
@@ -178,6 +181,8 @@ public:
 };
 
 Backend& GetBackend();
+// Invoked after the guest image/build identity is loaded and before guest entry executes.
+bool PrepareBackendForGameLaunch();
 void SetBackendForTesting(Backend* b);  // nullptr restores the default
 Backend* CreatePlatformBackend();       // Vulkan on Android, null elsewhere
 
