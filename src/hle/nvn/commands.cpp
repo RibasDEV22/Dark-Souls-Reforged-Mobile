@@ -1019,6 +1019,8 @@ void TakeGameWaits(double* present_ms, double* sync_ms) {
 }
 uint64_t GpuSubmitted() { return Queue().Submitted(); }
 
+bool PrepareBackendForGameLaunch() { return GetBackend().PrepareForLaunch(); }
+
 Backend& GetBackend() {
     if (g_test_backend) return *g_test_backend;
     std::call_once(g_backend_once, [] {
