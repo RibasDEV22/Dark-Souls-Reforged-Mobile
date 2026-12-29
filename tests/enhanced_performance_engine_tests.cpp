@@ -19,6 +19,8 @@ int main() {
     const BudgetPlan normal = engine.Update(Sample(8'000'000, 9'000'000));
     assert(normal.tier == Tier::Normal);
     assert(normal.For(Workload::ShaderPrecompile).Enabled());
+    assert(normal.For(Workload::GeometryPrehash).max_jobs == 512);
+    assert(normal.For(Workload::GeometryPrehash).max_bytes == (2u << 20));
     assert(normal.For(Workload::TexturePrefetch).max_bytes > 0);
 
     // Pressure rises quickly, but a single noisy frame does not change tiers.
@@ -27,6 +29,8 @@ int main() {
     const BudgetPlan high = engine.Update(Sample(22'000'000, 22'000'000));
     assert(high.tier == Tier::High);
     assert(high.For(Workload::GeometryMaintenance).max_jobs == 0);
+    assert(high.For(Workload::GeometryPrehash).max_jobs == 64);
+    assert(high.For(Workload::GeometryPrehash).max_bytes == (256u << 10));
     assert(high.For(Workload::PipelineWarmup).max_jobs == 0);
 
     // A critical platform signal disables optional background work immediately.
