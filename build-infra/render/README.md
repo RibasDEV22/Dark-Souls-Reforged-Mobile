@@ -1,5 +1,14 @@
 # DSRM Render Contingency Builder
 
+> **Render Free compatibility warning:** This implementation requires a paid Render
+> Cron Job as its base service and paid One-Off Job compute. Render Free does not offer
+> Cron Job instances, and Free web services explicitly do not support One-Off Jobs.
+> Free web services are limited to 0.1 CPU / 512 MB RAM, which is not a suitable
+> Android native-build environment. **Do not create this service on a Render Free
+> workspace expecting free compilation.** This directory is retained as an optional
+> paid contingency implementation only. The project owner's current Render Free plan
+> cannot run it.
+
 This directory is infrastructure-only. It is not an Android module, Gradle source set,
 CMake target, asset directory, or APK payload. The Docker image is intentionally built
 from a Dockerfile-specific context allowlist, and the APK validator rejects any
@@ -16,7 +25,12 @@ No APK is built when the Render service deploys. Its Dockerfile default command 
 `/bin/true`. Actual compilation happens only through a manually created Render
 One-Off Job.
 
-## Render service to create
+## Render service to create — PAID RENDER ONLY
+
+The following configuration is not available on Render Free. Use it only if the
+project owner explicitly chooses to pay for a Cron Job base service and its
+per-second-billed One-Off Jobs. Otherwise, do not create a Render service for this
+builder; use a different build provider.
 
 | Setting | Value |
 | --- | --- |
@@ -37,16 +51,15 @@ API. Its scheduled command is intentionally inert and never invokes the APK buil
 script. If the workspace's cron parser rejects the leap-day schedule, use
 `0 0 1 1 *`; the command remains `/bin/true`.
 
-For the base Cron Job, select the lowest available Cron compute plan. **Cron Jobs
-have a $1/month minimum service charge**, even when the scheduled command is a no-op.
-Active One-Off Job compute is billed separately by usage. The default dispatcher uses
-`plan-crn-008` (4 CPU / 8 GB RAM) for native compilation; the currently listed rate is
-about US$0.00405/minute (about US$0.24/hour), subject to Render pricing and workspace
-terms. Check the dashboard before dispatching. If the contingency period ends and you
-want to avoid the monthly minimum, delete the unused Cron Job; recreate it if Render
-contingency is needed again.
+Cron Jobs are not available on the Free compute plan and carry a $1/month minimum
+service charge on paid plans. One-Off Job compute is billed separately by usage. The
+default dispatcher uses the paid `plan-crn-008` tier (4 CPU / 8 GB RAM) for native
+compilation. Check the Render dashboard for current pricing before any use.
 
-## Render service environment variables
+## Render service environment variables — paid implementation only
+
+Do not add these to a Free Web Service as a workaround; Free Web Services cannot run
+the One-Off Jobs used by this builder.
 
 | Variable | Value | Secret? |
 | --- | --- | --- |
