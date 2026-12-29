@@ -1,11 +1,11 @@
 # Build and CI Policy
 
 **Status:** Build policy approved. Render contingency builder files are implemented in
-\`build-infra/render/\`; Render service provisioning and its first end-to-end build are
+`build-infra/render/`; Render service provisioning and its first end-to-end build are
 still pending. The GitHub Actions trigger cleanup remains deferred.
 **Applies to:** Every DSRM build provider, including GitHub Actions and the temporary
 Render contingency builder.
-**Target branch:** \`main\`
+**Target branch:** `main`
 
 ## 1. No build on every commit
 
@@ -44,9 +44,9 @@ commit alone is never sufficient reason to start a build.
 - When GitHub Actions returns to normal operation, new builds must return to GitHub
   Actions. Render should remain unused except for a later, separately justified
   contingency.
-- The Render service is named \`dsrm-render-builder\` and uses a Docker-based Cron Job
+- The Render service is named `dsrm-render-builder` and uses a Docker-based Cron Job
   only as a base image for manually created One-Off Jobs. Its scheduled command is
-  deliberately inert (\`/bin/true\`); it does not compile APKs.
+  deliberately inert (`/bin/true`); it does not compile APKs.
 - Render auto-deploy must remain disabled. Changes to builder infrastructure require
   a deliberate manual service deployment.
 
@@ -56,7 +56,7 @@ commit alone is never sufficient reason to start a build.
 - Before dispatching a Render One-Off Job, check the service's One-Off Jobs page for
   an active equivalent build.
 - Do not automatically queue a build for every small subsequent commit.
-- A new build must use an explicitly selected source revision: the intended \`main\`
+- A new build must use an explicitly selected source revision: the intended `main`
   snapshot or a full 40-character commit SHA.
 - Failed builds may be retried manually after reviewing the failure; failures must
   not create automatic retry loops.
@@ -73,13 +73,13 @@ commit alone is never sufficient reason to start a build.
 
 ## 6. Build infrastructure isolation
 
-- All Render-only files live under \`build-infra/render/\`.
+- All Render-only files live under `build-infra/render/`.
 - This folder is infrastructure/configuration only. It is not an Android module, Gradle
   source set, CMake target, app asset directory, or APK input.
 - The Render Docker build context is allowlisted to the builder scripts only. It does
   not bake the DSRM app source into the base image; the One-Off Job checks out the
   selected source revision at runtime.
-- APK verification rejects any \`build-infra/\` path in the final APK.
+- APK verification rejects any `build-infra/` path in the final APK.
 - Never copy builder scripts, credentials, Render configuration, or dispatch tooling
   into Android assets, JNI libraries, resources, or distributable APKs.
 - No Render API key or GitHub token may be committed to the repository or baked into
@@ -91,8 +91,8 @@ When the GitHub Actions pipeline is next updated:
 
 1. Remove or disable push, pull-request, and schedule triggers that cause routine APK
    builds.
-2. Expose an explicit manual trigger (\`workflow_dispatch\`).
-3. Provide a controlled build-type input: \`development\`, \`beta\`, or \`release\`.
+2. Expose an explicit manual trigger (`workflow_dispatch`).
+3. Provide a controlled build-type input: `development`, `beta`, or `release`.
 4. Add concurrency protection to prevent accidental duplicate builds.
 5. Preserve the existing Android build environment, validation, and APK integrity
    checks unless a separately reviewed change is required.
@@ -102,7 +102,7 @@ When the GitHub Actions pipeline is next updated:
 For Render:
 
 1. Use the service settings and environment variables documented in
-   \`build-infra/render/README.md\`.
+   `build-infra/render/README.md`.
 2. Start compilation only through an explicitly requested One-Off Job.
 3. Use the 4 CPU / 8 GB plan by default for the native compilation, subject to
    availability and workspace pricing.
