@@ -50,7 +50,8 @@ struct BudgetPlan {
 // Pressure values are normalized to 0..1000 by the platform/backend adapters.
 // Frame times are measured durations, not FPS estimates.
 struct Telemetry {
-    bool valid = false;
+    bool valid = false;             // At least one external or frame signal is available.
+    bool frame_timing_valid = false; // CPU/GPU frame duration is a fresh measured sample.
     uint64_t target_frame_ns = 0;
     uint64_t cpu_frame_ns = 0;
     uint64_t gpu_frame_ns = 0;
@@ -74,6 +75,11 @@ public:
         const uint16_t gpu = FrameLoadPermille(telemetry.gpu_frame_ns, telemetry.target_frame_ns);
         const uint16_t thermal = std::min<uint16_t>(telemetry.thermal_pressure, kPressureScale);
         const uint16_t memory = std::min<uint16_t>(telemetry.memory_pressure, kPressureScale);
+        // A missing frame-time sample is unknown, not evidence of spare
+        // capacity. External critical pressure can still escalate immediately.
+        if (!telemetry.frame_timing_valid &&
+            thermal < kElevatedThreshold && memory < kElevatedThreshold)
+            return MakePlan(tier_);
         const uint16_t pressure = std::max(std::max(cpu, gpu), std::max(thermal, memory));
 
         Tier requested = Tier::Normal;
