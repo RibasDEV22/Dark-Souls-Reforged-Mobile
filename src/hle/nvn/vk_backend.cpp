@@ -10349,6 +10349,9 @@ private:
 
         const ep::Tier previous = epe_plan_.tier;
         epe_plan_ = epe_engine_.Update(telemetry);
+        // The Enhanced GPU Scheduler bounds host-side render-thread backlog.
+        // It preserves NVN FIFO order and never drops a submitted command list.
+        SetGpuQueueDepthLimit(epe_plan_.max_pending_gpu_tasks);
         const auto& texture_quota = epe_plan_.For(ep::Workload::TextureBackgroundConversion);
         epe_texture_jobs_remaining_ = texture_quota.max_jobs;
         epe_texture_bytes_remaining_ = texture_quota.max_bytes;
@@ -10356,12 +10359,25 @@ private:
         if (previous != epe_plan_.tier) {
             const auto& quota = epe_plan_.For(ep::Workload::GeometryPrehash);
             LOGI(kTag, "Enhanced Performance Engine tier %u (GPU %.2f/%.2f ms, thermal cap %d, RAM budget %d MiB); "
-                 "geometry prehash %u ranges / %u KiB / %u us; texture background %u jobs / %u MiB / %u us",
+                 "GPU queue limit %u tasks; geometry prehash %u ranges / %u KiB / %u us; "
+                 "texture background %u jobs / %u MiB / %u us",
                  unsigned(epe_plan_.tier), gpu_ms, double(target_ns) / 1'000'000.0,
-                 thermal_cap, ram_budget, unsigned(quota.max_jobs),
-                 unsigned(quota.max_bytes / 1024), unsigned(quota.max_time_us),
+                 thermal_cap, ram_budget, unsigned(epe_plan_.max_pending_gpu_tasks),
+                 unsigned(quota.max_jobs), unsigned(quota.max_bytes / 1024), unsigned(quota.max_time_us),
                  unsigned(texture_quota.max_jobs), unsigned(texture_quota.max_bytes >> 20),
                  unsigned(texture_quota.max_time_us));
+        }
+
+        // Periodic counters reveal whether the queue governor actually engages
+        // on-device, and how much time it makes the producer wait.
+        if (!epe_queue_stats_at_.time_since_epoch().count() ||
+            now - epe_queue_stats_at_ >= std::chrono::seconds(10)) {
+            const GpuQueueStats queue = GetGpuQueueStats();
+            LOGI(kTag, "Enhanced GPU Scheduler: pending %u/%u (high-water %u), "
+                 "backpressure %llu events / %.2f ms cumulative",
+                 unsigned(queue.pending), unsigned(queue.limit), unsigned(queue.high_water),
+                 (unsigned long long)queue.backpressure_events, queue.backpressure_wait_ms);
+            epe_queue_stats_at_ = now;
         }
     }
 
@@ -10444,6 +10460,7 @@ private:
     dsr::hle::nvn::enhanced_performance::Engine epe_engine_{};
     dsr::hle::nvn::enhanced_performance::BudgetPlan epe_plan_{};
     std::chrono::steady_clock::time_point epe_updated_at_{};
+    std::chrono::steady_clock::time_point epe_queue_stats_at_{};
     uint16_t epe_texture_jobs_remaining_ = 3;
     uint16_t epe_texture_time_remaining_us_ = 6000;
     uint32_t epe_texture_bytes_remaining_ = 72u << 20;
