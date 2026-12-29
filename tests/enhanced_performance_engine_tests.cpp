@@ -33,6 +33,7 @@ int main() {
 
     const BudgetPlan normal = engine.Update(Sample(8'000'000, 9'000'000));
     assert(normal.tier == Tier::Normal);
+    assert(normal.max_pending_gpu_tasks == 96);
     assert(normal.For(Workload::ShaderPrecompile).Enabled());
     assert(normal.For(Workload::GeometryPrehash).max_jobs == 512);
     assert(normal.For(Workload::GeometryPrehash).max_bytes == (2u << 20));
@@ -44,6 +45,7 @@ int main() {
     elevated_engine.Update(Sample(15'000'000, 15'000'000));
     const BudgetPlan elevated = elevated_engine.Update(Sample(15'000'000, 15'000'000));
     assert(elevated.tier == Tier::Elevated);
+    assert(elevated.max_pending_gpu_tasks == 64);
     assert(elevated.For(Workload::TextureBackgroundConversion).max_jobs == 2);
     assert(elevated.For(Workload::TextureBackgroundConversion).max_bytes == (48u << 20));
     assert(elevated.For(Workload::TextureBackgroundConversion).max_time_us == 3000);
@@ -53,6 +55,7 @@ int main() {
     assert(engine.CurrentTier() == Tier::Normal);
     const BudgetPlan high = engine.Update(Sample(22'000'000, 22'000'000));
     assert(high.tier == Tier::High);
+    assert(high.max_pending_gpu_tasks == 32);
     assert(high.For(Workload::GeometryMaintenance).max_jobs == 0);
     assert(high.For(Workload::GeometryPrehash).max_jobs == 64);
     assert(high.For(Workload::GeometryPrehash).max_bytes == (256u << 10));
@@ -65,6 +68,8 @@ int main() {
     // A critical platform signal disables optional background work immediately.
     const BudgetPlan critical = engine.Update(Sample(8'000'000, 8'000'000, 1000, 0));
     assert(critical.tier == Tier::Critical);
+    // Critical pressure still preserves a small queue so required rendering progresses.
+    assert(critical.max_pending_gpu_tasks == 16);
     for (const TaskQuota& quota : critical.workloads) {
         assert(quota.max_jobs == 0);
         assert(quota.max_time_us == 0);
