@@ -664,11 +664,41 @@ public:
         }
         std::unique_lock<std::mutex> lk(m_);
         if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
+
+        // Bound total outstanding work (queued + executing), not GPU command
+        // count. The submitting thread waits only when the render thread falls
+        // behind; accepted tasks remain FIFO and are never discarded.
+        if (std::this_thread::get_id() != thread_.get_id() && OutstandingLocked() >= max_pending_) {
+            ++backpressure_events_;
+            const auto wait_started = std::chrono::steady_clock::now();
+            space_cv_.wait(lk, [this] { return OutstandingLocked() < max_pending_; });
+            backpressure_wait_ns_ += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - wait_started).count());
+        }
         tasks_.push_back(std::move(task));
         const uint64_t seq = ++submitted_;
-        cv_.notify_all();
+        high_water_ = std::max<uint32_t>(high_water_, uint32_t(OutstandingLocked()));
+        cv_.notify_one();
         return seq;
     }
+
+    void SetDepthLimit(uint32_t limit) {
+        std::lock_guard<std::mutex> lk(m_);
+        max_pending_ = std::clamp<uint32_t>(limit, 1, 512);
+        space_cv_.notify_all();
+    }
+
+    GpuQueueStats Stats() {
+        std::lock_guard<std::mutex> lk(m_);
+        GpuQueueStats stats;
+        stats.pending = uint32_t(OutstandingLocked());
+        stats.limit = max_pending_;
+        stats.high_water = high_water_;
+        stats.backpressure_events = backpressure_events_;
+        stats.backpressure_wait_ms = double(backpressure_wait_ns_) / 1.0e6;
+        return stats;
+    }
+
     // Waits for task `seq`; false on timeout.
     bool Wait(uint64_t seq, std::chrono::nanoseconds timeout = std::chrono::nanoseconds::max()) {
         std::unique_lock<std::mutex> lk(m_);
@@ -689,6 +719,8 @@ public:
     }
 
 private:
+    size_t OutstandingLocked() const { return tasks_.size() + size_t(active_); }
+
     static bool Threaded() {
 #if defined(__ANDROID__) || defined(DSR_DESKTOP_RENDERER)
         return g_test_backend == nullptr;
@@ -743,19 +775,25 @@ private:
                 cv_.wait(lk, [&] { return !tasks_.empty(); });
                 task = std::move(tasks_.front());
                 tasks_.pop_front();
+                active_ = true;
             }
             task();
             {
                 std::lock_guard<std::mutex> lk(m_);
                 completed_++;
+                active_ = false;
             }
+            space_cv_.notify_all();
             done_cv_.notify_all();
         }
     }
     std::mutex m_;
-    std::condition_variable cv_, done_cv_;
+    std::condition_variable cv_, done_cv_, space_cv_;
     std::deque<std::function<void()>> tasks_;
     uint64_t submitted_ = 0, completed_ = 0;
+    uint64_t backpressure_events_ = 0, backpressure_wait_ns_ = 0;
+    uint32_t max_pending_ = 96, high_water_ = 0;
+    bool active_ = false;
     std::thread thread_;
 };
 GpuQueue& Queue() {
@@ -967,6 +1005,8 @@ void SetSyncTarget(const void* sync, uint64_t seq) {
     else
         g_sync_targets.erase(sync);
 }
+void SetGpuQueueDepthLimit(uint32_t max_pending) { Queue().SetDepthLimit(max_pending); }
+GpuQueueStats GetGpuQueueStats() { return Queue().Stats(); }
 uint64_t GpuEnqueue(std::function<void()> task) { return Queue().Enqueue(std::move(task)); }
 void GpuWait(uint64_t seq) {
     if (Queue().Completed() >= seq) return;
