@@ -1,6 +1,0 @@
-# Dockerfile-specific allowlist: only builder tooling enters the Docker image.
-**
-!build-infra/
-!build-infra/render/
-!build-infra/render/build.sh
-!build-infra/render/verify_apk.py
