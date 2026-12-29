@@ -1,8 +1,9 @@
 # Build and CI Policy
 
-**Status:** Build policy approved. Render contingency builder files are implemented in
-`build-infra/render/`; Render service provisioning and its first end-to-end build are
-still pending. The GitHub Actions trigger cleanup remains deferred.
+**Status:** Build policy approved. A paid-only Render contingency implementation is
+stored in `build-infra/render/`. It is **not compatible with the project owner's
+current Render Free plan** and must not be provisioned there. No Render service or
+build has been created. The GitHub Actions trigger cleanup remains deferred.
 **Applies to:** Every DSRM build provider, including GitHub Actions and the temporary
 Render contingency builder.
 **Target branch:** `main`
@@ -35,22 +36,26 @@ commit alone is never sufficient reason to start a build.
 
 - **Primary provider:** GitHub Actions remains the official, long-term DSRM build
   system when it is available and operating normally.
-- **Contingency provider:** Render is strictly an emergency/temporary fallback. It may
-  be used only when GitHub Actions is unavailable, blocked, rate-limited, has exhausted
-  its execution capacity, is affected by a prolonged infrastructure problem, or an
-  urgent APK is genuinely required while the primary provider cannot build it.
+- **Contingency provider:** Render is strictly an emergency/temporary fallback. The
+  implementation in `build-infra/render/` requires paid Cron Job and One-Off Job
+  compute. It may be considered only when GitHub Actions is unavailable, blocked,
+  rate-limited, has exhausted its execution capacity, is affected by a prolonged
+  infrastructure problem, or an urgent APK is genuinely required while the primary
+  provider cannot build it—and only if paid compute is explicitly approved.
+- **Render Free restriction:** The owner's current Render Free plan cannot run this
+  builder. Free web services do not support One-Off Jobs; Cron Jobs do not offer a
+  Free compute plan. Do not create a Free Web Service or Cron Job as a supposed
+  no-cost substitute.
 - Render must not become a routine second CI system, a parallel build farm, or a
   permanent replacement for GitHub Actions.
 - When GitHub Actions returns to normal operation, new builds must return to GitHub
   Actions. Render should remain unused except for a later, separately justified
   contingency.
-- The Render service is named `dsrm-render-builder` and uses a Docker-based Cron Job
-  only as a base image for manually created One-Off Jobs. Its scheduled command is
-  deliberately inert (`/bin/true`); it does not compile APKs.
-- Cron Jobs currently have a minimum service charge of US$1/month; One-Off Job compute
-  is billed separately by usage. Delete the unused base service when the contingency
-  period ends if avoiding that recurring minimum is more important than keeping the
-  contingency image immediately available.
+- The optional paid Render service is named `dsrm-render-builder` and uses a
+  Docker-based Cron Job only as a base image for manually created One-Off Jobs. Its
+  scheduled command is deliberately inert (`/bin/true`); it does not compile APKs.
+- Paid Cron Jobs have a minimum service charge of US$1/month; One-Off Job compute is
+  billed separately by usage. Render Free cannot use this service design.
 - Render auto-deploy must remain disabled. Changes to builder infrastructure require
   a deliberate manual service deployment.
 
@@ -114,8 +119,10 @@ For Render:
 
 ## 8. Deferred and pending work
 
-- The Render builder implementation is committed in the private repository, but the
-  Render service has not been created or deployed and no Render build has been run.
+- The paid-only Render builder implementation is committed in the private repository,
+  but it is incompatible with the owner's current Render Free plan. The Render
+  service has not been created or deployed and no Render build has been run. Do not
+  provision it unless paid Render compute is explicitly approved.
 - GitHub Actions workflow triggers have not been changed as part of this work. The
   existing workflow is left untouched; its manual-only policy cleanup remains a
   separate deferred task for when the primary pipeline can be safely restored.
