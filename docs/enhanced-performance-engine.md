@@ -32,7 +32,9 @@ existing exact validation path.
 
 EPE consumes measured GPU frame time relative to the active real-frame target,
 plus the existing Android thermal ceiling and RAM-headroom budget. Unavailable
-GPU timing is treated as missing data rather than fabricated zero-cost work.
+GPU timing is treated as missing data rather than fabricated zero-cost work. When
+no fresh frame-time sample is available, EPE holds its current tier unless a
+critical external thermal or memory signal requires escalation.
 CPU frame-time integration remains a separate follow-up until a fresh,
 always-available renderer-thread sample can be supplied.
 
@@ -40,7 +42,7 @@ always-available renderer-thread sample can be supplied.
 |---|---|
 | Normal | Full existing geometry prehash limits: up to 512 ranges / 2 MiB per list. |
 | Elevated | Reduce speculative prehash to 256 ranges / 1 MiB. |
-| High | Reduce to 64 ranges / 256 KiB and stop other optional speculative work. |
+| High | Reduce the currently integrated geometry prehash to 64 ranges / 256 KiB. Other workload quotas are defined but not yet connected to their subsystems. |
 | Critical | Disable speculative geometry prehash. Required rendering and exact validation continue. |
 
 Escalation uses consecutive pressure samples; recovery steps down gradually.
