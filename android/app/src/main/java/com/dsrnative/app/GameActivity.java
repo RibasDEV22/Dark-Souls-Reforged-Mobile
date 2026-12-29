@@ -763,7 +763,7 @@ public class GameActivity extends NativeActivity {
     @Override
     protected void onPause() {
         TouchControls.releaseForMenu();
-        if (vesperStartup != null) vesperStartup.hide();
+        if (optimizationOverlay != null) optimizationOverlay.hide();
         resumed = false;
         updateSustainedPerformance();
         ++androidPerformanceGeneration;
@@ -999,7 +999,7 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
-        if (vesperStartup != null) vesperStartup.hide();
+        if (optimizationOverlay != null) optimizationOverlay.hide();
         try{destroyedWithRuntime|=SettingsMenu.nativeFrames()>0;}catch(UnsatisfiedLinkError ignored){}
         mCancel = true;
         if (mImportDialog != null) mImportDialog.dismiss();
@@ -1063,7 +1063,7 @@ public class GameActivity extends NativeActivity {
 
     // Observe the OEM/user-selected mode without opting out of OEM interventions.
     private boolean nativeStartupLoading;
-    private VesperStartupOverlay vesperStartup;
+    private EnhancedOptimizationOverlay optimizationOverlay;
     private Boolean lastReportedLoading;
     private int nativeWorldActivity;
     private int androidPerformanceGeneration;
@@ -1075,9 +1075,13 @@ public class GameActivity extends NativeActivity {
             if(!resumed || isDestroyed() || isFinishing())return;
             try{
                 nativeWorldActivity=SettingsMenu.nativeWorldActivity();
-                long vesperProgress = SettingsMenu.nativeVesperProgress();
-                if (vesperProgress != 0 && vesperStartup == null) vesperStartup = new VesperStartupOverlay(GameActivity.this);
-                if (vesperStartup != null) vesperStartup.update(vesperProgress);
+                long optimizationProgress = SettingsMenu.nativeVesperProgress();
+                if (optimizationProgress != 0 && optimizationOverlay == null)
+                    optimizationOverlay = new EnhancedOptimizationOverlay(GameActivity.this);
+                if (optimizationOverlay != null) {
+                    String optimizationSummary = SettingsMenu.nativeOptimizationSummary();
+                    optimizationOverlay.update(optimizationProgress, optimizationSummary);
+                }
                 reportAndroidGameState();
             }catch(UnsatisfiedLinkError ignored){}
             if(performancePollCount++%40==0){
@@ -1191,7 +1195,7 @@ public class GameActivity extends NativeActivity {
     private Boolean sustainedSupported;
     private void updateSustainedPerformance() {
         if(!resumed) sustainedSession=false;
-        else if(nativeStartupLoading || (vesperStartup != null && vesperStartup.isShowing()) || nativeWorldActivity==1 || nativeWorldActivity==2) sustainedSession=true;
+        else if(nativeStartupLoading || (optimizationOverlay != null && optimizationOverlay.isShowing()) || nativeWorldActivity==1 || nativeWorldActivity==2) sustainedSession=true;
         // OEM performance/custom modes already manage their own peak policy.
         boolean desired=resumed && sustainedSession && lastGameMode!=2 && lastGameMode!=4;
         if(desired==sustainedActive) return;
@@ -1210,7 +1214,7 @@ public class GameActivity extends NativeActivity {
     private void reportAndroidGameState() {
         updateSustainedPerformance();
         if(Build.VERSION.SDK_INT<33) return;
-        boolean loading=resumed&&(nativeStartupLoading||(vesperStartup != null && vesperStartup.isShowing())||nativeWorldActivity==1);
+        boolean loading=resumed&&(nativeStartupLoading||(optimizationOverlay != null && optimizationOverlay.isShowing())||nativeWorldActivity==1);
         int mode=android.app.GameState.MODE_UNKNOWN;
         if(resumed&&!loading){
             if(verifiedMultiplayer)mode=android.app.GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE;
