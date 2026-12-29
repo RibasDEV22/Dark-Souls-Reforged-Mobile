@@ -6,11 +6,16 @@ EPE is a shared, allocation-free admission controller for optional background
 rendering work. It does not replace the safety rules or correctness policies
 owned by the existing renderer subsystems.
 
-The first renderer integration applies EPE quotas to speculative geometry
-prehashing. Hashes are only hints for deciding whether an existing GPU copy can
-be reused; they never authorize a draw to be omitted. If a prehash is unavailable,
-late, invalidated by a guest write, or over budget, the renderer keeps its
-existing exact validation path.
+EPE quotas apply to speculative geometry prehashing and to the optional
+background completion of large BC-to-ETC2/ASTC texture conversions. Geometry
+hashes are only hints for deciding whether an existing GPU copy can be reused;
+they never authorize a draw to be omitted. If a prehash is unavailable, late,
+invalidated by a guest write, or over budget, the renderer keeps its existing
+exact validation path.
+
+Texture uploads required by a draw remain demand-driven. When the background
+conversion budget is exhausted, the existing full foreground conversion path
+is retained; EPE does not omit or postpone a required texture upload.
 
 ## Existing systems EPE coordinates
 
@@ -40,10 +45,10 @@ always-available renderer-thread sample can be supplied.
 
 | Tier | Behavior |
 |---|---|
-| Normal | Full existing geometry prehash limits: up to 512 ranges / 2 MiB per list. |
-| Elevated | Reduce speculative prehash to 256 ranges / 1 MiB. |
-| High | Reduce the currently integrated geometry prehash to 64 ranges / 256 KiB. Other workload quotas are defined but not yet connected to their subsystems. |
-| Critical | Disable speculative geometry prehash. Required rendering and exact validation continue. |
+| Normal | 512 geometry ranges / 2 MiB; up to 3 texture conversions / 72 MiB pending. |
+| Elevated | 256 ranges / 1 MiB; up to 2 conversions / 48 MiB pending. |
+| High | 64 ranges / 256 KiB; up to 1 conversion / 24 MiB pending. |
+| Critical | Disable speculative geometry prehash and background texture conversion. Demand uploads still use the original foreground path. |
 
 Escalation uses consecutive pressure samples; recovery steps down gradually.
 Critical thermal or memory signals are immediate. EPE performs no GPU waits,
@@ -66,14 +71,15 @@ OS calls, allocations or synchronization.
 
 ### Completed foundation
 - Deterministic, fixed-size EPE pressure policy and host tests.
-- First integration into geometry prehash admission (range count, bytes and
-  preparation-time limits).
+- Geometry prehash admission (range count, bytes and preparation-time limits).
+- Background BC texture conversion admission (outstanding jobs/bytes and
+  per-frame staging-copy time), retaining the existing foreground fallback.
 - Existing Vesper shader persistence and segmented geometry cache reused rather
   than reimplemented.
 
 ### Next integrations
-- Texture prefetch/transcoding admission, while preserving demand uploads and
-  per-level LRU/disk-cache behavior.
+- Predictive texture prefetch, while preserving demand uploads and per-level
+  LRU/disk-cache behavior.
 - Predictive pipeline warmup admission, without delaying first-use compilation
   or changing current fallback paths.
 - A conservative EPE ceiling for cold Enhanced Occlusion discovery; current-frame
