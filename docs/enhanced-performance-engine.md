@@ -2,91 +2,85 @@
 
 ## Purpose
 
-EPE is the shared admission controller for optional background work in the
-native renderer. It coordinates budgets; it does not replace the correctness
-rules already owned by Enhanced Occlusion, Enhanced Frame Generation,
-Enhanced Rendering, or Android performance adapters.
+EPE is a shared, allocation-free admission controller for optional background
+rendering work. It does not replace the safety rules or correctness policies
+owned by the existing renderer subsystems.
 
-The first implementation is a deterministic, allocation-free policy in
-`src/hle/nvn/enhanced_performance/engine.h`. It consumes normalized CPU/GPU
-frame-time pressure plus thermal and memory pressure from existing platform
-and renderer telemetry. It returns per-frame job, time, and byte limits for
-five background workloads:
+The first renderer integration applies EPE quotas to speculative geometry
+prehashing. Hashes are only hints for deciding whether an existing GPU copy can
+be reused; they never authorize a draw to be omitted. If a prehash is unavailable,
+late, invalidated by a guest write, or over budget, the renderer keeps its
+existing exact validation path.
 
-- Shader precompile (not a shader required by the current visible draw).
-- Incremental geometry maintenance.
-- Texture prefetch/transcoding (not a texture upload required by the current draw).
-- Predictive pipeline warmup.
-- Cold occlusion discovery (not validation of an already-admitted draw).
+## Existing systems EPE coordinates
 
-## Safety invariants
+- **Vesper Shader Engine:** already persists translated SPIR-V, records known
+  source variants, restores compatible modules, and replays normalized pipeline
+  recipes. EPE must not duplicate its journals or delay shader modules needed by
+  a current draw.
+- **Geometry Manager:** already uses a segmented GPU buffer, bounded streaming
+  fallback, incremental stale-entry thinning, write-watch validation and
+  background range hashing. EPE budgets only the speculative prehash queue;
+  it does not resize or evict GPU resources in flight.
+- **Enhanced Occlusion:** already has its own temporal evidence, mobile pressure
+  governor, query limits and fail-open safeguards. EPE may add a future outer
+  admission cap, but may never authorize an occlusion skip.
+- **Enhanced Frame Generation / ESR:** retain their own cadence, recovery,
+  quality and resource-validity gates. EPE does not override them.
 
-1. Work required to render the current frame is never deferred by EPE.
-2. Unknown, missing, or stale telemetry does not invent pressure or mutate the
-   current tier.
-3. Pressure escalation takes at most two consecutive samples; critical thermal
-   or memory pressure is immediate.
-4. Recovery is hysteretic: one tier down per 90 consecutive calm frames.
-5. The policy uses fixed-size data and performs no allocation, waiting, GPU
-   synchronization, or OS calls.
-6. Initial quotas are conservative admission caps, not claims of measured FPS
-   improvement. Device profiling must tune them.
+## Telemetry and tiers
 
-## Pressure tiers
+EPE consumes measured GPU frame time relative to the active real-frame target,
+plus the existing Android thermal ceiling and RAM-headroom budget. Unavailable
+GPU timing is treated as missing data rather than fabricated zero-cost work.
+CPU frame-time integration remains a separate follow-up until a fresh,
+always-available renderer-thread sample can be supplied.
 
 | Tier | Behavior |
 |---|---|
-| Normal | All background workloads may use their baseline quotas. |
-| Elevated | Reduce job, byte, and time budgets. |
-| High | Pause geometry cleanup, texture prefetch, and pipeline warmup; retain tiny shader/visibility budgets. |
-| Critical | Stop optional background work until pressure recovers. |
+| Normal | Full existing geometry prehash limits: up to 512 ranges / 2 MiB per list. |
+| Elevated | Reduce speculative prehash to 256 ranges / 1 MiB. |
+| High | Reduce to 64 ranges / 256 KiB and stop other optional speculative work. |
+| Critical | Disable speculative geometry prehash. Required rendering and exact validation continue. |
 
-## Rollout plan
+Escalation uses consecutive pressure samples; recovery steps down gradually.
+Critical thermal or memory signals are immediate. EPE performs no GPU waits,
+OS calls, allocations or synchronization.
 
-### Phase 1 — shared governor (this change)
-- Add the pure EPE policy and deterministic host tests.
-- Keep all existing subsystem-specific safety checks in place.
-- No renderer behavior changes until a caller supplies trustworthy telemetry
-  and consumes the returned quotas.
+## Integration invariants
 
-### Phase 2 — Enhanced Shader Cache
-- Persist translated SPIR-V using a key covering source bytes, every
-  translation option, translator/cache schema version, and relevant renderer
-  compatibility identity.
-- Validate lengths, checksums, stage, and SPIR-V structure before reuse.
-- Write snapshots off the render thread; invalid or unavailable cache entries
-  fall back to normal translation.
-- Keep demanded translations synchronous until a correct async handoff exists.
+1. EPE quotas apply only to optional background work.
+2. Required shader translation, texture upload, geometry copy and current-frame
+   draws are never deferred by EPE.
+3. A budget rejection falls back to the renderer's existing path.
+4. Guest writes invalidate relevant speculative geometry evidence exactly as
+   before.
+5. No geometry buffer is resized, destroyed or reused before its GPU fence.
+6. Per-subsystem limits remain authoritative; EPE can only make admission more
+   conservative.
+7. Quotas are initial safety caps, not measured performance claims.
 
-### Phase 3 — Enhanced Geometry Manager
-- Incremental, byte-bounded eviction and cleanup.
-- Reuse existing exact-content/write-watch validation; never use stale or
-  sparse hashes to authorize geometry omission.
-- Keep guest-visible resources alive until their actual GPU use retires.
+## Rollout
 
-### Phase 4 — Enhanced Frame Pacing and GPU scheduler
-- Coordinate existing presentation deadlines with measured queue latency.
-- Prioritize demanded work, then upload/transcode jobs, and only then predictive
-  or speculative work.
-- No queue-idle waits, per-frame sleeps, or extra blocking fences.
+### Completed foundation
+- Deterministic, fixed-size EPE pressure policy and host tests.
+- First integration into geometry prehash admission (range count, bytes and
+  preparation-time limits).
+- Existing Vesper shader persistence and segmented geometry cache reused rather
+  than reimplemented.
 
-### Phase 5 — Enhanced Texture Streaming
-- Separate demand uploads from prefetch; prefetch uses EPE budgets.
-- Per-texture-level eviction with GPU lifetime tracking and bounded queues.
-- Preserve current fallback behavior for cache misses and unsupported formats.
-
-### Phase 6 — Enhanced Hi-Z visibility
-- Continue the existing temporal Enhanced Occlusion path as the correctness
-  fallback.
-- Runtime Hi-Z requires verified current-frame depth lineage, independently
-  validated projected bounds, correct forward/reverse-Z reduction, and
-  synchronization compatible with tile-local render passes.
-- Diagnostic Hi-Z data alone must never authorize a draw skip.
+### Next integrations
+- Texture prefetch/transcoding admission, while preserving demand uploads and
+  per-level LRU/disk-cache behavior.
+- Predictive pipeline warmup admission, without delaying first-use compilation
+  or changing current fallback paths.
+- A conservative EPE ceiling for cold Enhanced Occlusion discovery; current-frame
+  queries and existing temporal evidence remain governed by Enhanced Occlusion.
 
 ## Validation
 
-Each phase requires host regression tests and A/B device captures using the
-Native Render Profiler. Compare identical scenes, camera paths, resolution,
-driver, and thermal state. Report CPU/GPU frame time, 1% low, stalls, and
-background queue work separately. A reduction in scheduled work is not, by
-itself, proof of higher FPS or lower stutter.
+Run the host regression suite, then A/B identical scenes and camera paths with
+EPE enabled and forced to each tier. Compare render-thread time, GPU time,
+prehash bytes and hit rate, 1% low, p95/p99 frame time, RSS and thermals. Use the
+Native Render Profiler for corresponding captures. A reduction in speculative
+work is not, by itself, proof of higher FPS or lower stutter.
