@@ -167,6 +167,14 @@ vec3 esrSpatial(highp vec2 uv,vec3 center) {
         highp float xWeight=mix(0.5,dx/max(dx+dy,0.0001),q==4u?0.65:0.30);
         result+=detailGain*mix(yCorrection,xCorrection,xWeight);
     } else result+=detailGain*(xCorrection+yCorrection);
+    // Phase-aware local contrast recovery. It reuses the four central taps,
+    // vanishes on source texel centers, and is attenuated around diagonal
+    // edges/depth breaks to avoid bright or dark halos. The source envelope
+    // below keeps the correction bounded without inventing new extrema.
+    highp vec3 cellMean=(a+b+c+d)*0.25;
+    highp float localDetailGain=0.32*sharp*phaseX*phaseY*
+        (1.0-0.80*coverage)*depthGate;
+    result+=(base-cellMean)*localDetailGain;
     // Native-grid samples remain exact; geometry correction agrees on shared edges.
     // Alpha comes from the caller's original bilinear sample.
     return clamp(result,lo,hi);
