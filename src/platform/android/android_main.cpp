@@ -1305,7 +1305,15 @@ void JNICALL MenuMemoryBudget(JNIEnv*,jclass,jlong avail,jlong threshold,jlong t
     dsr::performance::SetMemoryBudget(avail,threshold,total,low==JNI_TRUE);
 }
 jlong JNICALL MenuVesperProgress(JNIEnv*, jclass) {
-    return static_cast<jlong>(dsr::hle::nvn::vesper::progress.load(std::memory_order_acquire));
+    return static_cast<jlong>(dsr::hle::nvn::enhanced_optimization::Global().PackedProgress());
+}
+jstring JNICALL MenuOptimizationSummary(JNIEnv* env, jclass) {
+    const std::string summary = dsr::hle::nvn::enhanced_optimization::Global().Summary();
+    return env->NewStringUTF(summary.c_str());
+}
+void JNICALL MenuOptimizationCancel(JNIEnv*, jclass) {
+    const bool accepted = dsr::hle::nvn::enhanced_optimization::Global().RequestCancel();
+    if (accepted) LOGI(kTag, "Enhanced Optimization Engine: cancellation requested; current native task will finish safely");
 }
 jint JNICALL MenuWorldActivity(JNIEnv*,jclass) {
     return jint(dsr::performance::EffectiveWorldActivity());
@@ -1778,6 +1786,8 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativeMemoryPressure"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuMemoryPressure)},
         {const_cast<char*>("nativeMemoryBudget"), const_cast<char*>("(JJJZ)V"), reinterpret_cast<void*>(&MenuMemoryBudget)},
         {const_cast<char*>("nativeVesperProgress"), const_cast<char*>("()J"), reinterpret_cast<void*>(&MenuVesperProgress)},
+        {const_cast<char*>("nativeOptimizationSummary"), const_cast<char*>("()Ljava/lang/String;"), reinterpret_cast<void*>(&MenuOptimizationSummary)},
+        {const_cast<char*>("nativeOptimizationCancel"), const_cast<char*>("()V"), reinterpret_cast<void*>(&MenuOptimizationCancel)},
         {const_cast<char*>("nativeWorldActivity"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuWorldActivity)},
         {const_cast<char*>("nativeGpuHasBc"), const_cast<char*>("()I"), reinterpret_cast<void*>(&MenuGpuHasBc)},
         {const_cast<char*>("nativeCheats"), const_cast<char*>("()[B"), reinterpret_cast<void*>(&CheatList)},
