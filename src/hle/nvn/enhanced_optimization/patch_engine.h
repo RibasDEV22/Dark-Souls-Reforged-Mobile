@@ -94,7 +94,7 @@ constexpr const PatchDescriptor* FindPatch(uint32_t flag) {
 
 constexpr bool PatchCompatible(const PatchDescriptor& patch, uint32_t api_mask,
                                uint8_t shader_stage_mask) {
-    return ValidatePatchDescriptor(patch) &&
+    return shader_stage_mask != 0 && ValidatePatchDescriptor(patch) &&
            (patch.api_mask & api_mask) != 0 &&
            (patch.stage_mask & shader_stage_mask) == shader_stage_mask;
 }
