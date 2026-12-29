@@ -236,6 +236,15 @@ GpuStats& Stats();
 
 // The queue: command lists and presents run in order on a render thread (Android), so the game records the
 // next frame while the previous one is executed. Inline (synchronous) on other hosts and in tests.
+struct GpuQueueStats {
+    uint32_t pending = 0;       // queued + currently executing tasks
+    uint32_t limit = 0;         // current admission ceiling
+    uint32_t high_water = 0;    // highest pending count since process start
+    uint64_t backpressure_events = 0;
+    double backpressure_wait_ms = 0;
+};
+void SetGpuQueueDepthLimit(uint32_t max_pending); // lossless FIFO backpressure; minimum is one task
+GpuQueueStats GetGpuQueueStats();
 uint64_t GpuEnqueue(std::function<void()> task);  // returns the task's sequence number
 void GpuWait(uint64_t seq);                         // until task `seq` (and all before it) has run
 uint64_t GpuSubmitted();
