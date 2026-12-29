@@ -40,6 +40,18 @@ enum Capability : uint32_t {
     FragmentShadingRate = 1u << 8,
 };
 
+enum RuntimeFlag : uint32_t {
+    AsyncPipelines = 1u << 0,
+    DynamicFps = 1u << 1,
+    UnlockedFps = 1u << 2,
+    EnhancedPostFx = 1u << 3,
+    EnhancedAO = 1u << 4,
+    EnhancedDOF = 1u << 5,
+    EnhancedWater = 1u << 6,
+    MaliTileTurbo = 1u << 7,
+    LateDepth = 1u << 8,
+};
+
 struct DeviceProfile {
     GraphicsApi api = GraphicsApi::Unknown;
     GpuFamily family = GpuFamily::Unknown;
@@ -48,6 +60,12 @@ struct DeviceProfile {
     uint32_t driver_version = 0;
     uint32_t api_version = 0;
     uint32_t capabilities = 0;
+    uint32_t runtime_flags = 0;
+    uint32_t memory_ceiling_mib = 0;
+    uint32_t thermal_frame_rate_cap = 0;
+    uint32_t target_fps = 0;
+    uint32_t display_hz = 0;
+    uint8_t pressure_tier = 0;
     std::array<uint8_t, 16> pipeline_cache_uuid{};
     bool custom_driver = false;
     bool valid = false;
@@ -121,6 +139,11 @@ public:
         device_.game_build_id[sizeof(device_.game_build_id) - 1] = '\0';
     }
 
+    void SetPressureTier(uint8_t tier) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        device_.pressure_tier = tier;
+    }
+
     void RecordPipelineCache(uint64_t bytes, bool valid, bool created) {
         std::lock_guard<std::mutex> lock(mutex_);
         counters_.pipeline_cache_bytes = bytes;
@@ -150,6 +173,7 @@ public:
     }
 
     void RecordPatches(uint32_t applied, uint32_t skipped, uint32_t rolled_back) {
+        if (status_.load(std::memory_order_acquire) != Status::Preparing) return;
         std::lock_guard<std::mutex> lock(mutex_);
         counters_.patches_applied += applied;
         counters_.patches_skipped += skipped;
@@ -195,9 +219,11 @@ public:
                             s.counters.pipeline_cache_bytes ? "rejected" :
                             s.counters.pipeline_cache_created ? "new" : "not loaded";
         std::snprintf(out, sizeof(out),
-            "%s | %s | driver 0x%08x | cache %s (%llu bytes) | shaders %u restored, %u/%u variants rebuilt/ready | pipelines %u/%u compiled | patches %u applied, %u rolled back",
+            "%s | %s | driver 0x%08x | target %u FPS / %u Hz | RAM ceiling %u MiB | thermal cap %u FPS | EPE tier %u | cache %s (%llu bytes) | shaders %u restored, %u/%u variants rebuilt/ready | pipelines %u/%u compiled | patches %u applied, %u rolled back",
             s.device.device_name[0] ? s.device.device_name : "GPU not identified",
-            api, s.device.driver_version, cache,
+            api, s.device.driver_version, s.device.target_fps, s.device.display_hz,
+            s.device.memory_ceiling_mib, s.device.thermal_frame_rate_cap,
+            unsigned(s.device.pressure_tier), cache,
             static_cast<unsigned long long>(s.counters.pipeline_cache_bytes),
             s.counters.shader_modules_restored,
             s.counters.shader_variants_rebuilt + s.counters.shader_variants_ready,
