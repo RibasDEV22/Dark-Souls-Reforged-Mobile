@@ -21,6 +21,7 @@ enum class Tier : uint8_t {
 enum class Workload : uint8_t {
     ShaderPrecompile = 0,
     GeometryMaintenance,
+    GeometryPrehash,
     TexturePrefetch,
     PipelineWarmup,
     OcclusionDiscovery,
@@ -141,6 +142,7 @@ private:
                 plan.workloads = {{
                     {3, 900, 256u << 10}, // background shader precompile
                     {2, 350, 128u << 10}, // incremental geometry maintenance
+                    {512, 900, 2u << 20}, // speculative geometry prehash
                     {2, 800, 512u << 10}, // texture prefetch/transcode
                     {2, 600, 256u << 10}, // predictive pipeline warmup
                     {4, 250, 0},          // occlusion discovery
@@ -150,6 +152,7 @@ private:
                 plan.workloads = {{
                     {2, 450, 128u << 10},
                     {1, 150, 64u << 10},
+                    {256, 450, 1u << 20},
                     {1, 300, 256u << 10},
                     {1, 200, 128u << 10},
                     {2, 120, 0},
@@ -159,6 +162,7 @@ private:
                 plan.workloads = {{
                     {1, 100, 64u << 10},
                     {0, 0, 0},
+                    {64, 220, 256u << 10},
                     {0, 0, 0},
                     {0, 0, 0},
                     {1, 60, 0},
