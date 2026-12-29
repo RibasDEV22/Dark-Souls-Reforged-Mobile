@@ -98,7 +98,7 @@ final class Strings {
         put("enhanced_post_fx_n", "Optimized mobile composite with integrated anti-aliasing, before the HUD.", null, null, null, null, "Composição otimizada para mobile com anti-aliasing integrado, antes do HUD.");
         put("enhanced_grade_t", "Filmic color", null, null, null, null, "Cores cinematográficas");
         put("enhanced_glow_t", "Soft highlight glow", null, null, null, null, "Brilho suave");
-        put("enhanced_detail_t", "Adaptive detail", null, null, null, null, "Nitidez adaptativa");
+        put("enhanced_detail_t", "Enhanced Clarity", null, null, null, null, "Nitidez Enhanced");
         put("enhanced_vignette_t", "Subtle vignette", null, null, null, null, "Vinheta suave");
         put("enhanced_bloom_t", "Mobile bloom", null, null, null, null, "Bloom mobile");
         put("enhanced_bloom_n", "Low-resolution highlight diffusion. Applies on resume.", null, null, null, null, "Difusão luminosa em resolução reduzida. Aplica ao voltar ao jogo.");
