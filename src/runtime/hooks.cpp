@@ -1410,8 +1410,10 @@ void InstallGameHooks() {
             ar = 16.0f / 9.0f;
             ar_ok = false;
         }
-        const float scale = std::clamp(rt.config.render_scale, 0.5f, 1.0f);
-        const int height = std::clamp(int(std::lround(720.0f * scale / 8.0f)) * 8, 360, 720);
+        const float scale = std::clamp(rt.config.render_scale, 0.25f, 1.0f);
+        // Keep dimensions aligned to 8 pixels; 25% produces a 184-line source target.
+        // Fixed half/quarter-size guest targets remain larger than needed at this scale.
+        const int height = std::clamp(int(std::lround(720.0f * scale / 8.0f)) * 8, 184, 720);
         const int width = std::clamp(int(std::lround(float(height) * ar / 8.0f)) * 8, 320, 1920);
         if (width != 1280 || height != 720) {
             std::string err;
