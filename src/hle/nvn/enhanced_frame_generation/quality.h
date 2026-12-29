@@ -26,10 +26,11 @@ inline bool RefreshSupports(int multiplier,int64_t refresh) {
     const int64_t n=std::max<int64_t>(1,(period+refresh/2)/refresh);
     return std::llabs(n*refresh-period)<=350'000;
 }
-// Plain FIFO can present one phase per refresh without the optional timing extension.
+// FIFO can pace a phase on every refresh, or on every Nth refresh when the
+// output period is an integral multiple of the panel period. This matters on
+// high-refresh panels when GOOGLE display timing is unavailable.
 inline bool FifoRefreshSupports(int multiplier,int64_t refresh) {
-    return refresh>=2'000'000&&refresh<=40'000'000&&
-        std::llabs(refresh-PeriodFor(multiplier))<=350'000;
+    return RefreshSupports(multiplier,refresh);
 }
 struct Headroom {
     bool timed=false;
