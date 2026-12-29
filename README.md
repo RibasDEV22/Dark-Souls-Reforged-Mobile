@@ -2,138 +2,134 @@
 
 **Beyond the Remaster.**
 
-Dark Souls: Reforged Mobile (DSRM) is an unofficial Android-focused remaster-style enhancement of Dark Souls: Remastered, built on kvse's dsr-native compatibility foundation. It executes the original game rather than recreating or reimagining it. Its goal is to preserve the original world and gameplay while improving mobile rendering, performance, controls, gameplay integration and multiplayer through Reforged-specific technology. It is not an official remaster or a new game.
+Dark Souls: Reforged Mobile is an unofficial Android-focused enhancement project built on [kvse's dsr-native compatibility foundation](https://github.com/kvse/dsr-native). It runs the original ARM64 game rather than recreating it, then adds Reforged rendering, mobile controls, performance tooling and an independent multiplayer stack. It is not an official port, remaster or new game.
 
-**Game version compatibility:** the native loader supports Switch 1.0.0 and 1.0.3, but advanced game-specific integrations primarily target 1.0.0. Multiplayer gameplay, native runtime diagnostics, native achievement requests and verified regional depth-effect integration are examples of build-specific features. General Vulkan features have separate hardware and runtime requirements; do not assume complete feature parity between versions.
+> **Development status matters.** This repository documents the project and its technology; it does not guarantee that every development feature is present in the latest public APK. Check [Releases](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/releases) for the exact contents of each build.
 
-**Official website:** [ribasdev22.github.io/Dark-Souls-Reforged-Mobile](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/)
+## What makes Reforged different
 
-Dark Souls: Reforged Mobile is an independent, unofficial native Android compatibility runtime and enhancement project developed by **RibasDEV22**, formerly known as DSR Native Enhanced. Built on dsr-native by kvse, it extends the native ARM64 runtime with mobile-oriented graphics, performance improvements, customizable controls and an independent multiplayer system.
+### Enhanced Vulkan rendering
 
-## Official resources
+Reforged extends the native renderer with a mobile-oriented Vulkan pipeline. The aim is to make selected visual systems configurable and to replace compatible effects where a custom path is available, rather than indiscriminately stacking filters over the original image.
 
-- [Project website](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/)
-- [Downloads and release notes](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/releases)
-- [Issue tracker](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/issues)
-- [Developer — RibasDEV22](https://github.com/RibasDEV22)
+- **Enhanced Post-Processing** — a custom presentation pass with filmic color grading, controlled highlight glow and detail options. Fresh configurations enable the Enhanced master setting by default.
+- **Enhanced Anti-Aliasing** — FXAA, directional and hybrid spatial filtering options.
+- **Enhanced depth effects** — custom screen-space ambient occlusion and depth-of-field paths are available as experimental, build-specific integrations. They are approximations, not ray tracing or exact reproductions of every original effect.
+- **Reforged Shadows** — adjustable shadow quality with device- and build-dependent rendering behavior.
+- **Vesper Water** — a separate water shading system with configurable quality, surface treatment and fallback for unsupported materials. It remains in development.
+- **Vesper Shader Engine** — shader and pipeline preparation intended to reduce avoidable compilation interruptions. Unseen shader variants can still compile during gameplay.
 
-## Documentation
+### Upscaling and image reconstruction
 
-[Individual technology reference articles](docs/technologies/README.md) — Markdown editions of the official website technology pages.
+Reforged provides more than one reconstruction path, and they should not be confused:
 
-| Guide | Topics |
-| --- | --- |
-| [PlayerMimic](docs/player-mimic.md) | Native remote actors, appearance, movement, layered animation, combat integration and development limitations |
-| [Native runtime and launcher](docs/runtime-architecture.md) | ARM64 execution, compatibility layers, gameplay integration, launcher lifecycle, optimization packages and release validation |
-| [Multiplayer architecture](docs/multiplayer.md) | Global and LAN networking, Nexus single-master architecture, historical regional relays, peer communication, PlayerMimic, cooperative play, invasions, world synchronization and voice chat |
-| [Graphics and performance](docs/graphics-performance.md) | Vulkan, FSR, ESR, Vesper Water, post-processing, frame generation, adaptive output, shader caching and diagnostics |
-| [Compatibility and support](docs/compatibility-and-support.md) | Android requirements, game versions, setup, launcher, controls, drivers, achievement notifications, optimization packages and troubleshooting |
+| Technology | Purpose | Status |
+| --- | --- | --- |
+| FSR 1 | Spatial upscaling from a lower-resolution image, with optional RCAS sharpening | Available in supported builds; optional |
+| Enhanced Super Resolution (ESR) — spatial | Reforged edge-aware spatial reconstruction with quality, precision, depth and sharpening controls | Experimental, opt-in and off by default |
+| ESR temporal accumulation | Experimental reuse of compatible real-frame history | Separate research path; off by default and not a production-ready temporal upscaler |
 
-## How does Reforged Mobile work?
+ESR's current spatial path is designed around the verified Switch 1.0.0 rendering boundary. It can fall back to the existing presentation path if its own resources or recording are unavailable. It does not invent missing geometry, and its experimental temporal work does not imply native game motion vectors or jitter support.
 
-The project runs the original ARM64 game executable through a native compatibility runtime on ARM64 Android hardware. It supplies platform compatibility and rendering services rather than emulating the entire Nintendo Switch hardware. Users provide their own legally obtained game data.
+### Enhanced Frame Generation (EFG)
 
-Reforged extends this foundation with independent systems for graphics, performance and multiplayer. Its multiplayer design combines native character behavior with custom networking, room management and synchronization. It does not use official Dark Souls servers.
+EFG is an experimental frame-interpolation and presentation system. It captures real rendered frames, estimates image-space motion with a hybrid optical-flow path and may synthesize intermediate presentation images.
 
-## What distinguishes Reforged Mobile from dsr-native?
+A 30 FPS real-frame baseline can target a 60 Hz presentation cadence in a compatible 2× configuration. **This does not turn the game's simulation or input sampling into 60 FPS.** EFG is gated by eligible frames, presentation timing, shader/resource availability and GPU budget. Adaptive quality and fallback logic favor real frames when interpolation cannot be prepared safely.
 
-Reforged Mobile builds on the native execution foundation created by kvse. Its focus is extending that foundation with Android-oriented rendering, scalable performance controls, independent multiplayer and additional player-facing systems. It is neither a reimagining of the game nor merely a graphics mod for flagship phones. It runs the original game and retains the underlying native execution and compatibility foundation. Reforged features are cumulative where supported, not a replacement list that excludes inherited functionality. The project targets a range of compatible mobile hardware; actual performance depends on the GPU, driver, game scene and selected settings.
-
-### Retained foundation and expanded functionality
-
-The following capabilities are present in Reforged development, not exclusive to the upstream project:
-
-| Capability | Reforged Mobile |
-| --- | --- |
-| Original ARM64 game execution | Retained native compatibility foundation |
-| Original gameplay, lighting, audio and cutscenes | Retained, subject to runtime compatibility |
-| Physical controllers and touch input | Retained and extended |
-| Configurable aspect ratio, render scale and FPS cap | Retained |
-| Vulkan presentation and mailbox mode | Retained and refined |
-| FSR 1, FXAA, shadow quality | Retained and extended with additional graphics controls |
-| Custom Vulkan drivers, including compatible Mesa Turnip drivers | Retained and extended with driver selection and shareable packages |
-| Performance diagnostics | Expanded with frame-time, GPU, memory and thermal monitoring |
-| Achievement notifications | Reforged bridge with 41 authored presentation definitions; persistent tracking not established |
-
-Upstream support for a feature is not sufficient evidence that the current Reforged release supports it unchanged. External game-mod ZIP installation and dedicated second-screen support have not been verified in the current Reforged documentation. Graphics optimization ZIP packages are a separate feature. Legacy cheat infrastructure exists in the development runtime, but developer-only tooling is not advertised as a public multiplayer feature.
-
-Reforged targets original gameplay compatibility as well as scalable rendering and performance. Cinematic effects are optional enhancements, not the definition of the project. Neither project is established as universally faster or more stable by these documents.
-
-### Graphics and performance
-
-Enhanced Post-Processing includes independent implementations of selected visual effects. The aim is to replace compatible original passes where appropriate rather than simply stack more effects. Vesper Water is an independent scalable water shading system in development. The integrated ReShade-style suite is a development direction, not bundled desktop ReShade. Enhanced Frame Generation and advanced ESR upscaling are partially implemented and experimental. Independent enhanced lighting remains a proposal.
-
-The Vesper Shader Engine, adaptive output, pipeline caching, frame pacing and thermal-aware controls address different sources of rendering cost and stutter. No universal performance advantage over dsr-native is claimed without controlled comparative benchmarks.
+The launcher exposes quality profiles and 2×, 3× and 4× requests. 3× and 4× are experimental and depend on a compatible display refresh rate and enough GPU headroom. Artifacts, extra latency, heat or no visible improvement are possible on unsupported devices. EFG is off by default; compare real FPS, presentation cadence, frame pacing and responsiveness separately.
 
 ### Independent multiplayer
 
-The Nexus architecture replaces the former five-region relay cluster with a single project-operated signaling server. WebRTC supports direct peer connectivity where possible, with optional external TURN for restrictive networks. The host remains responsible for the session; this is not a dedicated world simulation service. Nexus implements revisioned room-directory updates, global presence, temporary session recovery, build compatibility checks and optional external TURN credentials. These server capabilities are distinct from client-side gameplay readiness.
+Reforged does not use official Dark Souls matchmaking. Its multiplayer stack separates the **Nexus control plane** from player-to-player gameplay traffic.
 
-Cooperative gameplay, invasions, PlayerMimic, world events, combat and visual synchronization are active development areas. Text and voice communication are integrated into the multiplayer design. Global service availability and actual feature readiness depend on the installed release. Persistent private worlds are a future direction. Experimental ZeroTier diagnostics and trial paths are not enabled in the documented production configuration.
+- The Nexus service handles room discovery, membership, global presence, signaling and temporary reconnection.
+- Rooms are player-hosted. The lobby's admission response is separate from a confirmed gameplay connection.
+- The production transport documented for compatible clients is WebRTC data channels, with direct connectivity where possible. STUN assists connection discovery; an external TURN service can relay encrypted traffic on restrictive networks.
+- Local-network play supports reachable Wi-Fi and hotspot IP networks without requiring the global service.
+- The room model includes password-protected allies and invasion admission, subject to eligibility and capacity.
+- Text chat and opt-in voice are designed as peer communication channels, with world, co-op and invader channel preferences.
 
-The server also provides a central announcement service for compatible clients, with localized notices, conditional retrieval and optional persistence.
+**The networking foundation is not the same as fully synchronized gameplay.** PlayerMimic, combat outcomes, enemy and item state, invasion behavior, world events and save-safe co-op progression have different maturity levels. Full shared-world progression and persistent dedicated worlds are not claimed as complete. See the [multiplayer guide](docs/multiplayer.md) for boundaries and limitations.
 
-### Gameplay and mobile ecosystem
+ZeroTier/overlay experiments are not the documented production transport. Do not assume that a diagnostic or trial integration is enabled in a public release.
 
-Reforged includes development of native-event achievement notifications, with presentation definitions for 41 original IDs. The current bridge is limited to supported 1.0.0 award requests and does not provide persistent unlock tracking or guarantee all achievement conditions. Customizable touch controls, physical controller support, shareable graphics packages, driver selection and performance diagnostics extend the mobile experience.
+### Designed for mobile use
 
-## Main features
+- Customizable touch controls, saved layouts and physical controller support.
+- Render scale, FPS cap, presentation mode and graphics profiles.
+- Frame-time diagnostics, CPU/GPU timing where available, memory and thermal monitoring.
+- Shareable graphics profiles in JSON, TXT and ZIP formats, with optional external Vulkan driver packages.
+- Android performance and recovery options for device-specific driver behavior.
 
-- Configurable Vulkan rendering, resolution scaling, frame pacing and GPU drivers.
-- Enhanced bloom, ambient occlusion, depth of field, color grading and Vesper Water.
-- Partially implemented experimental ESR image reconstruction and Enhanced Frame Generation.
-- Achievement notification bridge under validation, with 41 authored presentation definitions.
-- Shareable graphics optimization packages in JSON, TXT and ZIP formats.
-- Customizable touch controls, controller support and layout presets.
-- Global and local multiplayer, cooperative sessions, invasions and integrated communication under active development.
-- Performance monitoring, thermal-aware options and diagnostic logging.
+These options provide control and diagnostics; they are not a promise of a universal FPS gain. Adreno is a primary compatibility target, Xclipse has device-specific tuning, and Mali driver support remains incomplete or experimental depending on the device and driver.
 
-## Development status
+## Compatibility
 
-The documentation describes the development architecture, not a guarantee that every feature is included in the latest downloadable APK. Consult release notes for release-specific availability.
-
-Reforged Mobile is under active development. Features documented here may exist in development builds before they become available in public releases. Multiplayer combat, world synchronization, visual effects and compatibility are evolving. The enhanced runtime primarily targets Nintendo Switch game version 1.0.0; general loader compatibility also includes 1.0.3. Windows support is experimental.
-
-### Technology status overview
-
-The following describes implementation maturity in development, not release certification.
-
-| Technology | Current status |
+| Area | Current documented target |
 | --- | --- |
-| Enhanced Post-Processing | Implemented; device-specific validation remains necessary |
+| Platform | Android 10+ |
+| CPU / ABI | ARM64 |
+| Graphics | Compatible Vulkan GPU and driver |
+| Memory | More than 6 GB RAM recommended |
+| Game version | Loader supports Switch 1.0.0 and 1.0.3; advanced game-specific integrations primarily target 1.0.0 |
+| Windows | Experimental development foundation; not a verified playable release |
+
+A device satisfying the baseline requirements is not guaranteed to support every renderer feature. GPU vendor, driver version, memory pressure, refresh rate, game scene and selected quality settings all matter.
+
+## Current service notice
+
+As of **December 29, 2026**, global matchmaking and rooms are temporarily unavailable following the hosting suspension announced on **December 12, 2026**. The project website carries the current notice and expected restoration window; that date is not a guarantee of service availability. Offline play and local-network features do not depend on global matchmaking.
+
+- [Read the live project notice](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/#return)
+- [Project website](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/)
+
+## Documentation
+
+| Guide | What it covers |
+| --- | --- |
+| [Graphics and performance](docs/graphics-performance.md) | Vulkan, FSR 1, ESR, EFG, post-processing, depth effects, Vesper Water and diagnostics |
+| [Multiplayer architecture](docs/multiplayer.md) | Nexus, WebRTC, LAN, room lifecycle, PlayerMimic, communication and synchronization limits |
+| [PlayerMimic](docs/player-mimic.md) | Remote character representation, animation, combat presentation and maturity |
+| [Native runtime and launcher](docs/runtime-architecture.md) | ARM64 execution, compatibility, launcher layers and configuration lifecycle |
+| [Compatibility and support](docs/compatibility-and-support.md) | Requirements, setup, controls, drivers, troubleshooting and safe diagnostics |
+| [Technology index](docs/technologies/README.md) | Individual technology references |
+
+Dedicated website pages: [EFG](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/enhanced-frame-generation.html) · [ESR](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/enhanced-super-resolution.html) · [Nexus](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/nexus.html) · [Vesper Water](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/vesper-water.html).
+
+## Development status at a glance
+
+| System | Status |
+| --- | --- |
+| Native ARM64 compatibility runtime | Established foundation; build-specific compatibility still applies |
+| Enhanced Post-Processing | Implemented rendering path; ongoing device and scene validation |
+| Enhanced Anti-Aliasing | Spatial methods integrated; quality and compatibility vary |
+| Enhanced AO / DOF | Experimental native integration; not a universal default guarantee |
+| FSR 1 | Optional spatial upscaling path |
+| ESR spatial reconstruction | Implemented development path; experimental, opt-in |
+| ESR temporal accumulation | Experimental and disabled by default |
+| Enhanced Frame Generation | Implemented experimental pipeline; hardware, scene and timing gated |
+| Nexus room discovery and signaling | Implemented server foundation |
+| WebRTC peer transport and optional TURN | Implemented transport foundation |
+| LAN multiplayer | Local-network capability |
+| PlayerMimic and gameplay synchronization | Active development; full parity not established |
+| Co-op world/save persistence and dedicated worlds | Not claimed as complete |
 | Vesper Water | In development |
-| Integrated ReShade-style effects | In development; not desktop ReShade |
-| Enhanced Lighting | Proposed |
-| Enhanced Frame Generation | Partial / experimental |
-| Advanced ESR upscaling | Partial / experimental |
-| Nexus single-master signaling | Implemented in the server |
-| Revisioned directory and global presence | Implemented in the server |
-| WebRTC and optional TURN | Implemented transport foundation |
-| ZeroTier integration | Experimental; not enabled in documented production configuration |
-| Cooperative world synchronization and PvP | Active development; incomplete validation |
-| Persistent private worlds | Proposed |
-| Native achievement notifications | Implemented bridge for supported 1.0.0 requests; coverage under validation |
-| Shareable optimization packages | Implemented in development launcher |
-| Windows support | Experimental |
+| Windows | Experimental |
 
-Implementation status does not establish performance, compatibility with every device, or availability in the latest public APK. The release notes remain the reference for distributed builds.
+## Releases, issues and project links
 
-## Future Source Availability & Attribution
+- [Download / release notes](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/releases)
+- [Report a bug or request a feature](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/issues)
+- [Official website](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/)
+- [Developer](https://github.com/RibasDEV22)
 
-Reforged Mobile is not intended to remain closed-source permanently.
+## Credits, game data and project status
 
-The project is currently developed privately to establish its identity, recognition, and authorship of its original technological contributions.
+Reforged Mobile is independently developed by RibasDEV22 and builds on the native compatibility work of **kvse's dsr-native**. This public repository contains the website, release-facing material and documentation; the core implementation is maintained in a separate private development repository. AI-assisted development has been used extensively.
 
-Once Reforged has established sufficient recognition within the community, the intention is to make its source code publicly available, allowing other developers to study, adapt, reuse, and improve its technologies, provided that appropriate credit is given to the original contributors.
+You must provide your own legally obtained game data. This project does not distribute game files, console keys or proprietary game assets. Back up personal saves before testing experimental multiplayer or runtime features.
 
-The goal is not technological exclusivity, but recognition, collaboration, and innovation.
+Reforged Mobile is not affiliated with or endorsed by FromSoftware, Bandai Namco or Nintendo. All trademarks and original game assets belong to their respective owners.
 
-No specific release date has been established. Future source availability and reuse terms remain subject to applicable upstream permissions and licensing. This statement is a development intention, not a current software license.
-
-## About the developer and credits
-
-Reforged Mobile is developed independently by RibasDEV22, with a focus on native runtime integration, multiplayer networking, graphics programming and mobile optimization. The project builds on **dsr-native by kvse**. AI-assisted development has been used extensively.
-
-This repository is the official public distribution and documentation repository for Reforged Mobile. Core development is maintained privately. No proprietary game files, keys or private implementation source are distributed here.
-
-Dark Souls: Reforged Mobile is a community project, not affiliated with or endorsed by FromSoftware, Bandai Namco or Nintendo. All respective trademarks and game assets belong to their owners.
+The long-term intention is to make original source contributions available for credited reuse, subject to upstream permissions and applicable licensing. No public source-release date or reuse license is promised by this statement.
