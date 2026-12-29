@@ -2,6 +2,7 @@
 // Vesper Shader Engine: conservative SPIR-V passes and bounded, driver/compiler-local module cache.
 // No Vulkan objects cross the writer thread. The cache is an accelerator, never a requirement.
 #include "hle/nvn/shader/translator.h"
+#include "hle/nvn/enhanced_optimization/engine.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -28,6 +29,10 @@ inline std::atomic<uint64_t> progress{0};
 inline void Progress(uint32_t phase, uint32_t done = 0, uint32_t total = 0) {
     progress.store((uint64_t(phase) << 48) | (uint64_t(total) << 24) | done,
                    std::memory_order_release);
+    using enhanced_optimization::Stage;
+    const Stage stage = phase <= uint32_t(Stage::FinalizeCaches)
+        ? static_cast<Stage>(phase) : Stage::Idle;
+    enhanced_optimization::Global().SetProgress(stage, done, total);
 }
 struct ProgressScope { ~ProgressScope() { Progress(0); } };
 
