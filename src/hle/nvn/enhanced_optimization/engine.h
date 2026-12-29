@@ -219,7 +219,7 @@ public:
                             s.counters.pipeline_cache_bytes ? "rejected" :
                             s.counters.pipeline_cache_created ? "new" : "not loaded";
         std::snprintf(out, sizeof(out),
-            "%s | %s | driver 0x%08x | target %u FPS / %u Hz | RAM ceiling %u MiB | thermal cap %u FPS | EPE tier %u | cache %s (%llu bytes) | shaders %u restored, %u/%u variants rebuilt/ready | pipelines %u/%u compiled | patches %u applied, %u rolled back",
+            "%s | %s | driver 0x%08x | target %u FPS / %u Hz | RAM ceiling %u MiB | thermal cap %u FPS | EPE tier %u | cache %s (%llu bytes) | shaders %u restored, %u/%u variants rebuilt/ready | pipelines %u/%u compiled | patches %u applied, %u skipped, %u rolled back",
             s.device.device_name[0] ? s.device.device_name : "GPU not identified",
             api, s.device.driver_version, s.device.target_fps, s.device.display_hz,
             s.device.memory_ceiling_mib, s.device.thermal_frame_rate_cap,
@@ -229,7 +229,7 @@ public:
             s.counters.shader_variants_rebuilt + s.counters.shader_variants_ready,
             s.counters.shader_variants_total,
             s.counters.pipelines_compiled, s.counters.pipelines_total,
-            s.counters.patches_applied, s.counters.patches_rolled_back);
+            s.counters.patches_applied, s.counters.patches_skipped, s.counters.patches_rolled_back);
         return out;
     }
 
