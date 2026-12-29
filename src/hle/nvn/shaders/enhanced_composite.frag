@@ -110,16 +110,28 @@ vec3 edgeAA(highp vec2 uv, vec3 center) {
     float endpoint=nearLeft?en:ep;
     bool good=abs(endpoint)>=edgeThreshold&&((endpoint<0.0)!=(m<mid));
     float offset=good?max(0.0,0.5-min(dn,dp)/(dn+dp)):0.0;
-    // Hybrid adds local subpixel coverage to remove tiny isolated stair steps.
-    // Only one final filtered read, even when both terms are active.
+    // Hybrid keeps the edge-search result independent from its subpixel correction.
+    // A correction is allowed only when both the selected edge and local contrast agree.
+    // This prevents isolated bright/dark texels from creating an arbitrary half-pixel shift.
+    float hybridConfidence=0.0;
     if(family==2u) {
-        float coverage=clamp(abs(local-m)/max(contrast,0.0001),0.0,1.0);
-        coverage=coverage*coverage*(3.0-2.0*coverage);
-        float amount=quality==1u?0.28:quality==2u?0.40:0.50;
-        offset=max(offset,coverage*coverage*amount);
+        float localCoverage=clamp(abs(local-m)/max(contrast,0.0001),0.0,1.0);
+        float edgeCoherence=clamp(abs(a-b)/max(contrast,0.0001),0.0,1.0);
+        hybridConfidence=smoothstep(0.08,0.62,localCoverage)*
+                         smoothstep(0.12,0.72,edgeCoherence);
+        float amount=quality==1u?0.18:quality==2u?0.25:0.32;
+        offset=clamp(offset+hybridConfidence*amount*0.22,0.0,0.5);
     }
     if(offset<=0.001) return center;
-    return textureLod(scene,uv+normal*offset,0.0).rgb;
+    vec3 filtered=textureLod(scene,uv+normal*offset,0.0).rgb;
+    if(family==2u) {
+        // Blend rather than replacing the source pixel: retain fine texture and avoid
+        // the over-smoothed look of a full directional resolve on short edges.
+        float blend=quality==1u?0.62:quality==2u?0.70:0.76;
+        blend*=mix(0.82,1.0,hybridConfidence);
+        return mix(center,filtered,blend);
+    }
+    return filtered;
 }
 // Symmetric, center-weighted shutter kernel; no history buffer or temporal feedback.
 // The CPU supplies a bounded half-length in source UV. Uniform branch across the pass.
@@ -179,12 +191,20 @@ void main() {
             float ya = dot(a, LUMA), yb = dot(b, LUMA), yd = dot(d, LUMA);
             float lo = min(y, min(ya, min(yb, yd)));
             float hi = max(y, max(ya, max(yb, yd)));
-            // Limit sharpening at hard edges; luma-only detail avoids colored halos.
-            float gain = (pc.aaMode != 0u ? 0.22 : 0.36) * clamp(1.0 - (hi - lo) * 2.0, 0.12, 1.0);
-            float detail = clamp((y - mean) * gain,
-                                 max(-0.022, (lo - y) - 0.006),
-                                 min(0.022, (hi - y) + 0.006));
-            c += vec3(detail);
+            // Enhanced Clarity: gently compensates for low-resolution enlargement.
+            // The scale ratio is supplied by the existing source/output reciprocals;
+            // no new texture, pass, history or descriptor is required.
+            float scaleRatio=max(pc.invSource.x/max(pc.invOutput.x,0.000001),
+                                 pc.invSource.y/max(pc.invOutput.y,0.000001));
+            float lowResBoost=mix(1.0,1.30,smoothstep(1.0,4.0,scaleRatio));
+            // Luma-only, edge-limited correction avoids coloured ringing and halos.
+            float gain=(pc.aaMode != 0u ? 0.22 : 0.36)*lowResBoost*
+                       clamp(1.0-(hi-lo)*2.0,0.12,1.0);
+            float detailLimit=mix(0.022,0.028,smoothstep(1.0,4.0,scaleRatio));
+            float detail=clamp((y-mean)*gain,
+                               max(-detailLimit,(lo-y)-0.006),
+                               min(detailLimit,(hi-y)+0.006));
+            c+=vec3(detail);
         }
         if ((pc.effects & 2u) != 0u) {
             // Local highlight diffusion, not an expensive wide-radius bloom.
