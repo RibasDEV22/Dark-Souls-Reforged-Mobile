@@ -53,7 +53,7 @@ inline shader::TranslateResult TranslatePatched(const uint8_t* code, size_t size
     if (integer_enabled && result.folded_integer_ops) {
         result.applied_patch_mask |= IntegerFold;
         enhanced_optimization::Global().RecordPatches(1, 0, 0);
-    } else if (mask & IntegerFold) {
+    } else if ((mask & IntegerFold) && !(result.rolled_back_patch_mask & IntegerFold)) {
         enhanced_optimization::Global().RecordPatches(0, 1, 0);
     }
 
