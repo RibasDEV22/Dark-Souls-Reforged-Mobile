@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "hle/nvn/nvn_types.h"
+#include "hle/nvn/vesper_graphic_rendering/vulkan_context.h"
 
 namespace dsr::hle::nvn {
 
@@ -169,6 +170,14 @@ public:
     // Optional pre-launch backend preparation. It may restore persistent shader modules and
     // compile only previously observed, validated pipeline recipes. Failure must not block game launch.
     virtual bool PrepareForLaunch() { return false; }
+    // Returns a non-owning snapshot of a shared Vulkan device when the
+    // dedicated Vesper queue is available. Handles are valid only for the
+    // returned device_generation; this is not a lifetime lease.
+    virtual bool GetVulkanContextSnapshot(
+        vesper_graphic_rendering::VulkanContextSnapshot* out) {
+        if (out) *out = {};
+        return false;
+    }
     // Diagnostics: capture a frame `delay_s` seconds from now (e.g. during a video). Thread-safe.
     virtual void RequestCapture(int /*delay_s*/) {}
     // A new picture (linear RGBA8, w x h) for the texture whose storage is at `addr` (a video frame): used as

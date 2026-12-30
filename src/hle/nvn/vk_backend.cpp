@@ -744,6 +744,35 @@ public:
         return ready;
     }
 
+    bool GetVulkanContextSnapshot(
+        vesper_graphic_rendering::VulkanContextSnapshot* out) override {
+        if (!out) return false;
+        *out = {};
+
+        // Serialize the snapshot with rendering and GPU teardown. The returned
+        // handles remain non-owning and are tied to this backend generation.
+        std::lock_guard<std::mutex> lock(m_);
+        if (Lost() || !vesper_graphic_rendering::Global().Requested() || !EnsureDevice())
+            return false;
+        if (!filament_queue_reserved_ || !instance_ || !phys_ || !device_ || !queue_ ||
+            !filament_queue_ || !vkGetInstanceProcAddr)
+            return false;
+
+        out->instance = static_cast<void*>(instance_);
+        out->physical_device = static_cast<void*>(phys_);
+        out->device = static_cast<void*>(device_);
+        out->original_graphics_queue = static_cast<void*>(queue_);
+        out->filament_graphics_queue = static_cast<void*>(filament_queue_);
+        out->get_instance_proc_addr =
+            reinterpret_cast<vesper_graphic_rendering::VulkanGetInstanceProcAddr>(vkGetInstanceProcAddr);
+        out->graphics_queue_family_index = family_;
+        out->original_graphics_queue_index = 0;
+        out->filament_graphics_queue_index = filament_queue_index_;
+        out->device_generation = static_cast<std::uint64_t>(generation_);
+        out->custom_driver = g_custom_driver;
+        return out->IsUsable();
+    }
+
     struct MsTimer {
         double& total;
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
@@ -14552,6 +14581,12 @@ public:
     RecoveringBackend() : cur_(new VulkanBackend) {}
     const char* Name() const override { return "vulkan"; }
     bool PrepareForLaunch() override { return Current()->PrepareForLaunch(); }
+    bool GetVulkanContextSnapshot(
+        vesper_graphic_rendering::VulkanContextSnapshot* out) override {
+        if (!out) return false;
+        *out = {};
+        return Current()->GetVulkanContextSnapshot(out);
+    }
     void Execute(const CmdList& cmds) override { Current()->Execute(cmds); }
     void Present(const TexRef& texture) override { Current()->Present(texture); }
     void RequestCapture(int delay_s) override { cur_.load(std::memory_order_acquire)->RequestCapture(delay_s); }

@@ -49,6 +49,7 @@ dsr_vesper_fingerprint(DSR_VSE_BACKEND_ID
     cmake/build_fsr1_spv.cmake
     src/hle/nvn/nvn_types.h
     src/hle/nvn/backend.h
+    src/hle/nvn/vesper_graphic_rendering/vulkan_context.h
     src/hle/nvn/vesper_shader/pipeline_recipe.h
     src/hle/nvn/enhanced_optimization/engine.h
     src/hle/nvn/enhanced_optimization/patch_engine.h)
