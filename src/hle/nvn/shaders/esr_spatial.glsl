@@ -138,7 +138,9 @@ vec3 esrSpatial(highp vec2 uv,vec3 center) {
     if(q==1u){
         highp float phase=phaseX*phaseY;
         highp vec3 mean=(a+b+c+d)*0.25;
-        result+=(base-mean)*phase*clamp(pc.esrSharpness,0.0,1.0)*0.20*(1.0-coverage);
+        highp float lowDetailGain=0.26*clamp(pc.esrSharpness,0.0,1.0)*
+            phase*(1.0-0.80*coverage)*depthGate;
+        result+=(base-mean)*lowDetailGain;
         return clamp(result,lo,hi);
     }
     // Source-space monotone cubic along each active axis. Medium chooses
