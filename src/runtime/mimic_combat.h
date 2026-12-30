@@ -66,7 +66,7 @@ constexpr bool NativePairDamagePath(uint8_t marker,bool reciprocal,bool scoped){
 }
 // Host receipts confirm observed native HP reductions. Never use a
 // receipt as a command to subtract HP or identify an NPC in another world.
-inline constexpr size_t kReceiptWords=7,kReceiptLimit=32;
+inline constexpr size_t kReceiptWords=7,kReceiptLimit=64;
 using HitReceipt=std::array<int32_t,kReceiptWords>; // sequence, map, logical slot, generation, before, after, age
 constexpr bool ValidHitReceipt(const HitReceipt& v){
     return v[0]>0&&v[1]>0&&v[2]>=0&&v[2]<5&&v[3]>0&&
