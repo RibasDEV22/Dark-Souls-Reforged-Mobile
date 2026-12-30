@@ -611,6 +611,7 @@ inline void ObserveParryCandidate(const Runtime& rt,const Heap& heap,ParryTrace 
     const auto defenderNative=ProbeParryNativeState(heap,trace.victim);
     if(!after.valid||!defense.valid||!attackerNative.valid||!defenderNative.valid||
        !ValidParryTrace(rt,heap,trace))return;
+    LogParryNativeBaseline(trace);
     const auto hpAfter=heap.Read<int32_t>(trace.victim+0x388);
     LOGI("MimicParry","contact=%llu incoming=%d peer=%d gen=%d map=%d hp=%d->%d",
         static_cast<unsigned long long>(trace.serial),int(trace.incoming),trace.binding.logicalSlot,
