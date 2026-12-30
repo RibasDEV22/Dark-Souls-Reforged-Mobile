@@ -734,8 +734,8 @@ inline bool PublishConfirmedPairLoss(const Binding& b,uintptr_t victim,uintptr_t
        !animation::pair_clip::ActiveFromInitiator(evidence))return false;
     PublishPair(b,attacker,before,evidence,{},true,false);
     const auto instance=CurrentPairInstance(b,attacker,evidence);
+    if(instance<=0)return false;
     const auto phase=PvpPairPhase(evidence);
-    if(instance<=0||PairDamagePublished(b,attacker,instance,phase))return false;
     const auto seq=RecordPvp(b,before,after,{},evidence,instance,0,
         kUnknownPvpStability,kUnknownPvpStability,-1,0,residual);
     if(!seq){++pvpProducerRejected;return false;}
@@ -1157,13 +1157,11 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
                 }
                 const auto receiptPairInstance=pairEvidence.Valid()?activePairInstance:0;
                 const int32_t pairPhase=PvpPairPhase(pairEvidence);
-                const bool repeatedPairDamage=activePairInstance>0&&
-                    PairDamagePublished(accepted,attacker,activePairInstance,pairPhase);
                 const auto stabilityAfter=heap.Read<int32_t>(victim+0x398);
                 const int32_t impactValue=CalculatedWord(payload,0x190);
                 const auto receiptReaction=pairEvidence.Valid()?pairReaction:reaction;
                 const auto* presentation=NativeContactScope::FindOrdinary(victim,attacker,payload,accepted);
-                const auto receiptSequence=repeatedPairDamage?0:RecordPvp(accepted,before,receiptAfter,receiptReaction,
+                const auto receiptSequence=RecordPvp(accepted,before,receiptAfter,receiptReaction,
                        pairEvidence,receiptPairInstance,impactValue,stabilityBefore,stabilityAfter,
                        receiptReaction.Valid()?receiptReaction.token:-1,
                        presentation?presentation->feedback.stages:0,damage);
@@ -1177,8 +1175,7 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
                         PairDamageScope::Account(victim,attacker,std::min(damage,before),damage>=before);
                     }
                     if(localInvader)++invaderReceipts;
-                }else if(repeatedPairDamage)++pvpDuplicates;
-                else ++pvpProducerRejected;
+                }else ++pvpProducerRejected;
             }else if(!(mode&1u)&&!protectedHit&&!PairDamageScope::Published(victim,attacker)&&
                      (reaction.Valid()||CalculatedWord(payload,0x190)>0)){
                 const int32_t impactValue=CalculatedWord(payload,0x190);
