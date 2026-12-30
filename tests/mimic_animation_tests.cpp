@@ -14,6 +14,13 @@ constexpr bool MimicAnimationRecoveryPolicyTests(){
         mimic_recovery::PlaybackCompletionEvidenceUsable(1200)&&
         !mimic_recovery::PlaybackCompletionEvidenceUsable(-1)&&
         !mimic_recovery::PlaybackCompletionEvidenceUsable(1201)&&
+        mimic_recovery::SourceTriggerEndedAt(750,1000,2,1000,215)&&
+        !mimic_recovery::SourceTriggerEndedAt(750,1000,2,1000,214)&&
+        mimic_recovery::SourceTriggerEndedAt(500,1000,2,1000,600)&&
+        !mimic_recovery::SourceTriggerEndedAt(500,1000,2,1000,499)&&
+        !mimic_recovery::SourceTriggerEndedAt(500,1000,2,0,1200)&&
+        !mimic_recovery::SourceTriggerEndedAt(500,1000,2,1000,1201)&&
+        mimic_recovery::SourceTriggerEndedAt(500,1000,3,1000,0)&&
         mimic_recovery::RepairActionBinding(true,true,false,true,1,false)&&
         mimic_recovery::RepairActionBinding(true,true,false,true,2,false)&&
         !mimic_recovery::RepairActionBinding(false,true,false,true,1,false)&&
