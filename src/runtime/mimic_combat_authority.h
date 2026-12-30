@@ -528,19 +528,31 @@ inline void LogParryChanges(const ParryTrace& trace,const ParryProbe& after,
                             const ParryProbe& defenseAfter,int32_t hpAfter,int64_t now,bool delayed){
     if(!trace.attackerPrior.valid||!trace.defenderPrior.valid||!after.valid||!defenseAfter.valid)return;
     const auto& b=trace.binding;
-    for(size_t i=0;i<after.tracks.size();++i){
-        const auto& prior=trace.attackerPrior.tracks[i];
-        const auto& current=after.tracks[i];
-        if(!parry::NewCandidate(prior,current))continue;
-        const auto n=parryCandidates.fetch_add(1,std::memory_order_relaxed)+1;
-        if(n>64)break;
-        LOGI("MimicParry","candidate=%u contact=%llu origin=%s delayed=%d age=%lld incoming=%d peer=%d gen=%d map=%d attackerSlot=%d attackerReq=%d->%d clip=%d->%d token=%d->%d defenderReq0=%d->%d defenderReq14=%d->%d hp=%d->%d",
-            n,static_cast<unsigned long long>(trace.serial),trace.eligibilityOnly?"eligibility":"process",int(delayed),static_cast<long long>(now-trace.clock.contact),
-            int(trace.incoming),b.logicalSlot,b.generation,b.map,kParryProbeSlots[i],
-            prior.request,current.request,prior.clip,current.clip,prior.token,current.token,
-            trace.defenderPrior.tracks[0].request,defenseAfter.tracks[0].request,
-            trace.defenderPrior.tracks[1].request,defenseAfter.tracks[1].request,trace.hpBefore,hpAfter);
-    }
+    const auto recordSide=[&](const char* side,const ParryProbe& before,const ParryProbe& current,
+                              const ParryProbe& otherBefore,const ParryProbe& otherAfter){
+        for(size_t i=0;i<current.tracks.size();++i){
+            const auto& prior=before.tracks[i];
+            const auto& track=current.tracks[i];
+            if(!parry::NewCandidate(prior,track))continue;
+            const auto n=parryCandidates.fetch_add(1,std::memory_order_relaxed)+1;
+            if(n>64)return;
+            const auto& other0Before=otherBefore.tracks[0];
+            const auto& other0After=otherAfter.tracks[0];
+            const auto& other14Before=otherBefore.tracks[1];
+            const auto& other14After=otherAfter.tracks[1];
+            LOGI("MimicParry","candidate=%u contact=%llu origin=%s delayed=%d age=%lld incoming=%d peer=%d gen=%d map=%d side=%s slot=%d req=%d->%d clip=%d->%d token=%d->%d pending=%d->%d oneShot=%d->%d peer0=%d/%d/%d->%d/%d/%d peer14=%d/%d/%d->%d/%d/%d hp=%d->%d",
+                n,static_cast<unsigned long long>(trace.serial),trace.eligibilityOnly?"eligibility":"process",int(delayed),static_cast<long long>(now-trace.clock.contact),
+                int(trace.incoming),b.logicalSlot,b.generation,b.map,side,kParryProbeSlots[i],
+                prior.request,track.request,prior.clip,track.clip,prior.token,track.token,
+                int(prior.pending),int(track.pending),int(prior.oneShot),int(track.oneShot),
+                other0Before.request,other0Before.clip,other0Before.token,other0After.request,other0After.clip,other0After.token,
+                other14Before.request,other14Before.clip,other14Before.token,other14After.request,other14After.clip,other14After.token,
+                trace.hpBefore,hpAfter);
+        }
+    };
+    recordSide("attacker",trace.attackerPrior,after,trace.defenderPrior,defenseAfter);
+    if(parryCandidates.load(std::memory_order_relaxed)<64)
+        recordSide("defender",trace.defenderPrior,defenseAfter,trace.attackerPrior,after);
 }
 inline void ObserveParryCandidate(const Runtime& rt,const Heap& heap,ParryTrace trace){
     const auto now=GuardStamp(Clock::now());
@@ -853,7 +865,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
                LiveOnlineBinding(accepted)&&IsolatedAnimation(rt,heap,victim,attacker)&&
                PublishPair(accepted,victim,heap.Read<int32_t>(attacker+0x388),pair.Evidence(),{},true,true,-1,nullptr,reversePriorInstance)){
                 ++reversedPairEntries;
-                LOGI("MimicParry","verified reversed pair entry param=%u peer=%d",pair.param,accepted.logicalSlot);
+                LOGI("MimicParry","native role-reversed pair entry observed param=%u peer=%d",pair.param,accepted.logicalSlot);
             }
         }else if(admitPair)++pairNativeUnobserved;
     }
