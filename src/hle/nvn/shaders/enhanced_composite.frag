@@ -200,14 +200,23 @@ void main() {
             // no new texture, pass, history or descriptor is required.
             float scaleRatio=max(pc.invSource.x/max(pc.invOutput.x,0.000001),
                                  pc.invSource.y/max(pc.invOutput.y,0.000001));
-            float lowResBoost=mix(1.0,1.30,smoothstep(1.0,4.0,scaleRatio));
-            // Luma-only, edge-limited correction avoids coloured ringing and halos.
-            float gain=(pc.aaMode != 0u ? 0.22 : 0.36)*lowResBoost*
-                       clamp(1.0-(hi-lo)*2.0,0.12,1.0);
-            float detailLimit=mix(0.022,0.028,smoothstep(1.0,4.0,scaleRatio));
-            float detail=clamp((y-mean)*gain,
-                               max(-detailLimit,(lo-y)-0.006),
-                               min(detailLimit,(hi-y)+0.006));
+            float scaleBoost=smoothstep(1.0,4.0,scaleRatio);
+            // Contrast-adaptive unsharp mask: recover low-amplitude texture
+            // progressively as the source gets smaller, but stand down at
+            // strong edges where an enlarged halo would be most visible.
+            float localRange=hi-lo;
+            float edgeConfidence=1.0-smoothstep(0.10,0.30,localRange);
+            float signal=y-mean;
+            float signalConfidence=smoothstep(0.0015,0.008,abs(signal));
+            float gain=mix(0.22,0.58,scaleBoost)*(pc.aaMode!=0u?0.84:1.0)*
+                       edgeConfidence*signalConfidence;
+            float threshold=mix(0.0025,0.0045,scaleBoost);
+            float recovered=sign(signal)*max(abs(signal)-threshold,0.0)*gain;
+            float detailLimit=mix(0.014,0.045,scaleBoost);
+            // Stay inside the measured local luminance envelope: no new
+            // extrema, colored ringing, or synthetic edge overshoot.
+            float detail=clamp(recovered,-detailLimit,detailLimit);
+            detail=clamp(detail,lo-y,hi-y);
             c+=vec3(detail);
         }
         if ((pc.effects & 2u) != 0u) {
