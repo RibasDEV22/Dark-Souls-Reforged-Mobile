@@ -20,6 +20,14 @@ constexpr bool ParryTracePolicyTests(){
     if(!trace.Begin(1000)||!trace.Live(1000)||trace.Poll(1029)||
        !trace.Poll(1030)||trace.Poll(1030)||!trace.Live(1350)||trace.Live(1351)||
        trace.Poll(1351))return false;
+    // A clock regression must invalidate the trace instead of extending it.
+    pp::TraceClock regressed{};
+    if(!regressed.Begin(2000)||regressed.Live(1999)||regressed.Poll(1999))return false;
+    // Reject timestamps that would overflow the bounded deadline arithmetic.
+    pp::TraceClock overflow{};
+    if(overflow.Begin(INT64_MAX-100))return false;
+    if(!pp::ReversedEntry(true,1,2)||pp::ReversedEntry(false,1,2)||
+       pp::ReversedEntry(true,2,1))return false;
 
     const pp::Identity identity{1,0,1,2},other{1,1,1,2};
     pp::Window window{};
