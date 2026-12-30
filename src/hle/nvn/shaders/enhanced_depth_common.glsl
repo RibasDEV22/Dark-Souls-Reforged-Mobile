@@ -43,22 +43,49 @@ highp float dofProximity() {
     }
     return smoothstep(3.5,7.0,coverage)*smoothstep(2.0,7.0,adjacent);
 }
+// Signed circle of confusion: negative values defocus foreground, positive
+// values defocus background. The same function is used by prepare and composite.
 float signedCircleOfConfusion(highp float z, highp float proximity) {
     highp float q=invDistance(z);
     highp float ratio=q/max(pc.focusQ,0.000001);
-    highp float farMask=(1.0-smoothstep(0.35,1.25,ratio))*
-                        (1.0-smoothstep(0.025,0.075,q));
-    highp float base=0.12*farMask;
-    highp float boosted=0.85*farMask;
+    highp float farFallback=(1.0-smoothstep(0.35,1.25,ratio))*
+                            (1.0-smoothstep(0.025,0.075,q));
+    highp float farCoc=0.0;
+    highp float nearCoc=0.0;
     if(dofNative()) {
         highp float distance=dofDistance(z);
-        highp float nativeFar=smoothstep(pc.farBegin,max(pc.farEnd,pc.farBegin+0.001),distance);
-        highp float protect=smoothstep(3.0,9.0,distance);
-        base=max(base,0.30*nativeFar*clamp(pc.farStrength,0.0,1.0)*protect*farMask);
+        // Native far strength is authoritative: an explicit zero must stay off.
+        highp float farRamp=smoothstep(pc.farBegin,max(pc.farEnd,pc.farBegin+0.001),distance);
+        highp float farGuard=smoothstep(3.0,9.0,distance);
+        farCoc=0.30*farRamp*farGuard*clamp(pc.farStrength,0.0,1.0);
+
+        // Preserve the guest near tuple when present. The bounded close-surface
+        // ramp supplements it when the guest reports zero near strength, while
+        // remaining subordinate to the game's DOF enable bit on the CPU.
+        highp float nearNative=0.0;
+        if(pc.nearEnd>pc.nearBegin && pc.nearStrength>0.0) {
+            highp float nearRamp=1.0-smoothstep(pc.nearBegin,
+                max(pc.nearEnd,pc.nearBegin+0.001),distance);
+            nearNative=0.30*nearRamp*clamp(pc.nearStrength,0.0,1.0);
+        }
+        highp float clipScale=clamp(pc.clipNear/0.1,0.5,2.0);
+        highp float nearStart=max(0.65*clipScale,pc.clipNear*2.5);
+        highp float nearEnd=max(3.0*clipScale,nearStart+0.5*clipScale);
+        highp float closeRamp=1.0-smoothstep(nearStart,nearEnd,distance);
+        nearCoc=max(nearNative,0.24*closeRamp);
+    } else {
+        // Projection-independent fallback when native camera parameters cannot
+        // be validated. Keep the focus plane and protect the extreme near plane.
+        farCoc=mix(0.12*farFallback,0.85*farFallback,clamp(proximity,0.0,1.0));
+        highp float nearFallback=smoothstep(1.15,2.25,ratio)*
+                                 (1.0-smoothstep(0.82,0.99,q));
+        nearCoc=0.24*nearFallback;
     }
-    // Proximity enhancement is independent of native far strength; the
-    // caller still honors the actual DOF enable bit.
-    return float(mix(base,max(base,boosted),proximity));
+    farCoc=clamp(farCoc,0.0,0.85);
+    nearCoc=clamp(nearCoc,0.0,0.72);
+    // Never average opposite signs: that would create an artificial in-focus
+    // band when foreground and background kernels meet.
+    return nearCoc>farCoc?-nearCoc:farCoc;
 }
 // Reject cross-layer color bleeding: foreground cannot borrow distant color,
 // and background cannot borrow foreground silhouettes. Preserve same-side blur.
