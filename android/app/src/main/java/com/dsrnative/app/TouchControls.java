@@ -411,6 +411,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private final float mDensity;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private boolean mShown = true;
+    // Visual alpha is independent from mShown: input stops immediately, while the overlay fades out.
+    private float mVisibilityAlpha = 1f;
+    private float mFadeStartAlpha = 1f, mFadeTargetAlpha = 1f;
+    private long mFadeStartTime;
+    private static final long VISIBILITY_FADE_MS = 220;
     private int mSessionMenuPointer = -1;
     private static final float SESSION_MENU_INSET_DP = 12f;
 
@@ -682,8 +687,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mButtons.add(new Button("L3", L3, true, "l3"));
         mButtons.add(new Button("LOCK", R3, true, "lock"));
         for (int i = 0; i < 16; i++) mKind[i] = K_NONE;
-        // A controller already connected (or built in, as on handhelds): start hidden.
+        // A recognized physical controller already connected: start hidden without an initial flash.
         if (controllerConnected()) mShown = false;
+        mVisibilityAlpha = mShown ? 1f : 0f;
+        mFadeStartAlpha = mFadeTargetAlpha = mVisibilityAlpha;
         InputManager im = (InputManager) activity.getSystemService(Context.INPUT_SERVICE);
         if (im != null) im.registerInputDeviceListener(this, mHandler);
     }
@@ -729,19 +736,23 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     @Override
     public void onInputDeviceAdded(int deviceId) {
-        InputDevice d = InputDevice.getDevice(deviceId);
-        if (d == null) return;
-        int s = d.getSources();
-        if ((s & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                || (s & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)
-            setShown(false);
+        // Re-scan all devices: the callback can arrive before getDevice() exposes the new descriptor.
+        refreshControllerVisibility();
     }
 
     @Override
-    public void onInputDeviceRemoved(int deviceId) {}
+    public void onInputDeviceRemoved(int deviceId) {
+        refreshControllerVisibility();
+    }
 
     @Override
-    public void onInputDeviceChanged(int deviceId) {}
+    public void onInputDeviceChanged(int deviceId) {
+        refreshControllerVisibility();
+    }
+
+    private void refreshControllerVisibility() {
+        setShown(!controllerConnected());
+    }
 
     void setShown(boolean shown) {
         if (mEditing) {  // shown while the player moves the controls; restored to `shown` after
@@ -749,9 +760,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
             return;
         }
         if (mShown == shown) return;
-        mShown = shown;
+        mShown = shown; // input ownership changes immediately; only rendering is animated
         releaseAll();
         nativeVisible(shown);
+        mFadeStartAlpha = mVisibilityAlpha;
+        mFadeTargetAlpha = shown ? 1f : 0f;
+        mFadeStartTime = android.os.SystemClock.uptimeMillis();
         invalidate();
     }
 
@@ -1909,11 +1923,20 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     @Override
     protected void onDraw(Canvas c) {
-        if (!mShown) return;
-        // The opacity, over the redrawn area only.
-        final int sc = mOpacity < 0.999f
-                ? c.saveLayerAlpha(new RectF(c.getClipBounds()), Math.round(255 * mOpacity))
-                : -1;
+        if (mEditing) mVisibilityAlpha = 1f;
+        else if (mVisibilityAlpha != mFadeTargetAlpha) {
+            float t = Math.min(1f, (android.os.SystemClock.uptimeMillis() - mFadeStartTime)
+                    / (float) VISIBILITY_FADE_MS);
+            // Smoothstep keeps the transition gentle without introducing an animator allocation.
+            float eased = t * t * (3f - 2f * t);
+            mVisibilityAlpha = mFadeStartAlpha + (mFadeTargetAlpha - mFadeStartAlpha) * eased;
+            if (t < 1f) postInvalidateDelayed(16);
+            else mVisibilityAlpha = mFadeTargetAlpha;
+        }
+        if (mVisibilityAlpha <= 0.001f) return;
+        // Composite user opacity and controller-driven fade over the complete overlay.
+        int alpha = Math.max(0, Math.min(255, Math.round(255f * mOpacity * mVisibilityAlpha)));
+        final int sc = alpha < 255 ? c.saveLayerAlpha(new RectF(c.getClipBounds()), alpha) : -1;
         drawControls(c);
         if (sc >= 0) c.restoreToCount(sc);
     }
