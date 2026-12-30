@@ -142,3 +142,10 @@ The contact diagnostic now records a unique contact serial and follows its nativ
 
 
 Next revision: the existing authorized native eligibility hook now arms an independent bounded trace for player contacts that may never reach Process. It does not call or modify a parry routine. `origin=eligibility` means an earlier observation point, not confirmed contact or parry success. Process traces retain a separate 64-contact budget; eligibility traces have a separate 32-window budget and repeated checks cannot extend a live trace. The runtime status includes both counters and native reversed pair entries. A new reciprocal reverse entry may also be published after an ordinary incoming descriptor if both native nodes were idle beforehand; this is still read-only pair evidence and does not alter native admission flags. The publication checks the pre-call occurrence so a nested callback's newer pair receipt is not reset. No native success signature has been confirmed yet.
+
+
+### Two-sided parry trace output
+
+The bounded MimicParry diagnostic now emits changed-track candidates from both participants, labelled side=attacker and side=defender. Each candidate includes that side's slot, request, clip, token, pending and one-shot flags before/after, plus request/clip/token snapshots for the counterpart's principal slots 0 and 14 and the victim HP delta. The shared 64-candidate process cap remains in force, with attacker observations logged first. A role-reversed native pair is reported as an observed native pair entry, not as verified parry success.
+
+This is strictly additional read-only telemetry. It does not open the riposte window, dispatch a clip, modify HP/stamina, or alter native combat. The policy tests now cover candidate transitions, trace polling/expiry, identity-scoped windows, one-shot consumption and duplicate occurrence rejection. The successful-parry signature remains unknown until matched against controlled two-device captures; do not activate the prepared window from a candidate or a reversed pair alone.
