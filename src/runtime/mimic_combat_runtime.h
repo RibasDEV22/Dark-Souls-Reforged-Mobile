@@ -174,6 +174,7 @@ struct PvpPending {
     uint64_t epoch=0;
     animation::pair_alignment::Transform initialVictimPose{};
     bool hasInitialVictimPose=false;
+    int32_t alignmentFrame=0;
 };
 inline std::vector<PvpPending> pvpPending;
 enum class PvpReceiptState:uint8_t { Empty, Pending, Applied, Discarded };
