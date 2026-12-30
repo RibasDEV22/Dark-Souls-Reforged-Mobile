@@ -3381,7 +3381,8 @@ void TickNetwork(const Runtime& rt){
                    animation::pair_clip::ActiveFromInitiator(hit.pair)&&inbox.entry.Valid()&&
                    inbox.entry.param==hit.pair.param&&!inbox.closed&&!inbox.matched&&
                    poseAge>=0&&poseAge<=animation::pair_alignment::kTargetStaleMs&&
-                   inbox.instance>peer.victimAlignment.consumed){
+                   (inbox.instance>peer.victimAlignment.consumed||
+                    (peer.victimAlignment.active&&peer.victimAlignment.consumed==inbox.instance))){
                     const bool newerActive=!peer.victimAlignment.active||hit.alignmentFrame>peer.victimAlignment.sourceFrame;
                     const bool newerPending=hit.alignmentFrame>peer.pendingVictimFrame;
                     if(newerActive&&newerPending){
@@ -3928,7 +3929,7 @@ void TickNetwork(const Runtime& rt){
         }
         const auto alignmentNow=combat::GuardStamp(Clock::now());
         if(!n.victimAlignment.active&&n.victimAlignmentArmedOccurrence>0&&
-           n.pendingVictimOccurrence==n.victimAlignmentArmedOccurrence&&n.pendingVictimFrame>0&&
+           n.pendingVictimOccurrence==n.victimAlignmentArmedOccurrence&&n.pendingVictimFrame>=animation::pair_alignment::kStartFrame&&
            n.pendingVictimAt>=0&&alignmentNow>=n.pendingVictimAt&&
            alignmentNow-n.pendingVictimAt<=animation::pair_alignment::kTargetStaleMs&&
            n.pairInbox.instance==n.victimAlignmentArmedOccurrence&&!n.pairInbox.closed&&!n.pairInbox.matched){
