@@ -39,12 +39,21 @@ struct ParryProbe {
     bool valid=false;
     std::array<parry::TrackMark,kParryProbeSlots.size()> tracks{};
 };
+// Read-only native combat snapshot used to compare the two participants
+// around an already-authorized contact. It never grants gameplay authority.
+struct ParryNativeState {
+    int32_t hp=-1,stability=-1,stabilityCap=-1;
+    uint32_t hpFlags=0,targetFlags=0;
+    animation::CriticalObservation critical{};
+    bool valid=false;
+};
 struct ParryTrace {
     Binding binding{};
     uintptr_t local=0,attacker=0,victim=0;
     uint64_t serial=0;
     parry::TraceClock clock{};
     ParryProbe attackerPrior{},defenderPrior{};
+    ParryNativeState attackerNativePrior{},defenderNativePrior{};
     int32_t hpBefore=0;
     bool incoming=false,eligibilityOnly=false;
 };
