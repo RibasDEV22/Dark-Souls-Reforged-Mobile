@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 namespace dsr::network_animation {
@@ -23,6 +24,27 @@ constexpr bool RecoverPersistentLoop(bool live,bool pendingOrAllocated,int64_t m
 // interval shorter than the reliable 500 ms fallback channel.
 constexpr int64_t PlaybackLeaseRemaining(int64_t ageMs){
     return PlaybackSampleUsable(ageMs)?1200-ageMs:0;
+}
+// Completion evidence is allowed throughout the playback lease, but this
+// wider window must never be used to start or replay a one-shot.
+constexpr bool PlaybackCompletionEvidenceUsable(int64_t ageMs){
+    return PlaybackSampleUsable(ageMs);
+}
+// A one-shot handle is repaired only while its exact request and resolved
+// native track still belong to an active, non-looping action.
+constexpr bool RepairActionBinding(bool owned,bool sameRequest,bool pending,
+                                   bool resolved,int state,bool loop){
+    return owned&&sameRequest&&!pending&&resolved&&state>=1&&state<3&&!loop;
+}
+constexpr int ActionControllerOffset(int slot,int sourceLayer){
+    if(slot==0)return 0x78;
+    if(slot==14)return 0x70;
+    return sourceLayer==0?0x78:sourceLayer==1?0x70:-1;
+}
+template<size_t N>
+constexpr bool HasRequestedAnimation(const std::array<int32_t,N>& slots){
+    for(const auto id:slots)if(id>=0)return true;
+    return false;
 }
 constexpr bool RepeatLayer(int id,int raw,int locomotion,int slot,int mask,bool lower){
     if(id<0||slot<0||slot>28)return false;
