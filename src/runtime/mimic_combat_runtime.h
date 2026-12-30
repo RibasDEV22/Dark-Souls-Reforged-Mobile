@@ -684,15 +684,11 @@ inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t
        })){
         ++pvpDuplicates;return false;
     }
+    // A paired clip can contain multiple legitimate damage contacts in
+    // the same phase (for example, the two backstab impacts). Sequence and
+    // full receipt identity above already reject retransmissions; do not
+    // collapse distinct sequences into one phase-wide damage event.
     const int32_t pairPhase=PvpPairPhase(pair);
-    if(damage>0&&pair.Valid()&&std::any_of(pvpSeen.begin(),pvpSeen.end(),[&](const PvpSeenEntry& prior){
-           return prior.state!=PvpReceiptState::Empty&&prior.damage>0&&
-               prior.epoch==epoch&&prior.slot==slot&&prior.generation==gen&&prior.map==map&&
-               prior.pairInstance==pairInstance&&prior.pairPhase==pairPhase&&
-               prior.participant==participant&&prior.session==session;
-       })){
-        ++pvpDuplicates;return false;
-    }
     size_t seenIndex=pvpSeen.size();
     for(size_t offset=0;offset<pvpSeen.size();++offset){
         const size_t index=(pvpSeenCursor+offset)%pvpSeen.size();
