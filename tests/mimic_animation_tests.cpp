@@ -3,8 +3,35 @@
 #include "runtime/mimic_animation/action_events.h"
 #include "runtime/mimic_animation/pair_clip_policy.h"
 #include "runtime/mimic_animation/pair_alignment.h"
+#include "runtime/mimic_parry_policy.h"
 namespace pc=dsr::player_mimic::animation::pair_clip;
 static_assert(pc::EntryFromInitiator({10,0x0201}));
+namespace pp=dsr::player_mimic::combat::parry;
+constexpr bool ParryTracePolicyTests(){
+    const pp::TrackMark idle{12,-1,-1,false,false};
+    const pp::TrackMark pending{13,-1,-1,true,false};
+    const pp::TrackMark active{13,9301,40,false,true};
+    if(!pp::NewCandidate(idle,pending)||pp::NewCandidate(pending,pending)||
+       !pp::NewCandidate(idle,active)||
+       !pp::NewCandidate(active,{13,9301,41,false,true})||
+       pp::NewCandidate(active,{13,9301,41,false,false}))return false;
+
+    pp::TraceClock trace{};
+    if(!trace.Begin(1000)||!trace.Live(1000)||trace.Poll(1029)||
+       !trace.Poll(1030)||trace.Poll(1030)||!trace.Live(1350)||trace.Live(1351)||
+       trace.Poll(1351))return false;
+
+    const pp::Identity identity{1,0,1,2},other{1,1,1,2};
+    pp::Window window{};
+    if(!window.Open(identity,1,2000,250)||
+       !window.Available(identity,2000)||!window.Available(identity,2249)||
+       window.Available(identity,2250)||window.Available(other,2100)||
+       !window.Consume(identity,2100)||window.active||
+       window.Open(identity,1,2200,250)||!window.Open(identity,2,2300,100))return false;
+    window.Update(identity,2400);
+    return !window.active&&!window.Available(identity,2350);
+}
+static_assert(ParryTracePolicyTests());
 constexpr bool RecipientEchoTests(){
     pc::RecipientEcho echo;
     echo.Observe(9000,40,41,100,1000);
