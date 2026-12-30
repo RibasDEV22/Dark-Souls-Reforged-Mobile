@@ -170,6 +170,10 @@ void main() {
 
     #ifdef ESR_SPATIAL
     c=esrSpatial(uv,raw.rgb);
+    // ESR's diagonal coverage is used when FXAA-family AA is Off. When a
+    // concrete edge/directional/hybrid mode is selected, use that filter
+    // instead of stacking two spatial AA passes.
+    if(pc.aaMode!=0u)c=edgeAA(uv,c);
     if(pc.effects==0u) {outColor=vec4(esrLegacyGrade(c),raw.a);return;}
     #else
     if (pc.aaMode != 0u) c = edgeAA(uv, c);
