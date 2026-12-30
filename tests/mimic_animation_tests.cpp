@@ -1,9 +1,36 @@
 #include "runtime/mimic_animation/animation_trigger_release.h"
+#include "runtime/mimic_animation/animation_continuous.h"
 #include "runtime/mimic_motion/motion_engine.h"
 #include "runtime/mimic_animation/action_events.h"
 #include "runtime/mimic_animation/pair_clip_policy.h"
 #include "runtime/mimic_animation/pair_alignment.h"
 #include "runtime/mimic_parry_policy.h"
+namespace mimic_recovery=dsr::network_animation;
+constexpr bool MimicAnimationRecoveryPolicyTests(){
+    constexpr std::array<int32_t,3> empty{-1,-1,-1};
+    constexpr std::array<int32_t,3> nonCanonical{-1,-1,9100};
+    return mimic_recovery::PlaybackCompletionEvidenceUsable(0)&&
+        mimic_recovery::PlaybackCompletionEvidenceUsable(300)&&
+        mimic_recovery::PlaybackCompletionEvidenceUsable(1200)&&
+        !mimic_recovery::PlaybackCompletionEvidenceUsable(-1)&&
+        !mimic_recovery::PlaybackCompletionEvidenceUsable(1201)&&
+        mimic_recovery::RepairActionBinding(true,true,false,true,1,false)&&
+        mimic_recovery::RepairActionBinding(true,true,false,true,2,false)&&
+        !mimic_recovery::RepairActionBinding(false,true,false,true,1,false)&&
+        !mimic_recovery::RepairActionBinding(true,false,false,true,1,false)&&
+        !mimic_recovery::RepairActionBinding(true,true,true,true,1,false)&&
+        !mimic_recovery::RepairActionBinding(true,true,false,false,1,false)&&
+        !mimic_recovery::RepairActionBinding(true,true,false,true,3,false)&&
+        !mimic_recovery::RepairActionBinding(true,true,false,true,1,true)&&
+        mimic_recovery::ActionControllerOffset(0,1)==0x78&&
+        mimic_recovery::ActionControllerOffset(14,0)==0x70&&
+        mimic_recovery::ActionControllerOffset(12,0)==0x78&&
+        mimic_recovery::ActionControllerOffset(28,1)==0x70&&
+        mimic_recovery::ActionControllerOffset(28,-1)==-1&&
+        !mimic_recovery::HasRequestedAnimation(empty)&&
+        mimic_recovery::HasRequestedAnimation(nonCanonical);
+}
+static_assert(MimicAnimationRecoveryPolicyTests());
 namespace pc=dsr::player_mimic::animation::pair_clip;
 static_assert(pc::EntryFromInitiator({10,0x0201}));
 namespace pp=dsr::player_mimic::combat::parry;
