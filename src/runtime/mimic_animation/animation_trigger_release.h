@@ -8,6 +8,15 @@ enum class TriggerReleaseDecision { Keep, Forget, Stop };
 constexpr bool SourceTriggerEnded(int elapsed,int duration,int state){
     return state>=3||(elapsed>=0&&duration>35&&elapsed>=duration-35);
 }
+// Completion may be inferred from a delayed but still accepted playback
+// sample. This is release-only evidence: it must never authorize a new action.
+constexpr bool SourceTriggerEndedAt(int elapsed,int duration,int state,int rate,int64_t ageMs){
+    if(state>=3)return true;
+    if(elapsed<0||duration<=35||ageMs<0||ageMs>1200)return false;
+    const int boundedRate=rate>=0&&rate<=4000?(rate>1000?1000:rate):1000;
+    const int64_t predicted=int64_t(elapsed)+ageMs*boundedRate/1000;
+    return predicted>=int64_t(duration)-35;
+}
 static_assert(SourceTriggerEnded(995,1000,2));
 static_assert(SourceTriggerEnded(100,1000,3));
 static_assert(!SourceTriggerEnded(500,1000,2));
