@@ -161,6 +161,7 @@ struct PvpReceiptEntry {
     int32_t reactionToken=-1,presentationStages=0;
     animation::pair_alignment::Transform initialVictimPose{};
     bool hasInitialVictimPose=false;
+    int32_t alignmentFrame=0;
 };
 inline std::array<PvpReceiptEntry,kReceiptLimit> pvpReceipts{};
 inline uint32_t pvpSequence=0;
@@ -513,6 +514,8 @@ struct PairPublication {
     std::array<int32_t,3> damageSequences{};
     animation::pair_alignment::Transform initialVictimPose{};
     bool hasInitialVictimPose=false;
+    int32_t alignmentFrame=0;
+    int64_t lastAlignmentPublishAt=-1;
     uint64_t epoch=0;
     animation::PairEvidence phase{};
     std::array<animation::PairEvidence,2> phaseEvidence{};
@@ -566,55 +569,73 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
     }
     const auto clearOccurrence=[&](){state.phase={};state.phaseEvidence={};state.instance=0;
         state.damageSequences.fill(0);state.reactionTokens.fill(-1);
-        state.initialVictimPose={};state.hasInitialVictimPose=false;};
-    if(!evidence.Valid()){clearOccurrence();return false;}
+        state.initialVictimPose={};state.hasInitialVictimPose=false;
+        state.alignmentFrame=0;state.lastAlignmentPublishAt=-1;};
+    if(!evidence.Valid()){
+        if(!fromHook&&state.instance>0&&state.alignmentFrame>0&&
+           state.alignmentFrame<animation::pair_alignment::kWindowFrames&&state.hasInitialVictimPose&&
+           state.phase.Valid()&&animation::pair_clip::ActiveFromInitiator(state.phase)){
+            const auto seq=RecordPvpLocked(b,hp,hp,{},state.phase,state.instance);
+            if(seq){
+                auto& receipt=pvpReceipts[(seq-1)%kReceiptLimit];
+                if(receipt.values[0]==int32_t(seq)&&receipt.pairInstance==state.instance){
+                    receipt.initialVictimPose=state.initialVictimPose;
+                    receipt.hasInitialVictimPose=true;
+                    receipt.alignmentFrame=animation::pair_alignment::kWindowFrames;
+                }
+            }
+        }
+        clearOccurrence();return false;
+    }
     const bool entry=evidence.Local()==1&&evidence.Remote()==2;
     const bool priorEntry=state.phase.Local()==1&&state.phase.Remote()==2;
     const bool replace=PairResetRequested(newOccurrence,replaceOnlyInstance,state.instance);
     if(replace||evidence.param!=state.phase.param||(entry&&!priorEntry)){
         clearOccurrence();
     }
-    if(entry&&state.instance==0&&!state.hasInitialVictimPose){
+    // The hook may observe reciprocal entry before native alignment advances.
+    // Only the frame publisher starts the stream and captures the evolving victim pose.
+    const bool sameOccurrence=state.instance>0&&state.phase.param==evidence.param;
+    const bool alignmentWindow=!fromHook&&(entry||
+        (sameOccurrence&&state.alignmentFrame<animation::pair_alignment::kWindowFrames&&
+         animation::pair_clip::ActiveFromInitiator(evidence)));
+    bool publishAlignment=false;
+    const int64_t alignmentStamp=GuardStamp(Clock::now());
+    if(alignmentWindow&&state.alignmentFrame<animation::pair_alignment::kWindowFrames){
+        ++state.alignmentFrame;
         animation::pair_alignment::Transform captured{};
         bool valid=false;
-        if(initialVictimPose){
-            captured=*initialVictimPose;valid=captured.Valid();
-        }else{
-            // Shared entry snapshot for both native hook and frame publishers.
-            Heap heap;
-            const auto component=Component(heap,b.actor);
+        if(initialVictimPose){captured=*initialVictimPose;valid=captured.Valid();}
+        else{
+            Heap heap;const auto component=Component(heap,b.actor);
             if(component){
                 const auto transform=heap.Read<uintptr_t>(component+0x20);
                 if(heap.Contains(transform,0x20)){
                     const auto rotation=heap.Read<std::array<float,4>>(transform);
                     const auto position=heap.Read<std::array<float,4>>(transform+0x10);
-                    captured.position={position[0],position[1],position[2]};
-                    captured.yaw=rotation[1];
-                    valid=captured.Valid()&&Component(heap,b.actor)==component&&
-                        heap.Read<uintptr_t>(component+0x20)==transform;
+                    captured.position={position[0],position[1],position[2]};captured.yaw=rotation[1];
+                    valid=captured.Valid()&&Component(heap,b.actor)==component&&heap.Read<uintptr_t>(component+0x20)==transform;
                 }
             }
         }
         if(valid){state.initialVictimPose=captured;state.hasInitialVictimPose=true;}
+        publishAlignment=state.hasInitialVictimPose&&
+            (state.alignmentFrame==1||state.lastAlignmentPublishAt<0||
+             alignmentStamp-state.lastAlignmentPublishAt>=animation::pair_alignment::kPublishIntervalMs||
+             state.alignmentFrame==animation::pair_alignment::kWindowFrames);
+        if(publishAlignment)state.lastAlignmentPublishAt=alignmentStamp;
     }
     if(animation::pair_clip::ActiveFromInitiator(evidence))state.phaseEvidence[entry?0:1]=evidence;
     const bool newPhase=!(state.phase==evidence)||state.instance==0;
     const bool newReaction=animation::pair_clip::ActiveFromInitiator(evidence)&&
         reactionPhase>=0&&reactionPhase<=1&&state.phaseEvidence[size_t(reactionPhase)].Valid()&&
         reaction.PairValid()&&state.reactionTokens[size_t(reactionPhase)]<0;
-    const auto attachInitialPose=[&](uint32_t seq){
-        if(!seq||!state.hasInitialVictimPose)return;
-        auto& receipt=pvpReceipts[(seq-1)%kReceiptLimit];
-        if(receipt.values[0]!=int32_t(seq)||receipt.pairInstance!=state.instance)return;
-        receipt.initialVictimPose=state.initialVictimPose;
-        receipt.hasInitialVictimPose=true;
-    };
     bool published=false;
+    uint32_t phaseSequence=0;
     if(newPhase){
-        const auto seq=RecordPvpLocked(b,hp,hp,{},evidence,state.instance);
-        if(!seq)return false;
-        if(state.instance==0)state.instance=int32_t(seq);
-        if(entry)attachInitialPose(seq);
+        phaseSequence=RecordPvpLocked(b,hp,hp,{},evidence,state.instance);
+        if(!phaseSequence)return false;
+        if(state.instance==0)state.instance=int32_t(phaseSequence);
         state.phase=evidence;published=true;
         if(fromHook)++pairHookEvidence;else ++pairFrameEvidence;
     }
@@ -623,9 +644,21 @@ inline bool PublishPair(const Binding& b,uintptr_t local,int32_t hp,animation::P
     // Phase-only receipts stay separate for older clients and packet loss.
     const auto reactionSeq=newReaction?RecordPvpLocked(b,hp,hp,reaction,state.phaseEvidence[size_t(reactionPhase)],state.instance):0;
     if(reactionSeq){
-        if(reactionPhase==0)attachInitialPose(reactionSeq);
         state.reactionTokens[size_t(reactionPhase)]=reaction.token;++pairReactionEvidence;published=true;
         if(reactionPhase==1)++pairContinuationEvidence;
+    }
+    if(publishAlignment&&state.instance>0&&state.hasInitialVictimPose){
+        uint32_t seq=phaseSequence;
+        if(!seq)seq=RecordPvpLocked(b,hp,hp,{},evidence,state.instance);
+        if(seq){
+            auto& receipt=pvpReceipts[(seq-1)%kReceiptLimit];
+            if(receipt.values[0]==int32_t(seq)&&receipt.pairInstance==state.instance){
+                receipt.initialVictimPose=state.initialVictimPose;
+                receipt.hasInitialVictimPose=true;
+                receipt.alignmentFrame=state.alignmentFrame;
+                published=true;
+            }
+        }
     }
     return published;
 }
@@ -650,6 +683,7 @@ inline std::vector<int32_t> PvpReceipts(bool includeAlignment=false){
             out.push_back(valid?1:0);
             for(float v:item.initialVictimPose.position)out.push_back(valid?int32_t(std::lround(v*1000.f)):0);
             out.push_back(valid?int32_t(std::lround(item.initialVictimPose.yaw*1000.f)):0);
+            out.push_back(item.alignmentFrame);
         }
     }
     return out;
@@ -658,13 +692,17 @@ inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t
                      animation::PairEvidence pair,int32_t age,int32_t sequence,int32_t pairInstance,
                      int32_t impactValue,int32_t stabilityBefore,int32_t stabilityAfter,int32_t reactionToken,
                      int32_t presentationStages,const std::string& participant,const std::string& session,
-                     const animation::pair_alignment::Transform* initialVictimPose=nullptr){
+                     const animation::pair_alignment::Transform* initialVictimPose=nullptr,
+                     int32_t alignmentFrame=0){
     if(!netEnabled.load()||slot<0||slot>=5||gen<=0||map<=0||age<0||age>1500||
        participant.empty()||participant.size()>64||session.size()!=36||
        (!animation::PairFields(damage,reaction,reactionSlot,pair)&&
         !(damage==0&&reaction==-1&&reactionSlot==-1&&impactValue>0&&pair.Empty()))||sequence<=0||
        impactValue<0||impactValue>10000000||!ValidPvpStability(stabilityBefore,stabilityAfter)||reactionToken<-1||
-       presentationStages<0||presentationStages>7||
+       presentationStages<0||presentationStages>7||alignmentFrame<0||
+       alignmentFrame>animation::pair_alignment::kWindowFrames||
+       (alignmentFrame>0&&(!pair.Valid()||!animation::pair_clip::ActiveFromInitiator(pair)||
+           damage!=0||!initialVictimPose||!initialVictimPose->Valid()))||
        (reactionToken>=0&&reaction<0)||
        (pair.Valid()?(pairInstance<=0||pairInstance>sequence||age>1500):pairInstance!=0))return false;
     std::lock_guard lock(pvpMutex);
@@ -676,7 +714,10 @@ inline bool QueuePvp(int32_t slot,int32_t gen,int32_t map,int32_t damage,int32_t
     pending.stabilityBefore=stabilityBefore;pending.stabilityAfter=stabilityAfter;
     pending.reactionToken=reactionToken;pending.presentationStages=presentationStages;
     pending.participant=participant;pending.session=session;pending.epoch=epoch;
-    if(initialVictimPose&&pair.Valid()&&pair.Local()==1&&pair.Remote()==2&&initialVictimPose->Valid()){
+    pending.alignmentFrame=alignmentFrame;
+    if(initialVictimPose&&initialVictimPose->Valid()&&
+       ((alignmentFrame>0&&animation::pair_clip::ActiveFromInitiator(pair))||
+        (alignmentFrame==0&&pair.Valid()&&pair.Local()==1&&pair.Remote()==2))){
         pending.initialVictimPose=*initialVictimPose;pending.hasInitialVictimPose=true;
     }
     if(std::any_of(pvpSeen.begin(),pvpSeen.end(),[&](const PvpSeenEntry& prior){
