@@ -607,14 +607,20 @@ inline void ObserveParryCandidate(const Runtime& rt,const Heap& heap,ParryTrace 
     if(!trace.clock.Live(now)||!trace.attackerPrior.valid||!trace.defenderPrior.valid||
        !ValidParryTrace(rt,heap,trace))return;
     const auto after=ProbeParryTracks(heap,trace.attacker),defense=ProbeParryTracks(heap,trace.victim);
-    if(!after.valid||!defense.valid||!ValidParryTrace(rt,heap,trace))return;
+    const auto attackerNative=ProbeParryNativeState(heap,trace.attacker);
+    const auto defenderNative=ProbeParryNativeState(heap,trace.victim);
+    if(!after.valid||!defense.valid||!attackerNative.valid||!defenderNative.valid||
+       !ValidParryTrace(rt,heap,trace))return;
     const auto hpAfter=heap.Read<int32_t>(trace.victim+0x388);
     LOGI("MimicParry","contact=%llu incoming=%d peer=%d gen=%d map=%d hp=%d->%d",
         static_cast<unsigned long long>(trace.serial),int(trace.incoming),trace.binding.logicalSlot,
         trace.binding.generation,trace.binding.map,trace.hpBefore,hpAfter);
     LogParryChanges(trace,after,defense,hpAfter,now,false);
+    LogParryNativeChange(trace,"attacker",trace.attackerNativePrior,attackerNative,now,false);
+    LogParryNativeChange(trace,"defender",trace.defenderNativePrior,defenderNative,now,false);
     if(parryCandidates.load(std::memory_order_relaxed)>=64)return;
     trace.attackerPrior=after;trace.defenderPrior=defense;
+    trace.attackerNativePrior=attackerNative;trace.defenderNativePrior=defenderNative;
     trace.clock.last=now;trace.clock.next=now+parry::kTraceIntervalMs;
     const auto index=trace.binding.logicalSlot;
     if(index<0||size_t(index)>=targets.size())return;
@@ -793,6 +799,8 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
         parryTrace.clock.Begin(GuardStamp(Clock::now()));
         parryTrace.attackerPrior=ProbeParryTracks(heap,attacker);
         parryTrace.defenderPrior=ProbeParryTracks(heap,victim);
+        parryTrace.attackerNativePrior=ProbeParryNativeState(heap,attacker);
+        parryTrace.defenderNativePrior=ProbeParryNativeState(heap,victim);
         parryTrace.hpBefore=heap.Read<int32_t>(victim+0x388);
     }
     const bool canAdmit=(incomingPvp||outgoingPvp)&&CanAdmitPair(rt,heap,accepted,victim,attacker,payload,arg5,incomingPvp);
