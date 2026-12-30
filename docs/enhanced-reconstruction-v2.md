@@ -4,7 +4,7 @@
 
 Hybrid modes remain selected through the existing `fxaa` values 7–9 (Low, Medium, High). The edge-search offset and subpixel correction are now separate terms. Subpixel correction is gated by a validated edge endpoint and by agreement between local coverage and the selected edge contrast. The final filtered sample is blended with the original center pixel to preserve fine texture and reduce over-smoothing on short edges.
 
-The filter remains spatial and pre-HUD. It does not claim temporal anti-aliasing, motion-vector reconstruction, or recovery of detail absent from the source image. Edge search and directional modes remain available as alternatives. ESR Spatial takes precedence only when it performs a real upscale. At equal source/output dimensions its spatial shader is an intentional no-op, so the runtime now leaves the frame to the regular Enhanced AA/RCAS path instead of consuming the frame with a no-op reconstruction.
+The filter remains spatial and pre-HUD. It does not claim temporal anti-aliasing, motion-vector reconstruction, or recovery of detail absent from the source image. Edge search and directional modes remain available as alternatives. ESR Spatial takes precedence only when it performs a real upscale. At equal source/output dimensions its spatial shader is an intentional no-op, so the runtime now leaves the frame to the regular Enhanced AA/RCAS path instead of consuming the frame with a no-op reconstruction. During a real ESR upscale, the selected FXAA-family mode (Edge, Directional or Hybrid) now runs after spatial reconstruction; ESR's own diagonal coverage is disabled for that frame to avoid stacking two AA filters. With FXAA Off, the dedicated ESR diagonal-coverage control remains active.
 
 ## Enhanced Clarity
 
