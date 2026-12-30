@@ -536,17 +536,17 @@ inline void LogParryChanges(const ParryTrace& trace,const ParryProbe& after,
             if(!parry::NewCandidate(prior,track))continue;
             const auto n=parryCandidates.fetch_add(1,std::memory_order_relaxed)+1;
             if(n>64)return;
-            const auto& other0Before=otherBefore.tracks[0];
-            const auto& other0After=otherAfter.tracks[0];
-            const auto& other14Before=otherBefore.tracks[1];
-            const auto& other14After=otherAfter.tracks[1];
-            LOGI("MimicParry","candidate=%u contact=%llu origin=%s delayed=%d age=%lld incoming=%d peer=%d gen=%d map=%d side=%s slot=%d req=%d->%d clip=%d->%d token=%d->%d pending=%d->%d oneShot=%d->%d peer0=%d/%d/%d->%d/%d/%d peer14=%d/%d/%d->%d/%d/%d hp=%d->%d",
+            const auto& peerBefore=otherBefore.tracks;
+            const auto& peerAfter=otherAfter.tracks;
+            LOGI("MimicParry","candidate=%u contact=%llu origin=%s delayed=%d age=%lld incoming=%d peer=%d gen=%d map=%d side=%s slot=%d req=%d->%d clip=%d->%d token=%d->%d pending=%d->%d oneShot=%d->%d peer0=%d/%d/%d->%d/%d/%d peer14=%d/%d/%d->%d/%d/%d peer12=%d/%d/%d->%d/%d/%d peer28=%d/%d/%d->%d/%d/%d hp=%d->%d",
                 n,static_cast<unsigned long long>(trace.serial),trace.eligibilityOnly?"eligibility":"process",int(delayed),static_cast<long long>(now-trace.clock.contact),
                 int(trace.incoming),b.logicalSlot,b.generation,b.map,side,kParryProbeSlots[i],
                 prior.request,track.request,prior.clip,track.clip,prior.token,track.token,
                 int(prior.pending),int(track.pending),int(prior.oneShot),int(track.oneShot),
-                other0Before.request,other0Before.clip,other0Before.token,other0After.request,other0After.clip,other0After.token,
-                other14Before.request,other14Before.clip,other14Before.token,other14After.request,other14After.clip,other14After.token,
+                peerBefore[0].request,peerBefore[0].clip,peerBefore[0].token,peerAfter[0].request,peerAfter[0].clip,peerAfter[0].token,
+                peerBefore[1].request,peerBefore[1].clip,peerBefore[1].token,peerAfter[1].request,peerAfter[1].clip,peerAfter[1].token,
+                peerBefore[2].request,peerBefore[2].clip,peerBefore[2].token,peerAfter[2].request,peerAfter[2].clip,peerAfter[2].token,
+                peerBefore[3].request,peerBefore[3].clip,peerBefore[3].token,peerAfter[3].request,peerAfter[3].clip,peerAfter[3].token,
                 trace.hpBefore,hpAfter);
         }
     };
