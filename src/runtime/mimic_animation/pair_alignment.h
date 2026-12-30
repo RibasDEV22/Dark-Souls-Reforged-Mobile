@@ -14,6 +14,7 @@ struct Transform {
 };
 inline constexpr float kTurn=6.28318530718f;
 inline constexpr int32_t kWindowFrames=60;
+inline constexpr int32_t kStartFrame=2; // Ignore the unaligned first source frame.
 inline constexpr int64_t kPublishIntervalMs=40;
 inline constexpr int64_t kTargetStaleMs=350;
 inline constexpr int64_t kFinalSettleMs=450;
