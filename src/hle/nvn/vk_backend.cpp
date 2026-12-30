@@ -13281,7 +13281,7 @@ private:
         const bool legacy = c.fxaa || c.fsr || c.rcas_only || c.color_grade;
         const bool esr_requested = c.esr_quality>0 && VerifiedToneBoundary() && enhanced_world_seen_ &&
             enhanced_tone_target_==src.serial && !dsr::IsGameMoviePlaying() && !c.enhanced_visual_test && !c.enhanced_unlit_test &&
-            esr::Extent(uint32_t(src.width),uint32_t(src.height),uint32_t(dst.width),uint32_t(dst.height));
+            esr::UpscaleExtent(uint32_t(src.width),uint32_t(src.height),uint32_t(dst.width),uint32_t(dst.height));
         const bool tail_fx = c.fsr || c.rcas_only || c.color_grade;
         uint32_t effects = allow_enhanced ? dsr::enhanced_rendering::LiveEffects(c) : 0;
         effects = dsr::enhanced_rendering::CompositeEffects(effects, c.original_post_fx,
