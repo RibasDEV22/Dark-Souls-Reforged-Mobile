@@ -13,7 +13,10 @@ struct Transform {
     }
 };
 inline constexpr float kTurn=6.28318530718f;
-inline constexpr int64_t kDurationMs=100;
+// Keep victim alignment owned through the paired clip instead of snapping
+// almost immediately after its entry. Native playback takeover and pair-watch
+// loss still cancel this bounded correction from the frame owner.
+inline constexpr int64_t kDurationMs=1800;
 struct Alignment {
     int32_t consumed=0;
     int64_t started=-1,lastSample=-1;
