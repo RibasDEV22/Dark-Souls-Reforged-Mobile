@@ -1465,7 +1465,7 @@ jintArray JNICALL MenuPvpAlignmentReceipts(JNIEnv* env,jclass){
 jboolean JNICALL MenuPvpAlignmentSubmit(JNIEnv* env,jclass,jint slot,jint generation,jint map,jint damage,jint reaction,jint reactionSlot,
                               jint pairParam,jint pairStates,jint age,jint sequence,jint pairInstance,jint impact,
                               jint stabilityBefore,jint stabilityAfter,jint reactionToken,jint presentationStages,
-                              jstring participant,jstring session,jint valid,jint x,jint y,jint z,jint yaw){
+                              jstring participant,jstring session,jint valid,jint x,jint y,jint z,jint yaw,jint alignmentFrame){
     if(!participant||!session)return JNI_FALSE;
     const char* participantText=env->GetStringUTFChars(participant,nullptr);
     if(!participantText)return JNI_FALSE;
@@ -1476,7 +1476,7 @@ jboolean JNICALL MenuPvpAlignmentSubmit(JNIEnv* env,jclass,jint slot,jint genera
     env->ReleaseStringUTFChars(participant,participantText);
     return dsr::player_mimic::PvpAlignmentSubmit(slot,generation,map,damage,reaction,reactionSlot,pairParam,pairStates,
         age,sequence,pairInstance,impact,stabilityBefore,stabilityAfter,reactionToken,presentationStages,
-        participantId,sessionId,valid,x,y,z,yaw)?JNI_TRUE:JNI_FALSE;
+        participantId,sessionId,valid,x,y,z,yaw,alignmentFrame)?JNI_TRUE:JNI_FALSE;
 }
 void JNICALL MenuGroundSession(JNIEnv*,jclass,jint token){dsr::ground_items::Session(token);}
 jintArray JNICALL MenuGroundPoll(JNIEnv* env,jclass,jint token){
@@ -1778,7 +1778,7 @@ void StartSettingsMenu(android_app* app, const std::string& base, const dsr::Run
         {const_cast<char*>("nativePvpReceipts"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuPvpReceipts)},
         {const_cast<char*>("nativePvpSubmit"), const_cast<char*>("(IIIIIIIIIIIIIIIILjava/lang/String;Ljava/lang/String;)Z"), reinterpret_cast<void*>(&MenuPvpSubmit)},
         {const_cast<char*>("nativePvpAlignmentReceipts"), const_cast<char*>("()[I"), reinterpret_cast<void*>(&MenuPvpAlignmentReceipts)},
-        {const_cast<char*>("nativePvpAlignmentSubmit"), const_cast<char*>("(IIIIIIIIIIIIIIIILjava/lang/String;Ljava/lang/String;IIIII)Z"), reinterpret_cast<void*>(&MenuPvpAlignmentSubmit)},
+        {const_cast<char*>("nativePvpAlignmentSubmit"), const_cast<char*>("(IIIIIIIIIIIIIIIILjava/lang/String;Ljava/lang/String;IIIIII)Z"), reinterpret_cast<void*>(&MenuPvpAlignmentSubmit)},
         {const_cast<char*>("nativeGroundSession"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&MenuGroundSession)},
         {const_cast<char*>("nativeGroundPoll"), const_cast<char*>("(I)[I"), reinterpret_cast<void*>(&MenuGroundPoll)},
         {const_cast<char*>("nativeGroundSubmit"), const_cast<char*>("(I[I)Z"), reinterpret_cast<void*>(&MenuGroundSubmit)},
