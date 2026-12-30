@@ -13206,8 +13206,11 @@ private:
         // creating AO/DOF in scenes where the game explicitly removes them.
         if ((nf.valid & 1u) && (nf.ao_radius <= 0.0f || nf.ao_power <= 0.0f))
             active &= ~uint32_t(dsr::enhanced_rendering::AmbientOcclusion);
-        if ((nf.valid & 2u) && nf.far_strength <= 0.0f && nf.near_strength <= 0.0f)
-            active &= ~uint32_t(dsr::enhanced_rendering::DepthOfField);
+        // A valid native DOF tuple with zero far/near strength must not disable
+        // the replacement: signedCircleOfConfusion() deliberately keeps native
+        // far strength at zero while supplying its bounded near-focus fallback.
+        // The game's enable bit above remains authoritative for area-level off.
+
         // Keep preflight readiness when the game intentionally disables both effects.
         // No GPU pass is needed; the next enabled area can resume without rearming.
         if (!active) {
