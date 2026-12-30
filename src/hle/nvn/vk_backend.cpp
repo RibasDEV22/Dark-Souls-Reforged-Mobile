@@ -773,6 +773,17 @@ public:
         return out->IsUsable();
     }
 
+    bool SetVulkanContextShutdownCallback(
+        std::uint64_t device_generation,
+        std::function<bool(std::uint64_t)> callback) override {
+        std::lock_guard<std::mutex> lock(m_);
+        if (Lost() || !device_ || !filament_queue_reserved_ ||
+            generation_ != static_cast<int>(device_generation))
+            return false;
+        filament_context_shutdown_ = std::move(callback);
+        return true;
+    }
+
     struct MsTimer {
         double& total;
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
@@ -2129,6 +2140,17 @@ public:
         for (Slot& sl : slots_) {
             DeliverReadbacks(sl);
             sl.pending = false;
+        }
+        // A future Filament engine shares this VkDevice. It must synchronously
+        // terminate and release all references before the device is destroyed.
+        // If it cannot confirm shutdown, deliberately leak the device instead
+        // of invalidating handles underneath the external renderer.
+        if (filament_context_shutdown_) {
+            if (!filament_context_shutdown_(static_cast<std::uint64_t>(generation_))) {
+                LOGE(kTag, "Vesper did not release Vulkan generation %d; preserving the shared device", generation_);
+                return;
+            }
+            filament_context_shutdown_ = {};
         }
         const size_t freed = ReleaseGpu();
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -11501,6 +11523,7 @@ uint32_t qn = 0;
     }
 
     std::mutex m_;
+    std::function<bool(std::uint64_t)> filament_context_shutdown_;
     bool init_failed_ = false;
     VkInstance instance_ = VK_NULL_HANDLE;
     VkPhysicalDevice phys_ = VK_NULL_HANDLE;
@@ -14586,6 +14609,11 @@ public:
         if (!out) return false;
         *out = {};
         return Current()->GetVulkanContextSnapshot(out);
+    }
+    bool SetVulkanContextShutdownCallback(
+        std::uint64_t device_generation,
+        std::function<bool(std::uint64_t)> callback) override {
+        return Current()->SetVulkanContextShutdownCallback(device_generation, std::move(callback));
     }
     void Execute(const CmdList& cmds) override { Current()->Execute(cmds); }
     void Present(const TexRef& texture) override { Current()->Present(texture); }

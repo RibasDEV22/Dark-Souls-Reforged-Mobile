@@ -178,6 +178,15 @@ public:
         if (out) *out = {};
         return false;
     }
+    // Registers a synchronous teardown handshake for the exact device generation
+    // returned by GetVulkanContextSnapshot. The callback must release every
+    // external reference to that Vulkan device and return true before DSRM can
+    // destroy it. It must not call back into this Backend.
+    virtual bool SetVulkanContextShutdownCallback(
+        std::uint64_t /*device_generation*/,
+        std::function<bool(std::uint64_t)> /*callback*/) {
+        return false;
+    }
     // Diagnostics: capture a frame `delay_s` seconds from now (e.g. during a video). Thread-safe.
     virtual void RequestCapture(int /*delay_s*/) {}
     // A new picture (linear RGBA8, w x h) for the texture whose storage is at `addr` (a video frame): used as
