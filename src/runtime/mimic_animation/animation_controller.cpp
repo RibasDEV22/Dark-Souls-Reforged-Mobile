@@ -731,7 +731,8 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const int iw=l==0?108:111,b=l==0?113:118,canonical=l==0?0:14;
             const bool timed=snapshot[b]>=0&&snapshot[b+3]>=0;
             if(timed&&!(snapshot[b+3]&1)&&snapshot[iw]>=0){
-                if(snapshot[iw]==claim.id&&SourceTriggerEnded(snapshot[b],snapshot[b+1],snapshot[b+3]/2))return true;
+                if(snapshot[iw]==claim.id&&SourceTriggerEndedAt(
+                    snapshot[b],snapshot[b+1],snapshot[b+3]/2,snapshot[b+2],age))return true;
                 continue; // another active action is not evidence of a bool
             }
             const int selected=snapshot[iw+1];
