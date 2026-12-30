@@ -80,8 +80,12 @@ PadState GetPad(int64_t* sampling) {
     if (sampling) *sampling = dsr::hle::os::NowNs() / 4'000'000;  // ~250 Hz sampling counter
     std::lock_guard<std::mutex> lk(g_mutex);
     PadState s = g_state;
-    s.buttons |= g_touch_buttons;
     const auto context=input_context::Current();
+    // Physical controllers remain available to the game. Virtual Switch buttons
+    // are forwarded only while a positively identified native UI owns input.
+    // Unknown/stale contexts fail closed, so touch ABXY/shoulder buttons can
+    // never leak into player gameplay.
+    if(input_context::Menu(context)) s.buttons |= g_touch_buttons;
     if(input_context::ValidGesture(context,g_menu_token) && !(s.buttons&(kUp|kDown|kLeft|kRight))) s.buttons|=g_menu_buttons;
     if (g_touch_lx != 0 || g_touch_ly != 0) {
         s.lx = ToStick(g_touch_lx);
