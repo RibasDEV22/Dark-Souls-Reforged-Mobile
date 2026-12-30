@@ -207,7 +207,8 @@ struct NetActor {
     animation::pair_clip::PairInbox pairInbox{};
     animation::pair_alignment::Alignment victimAlignment{};
     animation::pair_alignment::Transform pendingVictimPose{};
-    int32_t pendingVictimOccurrence=0;
+    int32_t pendingVictimOccurrence=0,pendingVictimFrame=0,victimAlignmentArmedOccurrence=0;
+    int64_t pendingVictimAt=-1;
     uint64_t pairReceiptEpoch=0;
     Clock::time_point nextPairProbe{};
     int32_t pairFallbackToken=-1,pairFallbackParam=-1,pairFallbackInstance=0;
@@ -266,7 +267,10 @@ void ReleasePairWatch(size_t index,NetActor& n,bool closeEvidence){
     n.pairWatch={};n.watchLocalComponent=n.watchRemoteComponent=0;
     n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
     n.victimAlignment.Cancel();
-    if(closeEvidence){n.pairInbox.Close();n.pairFallbackConfirmed=false;n.pendingVictimOccurrence=0;}
+    if(closeEvidence){
+        n.pairInbox.Close();n.pairFallbackConfirmed=false;n.pendingVictimOccurrence=0;
+        n.pendingVictimFrame=0;n.pendingVictimAt=-1;n.victimAlignmentArmedOccurrence=0;
+    }
     if(wasWatching){
         animation::SuspendRemote(index);
         n.animation.nextAnim={};n.animation.lastAnimSample={};
@@ -1532,6 +1536,7 @@ void RetireRemote(const Runtime& rt,const Heap& heap,const World& w,size_t index
     death::ClearDeath(int(index));
     n.ResetMotion();
     ReleasePairWatch(index,n,true);n.pairInbox={};n.pairReceiptEpoch=0;n.victimAlignment={};n.pendingVictimOccurrence=0;
+    n.pendingVictimFrame=0;n.pendingVictimAt=-1;n.victimAlignmentArmedOccurrence=0;
     n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;
     if(a.entity){
         if(!w.manager)return;
@@ -3352,7 +3357,8 @@ void TickNetwork(const Runtime& rt){
                 auto& inbox=peer.pairInbox;
                 if(peer.pairReceiptEpoch!=hit.epoch){
                     ReleasePairWatch(size_t(hit.slot),peer,true);inbox={};peer.reactionLookup={};peer.pairReceiptEpoch=hit.epoch;
-                    peer.pendingVictimOccurrence=0;peer.victimAlignment={};
+                    peer.pendingVictimOccurrence=0;peer.pendingVictimFrame=0;peer.pendingVictimAt=-1;
+                    peer.victimAlignmentArmedOccurrence=0;peer.victimAlignment={};
                     peer.nativeRecipientRepair={};peer.nativeRecipientLastUnpaired=-1;peer.nativeRecipientPartner=0;
                     peer.animation.recipientEchoes={};
                     peer.pairFallbackInstance=0;peer.pairFallbackPhase=-1;peer.pairFallbackExplicit=false;
@@ -3363,15 +3369,29 @@ void TickNetwork(const Runtime& rt){
                 const int previousReactionSequence=inbox.ReactionSequence(reactionPhase);
                 const int previousInstance=inbox.instance;
                 const bool pairAccepted=inbox.Accept(hit.pairInstance,hit.sequence,hit.pair,hit.reaction,hit.reactionSlot,captured);
-                if(pairAccepted&&inbox.instance!=previousInstance){peer.pendingVictimOccurrence=0;peer.victimAlignment.Cancel();}
-                if(pairAccepted&&hit.pair.Local()==1&&hit.pair.Remote()==2&&
+                if(pairAccepted&&inbox.instance!=previousInstance){
+                    peer.pendingVictimOccurrence=0;peer.pendingVictimFrame=0;peer.pendingVictimAt=-1;
+                    peer.victimAlignmentArmedOccurrence=0;peer.victimAlignment.Cancel();
+                }
+                const int64_t deliveryStamp=combat::GuardStamp(receiptNow);
+                const int64_t poseStamp=combat::GuardStamp(hit.evidenceAt);
+                const int64_t poseAge=deliveryStamp-poseStamp;
+                if(pairAccepted&&hit.alignmentFrame>0&&hit.alignmentFrame<=animation::pair_alignment::kWindowFrames&&
                    hit.hasInitialVictimPose&&hit.initialVictimPose.Valid()&&
-                   !inbox.closed&&!inbox.matched&&
-                   inbox.instance>peer.victimAlignment.consumed&&
-                   !(peer.pairFallbackExplicit&&peer.pairFallbackInstance==inbox.instance)&&
-                   peer.pendingVictimOccurrence!=inbox.instance){
-                    peer.pendingVictimPose=hit.initialVictimPose;
-                    peer.pendingVictimOccurrence=inbox.instance;
+                   animation::pair_clip::ActiveFromInitiator(hit.pair)&&inbox.entry.Valid()&&
+                   inbox.entry.param==hit.pair.param&&!inbox.closed&&!inbox.matched&&
+                   poseAge>=0&&poseAge<=animation::pair_alignment::kTargetStaleMs&&
+                   inbox.instance>peer.victimAlignment.consumed){
+                    const bool newerActive=!peer.victimAlignment.active||hit.alignmentFrame>peer.victimAlignment.sourceFrame;
+                    const bool newerPending=hit.alignmentFrame>peer.pendingVictimFrame;
+                    if(newerActive&&newerPending){
+                        if(peer.victimAlignment.active&&peer.victimAlignment.consumed==inbox.instance)
+                            peer.victimAlignment.UpdateTarget(inbox.instance,hit.alignmentFrame,deliveryStamp,hit.initialVictimPose);
+                        else{
+                            peer.pendingVictimPose=hit.initialVictimPose;peer.pendingVictimOccurrence=inbox.instance;
+                            peer.pendingVictimFrame=hit.alignmentFrame;peer.pendingVictimAt=poseStamp;
+                        }
+                    }
                 }
                 if(!pairAccepted&&hit.damage==0)continue;
                 if(pairAccepted&&inbox.ReactionSequence(reactionPhase)>0&&
@@ -3645,7 +3665,8 @@ void TickNetwork(const Runtime& rt){
             n.watchLocalComponent=n.watchRemoteComponent=0;
             n.watchLocalId=n.watchRemoteId=n.watchLocalSlot=n.watchRemoteSlot=-1;
             n.nativePairParam=0xffffffffu;
-            n.pairInbox={};n.pairReceiptEpoch=0;n.victimAlignment={};n.pendingVictimOccurrence=0;n.nextPairProbe={};
+            n.pairInbox={};n.pairReceiptEpoch=0;n.victimAlignment={};n.pendingVictimOccurrence=0;
+            n.pendingVictimFrame=0;n.pendingVictimAt=-1;n.victimAlignmentArmedOccurrence=0;n.nextPairProbe={};
             n.pairFallbackToken=n.pairFallbackParam=n.pairFallbackSourceId=n.pairFallbackReplicaToken=-1;
             n.pairFallbackInstance=0;n.lastNativePairAt=-1;n.lastVisualOnlyPairAt=-1;n.reactionLookup={};n.pairWatch={};
             n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;
@@ -3704,6 +3725,7 @@ void TickNetwork(const Runtime& rt){
         // transient world/session reset. Never reopen an expired occurrence.
         const auto receiptEpoch=combat::receiptEpoch.load();
         if(n.pairReceiptEpoch!=receiptEpoch){ReleasePairWatch(index,n,true);n.pairInbox={};n.reactionLookup={};n.pairReceiptEpoch=receiptEpoch;n.victimAlignment={};n.pendingVictimOccurrence=0;
+            n.pendingVictimFrame=0;n.pendingVictimAt=-1;n.victimAlignmentArmedOccurrence=0;
             n.nativeRecipientRepair={};n.nativeRecipientLastUnpaired=-1;n.nativeRecipientPartner=0;
             n.animation.recipientEchoes={};
             n.pairFallbackInstance=0;n.pairFallbackPhase=-1;n.pairFallbackExplicit=false;
@@ -3898,23 +3920,30 @@ void TickNetwork(const Runtime& rt){
                     const auto submittedAt=combat::GuardStamp(Clock::now());
                     n.pairWatch.Begin(remoteTrack.token,submittedAt);
                     if(result==PlayResult::Submitted&&explicitPair&&selectedPhase==0&&
-                       n.pendingVictimOccurrence==occurrence){
-                        Pose localPose{};
-                        if(n.watchLocalComponent&&n.watchLocalComponent==Component(heap,w.local)&&
-                           ReadPose(heap,w.local,localPose)&&n.watchLocalComponent==Component(heap,w.local)){
-                            animation::pair_alignment::Transform origin{};
-                            origin.position={localPose.position[0],localPose.position[1],localPose.position[2]};
-                            origin.yaw=localPose.rotation[1];
-                            n.victimAlignment.Begin(occurrence,submittedAt,origin,n.pendingVictimPose);
-                        }
-                        n.pendingVictimOccurrence=0;
-                    }
+                       n.pairInbox.instance==occurrence)
+                        n.victimAlignmentArmedOccurrence=occurrence;
                 }else ++pairClipRejected;
             };
             tryPair();
         }
+        const auto alignmentNow=combat::GuardStamp(Clock::now());
+        if(!n.victimAlignment.active&&n.victimAlignmentArmedOccurrence>0&&
+           n.pendingVictimOccurrence==n.victimAlignmentArmedOccurrence&&n.pendingVictimFrame>0&&
+           n.pendingVictimAt>=0&&alignmentNow>=n.pendingVictimAt&&
+           alignmentNow-n.pendingVictimAt<=animation::pair_alignment::kTargetStaleMs&&
+           n.pairInbox.instance==n.victimAlignmentArmedOccurrence&&!n.pairInbox.closed&&!n.pairInbox.matched){
+            Pose localPose{};
+            if(n.watchLocalComponent&&n.watchLocalComponent==Component(heap,w.local)&&
+               ReadPose(heap,w.local,localPose)&&n.watchLocalComponent==Component(heap,w.local)){
+                animation::pair_alignment::Transform origin{};
+                origin.position={localPose.position[0],localPose.position[1],localPose.position[2]};
+                origin.yaw=localPose.rotation[1];
+                if(n.victimAlignment.Begin(n.victimAlignmentArmedOccurrence,n.pendingVictimFrame,alignmentNow,origin,n.pendingVictimPose)){
+                    n.pendingVictimOccurrence=0;n.pendingVictimFrame=0;n.pendingVictimAt=-1;n.victimAlignmentArmedOccurrence=0;
+                }
+            }
+        }
         if(n.victimAlignment.active){
-            const auto alignmentNow=combat::GuardStamp(Clock::now());
             const bool otherNativePair=animation::native_pair::ReadEntity(rt,heap,w.local)||
                 std::any_of(remote.begin(),remote.end(),[&](const NetActor& peer){
                     return peer.actor.entity&&animation::native_pair::Read(rt,heap,w.local,peer.actor.entity);
@@ -5631,12 +5660,12 @@ bool PvpAlignmentSubmit(int32_t slot,int32_t generation,int32_t map,int32_t dama
                int32_t pairParam,int32_t pairStates,int32_t age,int32_t sequence,int32_t pairInstance,
                int32_t impact,int32_t stabilityBefore,int32_t stabilityAfter,int32_t reactionToken,int32_t presentationStages,
                const std::string& participant,const std::string& session,
-               int32_t valid,int32_t x,int32_t y,int32_t z,int32_t yaw){
+               int32_t valid,int32_t x,int32_t y,int32_t z,int32_t yaw,int32_t alignmentFrame){
     animation::pair_alignment::Transform pose{};
     pose.position={x/1000.f,y/1000.f,z/1000.f};pose.yaw=yaw/1000.f;
     return installed&&combat::QueuePvp(slot,generation,map,damage,reaction,reactionSlot,{pairParam,pairStates},age,
         sequence,pairInstance,impact,stabilityBefore,stabilityAfter,reactionToken,presentationStages,participant,session,
-        valid==1&&pose.Valid()?&pose:nullptr);
+        valid==1&&pose.Valid()?&pose:nullptr,alignmentFrame);
 }
 void SetEntityLabAccess(bool enabled){entity_lab::SetAccess(enabled);}
 bool PrepareEntityLab(){return entity_lab::Arm();}
