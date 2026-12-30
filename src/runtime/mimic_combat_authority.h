@@ -497,7 +497,7 @@ inline bool CanAdmitPair(const Runtime& rt,const Heap& heap,const Binding& b,
 }
 // Read-only evidence from existing, validated animation readers. No clip
 // ID is classified as a parry until confirmed by a native success signal.
-inline std::atomic<unsigned> parryCandidates{0},reversedPairEntries{0};
+inline std::atomic<unsigned> parryCandidates{0},reversedPairEntries{0},parryNativeStateChanges{0};
 inline ParryProbe ProbeParryTracks(const Heap& heap,uintptr_t actor){
     ParryProbe result{};
     const auto component=animation::Component(heap,actor),slots=animation::Slots(heap,component);
@@ -513,6 +513,54 @@ inline ParryProbe ProbeParryTracks(const Heap& heap,uintptr_t actor){
     }
     if(animation::Component(heap,actor)!=component||animation::Slots(heap,component)!=slots)return {};
     result.valid=true;return result;
+}
+inline ParryNativeState ProbeParryNativeState(const Heap& heap,uintptr_t actor){
+    ParryNativeState result{};
+    if(!heap.Contains(actor,0x4b8))return result;
+    result.hp=heap.Read<int32_t>(actor+0x388);
+    result.stability=heap.Read<int32_t>(actor+0x398);
+    result.stabilityCap=heap.Read<int32_t>(actor+0x39c);
+    result.hpFlags=heap.Read<uint32_t>(actor+0x4b0);
+    std::memcpy(&result.targetFlags,reinterpret_cast<const void*>(actor+0x275),sizeof(result.targetFlags));
+    result.critical=animation::ReadActiveCritical(heap,actor);
+    result.valid=true;
+    return result;
+}
+inline bool SameParryNativeState(const ParryNativeState& a,const ParryNativeState& b){
+    if(!a.valid||!b.valid)return a.valid==b.valid;
+    const bool sameCritical=a.critical.Valid()==b.critical.Valid()&&
+        (!a.critical.Valid()||animation::SameCritical(a.critical,b.critical));
+    return a.hp==b.hp&&a.stability==b.stability&&a.stabilityCap==b.stabilityCap&&
+        a.hpFlags==b.hpFlags&&a.targetFlags==b.targetFlags&&sameCritical;
+}
+inline void LogParryNativeBaseline(const ParryTrace& trace){
+    const auto logSide=[&](const char* side,const ParryNativeState& state){
+        if(!state.valid)return;
+        LOGI("MimicParryState",
+            "baseline contact=%llu origin=%s incoming=%d peer=%d gen=%d map=%d side=%s hp=%d stability=%d/%d hpFlags=%08x targetFlags=%08x critical=%d/%d/%d",
+            static_cast<unsigned long long>(trace.serial),trace.eligibilityOnly?"eligibility":"process",
+            int(trace.incoming),trace.binding.logicalSlot,trace.binding.generation,trace.binding.map,side,
+            state.hp,state.stability,state.stabilityCap,static_cast<unsigned>(state.hpFlags),
+            static_cast<unsigned>(state.targetFlags),state.critical.id,state.critical.slot,state.critical.token);
+    };
+    logSide("attacker",trace.attackerNativePrior);
+    logSide("defender",trace.defenderNativePrior);
+}
+inline void LogParryNativeChange(const ParryTrace& trace,const char* side,
+                                 const ParryNativeState& before,const ParryNativeState& after,
+                                 int64_t now,bool delayed){
+    if(!before.valid||!after.valid||SameParryNativeState(before,after))return;
+    const auto n=parryNativeStateChanges.fetch_add(1,std::memory_order_relaxed)+1;
+    const auto& a=before.critical;const auto& b=after.critical;
+    LOGI("MimicParryState",
+        "change=%u contact=%llu origin=%s delayed=%d age=%lld incoming=%d peer=%d gen=%d map=%d side=%s hp=%d->%d stability=%d/%d->%d/%d hpFlags=%08x->%08x targetFlags=%08x->%08x critical=%d/%d/%d->%d/%d/%d",
+        n,static_cast<unsigned long long>(trace.serial),trace.eligibilityOnly?"eligibility":"process",
+        int(delayed),static_cast<long long>(now-trace.clock.contact),int(trace.incoming),
+        trace.binding.logicalSlot,trace.binding.generation,trace.binding.map,side,
+        before.hp,after.hp,before.stability,before.stabilityCap,after.stability,after.stabilityCap,
+        static_cast<unsigned>(before.hpFlags),static_cast<unsigned>(after.hpFlags),
+        static_cast<unsigned>(before.targetFlags),static_cast<unsigned>(after.targetFlags),
+        a.id,a.slot,a.token,b.id,b.slot,b.token);
 }
 inline bool ValidParryTrace(const Runtime& rt,const Heap& heap,const ParryTrace& trace){
     const auto& b=trace.binding;
@@ -606,16 +654,23 @@ inline void ArmParryEligibilityTrace(const Runtime& rt,const Heap& heap,const Bi
     if(!trace.clock.Begin(now)||!ValidParryTrace(rt,heap,trace))return;
     trace.attackerPrior=ProbeParryTracks(heap,attacker);
     trace.defenderPrior=ProbeParryTracks(heap,victim);
+    trace.attackerNativePrior=ProbeParryNativeState(heap,attacker);
+    trace.defenderNativePrior=ProbeParryNativeState(heap,victim);
     trace.hpBefore=heap.Read<int32_t>(victim+0x388);
-    if(!trace.attackerPrior.valid||!trace.defenderPrior.valid||!ValidParryTrace(rt,heap,trace))return;
-    std::lock_guard lock(combatMutex);
-    auto& pending=parryTraces[index][direction];
-    if(!SameBinding(b,targets[index])||pending.serial>=trace.serial||
-       (pending.serial&&pending.clock.Live(now))||
-       parryEligibilityProbes.load(std::memory_order_relaxed)>=kEligibilityBudget)return;
-    ++parryEligibilityProbes;
-    pending=trace;
-    parryTraceMask.fetch_or(uint32_t(1)<<index,std::memory_order_relaxed);
+    if(!trace.attackerPrior.valid||!trace.defenderPrior.valid||
+       !trace.attackerNativePrior.valid||!trace.defenderNativePrior.valid||
+       !ValidParryTrace(rt,heap,trace))return;
+    {
+        std::lock_guard lock(combatMutex);
+        auto& pending=parryTraces[index][direction];
+        if(!SameBinding(b,targets[index])||pending.serial>=trace.serial||
+           (pending.serial&&pending.clock.Live(now))||
+           parryEligibilityProbes.load(std::memory_order_relaxed)>=kEligibilityBudget)return;
+        ++parryEligibilityProbes;
+        pending=trace;
+        parryTraceMask.fetch_or(uint32_t(1)<<index,std::memory_order_relaxed);
+    }
+    LogParryNativeBaseline(trace);
 }
 // Only trace a bounded, already-authorized contact. A delayed clip is
 // correlation evidence, not authority; never change HP or animation here.
@@ -641,7 +696,10 @@ inline void TickParryProbe(const Runtime& rt,const Heap& heap,size_t index,
         const bool live=ValidParryTrace(rt,heap,trace);
         const auto after=live?ProbeParryTracks(heap,trace.attacker):ParryProbe{};
         const auto defense=live?ProbeParryTracks(heap,trace.victim):ParryProbe{};
-        bool valid=live&&after.valid&&defense.valid&&ValidParryTrace(rt,heap,trace);
+        const auto attackerNative=live?ProbeParryNativeState(heap,trace.attacker):ParryNativeState{};
+        const auto defenderNative=live?ProbeParryNativeState(heap,trace.victim):ParryNativeState{};
+        bool valid=live&&after.valid&&defense.valid&&attackerNative.valid&&defenderNative.valid&&
+            ValidParryTrace(rt,heap,trace);
         const auto hpAfter=valid?heap.Read<int32_t>(trace.victim+0x388):0;
         {
             std::lock_guard lock(combatMutex);
@@ -649,8 +707,11 @@ inline void TickParryProbe(const Runtime& rt,const Heap& heap,size_t index,
             if(pending.serial!=trace.serial||!SameBinding(trace.binding,targets[index]))continue;
             if(!valid){pending={};continue;}
             pending.attackerPrior=after;pending.defenderPrior=defense;
+            pending.attackerNativePrior=attackerNative;pending.defenderNativePrior=defenderNative;
         }
         LogParryChanges(trace,after,defense,hpAfter,now,true);
+        LogParryNativeChange(trace,"attacker",trace.attackerNativePrior,attackerNative,now,true);
+        LogParryNativeChange(trace,"defender",trace.defenderNativePrior,defenderNative,now,true);
     }
     std::lock_guard lock(combatMutex);
     if(!parryTraces[index][0].serial&&!parryTraces[index][1].serial)ClearParryTraceLocked(index);
@@ -1432,6 +1493,7 @@ inline std::string StatusLine(){
         " · elegibilidade "+std::to_string(parryEligibilityProbes.load())+
         " · candidatos "+std::to_string(parryCandidates.load())+
         " · duplas invertidas "+std::to_string(reversedPairEntries.load())+
+        " · mudanças de estado nativo "+std::to_string(parryNativeStateChanges.load())+
         "\nPvP diagnóstico · contatos "+std::to_string(pvpNativeEntries.load())+
         " · aplicação nativa "+std::to_string(pvpNativeApply.load())+
         " · política nativa "+std::to_string(pvpPolicyNative.load())+
