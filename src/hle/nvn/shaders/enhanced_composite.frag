@@ -75,7 +75,7 @@ vec3 edgeAA(highp vec2 uv, vec3 center) {
     float w=aaAt(uv-vec2(t.x,0.0)),e=aaAt(uv+vec2(t.x,0.0));
     float lo=min(m,min(min(n,s),min(w,e))),hi=max(m,max(max(n,s),max(w,e)));
     float contrast=hi-lo;
-    float threshold=quality==1u?max(0.045,hi*0.10):quality==2u?max(0.0312,hi*0.075):max(0.020,hi*0.055);
+    float threshold=quality==1u?max(0.032,hi*0.075):quality==2u?max(0.022,hi*0.058):max(0.014,hi*0.042);
     if(contrast<threshold) return center;
     if(family==1u) return directionalAA(uv,center,t,n,s,w,e,lo,hi,m,quality);
     float h=abs(n+s-2.0*m),v=abs(w+e-2.0*m);
@@ -127,7 +127,7 @@ vec3 edgeAA(highp vec2 uv, vec3 center) {
     if(family==2u) {
         // Blend rather than replacing the source pixel: retain fine texture and avoid
         // the over-smoothed look of a full directional resolve on short edges.
-        float blend=quality==1u?0.62:quality==2u?0.70:0.76;
+        float blend=quality==1u?0.68:quality==2u?0.78:0.86;
         blend*=mix(0.82,1.0,hybridConfidence);
         return mix(center,filtered,blend);
     }
