@@ -775,17 +775,19 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         remoteActionMask[index]=actionMask;
     };
     const auto maintainActionBindings=[&](){
+        if(!actionMask)return;
         const auto controller=Controller(heap,entity);
         if(!controller||!heap.Contains(controller,0x80)||heap.Read<uintptr_t>(controller+8)!=dc)return;
         for(int slot=0;slot<29;++slot){
-            const auto& claim=n.playingTriggers[size_t(slot)];
-            if(claim.id<0||claim.requested<0)continue;
+            auto& claim=n.playingTriggers[size_t(slot)];
+            if(claim.id<0||claim.requested<0||
+               !network_animation::LoopBlocked(actionMask,slot))continue;
             const auto record=ds+size_t(slot)*0xa8;
             const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
+            const bool matches=heap.Read<int32_t>(record)==claim.requested;
             const auto track=ReadTimeline(heap,dc,slot);
-            if(!network_animation::RepairActionBinding(actionActive(slot),
-                heap.Read<int32_t>(record)==claim.requested,pending,track.id==claim.id,
-                track.state,track.loop))continue;
+            if(!network_animation::RepairActionBinding(true,matches,pending,
+                track.id==claim.id,track.state,track.loop))continue;
             const int offset=network_animation::ActionControllerOffset(slot,claim.sourceLayer);
             if(offset<0||!heap.Contains(controller+size_t(offset),sizeof(uint64_t)))continue;
             const uint64_t expected=uint64_t(uint32_t(claim.id))|
