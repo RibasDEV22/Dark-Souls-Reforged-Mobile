@@ -582,19 +582,23 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
         // Keep the per-receipt retry budget, but expose new evidence promptly.
         nextPvpPoll=now+40;
         int[] raw=SettingsMenu.nativePvpAlignmentReceipts();
-        if(raw==null||raw.length==0||raw.length%22!=0||raw.length>704)return;
+        if(raw==null||raw.length==0||raw.length%23!=0||raw.length>1472)return;
         Map<String,PvpSendBatch> batches=new HashMap<>();
         String relay=null;
         if(!host())for(Member m:members)if("host".equals(m.role)&&targets.containsKey(m.id)){relay=m.id;break;}
-        for(int i=0;i<raw.length;i+=22){
+        for(int i=0;i<raw.length;i+=23){
             int slot=raw[i+2],gen=raw[i+3],damage=raw[i+4],after=raw[i+5],age=raw[i+6];
             int reaction=raw[i+7],reactionSlot=raw[i+8],pairParam=raw[i+9],pairStates=raw[i+10],pairInstance=raw[i+11];
             int impact=raw[i+12],stabilityBefore=raw[i+13],stabilityAfter=raw[i+14],reactionToken=raw[i+15];
-            int presentationStages=raw[i+16];
+            int presentationStages=raw[i+16],alignmentFrame=raw[i+22];
             if(raw[i]<=0||raw[i+1]!=map||slot<0||slot>=STATE_SLOTS||nativeIds[slot]==null||
                nativeGenerations[slot]!=gen||damage<0||damage>10000000||after!=0||age<0||age>1500||
                impact<0||impact>10000000||!validPvpStability(stabilityBefore,stabilityAfter)||
                reactionToken<-1||presentationStages<0||presentationStages>7||
+               alignmentFrame<0||alignmentFrame>60||
+               (alignmentFrame>0&&(pairParam<0||damage!=0||raw[i+17]!=1||
+                   ((pairStates&255)!=1&&(pairStates&255)!=3)||
+                   (((pairStates>>>8)&255)!=2&&((pairStates>>>8)&255)!=4)))||
                (reactionToken>=0&&reaction<0)||
                !validPvpEvidence(damage,reaction,reactionSlot,pairParam,pairStates,impact)||
                (pairParam>=0?(age>1500||pairInstance<=0||pairInstance>raw[i]):pairInstance!=0))continue;
@@ -618,7 +622,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                           "reaction",reaction,"reactionSlot",reactionSlot,"reactionToken",reactionToken,
                           "presentationStages",presentationStages,
                           "pairParam",pairParam,"pairStates",pairStates,"pairInstance",pairInstance,
-                    "poseValid",raw[i+17],"poseX",raw[i+18],"poseY",raw[i+19],"poseZ",raw[i+20],"poseYaw",raw[i+21]));
+                    "poseValid",raw[i+17],"poseX",raw[i+18],"poseY",raw[i+19],"poseZ",raw[i+20],
+                     "poseYaw",raw[i+21],"alignmentFrame",alignmentFrame));
             batch.stamps.add(new PvpSendStamp(raw[i],map,gen,victim,dest,link,now));
         }
         for(Map.Entry<String,PvpSendBatch> e:batches.entrySet()){
@@ -674,9 +679,14 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
             int impact=row.optInt("impact",-1),stabilityBefore=row.optInt("stabilityBefore",Integer.MIN_VALUE);
             int stabilityAfter=row.optInt("stabilityAfter",Integer.MIN_VALUE),reactionToken=row.optInt("reactionToken",-1);
             int presentationStages=row.optInt("presentationStages",-1);
+            int alignmentFrame=row.optInt("alignmentFrame",0);
             if(seq<=0||!validPvpEvidence(damage,reaction,reactionSlot,pairParam,pairStates,impact)||age<0||age>1500||
                impact<0||impact>10000000||!validPvpStability(stabilityBefore,stabilityAfter)||
                reactionToken<-1||presentationStages<0||presentationStages>7||
+               alignmentFrame<0||alignmentFrame>60||
+               (alignmentFrame>0&&(pairParam<0||damage!=0||row.optInt("poseValid",0)!=1||
+                   ((pairStates&255)!=1&&(pairStates&255)!=3)||
+                   (((pairStates>>>8)&255)!=2&&((pairStates>>>8)&255)!=4)))||
                (reactionToken>=0&&reaction<0)||
                (pairParam>=0?(age>1500||pairInstance<=0||pairInstance>seq):pairInstance!=0)||
                !pvpOpponents(member(attacker),member(victim))||!pvpMap(victim,map,now))continue;
@@ -688,7 +698,8 @@ final class MultiplayerClient implements MultiplayerPeers.Events {
                     if(SettingsMenu.nativePvpAlignmentSubmit(slot,nativeGenerations[slot],map,damage,reaction,reactionSlot,
                            pairParam,pairStates,age,seq,pairInstance,impact,stabilityBefore,stabilityAfter,
                            reactionToken,presentationStages,attacker,epoch,
-                    row.optInt("poseValid",0),row.optInt("poseX",0),row.optInt("poseY",0),row.optInt("poseZ",0),row.optInt("poseYaw",0))){
+                    row.optInt("poseValid",0),row.optInt("poseX",0),row.optInt("poseY",0),row.optInt("poseZ",0),
+                     row.optInt("poseYaw",0),alignmentFrame)){
                         if(window==null){
                             if(pvpSeen.size()>=64)pvpSeen.remove(pvpSeen.keySet().iterator().next());
                             window=new PvpWindow();pvpSeen.put(key,window);
