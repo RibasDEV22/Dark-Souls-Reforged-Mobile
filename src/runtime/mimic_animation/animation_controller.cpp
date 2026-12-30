@@ -246,9 +246,10 @@ void EnsureAnimationUpdate(const Runtime& rt,const Heap& heap,uintptr_t local,ui
     const auto sourceTick=localTicks.load();
     if(!network_animation::NeedsManualTick(stamp,mt,localTickIntervalMs.load(),
         sourceTick,active.lastManualSourceTick))return;
-    bool requested=false;
-    for(int slot:{0,14,12,28})requested|=heap.Read<int32_t>(ds+size_t(slot)*0xa8)>=0;
-    if(!requested)return;
+    std::array<int32_t,29> requestedSlots{};
+    for(int slot=0;slot<29;++slot)
+        requestedSlots[size_t(slot)]=heap.Read<int32_t>(ds+size_t(slot)*0xa8);
+    if(!network_animation::HasRequestedAnimation(requestedSlots))return;
     active.lastManualSourceTick=sourceTick;
     active.nextManual=now+std::chrono::milliseconds(16);
     if(manualTicks.load()==0)LOGI("PlayerMimic","animation component fallback begin step=%f",step);
@@ -460,7 +461,15 @@ bool AdvanceRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintp
     auto lt=lastLocalTick.load();float step=nativeStep.load();
     if(lt<=0||stamp-lt>100||!std::isfinite(step)||step<=0||step>2.f)return false;
     n.lastManualSourceTick=sourceTick;
-    remoteManual=true;Call(rt,kUpdateComponent,dc,step);remoteManual=false;++netManualUpdates;
+    struct RemoteManualScope {
+        RemoteManualScope(){remoteManual.store(true,std::memory_order_release);}
+        ~RemoteManualScope(){remoteManual.store(false,std::memory_order_release);}
+    };
+    {
+        RemoteManualScope manualScope;
+        Call(rt,kUpdateComponent,dc,step);
+    }
+    ++netManualUpdates;
     return true;
 }
 std::atomic<unsigned> passiveGraphTicks{0},nativeVisualMissing{0},nativeVisualSubmitted{0},nativeVisualRecovered{0},nativeVisualRejected{0};
@@ -582,6 +591,10 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     if(PlaybackLeaseRemaining(age)<=0){
         if(n.ordinaryLeaseHeld){ResetRemotePlayback(index,n,true);++leaseReclaims;}
         else {n.nativeLoop.Cancel();SuspendRemote(index);}
+        // Expired snapshots must not issue old animation commands, but the
+        // isolated native component still needs frame updates so an in-flight
+        // clip can reach its natural terminal state instead of freezing.
+        AdvanceRemoteGraph(rt,heap,local,entity,spawned,index,n,graph,now);
         return;
     }
     const auto equip=heap.Read<uintptr_t>(entity+0x7d8);
@@ -710,7 +723,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     // matching source ending or affirmative continuous handoff on its layer.
     const auto sourceHandoff=[&](int slot,const RemoteState::PlayingTrigger& claim){
         if(claim.sourceHandoffConfirmed)return true;
-        if(!ActionSampleUsable(age)||claim.id<0)return false;
+        if(!PlaybackCompletionEvidenceUsable(age)||claim.id<0)return false;
         for(int l=0;l<2;++l){
             const bool mirrored=l==0&&slot==14&&n.layerSlot[0]==0&&
                 n.playingTriggers[0].id==claim.id&&n.playingTriggers[0].deadline==claim.deadline;
@@ -761,12 +774,35 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         }
         remoteActionMask[index]=actionMask;
     };
+    const auto maintainActionBindings=[&](){
+        const auto controller=Controller(heap,entity);
+        if(!controller||!heap.Contains(controller,0x80)||heap.Read<uintptr_t>(controller+8)!=dc)return;
+        for(int slot=0;slot<29;++slot){
+            const auto& claim=n.playingTriggers[size_t(slot)];
+            if(claim.id<0||claim.requested<0)continue;
+            const auto record=ds+size_t(slot)*0xa8;
+            const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
+            const auto track=ReadTimeline(heap,dc,slot);
+            if(!network_animation::RepairActionBinding(actionActive(slot),
+                heap.Read<int32_t>(record)==claim.requested,pending,track.id==claim.id,
+                track.state,track.loop))continue;
+            const int offset=network_animation::ActionControllerOffset(slot,claim.sourceLayer);
+            if(offset<0||!heap.Contains(controller+size_t(offset),sizeof(uint64_t)))continue;
+            const uint64_t expected=uint64_t(uint32_t(claim.id))|
+                (uint64_t(uint32_t(slot))<<32);
+            if(heap.Read<uint64_t>(controller+size_t(offset))!=expected)
+                Write(controller+size_t(offset),expected);
+        }
+    };
     const bool validSample=network_animation::PlaybackSampleUsable(age);
     const bool newSnapshot=sampled!=n.lastAnimSample;
     const uint32_t previousMask=remoteActionMask[index].load();
     if(!validSample){SuspendRemote(index);return;}
     // Refresh action ownership on the frame thread even without packets.
     refreshActions();
+    // The Mimic's own behavior controller can rewrite a layer handle during
+    // a transition. Rebind only an exactly-owned, still-live one-shot track.
+    maintainActionBindings();
     const bool nativeFirstEligible=ActionSampleUsable(age)&&snapshot[1]>0&&snapshot[57]>=0&&
         currentGrip==snapshot[57]&&snapshot[109]==0&&snapshot[108]>=0&&snapshot[108]==snapshot[8]&&
         snapshot[113]>=0&&(snapshot[116]&1)&&snapshot[116]/2<3&&ExplicitSlotRepeat(hints[0],0)&&
