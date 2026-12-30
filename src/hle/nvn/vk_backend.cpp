@@ -66,6 +66,7 @@
 #include "hle/nvn/enhanced_optimization/engine.h"
 #include "hle/nvn/vesper_shader/engine.h"
 #include "hle/nvn/vesper_graphic_rendering/render_controller.h"
+#include "hle/nvn/vesper_graphic_rendering/queue_policy.h"
 #include "hle/nvn/vesper_shader/pipeline_recipe.h"
 #include "hle/nvn/vesper_shader/source_catalog.h"
 #include "hle/nvn/vesper_shader/patch_registry.h"
@@ -2282,6 +2283,10 @@ private:
         if (pool_) vkDestroyCommandPool(d, pool_, nullptr);  // and its command buffers
         vkDestroyDevice(d, nullptr);
         device_ = VK_NULL_HANDLE;
+        queue_ = VK_NULL_HANDLE;
+        filament_queue_ = VK_NULL_HANDLE;
+        filament_queue_index_ = UINT32_MAX;
+        filament_queue_reserved_ = false;
         if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
         surface_ = VK_NULL_HANDLE;
         if (instance_) vkDestroyInstance(instance_, nullptr);
@@ -2778,22 +2783,32 @@ private:
 #endif
         vkGetPhysicalDeviceMemoryProperties(phys_, &mem_props_);
 
-#if !defined(_WIN32)
-        uint32_t qn = 0;
+uint32_t qn = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(phys_, &qn, nullptr);
         std::vector<VkQueueFamilyProperties> qf(qn);
-        vkGetPhysicalDeviceQueueFamilyProperties(phys_, &qn, qf.data());
+        if (qn)
+            vkGetPhysicalDeviceQueueFamilyProperties(phys_, &qn, qf.data());
+#if !defined(_WIN32)
         family_ = UINT32_MAX;
         for (uint32_t i = 0; i < qn; i++)
-            if (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+            if ((qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && qf[i].queueCount) {
                 family_ = i;
                 efg_timestamp_bits_ = qf[i].timestampValidBits;
                 break;
             }
 #endif
-        if (family_ == UINT32_MAX) {
-            LOGE(kTag, "no graphics queue — continuing without graphics");
+        if (family_ == UINT32_MAX || family_ >= qf.size() ||
+            !(qf[family_].queueFlags & VK_QUEUE_GRAPHICS_BIT) || qf[family_].queueCount == 0) {
+            LOGE(kTag, "no valid graphics queue family — continuing without graphics");
             return false;
+        }
+        const uint32_t available_graphics_queues = qf[family_].queueCount;
+        const auto queue_plan = vesper_graphic_rendering::PlanGraphicsQueues(
+            available_graphics_queues, vesper_graphic_rendering::Global().Requested());
+        if (vesper_graphic_rendering::Global().Requested() && !queue_plan.filament_reserved) {
+            LOGW(kTag, "Vesper cannot reserve a dedicated graphics queue: selected family exposes %u queue(s); "
+                        "the original Vulkan renderer keeps queue 0.",
+                 available_graphics_queues);
         }
 
         // Features: dynamic rendering is required for draws; the rest are used when present.
@@ -2827,11 +2842,11 @@ private:
              int(en13.dynamicRendering), int(en.textureCompressionBC), int(en.textureCompressionETC2),
              int(en.samplerAnisotropy), int(en.shaderImageGatherExtended));
 
-        float prio = 1.0f;
+        const float queue_priorities[2] = {1.0f, 1.0f};
         VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         qci.queueFamilyIndex = family_;
-        qci.queueCount = 1;
-        qci.pQueuePriorities = &prio;
+        qci.queueCount = queue_plan.device_queue_count;
+        qci.pQueuePriorities = queue_priorities;
         const char* dev_ext[8] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, nullptr};
         display_timing_ = false;
         uint32_t ndev_ext = 1;
@@ -3015,7 +3030,21 @@ private:
                  lean_images_ ? "; storage usage only on images written as storage images" : "");
         }
 
-        vkGetDeviceQueue(device_, family_, 0, &queue_);
+        vkGetDeviceQueue(device_, family_, queue_plan.original_queue_index, &queue_);
+        filament_queue_ = VK_NULL_HANDLE;
+        filament_queue_index_ = UINT32_MAX;
+        filament_queue_reserved_ = false;
+        if (queue_plan.filament_reserved) {
+            vkGetDeviceQueue(device_, family_, queue_plan.filament_queue_index, &filament_queue_);
+            filament_queue_reserved_ = filament_queue_ != VK_NULL_HANDLE;
+            if (filament_queue_reserved_) {
+                filament_queue_index_ = queue_plan.filament_queue_index;
+                LOGI(kTag, "Vesper reserved graphics queue %u in family %u; Filament runtime is not initialized yet",
+                     filament_queue_index_, family_);
+            } else {
+                LOGW(kTag, "Vesper second graphics queue could not be retrieved; keeping original Vulkan renderer");
+            }
+        }
         VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         pci.queueFamilyIndex = family_;
@@ -11452,6 +11481,9 @@ private:
     VkDevice device_ = VK_NULL_HANDLE;
     uint32_t family_ = 0;
     VkQueue queue_ = VK_NULL_HANDLE;
+    VkQueue filament_queue_ = VK_NULL_HANDLE;  // reserved only when Vesper is requested and the family has >= 2 queues
+    uint32_t filament_queue_index_ = UINT32_MAX;
+    bool filament_queue_reserved_ = false;
     VkCommandPool pool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;  // recorder: the command buffer being recorded
     VkSemaphore acquire_sem_ = VK_NULL_HANDLE, render_sem_ = VK_NULL_HANDLE;
