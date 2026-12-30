@@ -21,6 +21,7 @@ struct RuntimeConfig {
     bool abort_on_unimplemented = false;
     bool docked = false;      // nn::oe::GetOperationMode: false = handheld (720p), true = console
     std::string language = "en-US";
+    bool vesper_graphic_rendering = false; // Experimental Filament migration; original Vulkan remains the fallback.
     // User settings (settings.txt next to the game folder on Android).
     int esr_quality = 0; // 0 off, 1-4 spatial reconstruction quality
     int esr_precision = 0; // Auto, driver-relaxed, full FP32

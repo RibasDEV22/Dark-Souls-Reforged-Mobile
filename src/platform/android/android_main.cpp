@@ -464,6 +464,9 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "enhanced_water_quality = 1\n"
                      "enhanced_phantom_quality = 2\n"
                     "enhanced_motion_blur = 1\n"
+                    "# Vesper Graphic Rendering (experimental Filament path; restart required)\n"
+                    "# Phase 1 keeps the original Vulkan renderer until Filament is integrated and validated.\n"
+                    "vesper_graphic_rendering = 0\n"
                     "# keep_alive: 1 = a \"DSR Native is running\" notification while the game runs, so Android closes\n"
                     "# the game in the background far less often; 0 = off\n"
                     "keep_alive = 1\n"
@@ -508,6 +511,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
         }
     } else {
         bool have_present_mode = false, have_face_buttons = false, have_gpu_driver = false, have_bc_enabler = false;
+        bool have_vesper_graphic_rendering = false;
         bool have_touch = false, have_aspect = false;
         int settings_version = 1;
         char line[256];
@@ -523,6 +527,10 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "async_pipelines")) cfg->async_pipelines = v != 0;
             else if (!strcmp(key, "auto_capture")) cfg->auto_capture = v != 0;
             else if (!strcmp(key, "detailed_logs")) cfg->detailed_logs = v != 0;
+            else if (!strcmp(key, "vesper_graphic_rendering")) {
+                cfg->vesper_graphic_rendering = v != 0;
+                have_vesper_graphic_rendering = true;
+            }
             else if (!strcmp(key, "profile")) cfg->profile = v != 0;
             else if (!strcmp(key, "pin_render_thread")) cfg->pin_render_thread = v != 0;
             else if (!strcmp(key, "record_thread")) cfg->record_thread = v != 0;
@@ -732,6 +740,14 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                 fputs("\n" BC_ENABLER_HELP "bc_enabler = 1\n", w);
                 fclose(w);
                 LOGI(kTag, "settings: added bc_enabler to %s", path.c_str());
+            }
+        if (!have_vesper_graphic_rendering)
+            if (FILE* w = fopen(path.c_str(), "a")) {
+                fputs("\n# Vesper Graphic Rendering (experimental; restart required)\n"
+                      "# Original Vulkan rendering remains active until the Filament backend is validated.\n"
+                      "vesper_graphic_rendering = 0\n", w);
+                fclose(w);
+                LOGI(kTag, "settings: added Vesper Graphic Rendering option to %s", path.c_str());
             }
     }
     LOGI(kTag, "settings (%s): fps %d%s, async pipelines %s, auto capture %s, profile %s, gamma %.2f, exposure %.2f, "
@@ -2187,6 +2203,7 @@ void StartGame(android_app* app) {
         cfg.profile = false;
         if (FileExists(st.base + "/safe_boot.txt")) {
             cfg.gpu_driver = "system";
+            cfg.vesper_graphic_rendering = false; // Safe boot always uses the known-good renderer.
             cfg.xclipse_enhanced = cfg.bc_enabler = cfg.async_pipelines = cfg.adaptive_output = cfg.low_latency = false;
             cfg.mali_tile_turbo = cfg.mali_barriers = cfg.late_depth = false;
             cfg.skip_prepass = cfg.skip_hidden = cfg.fxaa = 0;

@@ -895,6 +895,14 @@ public final class SettingsMenu {
     }
     private void buildEnhancedRenderingControls() {
         if (mA instanceof GameActivity) syncEnhancedDeveloperAccess((GameActivity)mA);
+        section("Vesper Graphic Rendering · Experimental");
+        toggle("vesper_graphic_rendering",
+                pkgText("Enable Vesper Graphic Rendering", "Ativar Vesper Graphic Rendering"),
+                pkgText("Experimental Filament world-renderer migration. Phase 1 prepares the control path only; "
+                        + "the original Vulkan renderer remains active until Filament is integrated and validated. Restart required.",
+                        "Migração experimental do renderizador de mundo para Filament. A fase 1 prepara apenas o controle; "
+                        + "o Vulkan original continua ativo até a integração e validação do Filament. Exige reiniciar."),
+                "1", "0", "0");
         section("Enhanced Super Resolution (Experimental)");
         choice("esr_quality", Strings.t("esr_quality_t"), Strings.t("esr_quality_n")+" "+Strings.t("graphics_live_note"),
                 new String[]{"0","1","2","3","4"}, new String[]{Strings.t("off"),Strings.t("water_low"),Strings.t("water_medium"),Strings.t("water_high"),Strings.t("water_ultra")}, "0");

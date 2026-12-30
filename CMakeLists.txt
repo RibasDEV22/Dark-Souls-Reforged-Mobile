@@ -189,4 +189,11 @@ if(NOT ANDROID)
     target_link_libraries(enhanced_optimization_engine_tests PRIVATE pthread)
     target_compile_options(enhanced_optimization_engine_tests PRIVATE -UNDEBUG)
     add_test(NAME enhanced_optimization_engine_tests COMMAND enhanced_optimization_engine_tests)
+
+    add_executable(vesper_graphic_rendering_tests
+        tests/vesper_graphic_rendering_tests.cpp
+        src/hle/nvn/vesper_graphic_rendering/render_controller.cpp)
+    target_include_directories(vesper_graphic_rendering_tests PRIVATE src)
+    target_compile_options(vesper_graphic_rendering_tests PRIVATE -UNDEBUG)
+    add_test(NAME vesper_graphic_rendering_tests COMMAND vesper_graphic_rendering_tests)
 endif()

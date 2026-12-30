@@ -65,6 +65,7 @@
 #include "hle/nvn/enhanced_performance/engine.h"
 #include "hle/nvn/enhanced_optimization/engine.h"
 #include "hle/nvn/vesper_shader/engine.h"
+#include "hle/nvn/vesper_graphic_rendering/render_controller.h"
 #include "hle/nvn/vesper_shader/pipeline_recipe.h"
 #include "hle/nvn/vesper_shader/source_catalog.h"
 #include "hle/nvn/vesper_shader/patch_registry.h"
@@ -720,6 +721,12 @@ public:
     // before RunGame enters guest code. Device/cache failures are non-fatal:
     // the normal renderer path remains responsible for required game startup.
     bool PrepareForLaunch() override {
+        auto& vgr = vesper_graphic_rendering::Global();
+        vgr.Configure(GetRuntime().config.vesper_graphic_rendering);
+        if (vgr.Requested()) {
+            LOGW(kTag, "Vesper Graphic Rendering requested: Filament is not connected in this phase; "
+                        "all render domains remain on the original Vulkan backend.");
+        }
         auto& optimization = enhanced_optimization::Global();
         optimization.Begin();
         UpdateEnhancedPerformancePlan();
