@@ -13341,12 +13341,14 @@ private:
             const auto nf=dsr::GetNativeFxParameters();
             const float vivid=(nf.valid&16u)?std::clamp(nf.saturation,0.0f,1.0f):1.0f;
             const float glow=(nf.valid&4u)?std::clamp(std::max(nf.bloom_near_strength,nf.bloom_far_strength),0.0f,1.5f):1.0f;
+            const uint32_t selected_aa=uint32_t(std::clamp(c.fxaa,0,9));
+            const float spatial_aa=selected_aa?0.0f:esr::AAStrength(c.esr_aa);
             uint32_t push[19]={esr_fx,PostPerceptual(src.vk_format)?1u:0u,
                 FloatBits(1.f/dst.width),FloatBits(1.f/dst.height),
-                FloatBits(1.f/in->width),FloatBits(1.f/in->height),0u,FloatBits(vivid),FloatBits(glow),
+                FloatBits(1.f/in->width),FloatBits(1.f/in->height),selected_aa,FloatBits(vivid),FloatBits(glow),
                 uint32_t(motion_quality),FloatBits(motion.x),FloatBits(motion.y),g720_compat_?1u:0u,
                 q,FloatBits(esr::Sharpness(c.esr_sharpness)),uint32_t(guide!=nullptr),
-                uint32_t(std::clamp(c.color_grade,0,3)),FloatBits(esr::AAStrength(c.esr_aa)),FloatBits(depth_strength)};
+                uint32_t(std::clamp(c.color_grade,0,3)),FloatBits(spatial_aa),FloatBits(depth_strength)};
             // Manual quality specializes branches once per format/quality.
             // Adaptive mode uses the generic pipeline so quality changes never
             // compile a fresh pipeline. A failed variant retries the generic path.
