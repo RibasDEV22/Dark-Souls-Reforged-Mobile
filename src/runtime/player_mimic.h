@@ -46,7 +46,7 @@ bool PvpAlignmentSubmit(int32_t slot,int32_t generation,int32_t map,int32_t dama
                int32_t pairParam,int32_t pairStates,int32_t age,int32_t sequence,int32_t pairInstance,
                int32_t impact,int32_t stabilityBefore,int32_t stabilityAfter,int32_t reactionToken,int32_t presentationStages,
                const std::string& participant,const std::string& session,
-               int32_t valid,int32_t x,int32_t y,int32_t z,int32_t yaw);
+               int32_t valid,int32_t x,int32_t y,int32_t z,int32_t yaw,int32_t alignmentFrame);
 void SetWorldDiagnostics(bool enabled);
 void SetEntityLabAccess(bool enabled);
 bool PrepareEntityLab();
