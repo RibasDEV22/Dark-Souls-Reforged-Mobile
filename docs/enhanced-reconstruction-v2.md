@@ -4,11 +4,11 @@
 
 Hybrid modes remain selected through the existing `fxaa` values 7–9 (Low, Medium, High). The edge-search offset and subpixel correction are now separate terms. Subpixel correction is gated by a validated edge endpoint and by agreement between local coverage and the selected edge contrast. The final filtered sample is blended with the original center pixel to preserve fine texture and reduce over-smoothing on short edges.
 
-The filter remains spatial and pre-HUD. It does not claim temporal anti-aliasing, motion-vector reconstruction, or recovery of detail absent from the source image. Edge search and directional modes remain available as alternatives. ESR Spatial retains its existing precedence and bypass behavior; when ESR is active, its own reconstruction path is used instead of this FXAA-family pass.
+The filter remains spatial and pre-HUD. It does not claim temporal anti-aliasing, motion-vector reconstruction, or recovery of detail absent from the source image. Edge search and directional modes remain available as alternatives. ESR Spatial takes precedence only when it performs a real upscale. At equal source/output dimensions its spatial shader is an intentional no-op, so the runtime now leaves the frame to the regular Enhanced AA/RCAS path instead of consuming the frame with a no-op reconstruction.
 
 ## Enhanced Clarity
 
-The existing Enhanced Detail pass is now scale-aware. It uses the already available source/output texel ratio to apply a modest additional luminance-only sharpening correction when a low-resolution source is enlarged. The correction remains bounded by local contrast and a neighborhood envelope to limit halos and coloured ringing.
+The existing Enhanced Detail pass is now scale-aware. It uses the already available source/output texel ratio to apply a modest additional luminance-only sharpening correction when a low-resolution source is enlarged. The correction remains bounded by local contrast and a neighborhood envelope to limit halos and coloured ringing. The Low preset also uses the shared phase/depth/coverage guards, with a milder correction than Medium/High/Ultra.
 
 No new render pass, descriptor, texture, history buffer, or push-constant field is introduced. The existing Enhanced Detail switch is labelled **Enhanced Clarity** in the settings UI. It is still an optional effect and can be disabled.
 
