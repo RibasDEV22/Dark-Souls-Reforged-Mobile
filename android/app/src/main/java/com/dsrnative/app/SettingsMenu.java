@@ -164,7 +164,7 @@ public final class SettingsMenu {
     static native boolean nativePvpAlignmentSubmit(int slot,int generation,int map,int damage,int reaction,int reactionSlot,
                                           int pairParam,int pairStates,int age,int sequence,int pairInstance,
                                           int impact,int stabilityBefore,int stabilityAfter,int reactionToken,int presentationStages,
-                                          String participant,String session,int valid,int x,int y,int z,int yaw);
+                                          String participant,String session,int valid,int x,int y,int z,int yaw,int alignmentFrame);
     static native void nativeGroundSession(int token);
     static native int[] nativeGroundPoll(int token);
     static native boolean nativeGroundSubmit(int token,int[] values);
