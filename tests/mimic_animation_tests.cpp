@@ -427,7 +427,7 @@ int main(){
         const pa::Transform second{{.8f,0.f,0.f},-3.12f};
         const pa::Transform final{{1.f,0.f,0.f},-3.1f};
         pa::Transform out{};
-        CHECK(pa::kWindowFrames==60&&pa::kPublishIntervalMs==40);
+        CHECK(pa::kWindowFrames==60&&pa::kStartFrame==2&&pa::kPublishIntervalMs==40);
         CHECK(alignment.Begin(1,1,1000,from,first));
         CHECK(!alignment.Sample(1000,out)&&alignment.active);
         CHECK(alignment.UpdateTarget(1,3,1040,second));
