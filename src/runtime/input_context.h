@@ -10,5 +10,7 @@ uint32_t Current();
 void SetOverlayMenu(bool open);
 bool OverlayMenu();
 uint32_t Route(float normalizedX,float normalizedY);
+// Reuse the game's Switch 1.0.0 menu hitbox table and selected-item channel.
+bool SelectTouchTarget(float normalizedX,float normalizedY);
 void PublishRegions(uint32_t token,const Regions& regions);
 }
