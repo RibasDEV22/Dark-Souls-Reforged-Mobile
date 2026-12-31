@@ -46,7 +46,7 @@ constexpr bool MajorUi(uint32_t token) {
 // Dialogs are rendered along the lower edge in the Switch 1.0.0 UI.
 // A wider activation band is easier to reach while leaving the upper world available.
 constexpr bool DialogTouchZone(float x,float y) {
-    return x>=0.015f && x<=0.985f && y>=0.67f && y<=0.995f;
+    return x>=0.015f && x<=0.985f && y>=0.60f && y<=0.995f;
 }
 constexpr bool TouchRectContains(float x,float y,float left,float top,float right,float bottom) {
     return x>=left && x<=right && y>=top && y<=bottom;
