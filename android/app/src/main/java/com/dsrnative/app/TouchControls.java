@@ -1597,17 +1597,15 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         // initial multi-touch coordinate correction), then let
                         // the game's own update consume the selected index.
                         boolean directSelection=selectNativeMenuAt(mLastX[id],mLastY[id]);
-                        // Native hitboxes select the exact option when exposed.
-                        // Fullscreen menus and modal dialog panels also need a
-                        // confirmation fallback when the guest does not publish
-                        // a usable item rectangle for that point.
+                        // A tap activates only the native item actually under
+                        // the finger. Never confirm an unrelated focused row just
+                        // because the touch landed somewhere on a fullscreen,
+                        // tab or grid surface. Dialogs retain their deliberate
+                        // advance fallback when the game exposes no item rectangle.
                         int menuKind=mMenuToken&3;
                         int menuProfile=(mMenuToken>>>2)&3;
-                        boolean menuSurface=menuKind==3 || (menuKind==2 && menuProfile!=0);
-                        // Tabs and grid panels are also native menu surfaces.
-                        // When a platform/device doesn't expose an item rectangle,
-                        // still forward confirm for the currently focused native item.
-                        if(directSelection||menuSurface)
+                        boolean dialogFallback=menuKind==2 && menuProfile==2;
+                        if(directSelection||dialogFallback)
                             pulseMenuButton(B,directSelection?45:0);
                     }
                     if(valid && mDrawerTracking) selectNativeMenuAt(e.getX(i),e.getY(i));
