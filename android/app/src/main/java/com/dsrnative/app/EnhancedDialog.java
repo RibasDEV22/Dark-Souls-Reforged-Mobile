@@ -118,13 +118,18 @@ final class EnhancedDialog extends Dialog {
         }
         root.requestFocus();
         setOnKeyListener((d,key,e)->{
-            if(key==KeyEvent.KEYCODE_BUTTON_B) {
+            if(key==KeyEvent.KEYCODE_BUTTON_A || key==KeyEvent.KEYCODE_BACK
+                    || key==KeyEvent.KEYCODE_ESCAPE) {
                 if(e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0 && cancelable) cancel();
                 return true;
             }
-            if(key==KeyEvent.KEYCODE_BUTTON_A) {
+            if(key==KeyEvent.KEYCODE_BUTTON_B) {
                 if(e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0) {
                     View focused=getCurrentFocus();
+                    if(focused==root) {
+                        TextView positive=buttons.get(BUTTON_POSITIVE);
+                        if(positive!=null) focused=positive;
+                    }
                     if(focused instanceof EditText) {
                         InputMethodManager imm=(InputMethodManager)c.getSystemService(Context.INPUT_METHOD_SERVICE);
                         if(imm!=null) imm.showSoftInput(focused,InputMethodManager.SHOW_IMPLICIT);
