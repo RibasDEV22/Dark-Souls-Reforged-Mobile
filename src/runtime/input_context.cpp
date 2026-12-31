@@ -247,7 +247,10 @@ void Observe(){
         for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)
             if(state.words[keys[i]])sig|=1u<<i;
         if(dialog)sig|=1u<<15;
-        if(activeGroup!=0xff)sig|=(uint32_t(activeGroup)<<16);
+        // Do not include the current pointer group in the gesture signature.
+        // Native menu navigation can switch groups while keeping the same
+        // logical screen open; invalidating the token here dropped the tap
+        // confirmation immediately after selecting an item.
     }
     if(developer.load(std::memory_order_relaxed) && (kind!=priorKind||sig!=priorSignature))
         LOGI("input-context","focus=%u signature=%x start=%u talk=%u gesture=%u",unsigned(kind),sig,state.words[8],state.words[9],state.words[0x34]);
