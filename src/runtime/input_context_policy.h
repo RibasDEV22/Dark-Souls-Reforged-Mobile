@@ -8,14 +8,20 @@
 
 namespace dsr::input_context {
 enum class Kind : uint32_t { Unknown=0, Gameplay=1, Partial=2, Fullscreen=3 };
-constexpr Kind Classify(const menu_swipe::State& s, bool overrideKnown, bool dialogFlag) {
+constexpr Kind Classify(const menu_swipe::State& s, bool overrideKnown, bool dialogFlag,
+                           bool nativeMenuActive=false) {
     // Native fullscreen query main+0x5814bc; if the optional override
     // object isn't initialized, positive table evidence remains useful.
     if (menu_swipe::Fullscreen(s)) return Kind::Fullscreen;
     const auto& w=s.words;
+    // Preserve known partial surfaces before applying the conservative fallback.
     // StartTab (8), Talk (9), YesNoMsgbox (0x11), Gesture (0x34).
     if (w[8]==8 || (w[9]>=1 && w[9]<=4) || w[0x11] || dialogFlag || w[0x34])
         return Kind::Partial;
+    // Some native menus (notably the title/menu screen) expose a live item group
+    // without setting one of the dialog flags above. An active native pointer
+    // group is positive UI evidence: it must never be treated as gameplay.
+    if (nativeMenuActive) return Kind::Fullscreen;
     return overrideKnown ? Kind::Gameplay : Kind::Unknown;
 }
 enum class Navigation : uint32_t { Adaptive=0, Tabs=1, Dialog=2, Grid=3 };
