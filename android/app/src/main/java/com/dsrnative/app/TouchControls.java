@@ -315,10 +315,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
     /** The skin image name of a button. */
     private static String skinName(int bit) {
         switch (bit) {
-            case A: return "interact";
-            case B: return "dodge_run";
-            case X: return "x";
-            case Y: return "quick_item";
+            case A: return "dodge_run";
+            case B: return "interact";
+            case X: return "quick_item";
+            case Y: return "y";
             case L: return "defend";
             case R: return "attack";
             case ZL: return "parry";
@@ -683,9 +683,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mText.setColor(0xFFFFFFFF);
         mText.setTextAlign(Paint.Align.CENTER);
         mText.setFakeBoldText(true);
-        mButtons.add(new Button("", A, true, "interact"));
-        mButtons.add(new Button("", B, true, "dodge_run"));
-        mButtons.add(new Button("", Y, true, "quick_item"));
+        mButtons.add(new Button("", A, true, "dodge_run"));
+        mButtons.add(new Button("", B, true, "interact"));
+        mButtons.add(new Button("", X, true, "quick_item"));
         mButtons.add(new Button("", L, true, "defend"));
         mButtons.add(new Button("", ZL, true, "parry"));
         mButtons.add(new Button("", R, true, "attack"));
@@ -695,7 +695,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mButtons.add(new Button("▼", DOWN, false, "dpad_down"));
         mButtons.add(new Button("◀", LEFT, false, "dpad_left"));
         mButtons.add(new Button("▶", RIGHT, false, "dpad_right"));
-        mButtons.add(new Button("L3", L3, true, "l3"));
         mButtons.add(new Button("LOCK", R3, true, "lock"));
         for (int i = 0; i < 16; i++) mKind[i] = K_NONE;
         // A recognized physical controller already connected: start hidden without an initial flash.
@@ -912,8 +911,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
         placeGroupedButton(DOWN, dcx, dcy + ds, db);
         placeGroupedButton(LEFT, dcx - ds, dcy, db);
         placeGroupedButton(RIGHT, dcx + ds, dcy, db);
-        p = at("l3", legacy ? 4.7f * u : w - 4.65f * u, h - (legacy ? 0.9f : 4.6f) * u);
-        place(L3, p[0], p[1], 1.0f * u * sz("l3"), 1.0f * u * sz("l3"));
         // Stick: resting spot, and the area where a finger grabs it.
         mStickRadius = (legacy ? 1.6f : 1.5f) * u * sz("stick");
         mRRadius = 1.05f * u;
