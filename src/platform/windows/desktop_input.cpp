@@ -163,7 +163,7 @@ dsr::input::PadState DesktopInput::Poll() {
             dx_*=.42f;dy_*=.42f;
         }else dx_=dy_=0;
     }else{dx_=dy_=0;}
-    const Button confirm=swap_?kB:kA, cancel=swap_?kA:kB;
+    const Button confirm=swap_?kA:kB, cancel=swap_?kB:kA;
     auto button=[&](int key, Button b){if(Held(key))out.buttons|=b;};
     int x=int(Held('D'))-int(Held('A')),y=int(Held('W'))-int(Held('S'));
     if(x||y){
