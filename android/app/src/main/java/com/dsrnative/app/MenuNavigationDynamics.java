@@ -8,6 +8,7 @@ final class MenuNavigationDynamics {
     static final int ADAPTIVE=0,TABS=1,DIALOG=2,GRID=3;
     static final int LEFT=1<<12,UP=1<<13,RIGHT=1<<14,DOWN=1<<15;
     private static final int MAX_PENDING=12;
+    private static final float DISTANCE_SCALE=0.8f;
     private int profile,axis,direction,pending,held;
     private float originX,originY,lastX,lastY,distance,speed,crossTravel,reverseTravel;
     private long lastMove,lastTick,releaseAt,nextAt;
@@ -43,9 +44,9 @@ final class MenuNavigationDynamics {
     }
     void move(float x,float y,long now){
         if(!touching)return;
-        float dx=x-lastX,dy=y-lastY;
+        float dx=(x-lastX)*DISTANCE_SCALE,dy=(y-lastY)*DISTANCE_SCALE;
         if(axis==0){
-            float sx=x-originX,sy=y-originY;
+            float sx=(x-originX)*DISTANCE_SCALE,sy=(y-originY)*DISTANCE_SCALE;
             if(Math.max(Math.abs(sx),Math.abs(sy))<slop()){lastX=x;lastY=y;return;}
             axis=profile==TABS?1:(Math.abs(sx)>=Math.abs(sy)?1:2);
             dx=sx;dy=sy;
