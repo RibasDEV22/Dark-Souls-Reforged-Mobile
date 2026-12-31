@@ -560,6 +560,22 @@ final class Strings {
         // ---- Settings tab
         put("sec_display", "Display", "Affichage", "Anzeige", "Schermo", "Pantalla", "Tela", "Экран", "画面", "화면",
                 "显示", "顯示");
+        put("mobile_experience_t", "Mobile Experience (experimental)", "Expérience mobile (expérimentale)",
+                "Mobile Experience (experimentell)", "Esperienza mobile (sperimentale)", "Experiencia móvil (experimental)",
+                "Experiência mobile (experimental)", "Мобильный режим (экспериментальный)", "モバイル体験（実験的）",
+                "모바일 경험(실험적)", "移动体验（实验性）", "行動體驗（實驗性）");
+        put("mobile_experience_n",
+                "Enables direct touch taps and swipe navigation in game menus. Still in development and not recommended for gameplay; the classic virtual gamepad remains the default when off.",
+                "Active les appuis tactiles directs et la navigation par glissement dans les menus. Encore en développement et déconseillée pour jouer ; lorsque l'option est désactivée, la manette virtuelle classique reste le mode par défaut.",
+                "Aktiviert direkte Berührungen und Wischgesten in Spielmenüs. Noch in Entwicklung und nicht zum Spielen empfohlen; im ausgeschalteten Zustand bleibt das klassische virtuelle Gamepad der Standard.",
+                "Attiva i tocchi diretti e la navigazione tramite scorrimento nei menu. Ancora in sviluppo e non consigliata per giocare; quando è disattivata, il gamepad virtuale classico resta quello predefinito.",
+                "Activa los toques directos y la navegación por deslizamiento en los menús. Sigue en desarrollo y no se recomienda para jugar; al desactivarla, el mando virtual clásico sigue siendo el predeterminado.",
+                "Ativa toques diretos e navegação por gestos nos menus do jogo. Ainda está em desenvolvimento e não é recomendado para jogar; desligado, o gamepad virtual clássico continua como padrão.",
+                "Включает прямые касания и навигацию свайпами в игровых меню. Функция ещё разрабатывается и не рекомендуется для игры; в выключенном состоянии используется классический виртуальный геймпад.",
+                "ゲームメニューでの直接タップとスワイプ操作を有効にします。開発中のためゲームプレイには推奨されません。オフの場合は従来の仮想ゲームパッドが標準です。",
+                "게임 메뉴에서 직접 터치와 스와이프 탐색을 활성화합니다. 아직 개발 중이므로 플레이에는 권장하지 않습니다. 끄면 기존 가상 게임패드가 기본으로 유지됩니다.",
+                "启用游戏菜单中的直接触控和滑动导航。此功能仍在开发中，不建议用于游戏；关闭时继续使用经典虚拟手柄。",
+                "啟用遊戲選單中的直接觸控與滑動導覽。此功能仍在開發中，不建議用於遊戲；關閉時仍使用經典虛擬遊戲手把。");
         put("fps_t", "Frame rate cap", "Limite d'images par seconde", "Bildratenbegrenzung", "Limite di frame rate",
                 "Límite de fotogramas", "Limite de quadros", "Ограничение частоты кадров", "フレームレート上限",
                 "프레임 속도 제한", "帧率上限", "影格率上限");
