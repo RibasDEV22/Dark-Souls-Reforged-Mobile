@@ -1426,11 +1426,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mKind[id]=K_NONE;
         mOn[id]=null;
         mMenuDynamics.begin(token,x/mDensity,y/mDensity,now);
-        // Resolve the item under the initial contact immediately, without
-        // activating it. This preserves the exact target if a tap jitters a
-        // few pixels before release; B is still sent only on ACTION_UP.
-        mMenuStartHit=selectNativeMenuAt(x,y);
-        menuGestureValid(); // selection may refresh the native context serial
+        // Do not mutate native selection on DOWN. The guest may republish its
+        // active group in response, which used to invalidate the same gesture.
+        mMenuStartHit=false;
     }
 
     private boolean redirectCameraToMenu() {
@@ -1474,18 +1472,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
             cancelMenuCommands();
             return;
         }
-        // Drawer/list hitboxes follow the actual finger location. Smooth only
-        // the sampling, not the coordinates: a 0.6x offset selected neighbors
-        // instead of the element directly under the user's fingertip.
+        // A drag selects using the real finger coordinate. No interpolation:
+        // native rows are discrete hitboxes and even a small lag can land on a
+        // neighboring row. Once a row is acquired, keep the gesture in direct
+        // selection mode until release.
         if(travel>22f*mDensity || mDrawerTracking) {
-            float targetX=x;
-            float targetY=y;
-            long dt=Math.max(1L,Math.min(100L,now-mDrawerLastAt));
-            float k=1f-(float)Math.exp(-dt/8f);
-            mDrawerLerpX+= (targetX-mDrawerLerpX)*k;
-            mDrawerLerpY+= (targetY-mDrawerLerpY)*k;
-            mDrawerLastAt=now;
-            boolean hit=selectNativeMenuAt(mDrawerLerpX,mDrawerLerpY);
+            boolean hit=selectNativeMenuAt(x,y);
             if(hit) {
                 mDrawerTracking=true;
                 cancelMenuCommands();
@@ -1493,8 +1485,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 return;
             }
             if(mDrawerTracking) {
-                // Once a drawer has claimed the gesture, leaving a row must not
-                // turn the remainder into accidental D-pad navigation.
                 cancelMenuCommands();
                 return;
             }
@@ -1623,8 +1613,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         // hit-test even if Android delivered a few jitter moves.
                         cancelMenuCommands();
                         boolean directSelection=selectNativeMenuAt(e.getX(i),e.getY(i));
-                        if(!directSelection&&mMenuStartHit)
-                            directSelection=selectNativeMenuAt(mMenuStartX,mMenuStartY);
                         // A tap activates only the native item actually under
                         // the finger. Never confirm an unrelated focused row just
                         // because the touch landed somewhere on a fullscreen,
@@ -1636,12 +1624,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         if(directSelection||dialogFallback) {
                             pulseMenuButton(B,directSelection?45:0);
                         } else if(!directSelection &&
-                                outsideNativeMenuAt(mMenuStartX,mMenuStartY) &&
                                 outsideNativeMenuAt(e.getX(i),e.getY(i))) {
-                            // A deliberate tap that starts and ends clearly
-                            // outside a verified full-screen panel means Back.
-                            // Requiring both points outside prevents a short
-                            // drag from a menu item from dismissing the screen.
+                            // One verified release-point test is enough: the
+                            // native side rejects item hits and distant points.
                             pulseMenuButton(A);
                         }
                     }
