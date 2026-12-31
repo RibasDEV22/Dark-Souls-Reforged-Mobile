@@ -325,6 +325,17 @@ bool SelectTouchTarget(float x,float y,uint32_t expectedToken){
     return Write(moduleBase,moduleSize,moduleBase+0x1b13940,selected);
 }
 
+bool OutsideNativeSurface(float x,float y,uint32_t expectedToken){
+    if(!OutsideDismissible(expectedToken)||Current()!=expectedToken)return false;
+    uint8_t selected=0xff;
+    Rect bounds{};
+    if(!NativeTouchGeometryAt(x,y,expectedToken,selected,&bounds))return false;
+    // A point inside any item is never an outside-dismiss tap, even if a
+    // malformed or unusually sparse set of rectangles produced a narrow union.
+    if(selected!=0xff)return false;
+    return OutsideSurfaceAt(x,y,bounds)&&Current()==expectedToken;
+}
+
 void PublishRegions(uint32_t token,const Regions& regions){
     if(!token || Current()!=token)return;
     std::lock_guard<std::mutex> lock(regionMutex);
