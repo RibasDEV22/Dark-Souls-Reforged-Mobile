@@ -964,9 +964,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     /** Exact legacy Switch-style gamepad arrangement, scaled against the screen's short side. */
+    /** Legacy geometry copied from the Dec 29, 2026 TouchControls implementation. */
     private void layoutLegacyControls(int w, int h, float u) {
-        float fcx = w - 3.0f * u, fcy = h - 3.0f * u;
-        float d = 1.45f * u, fb = 1.3f * u;
+        // Face cluster: the historical layout used one shared anchor and per-button size factors.
+        float[] f = at("face", w - 3.0f * u, h - 3.0f * u);
+        final float fs = sz("face"), fcx = f[0], fcy = f[1];
+        final float d = 1.45f * u * fs, fb = 1.3f * u * fs;
         float[] p = at("dodge_run", fcx + d, fcy);
         place(A, p[0], p[1], fb * sz("dodge_run"), fb * sz("dodge_run"));
         p = at("interact", fcx, fcy + d);
@@ -979,6 +982,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         p = at("lock", w - 5.6f * u, h - 1.2f * u);
         place(R3, p[0], p[1], 1.3f * u * sz("lock"), 1.3f * u * sz("lock"));
 
+        // Legacy shoulder buttons are rectangular, with the original 2.4 x 1.1 unit proportions.
         final float sw = 2.4f * u, sh = 1.1f * u;
         p = at("parry", 1.7f * u, 1.0f * u);
         place(ZL, p[0], p[1], sw * sz("parry"), sh * sz("parry"));
