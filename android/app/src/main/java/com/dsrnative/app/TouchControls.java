@@ -1572,9 +1572,13 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         // Fullscreen menus and modal dialog panels also need a
                         // confirmation fallback when the guest does not publish
                         // a usable item rectangle for that point.
-                        boolean fullscreenTap=(mMenuToken&3)==3;
-                        boolean dialogTap=((mMenuToken>>>2)&3)==2;
-                        if(directSelection||fullscreenTap||dialogTap)
+                        int menuKind=mMenuToken&3;
+                        int menuProfile=(mMenuToken>>>2)&3;
+                        boolean menuSurface=menuKind==3 || (menuKind==2 && menuProfile!=0);
+                        // Tabs and grid panels are also native menu surfaces.
+                        // When a platform/device doesn't expose an item rectangle,
+                        // still forward confirm for the currently focused native item.
+                        if(directSelection||menuSurface)
                             pulseMenuButton(A,directSelection?45:0);
                     }
                     if(valid && mDrawerTracking) selectNativeMenuAt(e.getX(i),e.getY(i));
