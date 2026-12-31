@@ -234,6 +234,12 @@ void Observe(){
     // The title screen can keep a valid native item group while 0x43 pointer
     // mode is disabled. A live group is still menu ownership, not gameplay.
     Kind kind=Classify(state,overrideKnown,dialog!=0,activeGroup!=0xff);
+    // Keep the title screen's fullscreen ownership while a native confirmation
+    // or message box is layered over it. The transient dialog flag must not
+    // turn the entire title surface back into gameplay controls.
+    if(kind==Kind::Partial && priorKind==Kind::Fullscreen && activeGroup!=0xff &&
+       state.words[8]!=8 && !(state.words[9]>=1 && state.words[9]<=4))
+        kind=Kind::Fullscreen;
     // Signature uses presence of distinct dialog families, not selection indices.
     constexpr unsigned keys[]={2,3,0x15,0x13,0x165,0x3b,0x42,0x19,0x41,0x1a,0xb0,8,9,0x11,0x34};
     uint32_t sig=0;
