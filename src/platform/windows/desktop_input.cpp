@@ -175,7 +175,7 @@ dsr::input::PadState DesktopInput::Poll() {
             out.lx=x*mag;out.ly=y*mag;
         }
     }
-    button(VK_ESCAPE,kB);
+    button(VK_ESCAPE,kA);
     // Native menus on an unrecognized build may not publish a context.
     // These dedicated keyboard bindings still provide a confirm/back path.
     button(VK_RETURN,confirm);button(VK_BACK,cancel);
