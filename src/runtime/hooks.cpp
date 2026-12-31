@@ -448,9 +448,32 @@ void SetCameraProportional(bool on) {
 #endif
 }
 
+// Diagnostic only: collect non-camera action-vector pairs used by the game's native input layer.
+// This identifies the movement pair without guessing its index or changing the game's values.
+void ObserveNativeStickVector(int ix, int iy, float x, float y) {
+    if ((ix == 18 && iy == 19) || (ix == 19 && iy == 18) ||
+        ix < 0 || iy < 0 || ix > 63 || iy > 63 || !std::isfinite(x) || !std::isfinite(y) ||
+        std::hypot(x, y) < 0.08f) return;
+    static std::mutex mutex;
+    static std::map<uint32_t, std::chrono::steady_clock::time_point> last;
+    const uint32_t key = (uint32_t(ix) << 16) | uint32_t(iy);
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = last.find(key);
+    if (it == last.end()) {
+        if (last.size() >= 12) return;
+        it = last.emplace(key, std::chrono::steady_clock::time_point{}).first;
+    }
+    if (it->second.time_since_epoch().count() != 0 && now - it->second < std::chrono::milliseconds(1000))
+        return;
+    it->second = now;
+    LOGI("native-input", "active native stick-vector candidate: actions %d/%d = %.3f, %.3f", ix, iy, x, y);
+}
+
 uint64_t StickVector(const uint8_t* self, int ix, int iy) {
     const float* a = *reinterpret_cast<const float* const*>(*reinterpret_cast<const uint8_t* const*>(self + 8) + 32);
     const float x = a[ix], y = a[iy];
+    ObserveNativeStickVector(ix, iy, x, y);
     const float len = std::sqrt(x * x + y * y);
     float rx = 0.0f, ry = 0.0f;
     if (len > 0.37f && std::isfinite(len)) {
