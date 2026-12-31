@@ -1556,7 +1556,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 Button releasedButton = id >= 0 && id < 16 ? mOn[id] : null;
                 long attackHeldMs = id >= 0 && id < 16 && mAttackDownAt[id] != 0
                         ? android.os.SystemClock.uptimeMillis() - mAttackDownAt[id] : 0;
-                boolean lightAttackTap = releasedButton != null && "attack".equals(releasedButton.group)
+                boolean lightAttackTap = id >= 0 && id < 16 && mKind[id] == K_BUTTON
+                        && releasedButton != null && "attack".equals(releasedButton.group)
                         && attackHeldMs < ATTACK_HOLD_MS && (e.getFlags() & 0x20) == 0
                         && hit(e.getX(i), e.getY(i)) == releasedButton;
                 up(id);
@@ -1720,6 +1721,21 @@ public final class TouchControls extends View implements InputManager.InputDevic
         return best;
     }
 
+    private void armAttackHold(int id, Button b) {
+        if (id < 0 || id >= 16 || b == null || !"attack".equals(b.group)) return;
+        final long started = android.os.SystemClock.uptimeMillis();
+        mAttackDownAt[id] = started;
+        mAttackHeavy[id] = false;
+        mHandler.postDelayed(() -> {
+            if (mAttackDownAt[id] == started && mKind[id] == K_BUTTON
+                    && mOn[id] == b && mShown && !mEditing) {
+                mAttackHeavy[id] = true;
+                sendState();
+                invalidate();
+            }
+        }, ATTACK_HOLD_MS);
+    }
+
     private void down(int id, float x, float y) {
         if (id < 0 || id >= 16) return;
         mLastX[id] = x;
@@ -1732,19 +1748,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mKind[id] = isToggle(sLayout, b.group) ? K_ACTION : K_BUTTON;
             mOn[id] = b;
             b.pressCount++;
-            if ("attack".equals(b.group)) {
-                final long started = android.os.SystemClock.uptimeMillis();
-                mAttackDownAt[id] = started;
-                mAttackHeavy[id] = false;
-                mHandler.postDelayed(() -> {
-                    if (mAttackDownAt[id] == started && mKind[id] == K_BUTTON
-                            && mOn[id] == b && mShown && !mEditing) {
-                        mAttackHeavy[id] = true;
-                        sendState();
-                        invalidate();
-                    }
-                }, ATTACK_HOLD_MS);
-            }
+            armAttackHold(id, b);
         } else if (mStickPointer < 0 && onStick(x, y)) {
             mKind[id] = K_STICK;
             mStickPointer = id;
@@ -1807,6 +1811,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     if (mOn[id] != null) mOn[id].pressCount--;
                     mOn[id] = b;
                     if (b != null) b.pressCount++;
+                    mAttackDownAt[id] = 0;
+                    mAttackHeavy[id] = false;
+                    armAttackHold(id, b);
                 }
                 break;
             }
