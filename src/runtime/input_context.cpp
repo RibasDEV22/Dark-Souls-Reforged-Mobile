@@ -51,6 +51,89 @@ template<class T> bool Write(uintptr_t base,size_t size,uintptr_t p,const T& v) 
     return true;
     #endif
 }
+
+// Lookup the active native menu group exactly as FUN_7100488cdc does.
+// It is shared by routing (which decides ownership) and selection (which
+// commits the selected index), so partial overlays only capture real hitboxes.
+bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
+    selected=0xff;
+    if(!std::isfinite(x)||!std::isfinite(y)||x<0.f||y<0.f||x>1.f||y>1.f||
+       !token||Current()!=token||!Menu(token)||
+       !supported.load(std::memory_order_acquire))return false;
+
+    uintptr_t heap=0,manager=0,table=0,head=0;
+    size_t heapSize=0;
+    hle::os::GuestHeapRange(&heap,&heapSize);
+    if(!heap||!heapSize)return false;
+    if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,manager)||!manager||
+       !InRange(heap,heapSize,manager,0x140)||(manager&7))return false;
+
+    // The pointer selector is active only while the game's native 0x43 mode is
+    // enabled. Its byte-sized group is set by FUN_7100486c1c for the current UI.
+    uint32_t pointerMode=0;
+    uint8_t group=0xff;
+    if(!Read(heap,heapSize,manager+0x13c,pointerMode)||pointerMode==0||
+       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,group)||group==0xff)return false;
+
+    if(!Read(moduleBase,moduleSize,moduleBase+0x2301308,table)||!table||
+       !InRange(heap,heapSize,table,0x18)||(table&7)||
+       !Read(heap,heapSize,table,head))return false;
+
+    uintptr_t groupNode=head;
+    for(size_t groups=0;groupNode&&groups<128;groups++){
+        if(!InRange(heap,heapSize,groupNode,0x20)||(groupNode&7))return false;
+        uintptr_t nextGroup=0,items=0;
+        uint8_t groupId=0xff;
+        if(!Read(heap,heapSize,groupNode,nextGroup)||
+           !Read(heap,heapSize,groupNode+8,groupId)||
+           !Read(heap,heapSize,groupNode+16,items))return false;
+        if(groupId==group){
+            uintptr_t itemNode=items;
+            for(size_t itemCount=0;itemNode&&itemCount<256;itemCount++){
+                if(!InRange(heap,heapSize,itemNode,0x30)||(itemNode&7))return false;
+                uintptr_t nextItem=0;
+                uint8_t itemId=0xff;
+                uint64_t minPair=0,maxPair=0;
+                if(!Read(heap,heapSize,itemNode,nextItem)||
+                   !Read(heap,heapSize,itemNode+8,itemId)||
+                   !Read(heap,heapSize,itemNode+16,minPair)||
+                   !Read(heap,heapSize,itemNode+24,maxPair))return false;
+
+                float left=0,top=0,right=0,bottom=0;
+                std::memcpy(&left,&minPair,sizeof(float));
+                std::memcpy(&top,reinterpret_cast<const uint8_t*>(&minPair)+4,sizeof(float));
+                std::memcpy(&right,&maxPair,sizeof(float));
+                std::memcpy(&bottom,reinterpret_cast<const uint8_t*>(&maxPair)+4,sizeof(float));
+                // The native helper returns a signed char; 0x80..0xff are
+                // negative/sentinel IDs and are not selectable items.
+                if(itemId<0x80&&std::isfinite(left)&&std::isfinite(top)&&
+                   std::isfinite(right)&&std::isfinite(bottom)&&
+                   TouchRectContains(x,y,left,top,right,bottom)){
+                    selected=itemId;
+                    break;
+                }
+                itemNode=nextItem;
+            }
+            break;
+        }
+        groupNode=nextGroup;
+    }
+    if(selected==0xff||Current()!=token)return false;
+
+    // Recheck native ownership after traversing heap-linked menu nodes.
+    uintptr_t managerAgain=0,tableAgain=0;
+    uint32_t modeAgain=0;
+    uint8_t groupAgain=0xff;
+    if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,managerAgain)||managerAgain!=manager||
+       !Read(heap,heapSize,manager+0x13c,modeAgain)||modeAgain==0||
+       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,groupAgain)||groupAgain!=group||
+       !Read(moduleBase,moduleSize,moduleBase+0x2301308,tableAgain)||tableAgain!=table||
+       Current()!=token){
+        selected=0xff;
+        return false;
+    }
+    return true;
+}
 void Publish(Kind kind,uint32_t sig,unsigned reason,uint32_t now,Navigation nav=Navigation::Adaptive){
     if(kind!=priorKind || sig!=priorSignature || nav!=priorNav){
         serial=(serial+1)&0x07ffffff;
@@ -150,6 +233,9 @@ uint32_t Route(float x,float y){
     // the world remain gameplay input.
     if(navigation==Navigation::Dialog)return DialogTouchZone(x,y)?token:0;
 
+    uint8_t nativeTarget=0xff;
+    if(NativeTouchTargetAt(x,y,token,nativeTarget))return token;
+
     std::lock_guard<std::mutex> lock(regionMutex);
     if(Current()!=token)return 0;
     if(regionToken==token && Fresh(Now(),regionTime) && regionSnapshot.count)
@@ -165,82 +251,12 @@ uint32_t Route(float x,float y){
 // We mirror only the memory-safe lookup and publish that existing one-byte
 // selection channel; no menu structures are allocated or rewritten.
 bool SelectTouchTarget(float x,float y,uint32_t expectedToken){
-    if(!std::isfinite(x)||!std::isfinite(y)||x<0.f||y<0.f||x>1.f||y>1.f||
-       !expectedToken||Current()!=expectedToken||!Menu(expectedToken))return false;
-    const uint32_t token=expectedToken;
-    if(!supported.load(std::memory_order_acquire))return false;
-
-    uintptr_t heap=0,manager=0,table=0,head=0;
-    size_t heapSize=0;
-    hle::os::GuestHeapRange(&heap,&heapSize);
-    if(!heap||!heapSize)return false;
-    if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,manager)||!manager||
-       !InRange(heap,heapSize,manager,0x140)||(manager&7))return false;
-
-    // The pointer selector is active only while the game's native 0x43 mode is
-    // enabled. Its byte-sized group is set by FUN_7100486c1c for the current UI.
-    uint32_t pointerMode=0;
-    uint8_t group=0xff;
-    if(!Read(heap,heapSize,manager+0x13c,pointerMode)||pointerMode==0||
-       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,group)||group==0xff)return false;
-
-    if(!Read(moduleBase,moduleSize,moduleBase+0x2301308,table)||!table||
-       !InRange(heap,heapSize,table,0x18)||(table&7)||
-       !Read(heap,heapSize,table,head))return false;
-
-    uintptr_t groupNode=head;
     uint8_t selected=0xff;
-    for(size_t groups=0;groupNode&&groups<128;groups++){
-        if(!InRange(heap,heapSize,groupNode,0x20)||(groupNode&7))return false;
-        uintptr_t nextGroup=0,items=0;
-        uint8_t groupId=0xff;
-        if(!Read(heap,heapSize,groupNode,nextGroup)||
-           !Read(heap,heapSize,groupNode+8,groupId)||
-           !Read(heap,heapSize,groupNode+16,items))return false;
-        if(groupId==group){
-            uintptr_t itemNode=items;
-            for(size_t itemCount=0;itemNode&&itemCount<256;itemCount++){
-                if(!InRange(heap,heapSize,itemNode,0x30)||(itemNode&7))return false;
-                uintptr_t nextItem=0;
-                uint8_t itemId=0xff;
-                uint64_t minPair=0,maxPair=0;
-                if(!Read(heap,heapSize,itemNode,nextItem)||
-                   !Read(heap,heapSize,itemNode+8,itemId)||
-                   !Read(heap,heapSize,itemNode+16,minPair)||
-                   !Read(heap,heapSize,itemNode+24,maxPair))return false;
-                float left=0,top=0,right=0,bottom=0;
-                std::memcpy(&left,&minPair,sizeof(float));
-                std::memcpy(&top,reinterpret_cast<const uint8_t*>(&minPair)+4,sizeof(float));
-                std::memcpy(&right,&maxPair,sizeof(float));
-                std::memcpy(&bottom,reinterpret_cast<const uint8_t*>(&maxPair)+4,sizeof(float));
-                // The native helper returns a signed char; IDs 0x80..0xff are
-                // sentinels/negative and therefore cannot become selected rows.
-                if(itemId<0x80&&std::isfinite(left)&&std::isfinite(top)&&
-                   std::isfinite(right)&&std::isfinite(bottom)&&
-                   TouchRectContains(x,y,left,top,right,bottom)){
-                    selected=itemId;
-                    break;
-                }
-                itemNode=nextItem;
-            }
-            break;
-        }
-        groupNode=nextGroup;
-    }
-    if(selected==0xff||Current()!=token)return false;
-
-    // Recheck the active selector and group after the potentially long walk.
-    uintptr_t managerAgain=0,tableAgain=0;
-    uint32_t modeAgain=0;
-    uint8_t groupAgain=0xff;
-    if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,managerAgain)||managerAgain!=manager||
-       !Read(heap,heapSize,manager+0x13c,modeAgain)||modeAgain==0||
-       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,groupAgain)||groupAgain!=group||
-       !Read(moduleBase,moduleSize,moduleBase+0x2301308,tableAgain)||tableAgain!=table||
-       Current()!=token)return false;
-
-    // Mirror the original FUN_7100486c80 write: only the pending item index
-    // changes. The game's own update loop applies it to the current menu.
+    if(!NativeTouchTargetAt(x,y,expectedToken,selected))return false;
+    // The shared lookup has already revalidated table/group/context. Recheck
+    // the context once more immediately before publishing the original game
+    // selection byte, so a screen transition cannot consume a stale target.
+    if(Current()!=expectedToken)return false;
     return Write(moduleBase,moduleSize,moduleBase+0x1b13940,selected);
 }
 
