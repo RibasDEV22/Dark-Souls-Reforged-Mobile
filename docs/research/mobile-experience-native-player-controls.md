@@ -90,3 +90,32 @@ Relevant confirmed pseudocode:
 Do not translate Xbox button names or layouts into DSRM. Keep all touch intents expressed with the game's Nintendo Switch semantics and the existing `nn::hid` bit definitions only while the legacy Npad path is in use. For the native route, each touch intent (movement, light/heavy attack, dodge/run, interact, quick item, guard, parry, lock-on and item cycling) still needs its actual player-side consumer and verified call context identified. The AI-goal labels above are explicitly excluded.
 
 The supplied `main.gzf` is a Ghidra project artifact; the decompiled `main.c` and metadata `main.xml` provide the directly inspected evidence recorded here. No speculative player function call or guessed action index was added. No build or device test was run.
+
+
+## Logical button-state evidence (Switch 1.0.0)
+
+The matching `main.c` export also identifies a generic logical-action bit query:
+
+- `main+0x69a240` (`FUN_710069a240`) accepts an input-context pointer and an unsigned action index, then returns the selected bit from a 32-bit-word bitset. Its decompiled logic is equivalent to:
+
+  ```cpp
+  bool active = (words[index >> 5] & (1u << (index & 31))) != 0;
+  ```
+
+- This is a state getter, not a command dispatcher. The bit index alone does not identify an action name or prove a player-control entry point.
+- The decompilation shows wrapper functions querying indices in groups including `0x3B–0x45`, `0x4C–0x5C`, `0x69–0x70` and `0x71–0x84`. Many wrappers also check global input-enable flags, menu/world state, or other conditions before returning a value. These numeric IDs must not be assigned labels such as attack, dodge, interact or parry without runtime correlation.
+- `FUN_7100691d4c` can substitute random results for a subset of IDs when the game's “Randomize play input” flag is enabled. Any future diagnostic correlation must therefore be done with that mode off.
+- `FUN_7100691e2c` sums the logical bits `0x69–0x70`. Its caller `FUN_7100318900` also reads the analog vector pair `0x14/0x15` and applies magnitude thresholds. The evidence does not identify this combination as the player's movement input; it remains an unidentified input-consumer path.
+- The vector pair `0x11/0x10` is also consumed by separate helpers, but neither that pair nor `0x14/0x15` is confirmed as the character movement joystick. Keep the camera's existing `0x12/0x13` (18/19) route independent.
+
+### Nintendo HID mapping currently implemented by DSRM
+
+The current `src/hle/input.h` enum matches the Nintendo `nn::hid::NpadButton` bit positions. It defines A/B/X/Y at bits 0–3; left/right stick press at 4–5; L/R at 6–7; ZL/ZR at 8–9; Plus/Minus at 10–11; and Left/Up/Right/Down at 12–15. `hid.cpp::FillNpad()` then reports the merged state through the Nintendo Npad state layout.
+
+Those are Nintendo button bit definitions for the existing Npad transport. They are **not** a proven mapping from Npad buttons to the decompiled logical-action indices above. Do not convert them to Xbox labels or assume the action IDs follow their bit values. The physical `SetPad()` input path must remain intact while a separate touch-native path is developed.
+
+### Diagnostic gate before adding another hook
+
+The XML records `FUN_710069a240` as a short function at `main+0x69a240` with the signature shown above, but it does not include the machine instructions needed to validate a hook prologue. The pseudocode and function address alone are insufficient to safely install a replacement. Before adding a runtime observer for active logical-action bits, obtain the matching 1.0.0 NSO bytes or a Ghidra disassembly of that exact function, then validate the hook pattern and call context. The existing `StickVector` prologue check is specific to that different function and cannot be reused here.
+
+No player-control function, action-index mapping, or safe guest-call ABI has been established from this evidence. No gameplay source code was changed and no build or device test was run.
