@@ -26,6 +26,14 @@ int main(){
     auto encoded=Encode(23,Kind::Partial,Navigation::Dialog);
     assert(Type(encoded)==Kind::Partial&&NavigationOf(encoded)==Navigation::Dialog);
     assert(!ValidGesture(encoded,Encode(23,Kind::Partial,Navigation::Tabs)));
+    assert(!MajorUi(Encode(24,Kind::Partial,Navigation::Dialog)));
+    assert(MajorUi(Encode(24,Kind::Partial,Navigation::Tabs)));
+    assert(MajorUi(Encode(24,Kind::Partial,Navigation::Grid)));
+    assert(MajorUi(Encode(24,Kind::Fullscreen,Navigation::Adaptive)));
+    assert(DialogTouchZone(.5f,.8f));
+    assert(DialogTouchZone(.02f,.70f));
+    assert(!DialogTouchZone(.5f,.55f));
+    assert(!DialogTouchZone(.99f,.8f));
     Regions hud,menu;
     hud.Add({.01f,.01f,.30f,.07f});
     menu.Add({.01f,.01f,.30f,.07f});menu.Add({.5f,.2f,.9f,.7f});
