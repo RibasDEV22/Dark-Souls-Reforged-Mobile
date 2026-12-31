@@ -63,6 +63,7 @@ This should identify candidate logical vectors during controlled gameplay moveme
 - Confirmed: touch joystick still flows through virtual Npad.
 - Confirmed: camera touch is separately implemented.
 - Added: non-invasive native action-vector discovery logs.
+- Added: a Switch 1.0.0-only logical-action bit observer at `main+0x69a240`; it mirrors the game's bit test and logs each active index once. This is source-level instrumentation only until built and device-tested.
 - Not done: direct player movement calls, direct button action calls, Npad bypass for touch gameplay, build validation or device testing.
 
 Do not implement a speculative position write, guessed action index, guessed function offset, or unverified guest-call signature to make the feature appear complete.
@@ -114,8 +115,10 @@ The current `src/hle/input.h` enum matches the Nintendo `nn::hid::NpadButton` bi
 
 Those are Nintendo button bit definitions for the existing Npad transport. They are **not** a proven mapping from Npad buttons to the decompiled logical-action indices above. Do not convert them to Xbox labels or assume the action IDs follow their bit values. The physical `SetPad()` input path must remain intact while a separate touch-native path is developed.
 
-### Diagnostic gate before adding another hook
+### Diagnostic hook status
 
-The XML records `FUN_710069a240` as a short function at `main+0x69a240` with the signature shown above, but it does not include the machine instructions needed to validate a hook prologue. The pseudocode and function address alone are insufficient to safely install a replacement. Before adding a runtime observer for active logical-action bits, obtain the matching 1.0.0 NSO bytes or a Ghidra disassembly of that exact function, then validate the hook pattern and call context. The existing `StickVector` prologue check is specific to that different function and cannot be reused here.
+`src/runtime/hooks.cpp` now contains `NativeLogicalActionBit` and `InstallNativeActionObserver`. The observer is gated by the 1.0.0 Build ID prefix `5a797a3a5da6c4f3468cb7c84e4dde63` and targets `main+0x69a240`. It mirrors the decompiled bitset read, returns the same boolean, and logs each active index through `0xff` only once per process. It does not set bits, inject input, or call gameplay actions. The hook is not installed on other game builds.
 
-No player-control function, action-index mapping, or safe guest-call ABI has been established from this evidence. No gameplay source code was changed and no build or device test was run.
+This is a full-function replacement via the existing `Module::HookFunction` mechanism, not a call-site redirect and not the `StickVector` prologue hook. The uploaded XML gives the function entry, 0x28-byte range and AAPCS64 argument types; the hook's safety therefore depends on the exact Switch 1.0.0 Build ID matching the supplied Ghidra export. The function's original bytes are not checked at runtime. A mismatch in build identity skips installation.
+
+No player-control function, semantic action-index mapping, or safe guest-call ABI has been established. This observer still needs a successful build and controlled device testing before its runtime logs can be relied on. Direct touch-native movement/actions, Npad bypass for touch gameplay, build validation and device testing remain unfinished.
