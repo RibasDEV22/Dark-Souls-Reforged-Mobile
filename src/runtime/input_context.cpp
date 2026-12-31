@@ -181,7 +181,7 @@ bool SelectTouchTarget(float x,float y){
     uint32_t pointerMode=0;
     uint8_t group=0xff;
     if(!Read(heap,heapSize,manager+0x13c,pointerMode)||pointerMode==0||
-       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,group)||group==0xff)return false;
+       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,group)||group>5)return false;
 
     if(!Read(moduleBase,moduleSize,moduleBase+0x2301308,table)||!table||
        !InRange(heap,heapSize,table,0x18)||(table&7)||
