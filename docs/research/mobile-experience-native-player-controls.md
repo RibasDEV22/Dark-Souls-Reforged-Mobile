@@ -175,3 +175,17 @@ The StickVector replacement at main+0x69a058 observes the requested index pair a
 4. If runtime logging is later added to the existing map-getter replacements, log each entry once during initialization (index plus raw fields), with a strict cap and no mutation beyond the current camera behavior. This can reveal the table structure, but semantic labels still require controlled physical-input correlation.
 
 No source behavior was changed by this research note. The mapping getters are evidence for a better investigation path, not authorization to inject values or call guessed functions.
+
+
+## Follow-up: deeper classification of the 0x5B / 0x5C locomotion predicates
+
+The Library copy of the matching main.c export was searched and the relevant pseudocode ranges were read directly. This adds detail to the earlier callsite classification, but still does not provide semantic button names.
+
+- The enclosing update routine is FUN_71002be8a0 (main+0x2be8a0; main.c around line 473279). Its body repeatedly calls the two wrappers while updating state fields and timers on param_2, using movement-related float magnitudes and character-state checks.
+- FUN_7100691388 (main+0x691388) and FUN_7100691410 (main+0x691410) share the same outer gates: FUN_7100581258() must satisfy (result & 0x7ffff77f) == 0; DAT_7101b398c0 must be nonzero; and, when DAT_71022c25e8 is non-null, the float at DAT_71022c25e8 + 0xc1c must be <= 0. Only then does the wrapper query logical action 0x5B or 0x5C through FUN_710069a240.
+- In FUN_71002be8a0, 0x5B is consulted repeatedly around movement-magnitude thresholds and timer/flag updates. 0x5C is checked in a nearby branch that starts a timer and sets a state flag when the movement magnitudes are small enough. This supports the conclusion that the two IDs are related locomotion-state predicates, not arbitrary menu actions.
+- The code still does not reveal whether either ID means sprint, dodge, walk mode, or another movement modifier. The state machine's gates mean that an input may be physically held while the wrapper returns false because gameplay/status conditions are not satisfied.
+
+The same export also shows FUN_71008211fc immediately before FUN_7100821218. It derives the logical-action mapping table's entry count from its begin/end pointers and a 0x1c-byte record stride. FUN_7100821218 itself only copies the seven fields of the selected record to output pointers. This further confirms that the function is a table getter, not an action dispatcher. The next static pass should trace the caller and table construction/population rather than treating the getter as a control API.
+
+These details are static decompilation evidence only. Runtime correlation is still required before assigning semantic labels or designing a native injection route.
