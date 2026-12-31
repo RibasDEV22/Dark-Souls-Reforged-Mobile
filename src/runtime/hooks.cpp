@@ -621,9 +621,9 @@ static void InstallSwipeCamera(Runtime& rt, const GameBuild& b) {
 // getter with an equivalent read plus bounded diagnostics; it does not route
 // touch input or alter the physical Npad path.
 void InstallNativeActionObserver(Runtime& rt) {
-    constexpr char kSwitch100BuildId[] = "5a797a3a5da6c4f3468cb7c84e4dde63";
+    constexpr char kSwitch100BuildId[] = "5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000";
     constexpr uint64_t kLogicalActionBitGetter = 0x69a240;
-    if (rt.main_nso.build_id_hex.rfind(kSwitch100BuildId, 0) != 0) return;
+    if (rt.main_nso.build_id_hex != kSwitch100BuildId) return;
     if (rt.main.Patched(kLogicalActionBitGetter, 16)) {
         LOGW("hooks", "native logical action observer skipped: target range is already patched");
         return;
