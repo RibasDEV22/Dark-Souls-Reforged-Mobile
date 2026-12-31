@@ -212,7 +212,7 @@ void Observe(){
     uint32_t pointerMode=0;
     uint8_t activeGroup=0xff;
     if(!Read(heap,heapSize,manager+0x13c,pointerMode) ||
-       (pointerMode && !Read(moduleBase,moduleSize,moduleBase+0x23011d8,activeGroup))){
+       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,activeGroup)){
         Publish(Kind::Unknown,0,3,now);return;
     }
     bool overrideKnown=Read(moduleBase,moduleSize,moduleBase+0x2309700,ov)&&ov&&
@@ -223,7 +223,7 @@ void Observe(){
     if(overrideKnown && (!Read(moduleBase,moduleSize,moduleBase+0x2309700,again)||again!=ov)){
         Publish(Kind::Unknown,0,5,now);return;
     }
-    if(pointerMode){
+    {
         uint32_t modeAgain=0;
         uint8_t groupAgain=0xff;
         if(!Read(heap,heapSize,manager+0x13c,modeAgain)||modeAgain!=pointerMode||
@@ -231,7 +231,9 @@ void Observe(){
             Publish(Kind::Unknown,0,5,now);return;
         }
     }
-    Kind kind=Classify(state,overrideKnown,dialog!=0,pointerMode!=0&&activeGroup!=0xff);
+    // The title screen can keep a valid native item group while 0x43 pointer
+    // mode is disabled. A live group is still menu ownership, not gameplay.
+    Kind kind=Classify(state,overrideKnown,dialog!=0,activeGroup!=0xff);
     // Signature uses presence of distinct dialog families, not selection indices.
     constexpr unsigned keys[]={2,3,0x15,0x13,0x165,0x3b,0x42,0x19,0x41,0x1a,0xb0,8,9,0x11,0x34};
     uint32_t sig=0;
@@ -239,7 +241,7 @@ void Observe(){
         for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)
             if(state.words[keys[i]])sig|=1u<<i;
         if(dialog)sig|=1u<<15;
-        if(pointerMode)sig|=(uint32_t(activeGroup)<<16);
+        if(activeGroup!=0xff)sig|=(uint32_t(activeGroup)<<16);
     }
     if(developer.load(std::memory_order_relaxed) && (kind!=priorKind||sig!=priorSignature))
         LOGI("input-context","focus=%u signature=%x start=%u talk=%u gesture=%u",unsigned(kind),sig,state.words[8],state.words[9],state.words[0x34]);
