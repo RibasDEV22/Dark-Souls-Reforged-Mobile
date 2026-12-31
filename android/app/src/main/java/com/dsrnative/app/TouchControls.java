@@ -45,7 +45,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             DOWN = 1 << 15;
     private static final int TOGGLE_MODE = 3;  // index of the mode in a layout entry
 
-    static native void nativeState(int buttons, float lx, float ly, float rx, float ry, int menuButtons, int menuToken);
+    static native void nativeState(int buttons, float lx, float ly, float rx, float ry, int menuButtons, int menuToken, boolean legacyMode);
     static native int nativeContext();
     static native int nativeRoute(float x,float y);
     static native boolean nativeTouchSelect(float x,float y,int contextToken);
@@ -2129,7 +2129,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             else if(mMenuFinger>=0&&!mMenuFingerCancelled || mMenuDynamics.active())
                 token=mMenuToken;
         }
-        nativeState(bits, lx, ly, rx, ry, menuBits, token);
+        nativeState(bits, lx, ly, rx, ry, menuBits, token, !sMobileExperience);
     }
 
     // ---- drawing --------------------------------------------------------------------------------------------
