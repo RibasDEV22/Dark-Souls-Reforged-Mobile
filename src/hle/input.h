@@ -23,6 +23,7 @@ void SetPad(const PadState& s);
 // Touch controls (merged with the controller): buttons held and the on-screen sticks (-1..1, +y = up).
 void SetTouch(uint64_t buttons, float lx, float ly, float rx, float ry,
               uint64_t menuButtons=0, uint32_t menuToken=0);
+void SetTouchLegacyMode(bool enabled);
 // touch_camera_mode = swipe; true while it is (the touch right stick is non-zero in that mode).
 void SetTouchSwipe(bool on);
 bool TouchSwipeActive();
