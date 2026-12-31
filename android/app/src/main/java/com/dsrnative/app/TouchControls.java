@@ -74,7 +74,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     /** Groups that can be moved, in settings.txt. */
     static final String[] GROUPS = {"face", "dpad", "stick", "zl", "l", "zr", "r", "minus", "plus", "l3", "lock",
             "a", "b", "x", "y", "dpad_up", "dpad_down", "dpad_left", "dpad_right",
-            "attack", "dodge_run", "interact", "quick_item", "defend", "parry"};
+            "attack", "dodge_run", "interact", "quick_item", "defend", "parry", "alternate"};
 
     /** Size factors a group can have (layout editor: pinch, or - / +). */
     static final float SIZE_MIN = 0.5f, SIZE_MAX = 2.0f, SIZE_STEP = 0.1f;
@@ -209,7 +209,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     static final String SKIN_DEFAULT = "dark_souls", SKIN_CLASSIC = "classic";
     static final String[] SKIN_IMAGES = {"a", "b", "x", "y", "l", "r", "zl", "zr", "minus", "plus", "l3", "lock",
             "dpad_up", "dpad_down", "dpad_left", "dpad_right", "stick_base", "stick_nub", "ring",
-            "attack", "dodge_run", "interact", "quick_item", "defend", "parry"};
+            "attack", "dodge_run", "interact", "quick_item", "defend", "parry", "alternate"};
     /** The images of the skin in use (name -> bitmap); empty: the plain shapes. */
     private static volatile Map<String, Bitmap> sSkin = new HashMap<>();
     private static volatile Bitmap sSessionMenuIcon;
@@ -317,8 +317,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
         switch (bit) {
             case A: return "dodge_run";
             case B: return "interact";
-            case X: return "quick_item";
-            case Y: return "y";
+            case X: return "alternate";
+            case Y: return "quick_item";
             case L: return "defend";
             case R: return "attack";
             case ZL: return "parry";
@@ -685,7 +685,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mText.setFakeBoldText(true);
         mButtons.add(new Button("", A, true, "dodge_run"));
         mButtons.add(new Button("", B, true, "interact"));
-        mButtons.add(new Button("", X, true, "quick_item"));
+        mButtons.add(new Button("", Y, true, "quick_item"));
+        mButtons.add(new Button("", X, true, "alternate"));
         mButtons.add(new Button("", L, true, "defend"));
         mButtons.add(new Button("", ZL, true, "parry"));
         mButtons.add(new Button("", R, true, "attack"));
@@ -886,26 +887,29 @@ public final class TouchControls extends View implements InputManager.InputDevic
         // arranged around it as a balanced arc. Lock-on sits separately below-left.
         // Coordinates are relative to the short screen side, so spacing scales with resolution.
         float[] p = at("attack", w - 2.8f * u, h - 3.0f * u);
-        place(R, p[0], p[1], 1.55f * u * sz("attack"), 1.55f * u * sz("attack"));
+        place(R, p[0], p[1], 1.7825f * u * sz("attack"), 1.7825f * u * sz("attack"));
 
-        p = at("defend", w - 2.8f * u, h - 5.2f * u);
-        place(L, p[0], p[1], 1.10f * u * sz("defend"), 1.10f * u * sz("defend"));
+        p = at("defend", w - 2.8f * u, h - 4.85f * u);
+        place(L, p[0], p[1], 1.265f * u * sz("defend"), 1.265f * u * sz("defend"));
 
-        p = at("dodge_run", w - 1.1f * u, h - 4.15f * u);
-        place(A, p[0], p[1], 1.10f * u * sz("dodge_run"), 1.10f * u * sz("dodge_run"));
+        p = at("dodge_run", w - 1.25f * u, h - 3.95f * u);
+        place(A, p[0], p[1], 1.265f * u * sz("dodge_run"), 1.265f * u * sz("dodge_run"));
 
-        p = at("parry", w - 1.1f * u, h - 1.85f * u);
-        place(ZL, p[0], p[1], 1.10f * u * sz("parry"), 1.10f * u * sz("parry"));
+        p = at("parry", w - 1.25f * u, h - 2.05f * u);
+        place(ZL, p[0], p[1], 1.265f * u * sz("parry"), 1.265f * u * sz("parry"));
 
-        p = at("quick_item", w - 4.5f * u, h - 1.85f * u);
-        place(X, p[0], p[1], 1.10f * u * sz("quick_item"), 1.10f * u * sz("quick_item"));
+        p = at("quick_item", w - 4.25f * u, h - 2.05f * u);
+        place(Y, p[0], p[1], 1.265f * u * sz("quick_item"), 1.265f * u * sz("quick_item"));
 
-        p = at("interact", w - 4.5f * u, h - 4.15f * u);
-        place(B, p[0], p[1], 1.00f * u * sz("interact"), 1.00f * u * sz("interact"));
+        p = at("interact", w - 4.25f * u, h - 3.95f * u);
+        place(B, p[0], p[1], 1.15f * u * sz("interact"), 1.15f * u * sz("interact"));
 
-        // Lock-on is intentionally detached from the combat arc and kept above the HUD edge.
-        p = at("lock", w - 6.0f * u, h - 0.9f * u);
-        place(R3, p[0], p[1], 1.20f * u * sz("lock"), 1.20f * u * sz("lock"));
+        p = at("alternate", w - 2.8f * u, h - 1.15f * u);
+        place(X, p[0], p[1], 1.265f * u * sz("alternate"), 1.265f * u * sz("alternate"));
+
+        // Lock-on is placed just left of the main action cluster, clear of the screen edge.
+        p = at("lock", w - 5.55f * u, h - 1.45f * u);
+        place(R3, p[0], p[1], 1.38f * u * sz("lock"), 1.38f * u * sz("lock"));
         // Minus / plus at the top centre.
         p = at("minus", w / 2f - 1.3f * u, 0.9f * u);
         place(MINUS, p[0], p[1], 1.0f * u * sz("minus"), 1.0f * u * sz("minus"));
