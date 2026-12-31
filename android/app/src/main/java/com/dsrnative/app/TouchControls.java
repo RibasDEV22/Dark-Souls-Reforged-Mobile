@@ -49,6 +49,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     static native int nativeContext();
     static native int nativeRoute(float x,float y);
     static native boolean nativeTouchSelect(float x,float y,int contextToken);
+    static native boolean nativeTouchOutside(float x,float y,int contextToken);
     static native void nativeVisible(boolean visible);
     static native void nativeLog(String text);  // a line for our log (diagnostics)
 
@@ -1346,6 +1347,14 @@ public final class TouchControls extends View implements InputManager.InputDevic
             return false;
         }
     }
+    private boolean outsideNativeMenuAt(float x,float y) {
+        if(getWidth()<=0 || getHeight()<=0)return false;
+        try {
+            return nativeTouchOutside(x/getWidth(),y/getHeight(),mMenuToken);
+        } catch(UnsatisfiedLinkError ignored) {
+            return false;
+        }
+    }
 
     private int guestContext() {
         try { return nativeContext(); }
@@ -1605,8 +1614,17 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         int menuKind=mMenuToken&3;
                         int menuProfile=(mMenuToken>>>2)&3;
                         boolean dialogFallback=menuKind==2 && menuProfile==2;
-                        if(directSelection||dialogFallback)
+                        if(directSelection||dialogFallback) {
                             pulseMenuButton(B,directSelection?45:0);
+                        } else if(!directSelection &&
+                                outsideNativeMenuAt(mMenuStartX,mMenuStartY) &&
+                                outsideNativeMenuAt(e.getX(i),e.getY(i))) {
+                            // A deliberate tap that starts and ends clearly
+                            // outside a verified full-screen panel means Back.
+                            // Requiring both points outside prevents a short
+                            // drag from a menu item from dismissing the screen.
+                            pulseMenuButton(A);
+                        }
                     }
                     if(valid && mDrawerTracking) selectNativeMenuAt(e.getX(i),e.getY(i));
                     mMenuDynamics.end(now);
