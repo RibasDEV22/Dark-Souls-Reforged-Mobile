@@ -35,12 +35,32 @@ constexpr bool MajorUi(uint32_t token) {
     return kind==Kind::Fullscreen || (kind==Kind::Partial && FullSurface(NavigationOf(token)));
 }
 // Dialogs are rendered along the lower edge in the Switch 1.0.0 UI.
-// Keep the hit target narrow so the rest of the world remains available for camera swipes.
+// A wider activation band is easier to reach while leaving the upper world available.
 constexpr bool DialogTouchZone(float x,float y) {
-    return x>=0.02f && x<=0.98f && y>=0.70f && y<=0.99f;
+    return x>=0.015f && x<=0.985f && y>=0.67f && y<=0.995f;
 }
 constexpr bool TouchRectContains(float x,float y,float left,float top,float right,float bottom) {
     return x>=left && x<=right && y>=top && y<=bottom;
+}
+constexpr float TouchRectSlopX(float left,float right) {
+    return std::min(0.035f,std::max(0.012f,(right-left)*0.10f));
+}
+constexpr float TouchRectSlopY(float top,float bottom) {
+    return std::min(0.035f,std::max(0.014f,(bottom-top)*0.10f));
+}
+constexpr bool TouchRectContainsExpanded(float x,float y,float left,float top,float right,float bottom) {
+    if(right<left || bottom<top)return false;
+    const float sx=TouchRectSlopX(left,right), sy=TouchRectSlopY(top,bottom);
+    return x>=left-sx && x<=right+sx && y>=top-sy && y<=bottom+sy;
+}
+constexpr float TouchRectDistanceSquared(float x,float y,float left,float top,float right,float bottom) {
+    const float dx=x<left?left-x:(x>right?x-right:0.f);
+    const float dy=y<top?top-y:(y>bottom?y-bottom:0.f);
+    return dx*dx+dy*dy;
+}
+constexpr float TouchRectCenterDistanceSquared(float x,float y,float left,float top,float right,float bottom) {
+    const float dx=x-(left+right)*0.5f, dy=y-(top+bottom)*0.5f;
+    return dx*dx+dy*dy;
 }
 constexpr uint32_t Encode(uint32_t serial,Kind kind,Navigation nav){
     return ((serial&0x07ffffffu)<<4)|(uint32_t(nav)<<2)|uint32_t(kind);
@@ -48,10 +68,16 @@ constexpr uint32_t Encode(uint32_t serial,Kind kind,Navigation nav){
 constexpr bool Menu(uint32_t token) { return Type(token)==Kind::Partial || Type(token)==Kind::Fullscreen; }
 constexpr bool Fresh(uint32_t now,uint32_t then) { return uint32_t(now-then)<=250; }
 constexpr bool ValidGesture(uint32_t token,uint32_t owner) { return Menu(token)&&token==owner; }
-constexpr bool SuppressCamera(uint32_t token,uint32_t owner) {
-    // Fullscreen and large tab/grid menus suppress camera even between
-    // gesture samples; partial dialogues suppress it only for their owner.
-    return MajorUi(token) || ValidGesture(token,owner);
+constexpr bool TouchGameplayInputAllowed(uint32_t token) {
+    const Kind kind=Type(token);
+    // Partial panels own only their hit regions. Fullscreen and tab/grid
+    // surfaces cover the game and therefore keep virtual gameplay buttons off.
+    return kind==Kind::Gameplay || (kind==Kind::Partial && !MajorUi(token));
+}
+constexpr bool SuppressCamera(uint32_t token,uint32_t /*owner*/) {
+    // A menu finger in a partial panel must not disable a second finger's
+    // camera input. Only visually full-surface interfaces suppress the camera.
+    return MajorUi(token);
 }
 struct Rect { float l=0,t=0,r=0,b=0;
     bool Contains(float x,float y) const { return x>=l && x<=r && y>=t && y<=b; }
@@ -73,7 +99,10 @@ struct Regions {
         if(count<rects.size()) rects[count++]=a;
     }
     bool Hit(float x,float y) const {
-        for(size_t i=0;i<count;i++) if(rects[i].Contains(x,y)) return true;
+        for(size_t i=0;i<count;i++) {
+            const Rect& r=rects[i];
+            if(TouchRectContainsExpanded(x,y,r.l,r.t,r.r,r.b)) return true;
+        }
         return false;
     }
 };

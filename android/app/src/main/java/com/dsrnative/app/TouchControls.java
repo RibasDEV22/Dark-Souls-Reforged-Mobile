@@ -1354,6 +1354,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
         if (mRStickPointer<0 && mSwipeRX==0 && mSwipeRY==0
                 && mSwipeVelX==0 && mSwipeVelY==0 && mSwipeAccX==0 && mSwipeAccY==0
                 && mSwipeDebtX==0 && mSwipeDebtY==0) return false;
+        // A partial panel can be operated by one finger while another keeps
+        // controlling the camera. Never steal that second finger once a menu
+        // finger already owns the panel gesture.
+        if (mMenuFinger>=0) return false;
         int id=mRStickPointer;
         float x=mRX,y=mRY;
         // An existing camera finger transfers only if its current point is on a menu.
@@ -1676,7 +1680,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private Button hit(float x, float y) {
-        float slop = 0.15f * Math.min(getWidth(), getHeight()) / 10f;
+        // Larger, density-aware touch margins: easier to hit on phones without
+        // making neighbouring controls unreachable on tablets.
+        float shortSide=Math.min(getWidth(),getHeight());
+        float slop=Math.min(16f*mDensity,Math.max(9f*mDensity,0.025f*shortSide));
         Button best = null;
         float bestDist = Float.MAX_VALUE;
         for (Button b : mButtons)
@@ -1807,7 +1814,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     private void sendState() {
         redirectCameraToMenu();
-        int bits = mLatched | mTapPulseButton;
+        int bits = mLatched;
         for (Button b : mButtons)
             if (b.pressCount > 0 && !isToggle(sLayout, b.group)) bits |= b.bit;
         float lx = 0, ly = 0;
@@ -1846,7 +1853,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mMenuToken=0;
         }
         int menuBits=(bits & MENU_DPAD)==0?mMenuDynamics.held():0;
-        int token=(mMenuFinger>=0&&!mMenuFingerCancelled || mMenuDynamics.active())?mMenuToken:0;
+        menuBits |= mTapPulseButton;  // keep UI confirmation out of gameplay button state
+        boolean tapPending=mTapPulseButton!=0 || mTapPulseCount>0 || mTapPulseStartPending;
+        int token=(mMenuFinger>=0&&!mMenuFingerCancelled || mMenuDynamics.active() || tapPending)?mMenuToken:0;
         nativeState(bits, lx, ly, rx, ry, menuBits, token);
     }
 

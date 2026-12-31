@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <mutex>
 
 namespace dsr::input_context {
@@ -89,6 +90,9 @@ bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
            !Read(heap,heapSize,groupNode+16,items))return false;
         if(groupId==group){
             uintptr_t itemNode=items;
+            bool found=false,foundExact=false;
+            float bestDistance=std::numeric_limits<float>::infinity();
+            float bestCenterDistance=std::numeric_limits<float>::infinity();
             for(size_t itemCount=0;itemNode&&itemCount<256;itemCount++){
                 if(!InRange(heap,heapSize,itemNode,0x30)||(itemNode&7))return false;
                 uintptr_t nextItem=0;
@@ -104,13 +108,21 @@ bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
                 std::memcpy(&top,reinterpret_cast<const uint8_t*>(&minPair)+4,sizeof(float));
                 std::memcpy(&right,&maxPair,sizeof(float));
                 std::memcpy(&bottom,reinterpret_cast<const uint8_t*>(&maxPair)+4,sizeof(float));
-                // The native helper returns a signed char; 0x80..0xff are
-                // negative/sentinel IDs and are not selectable items.
+                // Ignore sentinel IDs, malformed rectangles and non-finite data.
                 if(itemId<0x80&&std::isfinite(left)&&std::isfinite(top)&&
-                   std::isfinite(right)&&std::isfinite(bottom)&&
-                   TouchRectContains(x,y,left,top,right,bottom)){
-                    selected=itemId;
-                    break;
+                   std::isfinite(right)&&std::isfinite(bottom)&&right>=left&&bottom>=top){
+                    const bool exact=TouchRectContains(x,y,left,top,right,bottom);
+                    if(exact||TouchRectContainsExpanded(x,y,left,top,right,bottom)){
+                        const float distance=TouchRectDistanceSquared(x,y,left,top,right,bottom);
+                        const float center=TouchRectCenterDistanceSquared(x,y,left,top,right,bottom);
+                        const bool better=!found||(exact&&!foundExact)||
+                            (exact==foundExact&&(distance<bestDistance||
+                             (distance==bestDistance&&center<bestCenterDistance)));
+                        if(better){
+                            found=true;foundExact=exact;bestDistance=distance;
+                            bestCenterDistance=center;selected=itemId;
+                        }
+                    }
                 }
                 itemNode=nextItem;
             }

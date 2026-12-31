@@ -39,7 +39,7 @@ void SetPad(const PadState& s) {
 void SetTouch(uint64_t buttons, float lx, float ly, float rx, float ry, uint64_t menuButtons, uint32_t menuToken) {
     std::lock_guard<std::mutex> lk(g_mutex);
     g_touch_buttons = buttons;
-    g_menu_buttons=menuButtons & (kUp|kDown|kLeft|kRight);
+    g_menu_buttons=menuButtons & (kA|kUp|kDown|kLeft|kRight);
     g_menu_token=menuToken;
     g_touch_lx = lx;
     g_touch_ly = ly;
@@ -81,12 +81,15 @@ PadState GetPad(int64_t* sampling) {
     std::lock_guard<std::mutex> lk(g_mutex);
     PadState s = g_state;
     const auto context=input_context::Current();
-    // Physical controllers remain available to the game. Virtual Switch buttons
-    // are forwarded only while a positively identified native UI owns input.
-    // Unknown/stale contexts fail closed, so touch ABXY/shoulder buttons can
-    // never leak into player gameplay.
-    if(input_context::Menu(context)) s.buttons |= g_touch_buttons;
-    if(input_context::ValidGesture(context,g_menu_token) && !(s.buttons&(kUp|kDown|kLeft|kRight))) s.buttons|=g_menu_buttons;
+    // Physical controllers always remain available. Touch gameplay controls
+    // are enabled only in gameplay or in partial panels whose hitboxes own
+    // individual fingers; fullscreen/tab/grid surfaces remain UI-only.
+    if(input_context::TouchGameplayInputAllowed(context)) s.buttons |= g_touch_buttons;
+    if(input_context::ValidGesture(context,g_menu_token)) {
+        s.buttons |= g_menu_buttons & kA;  // tap-to-confirm belongs to this UI gesture
+        if(!(s.buttons&(kUp|kDown|kLeft|kRight)))
+            s.buttons |= g_menu_buttons & (kUp|kDown|kLeft|kRight);
+    }
     // A large native interface owns the full surface. Do not let a movement
     // finger that was already held before the menu opened keep moving the player.
     if (!input_context::MajorUi(context) && (g_touch_lx != 0 || g_touch_ly != 0)) {
