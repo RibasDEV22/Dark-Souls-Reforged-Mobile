@@ -315,7 +315,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
         }
     }
 
-    /** The skin image name of a button. */
     private static boolean isLegacyOnlyBit(int bit) {
         return bit == ZR || bit == L3;
     }
@@ -336,6 +335,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         }
     }
 
+    /** The skin image name of a button, selected for the active control mode. */
     private static String skinName(int bit) {
         if (!sMobileExperience) {
             switch (bit) {
@@ -1932,7 +1932,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private void armAttackHold(int id, Button b) {
-        if (id < 0 || id >= MAX_POINTERS || b == null || !"attack".equals(b.group)) return;
+        if (!sMobileExperience || id < 0 || id >= MAX_POINTERS || b == null || !"attack".equals(b.group)) return;
         final long started = android.os.SystemClock.uptimeMillis();
         mAttackDownAt[id] = started;
         mAttackHeavy[id] = false;
@@ -1955,7 +1955,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         if(routeFreeTouch(id,x,y))return;
         Button b = hit(x, y);
         if (b != null) {
-            mKind[id] = isToggle(sLayout, b.group) ? K_ACTION : K_BUTTON;
+            mKind[id] = sMobileExperience && isToggle(sLayout, b.group) ? K_ACTION : K_BUTTON;
             mOn[id] = b;
             b.pressCount++;
             armAttackHold(id, b);
@@ -2017,7 +2017,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         switch (mKind[id]) {
             case K_BUTTON: {  // slide between buttons (e.g. across the face buttons)
                 Button b = hit(x, y);
-                if (b != null && (isToggle(sLayout, b.group))) b = null;
+                if (b != null && sMobileExperience && isToggle(sLayout, b.group)) b = null;
                 if (b != mOn[id]) {
                     if (mOn[id] != null) mOn[id].pressCount--;
                     mOn[id] = b;
@@ -2072,8 +2072,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
         redirectCameraToMenu();
         int bits = mLatched;
         for (Button b : mButtons) {
-            if (b.pressCount <= 0 || isToggle(sLayout, b.group)) continue;
-            if ("attack".equals(b.group)) {
+            if (b.pressCount <= 0 || (sMobileExperience && isToggle(sLayout, b.group))) continue;
+            if (sMobileExperience && "attack".equals(b.group)) {
                 boolean heavy = false;
                 for (int id = 0; id < mKind.length; id++)
                     if (mOn[id] == b && mAttackHeavy[id]) { heavy = true; break; }
@@ -2083,7 +2083,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 // can be classified as heavy.
             } else bits |= b.bit;
         }
-        if (mAttackTapPulse && (bits & ZR) == 0) bits |= R;
+        if (sMobileExperience && mAttackTapPulse && (bits & ZR) == 0) bits |= R;
         float lx = 0, ly = 0;
         if (mStickPointer >= 0) {
             float dx = mStickX - mStickBaseX, dy = mStickY - mStickBaseY;
