@@ -7,7 +7,25 @@ package com.dsrnative.app;
 final class MenuNavigationDynamics {
     static final int ADAPTIVE=0,TABS=1,DIALOG=2,GRID=3;
     static final int LEFT=1<<12,UP=1<<13,RIGHT=1<<14,DOWN=1<<15;
+    static final float TAP_SLOP_DP=16f;
+    static final long TAP_MAX_MS=750L;
     private static final int MAX_PENDING=12;
+
+    static boolean isTap(float travelDp,long durationMs,boolean cancelled,boolean drawerTracking){
+        return !cancelled&&!drawerTracking&&Float.isFinite(travelDp)&&travelDp>=0f&&
+                durationMs>=0&&durationMs<=TAP_MAX_MS&&travelDp<=TAP_SLOP_DP;
+    }
+
+    // A native context serial can be republished while the same menu is
+    // changing focus. Keep a held gesture only inside the same menu family;
+    // changing into or out of a dialog always cancels it.
+    static boolean compatibleContext(int owner,int live){
+        if(owner==0||live==0)return false;
+        int oldKind=owner&3,newKind=live&3;
+        int oldProfile=(owner>>>2)&3,newProfile=(live>>>2)&3;
+        return (oldKind==2||oldKind==3)&&newKind==oldKind&&
+                (oldProfile==newProfile||(oldProfile!=DIALOG&&newProfile!=DIALOG));
+    }
     private static final float DISTANCE_SCALE=0.6f;
     private int profile,axis,direction,pending,held;
     private float originX,originY,lastX,lastY,distance,speed,crossTravel,reverseTravel;
