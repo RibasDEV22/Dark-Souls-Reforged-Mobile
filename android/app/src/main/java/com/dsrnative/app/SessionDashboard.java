@@ -7,6 +7,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -136,9 +137,6 @@ final class SessionDashboard {
         title.setTypeface(Typeface.SERIF, Typeface.BOLD);
         title.setGravity(Gravity.CENTER);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 2));
-        TextView close = button("", "close", false, () -> dialog.dismiss());
-        close.setContentDescription(Strings.t("close"));
-        header.addView(close, new LinearLayout.LayoutParams(dp(46), dp(43)));
         root.addView(header);
 
         LinearLayout overview = new LinearLayout(activity);
@@ -250,6 +248,24 @@ final class SessionDashboard {
 
         dialog.setContentView(root);
         dialog.setCanceledOnTouchOutside(false);
+        dialog.setOnKeyListener((d, key, event) -> {
+            boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+            if (key == KeyEvent.KEYCODE_BUTTON_A || key == KeyEvent.KEYCODE_BACK
+                    || key == KeyEvent.KEYCODE_ESCAPE) {
+                if (down && event.getRepeatCount() == 0) dialog.dismiss();
+                return true;
+            }
+            if (key == KeyEvent.KEYCODE_BUTTON_B) {
+                if (down && event.getRepeatCount() == 0) {
+                    View focused = dialog.getCurrentFocus();
+                    if (focused == null || focused == root) resume.performClick();
+                    else focused.performClick();
+                }
+                return true;
+            }
+            return false;
+        });
+        resume.requestFocus();
         dialog.setOnDismissListener(d -> {
             onDismiss.run();
             if (openSettingsOnDismiss && !activity.isFinishing() && !activity.isDestroyed())
