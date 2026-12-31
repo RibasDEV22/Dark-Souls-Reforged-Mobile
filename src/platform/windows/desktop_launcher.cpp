@@ -104,7 +104,8 @@ LRESULT CALLBACK LauncherProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
             }return 0;
         case 103:st->settings->Graphics(w,false);return 0;
         case 104:st->settings->Controls(w);return 0;
-        case IDCANCEL:case 105:DestroyWindow(w);return 0;
+        case IDCANCEL:return 0;
+        case 105:DestroyWindow(w);return 0;
         case 106:ShowLobbyDirectory(w);return 0;
         }
     }
