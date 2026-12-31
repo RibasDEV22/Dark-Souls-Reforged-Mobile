@@ -1552,7 +1552,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         // initial multi-touch coordinate correction), then let
                         // the game's own update consume the selected index.
                         boolean directSelection=selectNativeMenuAt(mLastX[id],mLastY[id]);
-                        pulseMenuButton(A,directSelection?45:0);
+                        // Never confirm the previously focused row just because
+                        // a finger tapped empty space inside a menu. NPC Talk is
+                        // the only hitbox-free tap route: it advances the dialogue.
+                        boolean talkAdvance=((mMenuToken>>>2)&3)==2;
+                        if(directSelection||talkAdvance)
+                            pulseMenuButton(A,directSelection?45:0);
                     }
                     if(valid && mDrawerTracking) selectNativeMenuAt(e.getX(i),e.getY(i));
                     mMenuDynamics.end(now);
