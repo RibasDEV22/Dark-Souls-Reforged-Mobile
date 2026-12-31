@@ -87,7 +87,9 @@ PadState GetPad(int64_t* sampling) {
     // never leak into player gameplay.
     if(input_context::Menu(context)) s.buttons |= g_touch_buttons;
     if(input_context::ValidGesture(context,g_menu_token) && !(s.buttons&(kUp|kDown|kLeft|kRight))) s.buttons|=g_menu_buttons;
-    if (g_touch_lx != 0 || g_touch_ly != 0) {
+    // A large native interface owns the full surface. Do not let a movement
+    // finger that was already held before the menu opened keep moving the player.
+    if (!input_context::MajorUi(context) && (g_touch_lx != 0 || g_touch_ly != 0)) {
         s.lx = ToStick(g_touch_lx);
         s.ly = ToStick(g_touch_ly);
     }
