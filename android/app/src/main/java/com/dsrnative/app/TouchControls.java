@@ -1447,9 +1447,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
             }
         }
         mMenuDynamics.move(x/mDensity,y/mDensity,now);
-        // Dispatch the first earned step immediately. Also publish an
-        // immediate neutral edge when reversal cancels a held direction.
-        mMenuDynamics.tick(android.os.SystemClock.uptimeMillis());
+        // Publish every state transition, including the first direction
+        // pulse earned by this move. Ignoring the return value drops the first
+        // D-pad press; the next frame sees only the release and the menu never advances.
+        int before=mMenuDynamics.held();
+        int after=mMenuDynamics.tick(android.os.SystemClock.uptimeMillis());
+        if(before!=after)sendState();
         if(mMenuDynamics.active())requestMenuSwipeFrame();
     }
 
