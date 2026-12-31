@@ -675,7 +675,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mText.setFakeBoldText(true);
         mButtons.add(new Button("", A, true, "interact"));
         mButtons.add(new Button("", B, true, "dodge_run"));
-        mButtons.add(new Button("X", X, true, "x"));
         mButtons.add(new Button("", Y, true, "quick_item"));
         mButtons.add(new Button("", L, true, "defend"));
         mButtons.add(new Button("", ZL, true, "parry"));
