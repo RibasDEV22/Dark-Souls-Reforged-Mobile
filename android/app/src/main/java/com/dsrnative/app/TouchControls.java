@@ -73,7 +73,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private boolean mEditLegacyLayout;
     /** Groups that can be moved, in settings.txt. */
     static final String[] GROUPS = {"face", "dpad", "stick", "zl", "l", "zr", "r", "minus", "plus", "l3", "lock",
-            "a", "b", "x", "y", "dpad_up", "dpad_down", "dpad_left", "dpad_right"};
+            "a", "b", "x", "y", "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+            "attack", "dodge_run", "interact", "quick_item", "defend", "parry"};
 
     /** Size factors a group can have (layout editor: pinch, or - / +). */
     static final float SIZE_MIN = 0.5f, SIZE_MAX = 2.0f, SIZE_STEP = 0.1f;
@@ -207,7 +208,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
     // image falls back to the plain shape. The Dark Souls skin (by v39192503-ux, issue #33) is the default.
     static final String SKIN_DEFAULT = "dark_souls", SKIN_CLASSIC = "classic";
     static final String[] SKIN_IMAGES = {"a", "b", "x", "y", "l", "r", "zl", "zr", "minus", "plus", "l3", "lock",
-            "dpad_up", "dpad_down", "dpad_left", "dpad_right", "stick_base", "stick_nub", "ring"};
+            "dpad_up", "dpad_down", "dpad_left", "dpad_right", "stick_base", "stick_nub", "ring",
+            "attack", "dodge_run", "interact", "quick_item", "defend", "parry"};
     /** The images of the skin in use (name -> bitmap); empty: the plain shapes. */
     private static volatile Map<String, Bitmap> sSkin = new HashMap<>();
     private static volatile Bitmap sSessionMenuIcon;
@@ -313,13 +315,13 @@ public final class TouchControls extends View implements InputManager.InputDevic
     /** The skin image name of a button. */
     private static String skinName(int bit) {
         switch (bit) {
-            case A: return "a";
-            case B: return "b";
+            case A: return "interact";
+            case B: return "dodge_run";
             case X: return "x";
-            case Y: return "y";
-            case L: return "l";
-            case R: return "r";
-            case ZL: return "zl";
+            case Y: return "quick_item";
+            case L: return "defend";
+            case R: return "attack";
+            case ZL: return "parry";
             case ZR: return "zr";
             case MINUS: return "minus";
             case PLUS: return "plus";
@@ -671,14 +673,13 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mText.setColor(0xFFFFFFFF);
         mText.setTextAlign(Paint.Align.CENTER);
         mText.setFakeBoldText(true);
-        mButtons.add(new Button("A", A, true, "a"));
-        mButtons.add(new Button("B", B, true, "b"));
+        mButtons.add(new Button("", A, true, "interact"));
+        mButtons.add(new Button("", B, true, "dodge_run"));
         mButtons.add(new Button("X", X, true, "x"));
-        mButtons.add(new Button("Y", Y, true, "y"));
-        mButtons.add(new Button("L", L, false, "l"));
-        mButtons.add(new Button("ZL", ZL, false, "zl"));
-        mButtons.add(new Button("R", R, false, "r"));
-        mButtons.add(new Button("ZR", ZR, false, "zr"));
+        mButtons.add(new Button("", Y, true, "quick_item"));
+        mButtons.add(new Button("", L, true, "defend"));
+        mButtons.add(new Button("", ZL, true, "parry"));
+        mButtons.add(new Button("", R, true, "attack"));
         mButtons.add(new Button("−", MINUS, true, "minus"));
         mButtons.add(new Button("+", PLUS, true, "plus"));
         mButtons.add(new Button("▲", UP, false, "dpad_up"));
@@ -869,25 +870,23 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mW = w;
         mH = h;
         final boolean legacy = mEditing ? mEditLegacyLayout : sLegacyLayout;
-        // Face buttons, Switch layout (X top, A right, B bottom, Y left).
-        float[] f = at("face", w - 3.0f * u, h - 3.0f * u);
-        final float fs = sz("face"), fcx = f[0], fcy = f[1], d = 1.45f * u * fs, fb = (legacy ? 1.3f : 1.2f) * u * fs;
-        placeGroupedButton(A, fcx + d, fcy, fb);
-        placeGroupedButton(B, fcx, fcy + d, fb);
-        placeGroupedButton(X, fcx, fcy - d, fb);
-        placeGroupedButton(Y, fcx - d, fcy, fb);
-        float[] p = at("lock", w - 5.6f * u, h - 1.2f * u);
+        // Compact six-action cluster on the lower-right, following the supplied reference.
+        // Interaction sits behind/outside the combat arc so it is less likely to steal PvP touches.
+        float[] p = at("attack", w - 2.45f * u, h - 3.25f * u);
+        place(R, p[0], p[1], 1.42f * u * sz("attack"), 1.42f * u * sz("attack"));
+        p = at("defend", w - 2.45f * u, h - 5.05f * u);
+        place(L, p[0], p[1], 1.08f * u * sz("defend"), 1.08f * u * sz("defend"));
+        p = at("dodge_run", w - 1.05f * u, h - 4.15f * u);
+        place(B, p[0], p[1], 1.08f * u * sz("dodge_run"), 1.08f * u * sz("dodge_run"));
+        p = at("parry", w - 1.05f * u, h - 2.35f * u);
+        place(ZL, p[0], p[1], 1.08f * u * sz("parry"), 1.08f * u * sz("parry"));
+        p = at("quick_item", w - 3.85f * u, h - 2.35f * u);
+        place(Y, p[0], p[1], 1.08f * u * sz("quick_item"), 1.08f * u * sz("quick_item"));
+        p = at("interact", w - 4.15f * u, h - 4.05f * u);
+        place(A, p[0], p[1], 0.88f * u * sz("interact"), 0.88f * u * sz("interact"));
+        // Keep the lock-on control separate from the action cluster.
+        p = at("lock", w - 5.6f * u, h - 1.2f * u);
         place(R3, p[0], p[1], 1.3f * u * sz("lock"), 1.3f * u * sz("lock"));
-        // Enhanced default: ZL, ZR, R, L down the right edge.
-        final float sw = (legacy ? 2.4f : 2.05f) * u, sh = (legacy ? 1.1f : 0.88f) * u;
-        p = at("zl", legacy ? 1.7f * u : w - 1.7f * u, (legacy ? 1.0f : 1.65f) * u);
-        place(ZL, p[0], p[1], sw * sz("zl"), sh * sz("zl"));
-        p = at("l", legacy ? 1.7f * u : w - 1.15f * u, (legacy ? 2.5f : 5.4f) * u);
-        place(L, p[0], p[1], sw * sz("l"), sh * sz("l"));
-        p = at("zr", w - 1.7f * u, (legacy ? 1.0f : 2.75f) * u);
-        place(ZR, p[0], p[1], sw * sz("zr"), sh * sz("zr"));
-        p = at("r", w - 1.7f * u, (legacy ? 2.5f : 3.95f) * u);
-        place(R, p[0], p[1], sw * sz("r"), sh * sz("r"));
         // Minus / plus at the top centre.
         p = at("minus", w / 2f - 1.3f * u, 0.9f * u);
         place(MINUS, p[0], p[1], 1.0f * u * sz("minus"), 1.0f * u * sz("minus"));
