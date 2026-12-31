@@ -62,6 +62,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
      * floating camera stick.
      */
     static volatile boolean sSwipe = true;  // touch_camera_mode: swipe unless set to stick
+    /** Direct native-menu touch gestures are experimental and opt-in; the virtual gamepad is the default. */
+    static volatile boolean sMobileExperience = false;
     /**
      * settings.txt touch_draw = gpu: the controls' window is drawn by Android's OpenGL renderer again (GameActivity
      * itself is not hardware accelerated, see the manifest). Default cpu (an Adreno 630 with Turnip striped the
@@ -392,6 +394,23 @@ public final class TouchControls extends View implements InputManager.InputDevic
             sView.mOpacity = Math.max(0.1f, Math.min(1.0f, opacity));
             sView.mCameraSpeed = Math.max(0.1f, Math.min(10f, cameraSpeed));
             sView.invalidate();
+        });
+    }
+
+    /** Switches the experimental direct-touch menu path without disturbing the legacy virtual gamepad. */
+    static void setMobileExperience(final boolean enabled) {
+        sMobileExperience=enabled;
+        final TouchControls v=sView;
+        if(v==null)return;
+        v.mActivity.runOnUiThread(() -> {
+            if(sView!=v)return;
+            v.mHandler.removeCallbacks(v.mContextPoll);
+            v.releaseAll();
+            v.mAwaitingGameplay=enabled;
+            v.mGameplayContextSamples=0;
+            v.mMajorUiContext=enabled;
+            if(enabled && v.isAttachedToWindow())v.mHandler.postDelayed(v.mContextPoll,100);
+            v.invalidate();
         });
     }
 
@@ -734,9 +753,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
             post(() -> touchLog("touch controls drawn on the " + (isHardwareAccelerated() ? "GPU" : "CPU")));
             sView = this;
             nativeVisible(mShown);
-            mMajorUiContext=mAwaitingGameplay || isMajorUiContext(guestContext());
+            mMajorUiContext=sMobileExperience && (mAwaitingGameplay || isMajorUiContext(guestContext()));
             mHandler.removeCallbacks(mContextPoll);
-            mHandler.postDelayed(mContextPoll,100);
+            if(sMobileExperience) mHandler.postDelayed(mContextPoll,100);
         } catch (Exception e) {
             unregisterInputDeviceListener();
             android.util.Log.w("DSRNative", "touch controls: could not add the overlay", e);
@@ -1247,16 +1266,16 @@ public final class TouchControls extends View implements InputManager.InputDevic
     // The app opens directly on the title screen. Keep player controls hidden
     // until the native classifier reports stable gameplay, rather than
     // flashing them while the first guest HID samples are still being read.
-    private boolean mAwaitingGameplay=true;
+    private boolean mAwaitingGameplay=sMobileExperience;
     private int mGameplayContextSamples;
-    private boolean mMajorUiContext=true;
+    private boolean mMajorUiContext=sMobileExperience;
     private static boolean isMajorUiContext(int token) {
         int kind=token&3, navigation=(token>>>2)&3;
         return kind==3 || (kind==2 && navigation!=0);
     }
     private final Runnable mContextPoll = new Runnable() {
         @Override public void run() {
-            if (!isAttachedToWindow()) return;
+            if (!sMobileExperience || !isAttachedToWindow()) return;
             int context=guestContext();
             if(mAwaitingGameplay) {
                 if(context!=0 && (context&3)==1) {
@@ -1329,6 +1348,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         pulseMenuButton(bit,0);
     }
     private void pulseMenuButton(int bit,long delayMs) {
+        if(!sMobileExperience)return;
         int context=guestContext();
         int kind=context&3;
         if(kind!=2 && kind!=3)return;
@@ -1340,7 +1360,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         scheduleTapPulse(delayMs);
     }
     private boolean selectNativeMenuAt(float x,float y) {
-        if(getWidth()<=0 || getHeight()<=0)return false;
+        if(!sMobileExperience || getWidth()<=0 || getHeight()<=0)return false;
         try {
             return nativeTouchSelect(x/getWidth(),y/getHeight(),mMenuToken);
         } catch(UnsatisfiedLinkError ignored) {
@@ -1348,7 +1368,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         }
     }
     private boolean outsideNativeMenuAt(float x,float y) {
-        if(getWidth()<=0 || getHeight()<=0)return false;
+        if(!sMobileExperience || getWidth()<=0 || getHeight()<=0)return false;
         try {
             return nativeTouchOutside(x/getWidth(),y/getHeight(),mMenuToken);
         } catch(UnsatisfiedLinkError ignored) {
@@ -1361,12 +1381,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
         catch (UnsatisfiedLinkError ignored) { return 0; }
     }
     private int menuAt(float x,float y) {
-        if(getWidth()<=0||getHeight()<=0)return 0;
+        if(!sMobileExperience || getWidth()<=0||getHeight()<=0)return 0;
         try { return nativeRoute(x/getWidth(),y/getHeight()); }
         catch (UnsatisfiedLinkError ignored) { return 0; }
     }
     private boolean menuGestureValid() {
-        if(mMenuToken==0)return false;
+        if(!sMobileExperience || mMenuToken==0)return false;
         int live=guestContext();
         if(live==mMenuToken)return true;
         if(live==0)return false;
@@ -1430,6 +1450,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private boolean redirectCameraToMenu() {
+        if (!sMobileExperience) return false;
         if (mRStickPointer<0 && mSwipeRX==0 && mSwipeRY==0
                 && mSwipeVelX==0 && mSwipeVelY==0 && mSwipeAccX==0 && mSwipeAccY==0
                 && mSwipeDebtX==0 && mSwipeDebtY==0) return false;
@@ -1500,7 +1521,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private final android.view.Choreographer.FrameCallback mMenuFrame=new android.view.Choreographer.FrameCallback() {
         @Override public void doFrame(long ns) {
             mMenuFramePending=false;
-            if(!mShown||mEditing||!isAttachedToWindow()||!menuGestureValid()){
+            if(!sMobileExperience||!mShown||mEditing||!isAttachedToWindow()||!menuGestureValid()){
                 cancelMenuCommands();
                 if(mMenuFinger>=0)mMenuFingerCancelled=true;
                 sendState();
@@ -1859,6 +1880,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private boolean routeFreeTouch(int id,float x,float y) {
+        if(!sMobileExperience)return false;
         boolean major=mMajorUiContext || isMajorUiContext(guestContext());
         int token=menuAt(x,y);
         if(token!=0) {
@@ -1985,19 +2007,21 @@ public final class TouchControls extends View implements InputManager.InputDevic
         }
         // Synthetic directions remain separate from the original controls.
         // HID rechecks ownership against the latest guest context at consumption.
-        if(mMenuToken!=0 && !menuGestureValid()){
-            cancelMenuCommands();
-            if(mMenuFinger>=0)mMenuFingerCancelled=true;
-            mMenuToken=0;
+        int menuBits=0, token=0;
+        if(sMobileExperience) {
+            if(mMenuToken!=0 && !menuGestureValid()){
+                cancelMenuCommands();
+                if(mMenuFinger>=0)mMenuFingerCancelled=true;
+                mMenuToken=0;
+            }
+            menuBits=(bits & MENU_DPAD)==0?mMenuDynamics.held():0;
+            menuBits |= mTapPulseButton;  // keep UI confirmation out of gameplay button state
+            boolean tapPending=mTapPulseButton!=0 || mTapPulseCount>0 || mTapPulseStartPending;
+            if(tapPending && (mTapPulseToken&3)>=2 && (mTapPulseToken&3)<=3)
+                token=mTapPulseToken;
+            else if(mMenuFinger>=0&&!mMenuFingerCancelled || mMenuDynamics.active())
+                token=mMenuToken;
         }
-        int menuBits=(bits & MENU_DPAD)==0?mMenuDynamics.held():0;
-        menuBits |= mTapPulseButton;  // keep UI confirmation out of gameplay button state
-        boolean tapPending=mTapPulseButton!=0 || mTapPulseCount>0 || mTapPulseStartPending;
-        int token=0;
-        if(tapPending && (mTapPulseToken&3)>=2 && (mTapPulseToken&3)<=3)
-            token=mTapPulseToken;
-        else if(mMenuFinger>=0&&!mMenuFingerCancelled || mMenuDynamics.active())
-            token=mMenuToken;
         nativeState(bits, lx, ly, rx, ry, menuBits, token);
     }
 
@@ -2277,7 +2301,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             }
         }
         // Keep gameplay controls hidden while a major native interface is open.
-        if (!mEditing && mMajorUiContext) return;
+        if (!mEditing && sMobileExperience && mMajorUiContext) return;
 
         // Stick (the knob stays inside the ring).
         final float bx = mStickBaseX, by = mStickBaseY;
