@@ -72,3 +72,21 @@ Do not implement a speculative position write, guessed action index, guessed fun
 The Library currently exposes the 123 MB `main.xml` export, but a search for the matching `main.c` pseudocode export did not find it, and there are no code attachments in the current conversation. The XML confirms function metadata for the 1.0.0 action-map getter (`main+0x821218`) and stick-vector consumer (`main+0x69a058`), including their parameter signatures. It does not provide the decompiled function bodies needed to establish the native player input consumer or a safe direct-call ABI.
 
 Do not treat the metadata signature of the vector getter as a player-control function signature. The next static-analysis step needs the matching `main.c` export (or equivalent Ghidra function decompilation) for the same NSO/build, plus runtime correlation of the instrumented vector candidates.
+
+## Updated Ghidra evidence (uploaded matching exports)
+
+The matching `main.c` pseudocode export is now available and has been inspected alongside `main.xml`. This supersedes the earlier availability note above: the earlier search did not locate the pseudocode file, but the user has now supplied it.
+
+Relevant confirmed pseudocode:
+
+- `main+0x6908e0` (`FUN_71006908e0`) reads a pair of float channels from the action-value array and normalizes the vector using the game's 0.37 radial dead zone.
+- Its observed callers request pairs `0x11/0x10` and `0x12/0x13`; another caller requests `0x14/0x15`. These are consumers of mapped analog values, not proof that any pair is the local player's movement vector. The 18/19 camera pair used by the existing hook remains separately identified in DSRM.
+- `main+0x821218` (`FUN_7100821218`) copies a seven-field logical action-map entry from a table with 0x1c-byte entries. It is a map getter, not an action dispatcher.
+- The string/AI-goal factory at `main+0x34cac` contains labels `Guard` (ID 0x835), `Parry` (0x841), and `CommonAttack` (0x898). These are constructed AI/behavior goal objects. They must not be called as if they were player input functions.
+- The nearby Npad polling code uses Nintendo HID state types and Nintendo Npad style sets. It confirms the original Switch input path, but does not establish a native player-action call ABI.
+
+### Consequence for implementation
+
+Do not translate Xbox button names or layouts into DSRM. Keep all touch intents expressed with the game's Nintendo Switch semantics and the existing `nn::hid` bit definitions only while the legacy Npad path is in use. For the native route, each touch intent (movement, light/heavy attack, dodge/run, interact, quick item, guard, parry, lock-on and item cycling) still needs its actual player-side consumer and verified call context identified. The AI-goal labels above are explicitly excluded.
+
+The supplied `main.gzf` is a Ghidra project artifact; the decompiled `main.c` and metadata `main.xml` provide the directly inspected evidence recorded here. No speculative player function call or guessed action index was added. No build or device test was run.
