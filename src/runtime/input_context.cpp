@@ -164,10 +164,11 @@ uint32_t Route(float x,float y){
 // bounds lookup, then FUN_71004870a8 consumes DAT_7101b13940 as the selected item.
 // We mirror only the memory-safe lookup and publish that existing one-byte
 // selection channel; no menu structures are allocated or rewritten.
-bool SelectTouchTarget(float x,float y){
-    if(!std::isfinite(x)||!std::isfinite(y)||x<0.f||y<0.f||x>1.f||y>1.f)return false;
-    const uint32_t token=Current();
-    if(!Menu(token)||!supported.load(std::memory_order_acquire))return false;
+bool SelectTouchTarget(float x,float y,uint32_t expectedToken){
+    if(!std::isfinite(x)||!std::isfinite(y)||x<0.f||y<0.f||x>1.f||y>1.f||
+       !expectedToken||Current()!=expectedToken||!Menu(expectedToken))return false;
+    const uint32_t token=expectedToken;
+    if(!supported.load(std::memory_order_acquire))return false;
 
     uintptr_t heap=0,manager=0,table=0,head=0;
     size_t heapSize=0;
