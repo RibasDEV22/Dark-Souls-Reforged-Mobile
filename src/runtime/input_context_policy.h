@@ -45,7 +45,11 @@ constexpr bool FullSurface(Navigation nav) { return nav==Navigation::Tabs || nav
 // Compact dialogues must keep their own cancel/confirm semantics.
 constexpr bool OutsideDismissible(uint32_t token) {
     const Kind kind=Type(token);
-    return kind==Kind::Fullscreen || (kind==Kind::Partial && FullSurface(NavigationOf(token)));
+    const Navigation nav=NavigationOf(token);
+    // A modal dialog layered over a fullscreen menu is not dismissible by
+    // touching outside the underlying screen.
+    return (kind==Kind::Fullscreen && nav!=Navigation::Dialog) ||
+           (kind==Kind::Partial && FullSurface(nav));
 }
 constexpr bool MajorUi(uint32_t token) {
     const Kind kind=Type(token);
