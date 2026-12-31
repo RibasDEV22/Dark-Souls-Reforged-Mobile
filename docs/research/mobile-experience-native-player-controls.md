@@ -63,16 +63,14 @@ This should identify candidate logical vectors during controlled gameplay moveme
 - Confirmed: touch joystick still flows through virtual Npad.
 - Confirmed: camera touch is separately implemented.
 - Added: non-invasive native action-vector discovery logs.
-- Added: a Switch 1.0.0-only logical-action bit observer at `main+0x69a240`; it mirrors the game's bit test and logs each active index once. This is source-level instrumentation only until built and device-tested.
+- Added: a Switch 1.0.0-only logical-action bit observer at `main+0x69a240`; it mirrors the game's bit test and logs both `down` and `up` transitions for each queried index. This is source-level instrumentation only until built and device-tested.
 - Not done: direct player movement calls, direct button action calls, Npad bypass for touch gameplay, build validation or device testing.
 
 Do not implement a speculative position write, guessed action index, guessed function offset, or unverified guest-call signature to make the feature appear complete.
 
 ## Ghidra export availability
 
-The Library currently exposes the 123 MB `main.xml` export, but a search for the matching `main.c` pseudocode export did not find it, and there are no code attachments in the current conversation. The XML confirms function metadata for the 1.0.0 action-map getter (`main+0x821218`) and stick-vector consumer (`main+0x69a058`), including their parameter signatures. It does not provide the decompiled function bodies needed to establish the native player input consumer or a safe direct-call ABI.
-
-Do not treat the metadata signature of the vector getter as a player-control function signature. The next static-analysis step needs the matching `main.c` export (or equivalent Ghidra function decompilation) for the same NSO/build, plus runtime correlation of the instrumented vector candidates.
+The matching `main.c`, `main.xml` and `main.gzf` exports were supplied in the earlier investigation session. The `main.c` pseudocode and XML metadata were inspected together; the relevant findings are recorded below. The Ghidra project archive itself was not opened in this pass. Do not treat the metadata signature of the vector getter as a player-control function signature. Any further static-analysis claim must be checked against the same Switch 1.0.0 NSO/build.
 
 ## Updated Ghidra evidence (uploaded matching exports)
 
@@ -141,4 +139,4 @@ Examples from the decompilation:
 
 The only confirmed semantic vector among the discovered pairs remains the camera's `0x12/0x13` (18/19). `0x11/0x10` and `0x14/0x15` are genuine analog-vector consumers, but their owning feature is not yet confirmed as local-character movement. The logical IDs above are genuine input-state queries, but none has yet been securely matched to the requested Switch actions (light/heavy attack, dodge/run, interact, quick item, guard, parry, lock-on or item cycling).
 
-The logical-bit edge observer is designed for controlled runtime correlation. It records both press and release transitions instead of only the first active observation. For a useful capture, the game must run on the exact Switch 1.0.0 build, “Randomize play input” must be off, and one Nintendo control should be pressed at a time while stationary in a safe gameplay state. The resulting `native-input` log IDs can then be mapped against the isolated control presses. Until that capture exists, do not inject bits or bypass Npad for touch gameplay.
+The logical-bit edge observer is designed for controlled runtime correlation. It records both press and release transitions for each index queried by the game. The hook is installed from `InstallGameHooks()` after the swipe-camera hook and only when the complete Switch 1.0.0 Build ID matches; it is not installed for the 1.0.3 builds. For a useful capture, use the exact Switch 1.0.0 build, turn “Randomize play input” off, remain in a safe gameplay state, and press exactly one physical Nintendo control at a time. Record the control and its observed `down`/`up` IDs before moving to the next control. Repeat the same capture for analog movement: neutral, each cardinal direction, diagonals, release, and the movement-mode control. Correlate vector candidates with character movement, not just their occurrence. No runtime capture has yet been supplied, so the IDs `0x5b` and `0x5c` remain high-priority candidates, not named actions. Until that capture exists, do not inject bits or bypass Npad for touch gameplay.
