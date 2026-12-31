@@ -192,6 +192,14 @@ void Observe(){
        !Read(moduleBase,moduleSize,moduleBase+0x23050f8,dialog)){
         Publish(Kind::Unknown,0,3,now);return;
     }
+    // The active native pointer group is part of touch ownership. Changing
+    // tabs/groups during a held finger must invalidate that gesture token.
+    uint32_t pointerMode=0;
+    uint8_t activeGroup=0xff;
+    if(!Read(heap,heapSize,manager+0x13c,pointerMode) ||
+       (pointerMode && !Read(moduleBase,moduleSize,moduleBase+0x23011d8,activeGroup))){
+        Publish(Kind::Unknown,0,3,now);return;
+    }
     bool overrideKnown=Read(moduleBase,moduleSize,moduleBase+0x2309700,ov)&&ov&&
         InRange(heap,heapSize,ov,0x10)&&Read(heap,heapSize,ov+8,state.overrideValue);
     if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,again)||again!=manager){
@@ -199,6 +207,14 @@ void Observe(){
     }
     if(overrideKnown && (!Read(moduleBase,moduleSize,moduleBase+0x2309700,again)||again!=ov)){
         Publish(Kind::Unknown,0,5,now);return;
+    }
+    if(pointerMode){
+        uint32_t modeAgain=0;
+        uint8_t groupAgain=0xff;
+        if(!Read(heap,heapSize,manager+0x13c,modeAgain)||modeAgain!=pointerMode||
+           !Read(moduleBase,moduleSize,moduleBase+0x23011d8,groupAgain)||groupAgain!=activeGroup){
+            Publish(Kind::Unknown,0,5,now);return;
+        }
     }
     Kind kind=Classify(state,overrideKnown,dialog!=0);
     // Signature uses presence of distinct dialog families, not selection indices.
@@ -208,6 +224,7 @@ void Observe(){
         for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)
             if(state.words[keys[i]])sig|=1u<<i;
         if(dialog)sig|=1u<<15;
+        if(pointerMode)sig|=(uint32_t(activeGroup)<<16);
     }
     if(developer.load(std::memory_order_relaxed) && (kind!=priorKind||sig!=priorSignature))
         LOGI("input-context","focus=%u signature=%x start=%u talk=%u gesture=%u",unsigned(kind),sig,state.words[8],state.words[9],state.words[0x34]);
