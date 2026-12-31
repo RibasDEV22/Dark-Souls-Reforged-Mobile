@@ -1384,24 +1384,27 @@ public final class TouchControls extends View implements InputManager.InputDevic
         // of synthesizing one DOWN press per row. A swipe remains navigation;
         // only a tap emits A. If no native item is under the finger, retain the
         // existing directional fallback for menus without hitbox data.
-        float targetX=x, targetY=y;
-        long dt=Math.max(1L,Math.min(100L,now-mDrawerLastAt));
-        float k=1f-(float)Math.exp(-dt/32f);
-        mDrawerLerpX+= (targetX-mDrawerLerpX)*k;
-        mDrawerLerpY+= (targetY-mDrawerLerpY)*k;
-        mDrawerLastAt=now;
-        boolean hit=selectNativeMenuAt(mDrawerLerpX,mDrawerLerpY);
-        if(hit) {
-            mDrawerTracking=true;
-            cancelMenuCommands();
-            sendState();
-            return;
-        }
-        if(mDrawerTracking) {
-            // Once a drawer has claimed the gesture, leaving a row must not
-            // turn the remainder into accidental D-pad navigation.
-            cancelMenuCommands();
-            return;
+        float travel=(float)Math.hypot(x-mMenuStartX,y-mMenuStartY);
+        if(travel>22f*mDensity || mDrawerTracking) {
+            float targetX=x, targetY=y;
+            long dt=Math.max(1L,Math.min(100L,now-mDrawerLastAt));
+            float k=1f-(float)Math.exp(-dt/32f);
+            mDrawerLerpX+= (targetX-mDrawerLerpX)*k;
+            mDrawerLerpY+= (targetY-mDrawerLerpY)*k;
+            mDrawerLastAt=now;
+            boolean hit=selectNativeMenuAt(mDrawerLerpX,mDrawerLerpY);
+            if(hit) {
+                mDrawerTracking=true;
+                cancelMenuCommands();
+                sendState();
+                return;
+            }
+            if(mDrawerTracking) {
+                // Once a drawer has claimed the gesture, leaving a row must not
+                // turn the remainder into accidental D-pad navigation.
+                cancelMenuCommands();
+                return;
+            }
         }
         mMenuDynamics.move(x/mDensity,y/mDensity,now);
         // Dispatch the first earned step immediately. Also publish an
