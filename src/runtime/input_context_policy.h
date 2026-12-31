@@ -29,6 +29,16 @@ constexpr Navigation Profile(const menu_swipe::State& s,bool dialogFlag){
 }
 constexpr Kind Type(uint32_t token) { return Kind(token&3); }
 constexpr Navigation NavigationOf(uint32_t token){return Navigation((token>>2)&3);}
+constexpr bool FullSurface(Navigation nav) { return nav==Navigation::Tabs || nav==Navigation::Grid; }
+constexpr bool MajorUi(uint32_t token) {
+    const Kind kind=Type(token);
+    return kind==Kind::Fullscreen || (kind==Kind::Partial && FullSurface(NavigationOf(token)));
+}
+// Dialogs are rendered along the lower edge in the Switch 1.0.0 UI.
+// Keep the hit target narrow so the rest of the world remains available for camera swipes.
+constexpr bool DialogTouchZone(float x,float y) {
+    return x>=0.02f && x<=0.98f && y>=0.70f && y<=0.99f;
+}
 constexpr uint32_t Encode(uint32_t serial,Kind kind,Navigation nav){
     return ((serial&0x07ffffffu)<<4)|(uint32_t(nav)<<2)|uint32_t(kind);
 }
