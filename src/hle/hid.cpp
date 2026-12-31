@@ -18,6 +18,7 @@ namespace {
 std::mutex g_mutex;
 PadState g_state;
 uint64_t g_touch_buttons = 0, g_menu_buttons = 0;
+bool g_touch_legacy_mode = true;
 uint32_t g_menu_token=0;
 float g_touch_lx = 0, g_touch_ly = 0, g_touch_rx = 0, g_touch_ry = 0;
 #if defined(DSR_X64_GUEST_BACKEND)
@@ -81,10 +82,11 @@ PadState GetPad(int64_t* sampling) {
     std::lock_guard<std::mutex> lk(g_mutex);
     PadState s = g_state;
     const auto context=input_context::Current();
-    // Physical controllers always remain available. Touch gameplay controls
-    // are enabled only in gameplay or in partial panels whose hitboxes own
-    // individual fingers; fullscreen/tab/grid surfaces remain UI-only.
-    if(input_context::TouchGameplayInputAllowed(context)) s.buttons |= g_touch_buttons;
+    // Legacy virtual gamepad is a global game input source, just like a
+    // physical controller. Only the experimental Mobile Experience delegates
+    // touch ownership to the native UI context policy.
+    if(g_touch_legacy_mode || input_context::TouchGameplayInputAllowed(context))
+        s.buttons |= g_touch_buttons;
     if(input_context::ValidGesture(context,g_menu_token)) {
         s.buttons |= g_menu_buttons & (kA|kB);  // preserve the native menu's selected confirm button
         if(!(s.buttons&(kUp|kDown|kLeft|kRight)))
@@ -92,7 +94,8 @@ PadState GetPad(int64_t* sampling) {
     }
     // A large native interface owns the full surface. Do not let a movement
     // finger that was already held before the menu opened keep moving the player.
-    if (!input_context::MajorUi(context) && (g_touch_lx != 0 || g_touch_ly != 0)) {
+    if ((g_touch_legacy_mode || !input_context::MajorUi(context)) &&
+        (g_touch_lx != 0 || g_touch_ly != 0)) {
         s.lx = ToStick(g_touch_lx);
         s.ly = ToStick(g_touch_ly);
     }
