@@ -60,11 +60,15 @@ constexpr bool DialogTouchZone(float x,float y) {
 constexpr bool TouchRectContains(float x,float y,float left,float top,float right,float bottom) {
     return x>=left && x<=right && y>=top && y<=bottom;
 }
+// Native menu hitboxes are often tighter than a finger contact patch.
+// Use a modest screen-space expansion, then resolve overlaps by nearest
+// rectangle (exact hits still win) so edges remain forgiving without turning
+// the whole panel into one giant target.
 constexpr float TouchRectSlopX(float left,float right) {
-    return std::min(0.035f,std::max(0.012f,(right-left)*0.10f));
+    return std::min(0.045f,std::max(0.018f,(right-left)*0.16f));
 }
 constexpr float TouchRectSlopY(float top,float bottom) {
-    return std::min(0.035f,std::max(0.014f,(bottom-top)*0.10f));
+    return std::min(0.040f,std::max(0.016f,(bottom-top)*0.20f));
 }
 constexpr bool TouchRectContainsExpanded(float x,float y,float left,float top,float right,float bottom) {
     if(right<left || bottom<top)return false;
@@ -108,8 +112,14 @@ constexpr bool OutsideSurfaceAt(float x,float y,const Rect& bounds) {
        !std::isfinite(bounds.l)||!std::isfinite(bounds.t)||!std::isfinite(bounds.r)||!std::isfinite(bounds.b)||
        bounds.r<bounds.l||bounds.b<bounds.t||
        bounds.r-bounds.l<0.18f||bounds.b-bounds.t<0.12f)return false;
-    constexpr float guard=0.06f;
-    return x<bounds.l-guard||x>bounds.r+guard||y<bounds.t-guard||y>bounds.b+guard;
+    // Ignore the panel edge and its touch tolerance. Dismiss only in a small
+    // neighborhood around the surface; remote screen corners must never act
+    // like a global Back button.
+    constexpr float guard=0.045f, reach=0.15f;
+    const float dx=x<bounds.l?bounds.l-x:(x>bounds.r?x-bounds.r:0.f);
+    const float dy=y<bounds.t?bounds.t-y:(y>bounds.b?y-bounds.b:0.f);
+    if(dx<=guard||dy<=guard)return false;
+    return dx*dx+dy*dy<=reach*reach;
 }
 struct Regions {
     std::array<Rect,32> rects{};
