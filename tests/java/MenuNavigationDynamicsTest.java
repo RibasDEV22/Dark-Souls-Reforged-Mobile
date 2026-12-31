@@ -2,7 +2,19 @@ package com.dsrnative.app;
 public final class MenuNavigationDynamicsTest {
     static void check(boolean ok){if(!ok)throw new AssertionError();}
     static int token(int profile){return (1<<4)|(profile<<2)|3;}
+    static int context(int serial,int kind,int profile){return (serial<<4)|(profile<<2)|kind;}
     public static void main(String[] args){
+        check(MenuNavigationDynamics.isTap(0f,120,false,false));
+        check(MenuNavigationDynamics.isTap(16f,750,false,false));
+        check(!MenuNavigationDynamics.isTap(16.1f,120,false,false));
+        check(!MenuNavigationDynamics.isTap(8f,751,false,false));
+        check(!MenuNavigationDynamics.isTap(8f,120,true,false));
+        check(!MenuNavigationDynamics.isTap(8f,120,false,true));
+        int fullA=context(1,3,0),fullB=context(9,3,3);
+        check(MenuNavigationDynamics.compatibleContext(fullA,fullB));
+        check(MenuNavigationDynamics.compatibleContext(context(1,2,1),context(2,2,3)));
+        check(!MenuNavigationDynamics.compatibleContext(context(1,2,2),context(2,2,1)));
+        check(!MenuNavigationDynamics.compatibleContext(fullA,context(9,1,0)));
         MenuNavigationDynamics d=new MenuNavigationDynamics();
         d.begin(token(0),0,0,100);
         d.move(0,5,110);check(d.tick(110)==0);
