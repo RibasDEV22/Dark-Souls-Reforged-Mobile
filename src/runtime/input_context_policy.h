@@ -118,8 +118,11 @@ constexpr bool OutsideSurfaceAt(float x,float y,const Rect& bounds) {
     constexpr float guard=0.045f, reach=0.15f;
     const float dx=x<bounds.l?bounds.l-x:(x>bounds.r?x-bounds.r:0.f);
     const float dy=y<bounds.t?bounds.t-y:(y>bounds.b?y-bounds.b:0.f);
-    if(dx<=guard||dy<=guard)return false;
-    return dx*dx+dy*dy<=reach*reach;
+    const bool outsideGuard=x<bounds.l-guard||x>bounds.r+guard||
+                            y<bounds.t-guard||y>bounds.b+guard;
+    // At a side edge the other axis is naturally inside the rectangle, so
+    // measure distance from the actual surface but apply the guard per axis.
+    return outsideGuard&&dx*dx+dy*dy<=reach*reach;
 }
 struct Regions {
     std::array<Rect,32> rects{};
