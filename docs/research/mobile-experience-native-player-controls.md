@@ -122,3 +122,23 @@ Those are Nintendo button bit definitions for the existing Npad transport. They 
 This is a full-function replacement via the existing `Module::HookFunction` mechanism, not a call-site redirect and not the `StickVector` prologue hook. The uploaded XML gives the function entry, 0x28-byte range and AAPCS64 argument types; the hook's safety therefore depends on the exact Switch 1.0.0 Build ID matching the supplied Ghidra export. The function's original bytes are not checked at runtime. A mismatch in build identity skips installation.
 
 No player-control function, semantic action-index mapping, or safe guest-call ABI has been established. This observer still needs a successful build and controlled device testing before its runtime logs can be relied on. Direct touch-native movement/actions, Npad bypass for touch gameplay, build validation and device testing remain unfinished.
+
+
+## Follow-up: classify the logical-action wrappers
+
+A second pass over the direct callers of `FUN_710069a240` corrects an earlier broad grouping: the IDs are queried by multiple small wrappers, not by one central `FUN_710068c544` dispatcher. `FUN_710068c544` is unrelated graphics initialization and must not be treated as a player-input function.
+
+Examples from the decompilation:
+
+- `FUN_7100690b98`, `FUN_7100690cb8`, `FUN_7100690dd8`, `FUN_7100690ef8`, `FUN_7100691018`, `FUN_71006910b0`, `FUN_71006911d0` and `FUN_7100691268` query logical IDs `0x3b`, `0x3c`, `0x3d`, `0x3e`, `0x3f`, `0x41`, `0x43` and `0x55`, respectively. Many include world/menu/status checks; several route through `FUN_7100691d4c` or reproduce its “Randomize play input” behavior.
+- `FUN_7100691388` and `FUN_7100691410` query `0x5b` and `0x5c`. Their results are consumed by a locomotion-update routine that maintains timers/flags alongside movement vectors, but the pseudocode does not name these actions. Do not label either as sprint, dodge or any other command without runtime correlation.
+- `FUN_7100691800` reads `0x4e`; `FUN_7100691b9c` reads `0x4c`; `FUN_7100691c28` reads `0x50`. Their wrapper bodies impose different world-state gates, so the bit IDs alone do not identify the actions.
+- `FUN_7100691cb4` converts IDs `0x58` and `0x59` into a signed value (-1, 0 or +1) that drives a scalar interpolation in callers. This is a paired directional/step-like value, not evidence of an attack command.
+- IDs `0x71` and `0x72` are used together as gain factors by helpers such as `FUN_710068d9a8`; the helpers scale other analog values. Related helpers consume `0x73`, `0x74`, `0x76`, `0x79`–`0x84`. Treat this group as input modifiers/analog processing until proven otherwise, not as the six touch buttons.
+- `FUN_7100691e2c` counts active bits `0x69`–`0x70`; `FUN_7100318900` combines that count with vector `0x14/0x15` and threshold state to produce a repeated-input count in its caller `FUN_7100318210`. This establishes a threshold/repeat path for those inputs, but does not establish that the vector is the player movement stick.
+
+### Updated classification
+
+The only confirmed semantic vector among the discovered pairs remains the camera's `0x12/0x13` (18/19). `0x11/0x10` and `0x14/0x15` are genuine analog-vector consumers, but their owning feature is not yet confirmed as local-character movement. The logical IDs above are genuine input-state queries, but none has yet been securely matched to the requested Switch actions (light/heavy attack, dodge/run, interact, quick item, guard, parry, lock-on or item cycling).
+
+The new one-time logical-bit observer is designed for controlled runtime correlation. For a useful capture, the game must run on the exact Switch 1.0.0 build, “Randomize play input” must be off, and one Nintendo control should be pressed at a time while stationary in a safe gameplay state. The resulting `native-input` log IDs can then be mapped against the isolated control presses. Until that capture exists, do not inject bits or bypass Npad for touch gameplay.
