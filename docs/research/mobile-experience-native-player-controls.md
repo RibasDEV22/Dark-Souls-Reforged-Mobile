@@ -140,3 +140,38 @@ Examples from the decompilation:
 The only confirmed semantic vector among the discovered pairs remains the camera's `0x12/0x13` (18/19). `0x11/0x10` and `0x14/0x15` are genuine analog-vector consumers, but their owning feature is not yet confirmed as local-character movement. The logical IDs above are genuine input-state queries, but none has yet been securely matched to the requested Switch actions (light/heavy attack, dodge/run, interact, quick item, guard, parry, lock-on or item cycling).
 
 The logical-bit edge observer is designed for controlled runtime correlation. It records both press and release transitions for each index queried by the game. The hook is installed from `InstallGameHooks()` after the swipe-camera hook and only when the complete Switch 1.0.0 Build ID matches; it is not installed for the 1.0.3 builds. For a useful capture, use the exact Switch 1.0.0 build, turn “Randomize play input” off, remain in a safe gameplay state, and press exactly one physical Nintendo control at a time. Record the control and its observed `down`/`up` IDs before moving to the next control. Repeat the same capture for analog movement: neutral, each cardinal direction, diagonals, release, and the movement-mode control. Correlate vector candidates with character movement, not just their occurrence. No runtime capture has yet been supplied, so the IDs `0x5b` and `0x5c` remain high-priority candidates, not named actions. Until that capture exists, do not inject bits or bypass Npad for touch gameplay.
+
+
+## Follow-up: existing mapping-table hooks and the next static-analysis target
+
+A source pass over the current InstallSwipeCamera() path found that DSRM already hooks two mapping-table getters on Switch 1.0.0. These hooks were introduced for the swipe-camera behavior; they are not currently used to identify or dispatch player actions.
+
+### Input-channel mapping getter
+
+- Guest entry: main+0x821690 (InputMapEntry replacement).
+- Each table entry has a 0x1c-byte stride.
+- The replacement copies the fields at offsets +0, +4, +8, +12, +16, +20 and +24 to its output arguments. The current source interprets these as channel, paired channel, dead zone, threshold, scale, maximum and a one-byte flag.
+- This is a mapping/configuration getter. It does not execute a player action.
+
+### Logical-action mapping getter
+
+- Guest entry: main+0x821218 (ActionMapEntry replacement).
+- Each table entry also has a 0x1c-byte stride.
+- The replacement copies two 32-bit values at +0 and +4, three additional 32-bit fields at +8, +12 and +24, and float scale/maximum values at +16 and +20.
+- The source labels the first two outputs action and pair; the other three fields remain opaque. Do not assign semantics to them without checking the matching Ghidra pseudocode and callers.
+- The decompilation notes identify a caller at main+0x82ffa8. That caller and the table's initialization/population path are therefore the next useful static-analysis targets.
+
+Both replacements preserve the returned table data except for the existing camera-specific maximum adjustment while swipe-camera behavior is active. Neither hook currently records table entries for research, and neither is a player-action dispatcher.
+
+### Important limitation of the current vector probe
+
+The StickVector replacement at main+0x69a058 observes the requested index pair and the two raw mapped values, then performs the game's vector normalization. Its diagnostic does not record the guest callsite or the owning gameplay subsystem. Therefore, seeing a non-camera pair in the log proves only that some caller requested that pair while it was non-zero; it does not prove that the local player movement system owns it.
+
+### Recommended next static pass
+
+1. Trace the caller at main+0x82ffa8 and all callers of main+0x821218 to determine which system consumes the logical-action map.
+2. Trace where the two mapping tables are populated, including the source of their entry count and the relationship between table index and logical action index.
+3. Inspect the character-locomotion function around the two wrappers FUN_7100691388 / FUN_7100691410 and follow the values they gate into their state/timer branches. Keep the IDs unnamed until the table and runtime evidence agree.
+4. If runtime logging is later added to the existing map-getter replacements, log each entry once during initialization (index plus raw fields), with a strict cap and no mutation beyond the current camera behavior. This can reveal the table structure, but semantic labels still require controlled physical-input correlation.
+
+No source behavior was changed by this research note. The mapping getters are evidence for a better investigation path, not authorization to inject values or call guessed functions.
