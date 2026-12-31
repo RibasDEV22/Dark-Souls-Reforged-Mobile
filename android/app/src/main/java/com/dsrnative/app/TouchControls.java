@@ -1373,6 +1373,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
             cancelMenuCommands(); mMenuFingerCancelled=true;
             return;
         }
+        if(mMenuFinger>=0 && mMenuFinger<16) {
+            mLastX[mMenuFinger]=x;
+            mLastY[mMenuFinger]=y;
+        }
         mMenuDynamics.move(x/mDensity,y/mDensity,now);
         // Dispatch the first earned step immediately. Also publish an
         // immediate neutral edge when reversal cancels a held direction.
@@ -1494,8 +1498,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         // Use the same orientation correction as a fresh
                         // pointer-down, then let the game's own menu update
                         // consume the native selected-item index before A.
-                        float[] point=turned(sPointerTurn,e.getX(i),e.getY(i));
-                        boolean directSelection=selectNativeMenuAt(point[0],point[1]);
+                        boolean directSelection=selectNativeMenuAt(mLastX[id],mLastY[id]);
                         pulseMenuButton(A,directSelection?45:0);
                     }
                     mMenuDynamics.end(now);
