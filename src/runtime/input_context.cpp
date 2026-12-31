@@ -59,9 +59,11 @@ template<class T> bool Write(uintptr_t base,size_t size,uintptr_t p,const T& v) 
 // Read the active native item group once and derive both the closest selectable
 // item and the conservative envelope of all valid item rectangles. The latter
 // is used only for outside-tap dismissal; it never changes the guest selection.
-bool NativeTouchGeometryAt(float x,float y,uint32_t token,uint8_t& selected,Rect* surface){
+bool NativeTouchGeometryAt(float x,float y,uint32_t token,uint8_t& selected,Rect* surface,
+                             bool includeAllGroups=false,bool* anyTargetHit=nullptr){
     selected=0xff;
     if(surface)*surface=Rect{};
+    if(anyTargetHit)*anyTargetHit=false;
     if(!std::isfinite(x)||!std::isfinite(y)||x<0.f||y<0.f||x>1.f||y>1.f||
        !token||Current()!=token||!Menu(token)||
        !supported.load(std::memory_order_acquire))return false;
@@ -74,15 +76,15 @@ bool NativeTouchGeometryAt(float x,float y,uint32_t token,uint8_t& selected,Rect
        !InRange(heap,heapSize,manager,0x140)||(manager&7))return false;
 
     uint32_t pointerMode=0;
-    uint8_t group=0xff;
+    uint8_t activeGroup=0xff;
     if(!Read(heap,heapSize,manager+0x13c,pointerMode)||
-       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,group)||group==0xff)return false;
+       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,activeGroup))return false;
 
     if(!Read(moduleBase,moduleSize,moduleBase+0x2301308,table)||!table||
        !InRange(heap,heapSize,table,0x18)||(table&7)||
        !Read(heap,heapSize,table,head))return false;
 
-    bool groupFound=false,hasBounds=false;
+    bool activeGroupFound=false,hasBounds=false,anyHit=false;
     Rect bounds{1.f,1.f,0.f,0.f};
     uintptr_t groupNode=head;
     for(size_t groups=0;groupNode&&groups<128;groups++){
@@ -92,8 +94,13 @@ bool NativeTouchGeometryAt(float x,float y,uint32_t token,uint8_t& selected,Rect
         if(!Read(heap,heapSize,groupNode,nextGroup)||
            !Read(heap,heapSize,groupNode+8,groupId)||
            !Read(heap,heapSize,groupNode+16,items))return false;
-        if(groupId==group){
-            groupFound=true;
+        const bool active=activeGroup!=0xff&&groupId==activeGroup;
+        if(active)activeGroupFound=true;
+
+        // Selection follows the game's active group only. For panel geometry,
+        // include every valid item group belonging to the same live menu table;
+        // inventories often split tabs, lists and action rows across groups.
+        if(active||includeAllGroups){
             uintptr_t itemNode=items;
             bool found=false,foundExact=false;
             float bestDistance=std::numeric_limits<float>::infinity();
@@ -122,14 +129,18 @@ bool NativeTouchGeometryAt(float x,float y,uint32_t token,uint8_t& selected,Rect
                         const float t=std::clamp(top,0.f,1.f);
                         const float r=std::clamp(right,0.f,1.f);
                         const float b=std::clamp(bottom,0.f,1.f);
-                        if(!hasBounds){bounds={l,t,r,b};hasBounds=true;}
-                        else{
-                            bounds.l=std::min(bounds.l,l);bounds.t=std::min(bounds.t,t);
-                            bounds.r=std::max(bounds.r,r);bounds.b=std::max(bounds.b,b);
+                        if(r-l>=0.002f&&b-t>=0.002f){
+                            if(!hasBounds){bounds={l,t,r,b};hasBounds=true;}
+                            else{
+                                bounds.l=std::min(bounds.l,l);bounds.t=std::min(bounds.t,t);
+                                bounds.r=std::max(bounds.r,r);bounds.b=std::max(bounds.b,b);
+                            }
                         }
                     }
                     const bool exact=TouchRectContains(x,y,left,top,right,bottom);
-                    if(exact||TouchRectContainsExpanded(x,y,left,top,right,bottom)){
+                    const bool expanded=exact||TouchRectContainsExpanded(x,y,left,top,right,bottom);
+                    if(includeAllGroups&&expanded)anyHit=true;
+                    if(active&&expanded){
                         const float distance=TouchRectDistanceSquared(x,y,left,top,right,bottom);
                         const float center=TouchRectCenterDistanceSquared(x,y,left,top,right,bottom);
                         const bool better=!found||(exact&&!foundExact)||
@@ -143,11 +154,11 @@ bool NativeTouchGeometryAt(float x,float y,uint32_t token,uint8_t& selected,Rect
                 }
                 itemNode=nextItem;
             }
-            break;
         }
+        if(!includeAllGroups&&active)break;
         groupNode=nextGroup;
     }
-    if(!groupFound||!hasBounds||Current()!=token)return false;
+    if(!hasBounds||(!includeAllGroups&&!activeGroupFound)||Current()!=token)return false;
 
     // Recheck native ownership after traversing heap-linked menu nodes.
     uintptr_t managerAgain=0,tableAgain=0,headAgain=0;
@@ -155,7 +166,7 @@ bool NativeTouchGeometryAt(float x,float y,uint32_t token,uint8_t& selected,Rect
     uint8_t groupAgain=0xff;
     if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,managerAgain)||managerAgain!=manager||
        !Read(heap,heapSize,manager+0x13c,modeAgain)||modeAgain!=pointerMode||
-       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,groupAgain)||groupAgain!=group||
+       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,groupAgain)||groupAgain!=activeGroup||
        !Read(moduleBase,moduleSize,moduleBase+0x2301308,tableAgain)||tableAgain!=table||
        !Read(heap,heapSize,tableAgain,headAgain)||headAgain!=head||
        Current()!=token){
@@ -163,12 +174,13 @@ bool NativeTouchGeometryAt(float x,float y,uint32_t token,uint8_t& selected,Rect
         return false;
     }
     if(surface)*surface=bounds;
+    if(anyTargetHit)*anyTargetHit=anyHit;
     return true;
 }
 
 bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
     Rect unused{};
-    return NativeTouchGeometryAt(x,y,token,selected,&unused)&&selected!=0xff;
+    return NativeTouchGeometryAt(x,y,token,selected,&unused,false,nullptr)&&selected!=0xff;
 }
 void Publish(Kind kind,uint32_t sig,unsigned reason,uint32_t now,Navigation nav=Navigation::Adaptive){
     if(kind!=priorKind || sig!=priorSignature || nav!=priorNav){
