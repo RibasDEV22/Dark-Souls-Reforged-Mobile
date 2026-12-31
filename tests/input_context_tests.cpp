@@ -62,6 +62,13 @@ int main(){
     assert(!TouchRectContainsExpanded(.05f,.5f,.1f,.1f,.9f,.9f));
     assert(TouchRectDistanceSquared(.95f,.5f,.1f,.1f,.9f,.9f)>0.f);
     assert(TouchRectDistanceSquared(.5f,.5f,.1f,.1f,.9f,.9f)==0.f);
+    const Rect panel{.18f,.14f,.82f,.86f};
+    assert(!OutsideSurfaceAt(.50f,.50f,panel));
+    assert(!OutsideSurfaceAt(.13f,.50f,panel)); // inside the guard band
+    assert(OutsideSurfaceAt(.05f,.50f,panel));
+    assert(OutsideSurfaceAt(.50f,.05f,panel));
+    assert(!OutsideSurfaceAt(-.01f,.50f,panel)); // invalid coordinates fail closed
+    assert(!OutsideSurfaceAt(.50f,.50f,Rect{})); // insufficient bounds fail closed
     assert(TouchGameplayInputAllowed(Encode(30,Kind::Gameplay,Navigation::Adaptive)));
     assert(!TouchGameplayInputAllowed(Encode(31,Kind::Unknown,Navigation::Adaptive)));
     assert(!TouchGameplayInputAllowed(dialog));
