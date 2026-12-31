@@ -5,6 +5,12 @@ int main(){
     dsr::menu_swipe::State s{};
     assert(Classify(s,true,false)==Kind::Gameplay);
     assert(Classify(s,false,false)==Kind::Unknown);
+    assert(Classify(s,true,false,true)==Kind::Fullscreen);
+    s.words[0x11]=1;
+    assert(Classify(s,true,false,true)==Kind::Partial);
+    s={};s.words[8]=8;
+    assert(Classify(s,false,false,true)==Kind::Partial);
+    s={};
     assert(!Menu(Encode(1,Kind::Gameplay,Navigation::Adaptive)));
     assert(!Menu(Encode(1,Kind::Unknown,Navigation::Adaptive)));
     assert(Menu(Encode(1,Kind::Partial,Navigation::Adaptive)));
