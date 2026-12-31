@@ -1495,9 +1495,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     boolean tap=valid && !mMenuDynamics.active()
                             && now-mMenuStartAt<=550 && travel<=22f*mDensity;
                     if(tap) {
-                        // Use the same orientation correction as a fresh
-                        // pointer-down, then let the game's own menu update
-                        // consume the native selected-item index before A.
+                        // Use the tracked logical point (including any
+                        // initial multi-touch coordinate correction), then let
+                        // the game's own update consume the selected index.
                         boolean directSelection=selectNativeMenuAt(mLastX[id],mLastY[id]);
                         pulseMenuButton(A,directSelection?45:0);
                     }
