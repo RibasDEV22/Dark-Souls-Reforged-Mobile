@@ -213,7 +213,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
     /** The images of the skin in use (name -> bitmap); empty: the plain shapes. */
     private static volatile Map<String, Bitmap> sSkin = new HashMap<>();
     private static volatile Bitmap sSessionMenuIcon;
-    private static volatile Bitmap sBackIcon;
     private static String sSkinName = "";
 
     /** The player's skins folder (next to settings.txt). */
@@ -270,7 +269,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
         new Thread(() -> {
             Map<String, Bitmap> m = new HashMap<>();
             Bitmap menuIcon = loadSkinImage(app, SKIN_DEFAULT, null, "session_menu");
-            Bitmap backIcon = loadSkinImage(app, SKIN_DEFAULT, null, "back");
             if (!n.equals(SKIN_CLASSIC)) {
                 File dir = n.equals(SKIN_DEFAULT) ? null : new File(skinsDir(settingsPath), n);
                 for (String base : SKIN_IMAGES) {
@@ -283,7 +281,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 if (!n.equals(sSkinName)) return;  // another skin was picked meanwhile
                 sSkin = m;
                 sSessionMenuIcon = menuIcon;
-                sBackIcon = backIcon;
             }
             final TouchControls v = sView;
             if (v != null) v.postInvalidate();
@@ -423,21 +420,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private long mFadeStartTime;
     private static final long VISIBILITY_FADE_MS = 220;
     private int mSessionMenuPointer = -1;
-    private int mBackPointer = -1;
     private static final float SESSION_MENU_INSET_DP = 12f;
 
     private boolean onSessionMenu(float x, float y) {
         float size = 48f * mDensity;
         float inset = SESSION_MENU_INSET_DP * mDensity;
         return x >= inset && x <= inset + size && y >= inset && y <= inset + size;
-    }
-
-    /** Dedicated menu-back target in the upper-right corner; it emits the Switch B input. */
-    private boolean onBackButton(float x, float y) {
-        float size = 48f * mDensity;
-        float inset = SESSION_MENU_INSET_DP * mDensity;
-        return x >= getWidth() - inset - size && x <= getWidth() - inset
-                && y >= inset && y <= inset + size;
     }
 
     private static final int K_BUTTON = 0, K_STICK = 1, K_RSTICK = 2, K_NONE = 3, K_ACTION = 4;
@@ -815,7 +803,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private void releaseAll() {
-        mBackPointer = -1;
         resetMenuSwipe();
         mHandler.removeCallbacks(mTapPulseRelease);
         mHandler.removeCallbacks(mTapPulseStart);
@@ -847,7 +834,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
         if (mMenuFinger>=0 || mMenuDynamics.active()) releaseAll();
-        mBackPointer = -1;
         layout(w, h);
     }
 
@@ -1253,6 +1239,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private float mMenuStartX,mMenuStartY,mDrawerLerpX,mDrawerLerpY;
     private long mMenuStartAt,mDrawerLastAt;
     private static final int MENU_DPAD=LEFT|UP|RIGHT|DOWN;
+    private static final float MENU_SWIPE_DISTANCE_SCALE=0.8f;
 
     // Large native interfaces visually cover the player controls. Touches are
     // still received by this transparent panel and routed to the native menu.
@@ -1464,7 +1451,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
         // existing directional fallback for menus without hitbox data.
         float travel=(float)Math.hypot(x-mMenuStartX,y-mMenuStartY);
         if(travel>22f*mDensity || mDrawerTracking) {
-            float targetX=x, targetY=y;
+            float targetX=mMenuStartX+(x-mMenuStartX)*MENU_SWIPE_DISTANCE_SCALE;
+            float targetY=mMenuStartY+(y-mMenuStartY)*MENU_SWIPE_DISTANCE_SCALE;
             long dt=Math.max(1L,Math.min(100L,now-mDrawerLastAt));
             float k=1f-(float)Math.exp(-dt/8f);
             mDrawerLerpX+= (targetX-mDrawerLerpX)*k;
@@ -1521,31 +1509,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
         final int action = e.getActionMasked();
         if (mShown && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN)) {
             int index = e.getActionIndex();
-            if (!mEditing && mMajorUiContext && mBackPointer < 0 && onBackButton(e.getX(index), e.getY(index))) {
-                mBackPointer = e.getPointerId(index);
-                invalidate();
-                return true;
-            }
             if (mSessionMenuPointer < 0 && onSessionMenu(e.getX(index), e.getY(index))) {
                 mSessionMenuPointer = e.getPointerId(index);
                 return true;
-            }
-        }
-        if (mBackPointer >= 0) {
-            if (action == MotionEvent.ACTION_CANCEL) {
-                mBackPointer = -1;
-                invalidate();
-                return true;
-            }
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
-                int index = e.getActionIndex();
-                if (e.getPointerId(index) == mBackPointer) {
-                    boolean activate = onBackButton(e.getX(index), e.getY(index)) && (e.getFlags() & 0x20) == 0;
-                    mBackPointer = -1;
-                    if (activate) pulseMenuButton(B);
-                    invalidate();
-                    return true;
-                }
             }
         }
         if (mSessionMenuPointer >= 0) {
@@ -2292,17 +2258,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 mText.setTextSize(oldSize);
             }
         }
-        // The dedicated B/back control stays available over native menus; player controls remain hidden there.
-        if (!mEditing && mMajorUiContext) {
-            float size = 48f * mDensity, inset = SESSION_MENU_INSET_DP * mDensity;
-            float left = getWidth() - inset - size, top = inset;
-            Bitmap backIcon = sBackIcon;
-            if (backIcon != null) {
-                mBitmapPaint.setAlpha(mBackPointer >= 0 ? 180 : 255);
-                c.drawBitmap(backIcon, null, new RectF(left, top, left + size, top + size), mBitmapPaint);
-            }
-            return;
-        }
+        // Keep gameplay controls hidden while a major native interface is open.
+        if (!mEditing && mMajorUiContext) return;
 
         // Stick (the knob stays inside the ring).
         final float bx = mStickBaseX, by = mStickBaseY;
