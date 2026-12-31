@@ -664,7 +664,8 @@ public final class SettingsMenu {
                 case KeyEvent.KEYCODE_BACK:
                     if (down && e.getRepeatCount() == 0) closeAnimated();
                     return true;
-                case KeyEvent.KEYCODE_BUTTON_A: {
+                case KeyEvent.KEYCODE_BUTTON_A:
+                case KeyEvent.KEYCODE_ESCAPE: {
                     if (down && e.getRepeatCount() == 0) {
                         View f = mDialog.getCurrentFocus();
                         if (f instanceof EditText) {
