@@ -69,11 +69,13 @@ bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
     if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,manager)||!manager||
        !InRange(heap,heapSize,manager,0x140)||(manager&7))return false;
 
-    // The pointer selector is active only while the game's native 0x43 mode is
-    // enabled. Its byte-sized group is set by FUN_7100486c1c for the current UI.
+    // The active UI publishes its current byte-sized group through
+    // FUN_7100486c1c. Some partial overlays retain valid item hitboxes even
+    // when the native 0x43 pointer mode is off, so the group table—not that
+    // mode bit alone—decides whether a touch target exists.
     uint32_t pointerMode=0;
     uint8_t group=0xff;
-    if(!Read(heap,heapSize,manager+0x13c,pointerMode)||pointerMode==0||
+    if(!Read(heap,heapSize,manager+0x13c,pointerMode)||
        !Read(moduleBase,moduleSize,moduleBase+0x23011d8,group)||group==0xff)return false;
 
     if(!Read(moduleBase,moduleSize,moduleBase+0x2301308,table)||!table||
@@ -229,7 +231,7 @@ void Observe(){
             Publish(Kind::Unknown,0,5,now);return;
         }
     }
-    Kind kind=Classify(state,overrideKnown,dialog!=0);
+    Kind kind=Classify(state,overrideKnown,dialog!=0,pointerMode!=0&&activeGroup!=0xff);
     // Signature uses presence of distinct dialog families, not selection indices.
     constexpr unsigned keys[]={2,3,0x15,0x13,0x165,0x3b,0x42,0x19,0x41,0x1a,0xb0,8,9,0x11,0x34};
     uint32_t sig=0;
