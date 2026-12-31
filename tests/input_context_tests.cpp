@@ -64,9 +64,10 @@ int main(){
     assert(TouchRectDistanceSquared(.5f,.5f,.1f,.1f,.9f,.9f)==0.f);
     const Rect panel{.18f,.14f,.82f,.86f};
     assert(!OutsideSurfaceAt(.50f,.50f,panel));
-    assert(!OutsideSurfaceAt(.13f,.50f,panel)); // inside the guard band
-    assert(OutsideSurfaceAt(.05f,.50f,panel));
-    assert(OutsideSurfaceAt(.50f,.05f,panel));
+    assert(!OutsideSurfaceAt(.14f,.50f,panel)); // inside the 4.5% guard band
+    assert(OutsideSurfaceAt(.05f,.50f,panel)); // near the left edge
+    assert(OutsideSurfaceAt(.50f,.05f,panel)); // near the top edge
+    assert(!OutsideSurfaceAt(.00f,.50f,panel)); // too far from the UI
     assert(!OutsideSurfaceAt(-.01f,.50f,panel)); // invalid coordinates fail closed
     assert(!OutsideSurfaceAt(.50f,.50f,Rect{})); // insufficient bounds fail closed
     assert(TouchGameplayInputAllowed(Encode(30,Kind::Gameplay,Navigation::Adaptive)));
