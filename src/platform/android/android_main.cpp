@@ -2373,6 +2373,8 @@ uint64_t KeyToButton(int32_t key) {
         // By label (default): the button Android reports as A is the Switch's A, and so on.
         // `face_buttons = position` maps by position instead (Xbox-style pads, whose A sits where the Switch's
         // B is; this was the only behaviour before).
+        // Escape is the interface confirm (Switch A); Android Back remains the launcher shortcut.
+        case AKEYCODE_ESCAPE: return kA;
         case AKEYCODE_BUTTON_A: return g_face_by_position ? kB : kA;
         case AKEYCODE_BUTTON_B: return g_face_by_position ? kA : kB;
         case AKEYCODE_BUTTON_X: return g_face_by_position ? kY : kX;
