@@ -66,3 +66,9 @@ This should identify candidate logical vectors during controlled gameplay moveme
 - Not done: direct player movement calls, direct button action calls, Npad bypass for touch gameplay, build validation or device testing.
 
 Do not implement a speculative position write, guessed action index, guessed function offset, or unverified guest-call signature to make the feature appear complete.
+
+## Ghidra export availability
+
+The Library currently exposes the 123 MB `main.xml` export, but a search for the matching `main.c` pseudocode export did not find it, and there are no code attachments in the current conversation. The XML confirms function metadata for the 1.0.0 action-map getter (`main+0x821218`) and stick-vector consumer (`main+0x69a058`), including their parameter signatures. It does not provide the decompiled function bodies needed to establish the native player input consumer or a safe direct-call ABI.
+
+Do not treat the metadata signature of the vector getter as a player-control function signature. The next static-analysis step needs the matching `main.c` export (or equivalent Ghidra function decompilation) for the same NSO/build, plus runtime correlation of the instrumented vector candidates.
