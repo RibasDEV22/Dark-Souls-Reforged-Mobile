@@ -259,12 +259,13 @@ uint32_t Route(float x,float y){
     // Large tab/grid interfaces own the full touch surface. Their controls are
     // visually occluded by the game UI and navigation is provided by tap/swipe.
     if(FullSurface(navigation))return token;
-    // A dialogue owns only its bottom text panel. Camera swipes elsewhere in
-    // the world remain gameplay input.
-    if(navigation==Navigation::Dialog)return DialogTouchZone(x,y)?token:0;
 
+    // Prefer the game's exact hitboxes for every native menu, including
+    // ordinary message boxes. Only NPC/entity Talk gets the expanded lower
+    // conversation-advance zone when no native item hitbox claims the point.
     uint8_t nativeTarget=0xff;
     if(NativeTouchTargetAt(x,y,token,nativeTarget))return token;
+    if(navigation==Navigation::Dialog)return DialogTouchZone(x,y)?token:0;
 
     std::lock_guard<std::mutex> lock(regionMutex);
     if(Current()!=token)return 0;
