@@ -470,15 +470,18 @@ void ObserveNativeStickVector(int ix, int iy, float x, float y) {
     LOGI("native-input", "active native stick-vector candidate: actions %d/%d = %.3f, %.3f", ix, iy, x, y);
 }
 
-// Observe the game's logical action bits without changing their meaning or state.
-void ObserveNativeActionBit(uint32_t action) {
-    // The inspected Switch 1.0.0 wrappers use IDs through 0xf8. Keep this
-    // bounded, one-time diagnostic independent of the game's bitset length.
+// Observe logical-action edges without changing the game's bitset or return value.
+void ObserveNativeActionBit(uint32_t action, bool active) {
+    // The inspected Switch 1.0.0 wrappers use IDs through 0xf8.
     if (action > 0xff) return;
-    static std::atomic<uint32_t> seen[8]{};
+    static std::atomic<uint32_t> previous[8]{};
     const uint32_t bit = 1u << (action & 31u);
-    if ((seen[action >> 5].fetch_or(bit, std::memory_order_relaxed) & bit) == 0)
-        LOGI("native-input", "active logical action candidate: id 0x%02x", action);
+    const uint32_t old = active
+        ? previous[action >> 5].fetch_or(bit, std::memory_order_relaxed)
+        : previous[action >> 5].fetch_and(~bit, std::memory_order_relaxed);
+    if (((old & bit) != 0) != active)
+        LOGI("native-input", "logical action edge: id=0x%02x state=%s",
+             action, active ? "down" : "up");
 }
 
 // Switch 1.0.0 main+0x69a240 (FUN_710069a240), AAPCS64:
@@ -489,7 +492,7 @@ bool NativeLogicalActionBit(const uint8_t* self, uint32_t action) {
     const uint8_t* state = *reinterpret_cast<const uint8_t* const*>(self + 8);
     const uint32_t* words = *reinterpret_cast<const uint32_t* const*>(state + 0x50);
     const bool active = (words[action >> 5] & (1u << (action & 31u))) != 0;
-    if (active) ObserveNativeActionBit(action);
+    ObserveNativeActionBit(action, active);
     return active;
 }
 
