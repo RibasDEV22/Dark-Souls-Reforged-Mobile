@@ -1120,6 +1120,10 @@ jint JNICALL TouchNativeRoute(JNIEnv*,jclass,jfloat x,jfloat y) {
     if(!g_game_started.load()||g_menu_open.load())return 0;
     return jint(dsr::input_context::Route(x,y));
 }
+jboolean JNICALL TouchNativeSelect(JNIEnv*,jclass,jfloat x,jfloat y) {
+    if(!g_game_started.load()||g_menu_open.load())return JNI_FALSE;
+    return dsr::input_context::SelectTouchTarget(x,y)?JNI_TRUE:JNI_FALSE;
+}
 void JNICALL TouchNativeState(JNIEnv*, jclass, jint buttons, jfloat lx, jfloat ly, jfloat rx, jfloat ry, jint menuButtons, jint menuToken) {
     if (g_menu_open) return;
     g_touch_buttons = uint64_t(uint32_t(buttons));
@@ -1177,6 +1181,7 @@ void StartTouchControls(android_app* app) {
         {const_cast<char*>("nativeState"), const_cast<char*>("(IFFFFII)V"), reinterpret_cast<void*>(&TouchNativeState)},
         {const_cast<char*>("nativeContext"), const_cast<char*>("()I"), reinterpret_cast<void*>(&TouchNativeContext)},
         {const_cast<char*>("nativeRoute"), const_cast<char*>("(FF)I"), reinterpret_cast<void*>(&TouchNativeRoute)},
+        {const_cast<char*>("nativeTouchSelect"), const_cast<char*>("(FF)Z"), reinterpret_cast<void*>(&TouchNativeSelect)},
         {const_cast<char*>("nativeVisible"), const_cast<char*>("(Z)V"), reinterpret_cast<void*>(&TouchNativeVisible)},
         {const_cast<char*>("nativeLog"), const_cast<char*>("(Ljava/lang/String;)V"), reinterpret_cast<void*>(&TouchNativeLog)},
     };
