@@ -1,0 +1,29 @@
+build-*/
+android/.gradle/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+android/.idea/
+*.iml
+
+# Never commit game data or extracted executables.
+*.nso
+*.bdt
+*.bhd5
+*.mp4
+exefs/
+game/
+
+# Private signing material (never commit production keys or credentials).
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.keystore.base64
+*.jks.base64
+keystore.properties
+signing.properties
+.env
+.env.*

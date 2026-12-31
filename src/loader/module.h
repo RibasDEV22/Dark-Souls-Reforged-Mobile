@@ -1,0 +1,132 @@
+#pragma once
+// Maps a parsed NSO into this process, applies relocations and binds imports to host (HLE) code.
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "loader/nso.h"
+
+namespace dsr::loader {
+
+// What an import was bound to (for diagnostics).
+enum class BindKind : uint8_t { HleFunction, Unimplemented, HleData, DummyData, Absolute };
+
+struct ImportBinding {
+    uint32_t sym_index;
+    std::string name;
+    BindKind kind;
+    uintptr_t address;   // what the GOT/vtable slot receives
+    uint32_t ref_count;  // number of relocations that referenced it
+};
+
+// Supplies host implementations for imported symbols. Return 0/nullptr if not available.
+struct ImportResolver {
+    std::function<void*(const std::string& mangled)> find_function;
+    std::function<void*(const std::string& mangled, uint64_t size_hint)> find_data;
+    // Called (via assembly) when the guest calls an import that has no host implementation.
+    // The thunk passes the index into Module::imports() so the handler can name it.
+    void* unimplemented_entry = nullptr;
+};
+
+class Module {
+public:
+    Module() = default;
+    ~Module();
+    Module(const Module&) = delete;
+    Module& operator=(const Module&) = delete;
+
+    // Reserve, copy, relocate, bind, protect. On failure returns false with *err set.
+    bool Load(const NsoImage& nso, const ImportResolver& resolver, std::string* err);
+
+    uintptr_t base() const { return base_; }
+    size_t size() const { return size_; }
+    const NsoImage& nso() const { return *nso_; }
+    uintptr_t Addr(uint64_t image_offset) const { return base_ + image_offset; }
+    bool Contains(uintptr_t a) const { return a >= base_ && a < base_ + size_; }
+    const std::vector<ImportBinding>& imports() const { return imports_; }
+    const ImportBinding* ImportByIndex(size_t i) const { return i < imports_.size() ? &imports_[i] : nullptr; }
+
+    // Exported symbol lookup (image-relative value → absolute).
+    uintptr_t Export(const std::string& name) const;
+
+    // Overwrites the start of the guest function at `image_offset` with a jump to `host_fn` (through an
+    // x18-restoring thunk), so the host function replaces it entirely. Must be called before guest code
+    // runs. The host function must have the guest function's exact AAPCS64 signature.
+    bool HookFunction(uint64_t image_offset, void* host_fn, std::string* err);
+
+    // Redirects one verified BL to an AAPCS64 host callback using a nearby RX veneer.
+    // The callback is responsible for calling the original target. Install before guest execution.
+    // Explicit tail=true accepts only a verified B and preserves the caller's LR.
+    bool HookCall(uint64_t image_offset, uint32_t expected, const void* host_fn, std::string* err,
+                  bool tail = false);
+
+    // Replaces one instruction in .text, only if it currently is `expected`. Before guest code runs.
+    bool PatchInstruction(uint64_t image_offset, uint32_t expected, uint32_t replacement, std::string* err);
+    // Startup-only: redirect one instruction to a nearby conditional veneer, controlled by a scratch-page word.
+    // Replacement and original must not branch or use x16/sp. Preserves x16, SP and NZCV.
+    // Optional observation: for LDRB Wt, [Xn,#imm] only, release-store original byte + 1
+    // in a separate aligned scratch word before applying the conditional replacement.
+    bool ConditionalInstruction(uint64_t off, uint32_t expected, uint32_t replacement,
+                                uint32_t scratch_offset, uint32_t* branch, std::string* err,
+                                uint32_t observe_offset = UINT32_MAX);
+
+#if defined(DSR_X64_GUEST_BACKEND)
+    // A stable, startup-only conditional camera redirect. The flag is guest
+    // data, never rewritten executable code while a JIT thread is running.
+    uintptr_t DesktopCameraFlag() const { return base_ + size_ + 3 * host_page_; }
+    bool ConditionalDesktopRedirect(uint64_t off,uint32_t expected,uint32_t alternate_branch,std::string* err);
+#endif
+    // Redirect a verified non-branch instruction to an alternate native case only
+    // for the published owner and Estus action states. Startup-only; no host call.
+    bool ConditionalEstusCase(uint64_t off,uint32_t expected,uint64_t alternate,
+                              uint32_t scratch,uint32_t ownerReg,int32_t stateOffset,
+                              std::string* err);
+    // Snapshot arguments at a unique direct BL, then tail-branch to the untouched original.
+    // Fields: X register and byte offset, or 32+S register and zero offset.
+    bool ObserveCall(uint64_t start, uint64_t end, uint64_t target, uint32_t scratch,
+                     const std::vector<std::pair<uint32_t,uint32_t>>& fields, std::string* err);
+
+    // True if [image_offset, +size) overlaps code changed by HookFunction / PatchInstruction.
+    bool Patched(uint64_t image_offset, size_t size) const;
+    // Writes into the read-only part of the image (.text / .rodata) while the game runs (cheat codes): the pages are
+    // made writable and executable for the copy, then restored. False if outside or the protection cannot change.
+    bool WriteReadOnly(uint64_t image_offset, const void* data, size_t size);
+
+    // A zeroed, writable host page mapped right after the image (within ADRP range of all guest code): for
+    // variables that patched guest code reads (e.g. the game's time step).
+    uintptr_t ScratchPage() const { return base_ + size_; }
+    // "adrp xd, page" placed at image offset `pc_offset`, addressing `target` (any address within +-4 GB).
+    uint32_t EncodeAdrp(uint64_t pc_offset, int rd, uintptr_t target) const;
+
+private:
+    bool MapAndCopy(std::string* err);
+    bool Relocate(const ImportResolver& resolver, std::string* err);
+    bool Protect(std::string* err);
+
+    const NsoImage* nso_ = nullptr;
+    uintptr_t base_ = 0;
+    size_t size_ = 0;       // reserved size (page aligned)
+    size_t host_page_ = 4096;
+    size_t conditional_veneer_count_ = 0;
+#if defined(DSR_X64_GUEST_BACKEND)
+    size_t desktop_veneer_count_=0;
+    static constexpr size_t kExtraPages=5;
+#else
+    static constexpr size_t kExtraPages=3;
+#endif
+    std::vector<int> page_prot_;  // each host page's protection as Protect set it (WriteReadOnly restores it)
+    std::vector<ImportBinding> imports_;
+    std::vector<std::pair<const void*,size_t>> call_veneers_; // callback -> offset in shared veneer page
+    void* thunk_block_ = nullptr;
+    size_t thunk_block_size_ = 0;
+    std::vector<void*> dummy_data_;
+    std::vector<std::pair<uint64_t, uint64_t>> patched_;  // [begin, end) image offsets
+};
+
+// Host page size (4K or 16K on Android).
+size_t HostPageSize();
+
+}  // namespace dsr::loader

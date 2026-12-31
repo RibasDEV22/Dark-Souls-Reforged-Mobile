@@ -1,0 +1,852 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      historical_sha:
+        description: 'Optional full 40-character commit SHA (historical validation, not Latest Main)'
+        required: false
+        type: string
+      force_rebuild:
+        description: 'Compatibility input; every Latest Main build now recompiles and creates a new release'
+        type: boolean
+        default: false
+      full_tests:
+        description: 'Run extended host regression suite and profiler diagnostics'
+        required: false
+        type: boolean
+        default: false
+      retry_count:
+        description: 'Internal freshness retry counter; leave at zero'
+        type: number
+        default: 0
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup-history:
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'issues' && github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: read
+    concurrency:
+      group: dsrm-build-history-cleanup
+      cancel-in-progress: false
+    steps:
+      - name: Keep the ten newest Build runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?per_page=100" > "$RUNNER_TEMP/build-runs.json"
+          jq -r --arg current "$GITHUB_RUN_ID" '
+            [.[].workflow_runs[]] | unique_by(.id) |
+            sort_by(.created_at, .id) | reverse | .[10:] |
+            .[] | select(.status == "completed" and (.id | tostring) != $current) | .id
+          ' "$RUNNER_TEMP/build-runs.json" > "$RUNNER_TEMP/old-build-runs.txt"
+          while IFS= read -r id; do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .status)
+            [[ "$status" == completed ]] || continue
+            gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/actions/runs/$id"
+            echo "Deleted old Build run $id"
+            sleep 1
+          done < "$RUNNER_TEMP/old-build-runs.txt"
+
+  # Legacy Actions APK cleanup; current main builds use a rolling private release.
+  # Artifact deletion remains isolated from untrusted validation jobs.
+  cleanup-artifacts:
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.historical_sha == '') || (github.event_name == 'issues' && github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write
+      contents: read
+    concurrency:
+      group: dsrm-android-artifact-cleanup
+      cancel-in-progress: false
+    steps:
+      - name: Prune superseded automatic Android APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" > "$RUNNER_TEMP/dsrm-artifacts.json"
+          python3 - <<'PY'
+          import collections, datetime, json, os, re, subprocess, time
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          repo_id = int(os.environ["REPOSITORY_ID"])
+          this_run = int(os.environ["GITHUB_RUN_ID"])
+          cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+          cutoff = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+          main_name = re.compile(r"Dark-Souls-Reforged-Mobile-main-[0-9a-f]{12}\.apk(?:\.sha256)?|dsrm-main-[0-9a-f]{40}\.json")
+          legacy_names = {"Dark-Souls-Reforged-Mobile.apk", "Dark-Souls-Reforged-Mobile.apk.sha256"}
+          groups = collections.defaultdict(list)
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "dsrm-artifacts.json")) as f:
+              for page in json.load(f):
+                  for artifact in page["artifacts"]:
+                      run = artifact.get("workflow_run") or {}
+                      # Only our own main builds; do not touch PRs, historical
+                      # requests, desktop/Nexus reports, other repos or releases.
+                      if (run.get("head_branch") != "main" or
+                          run.get("head_repository_id") != repo_id or
+                          run.get("repository_id") != repo_id or
+                          not run.get("id") or run["id"] == this_run):
+                          continue
+                      name = artifact["name"]
+                      kind = "main" if main_name.fullmatch(name) else "legacy" if name in legacy_names else None
+                      if kind:
+                          groups[(kind, run["id"])].append(artifact)
+
+          def validated(kind, artifacts):
+              names = {a["name"] for a in artifacts if not a["expired"]}
+              if kind == "legacy":
+                  return legacy_names <= names
+              for apk in names:
+                  if not apk.endswith(".apk"):
+                      continue
+                  prefix = apk.removeprefix("Dark-Souls-Reforged-Mobile-main-").removesuffix(".apk")
+                  if apk + ".sha256" in names and any(
+                      n.startswith("dsrm-main-" + prefix) and n.endswith(".json") for n in names
+                  ):
+                      return True
+              return False
+
+          keep = set()
+          for kind, limit in (("main", 6), ("legacy", 2)):
+              complete = [(key, items) for key, items in groups.items()
+                          if key[0] == kind and validated(kind, items)]
+              complete.sort(key=lambda pair: max(a["created_at"] for a in pair[1]), reverse=True)
+              keep.update(key for key, _ in complete[:limit])
+
+          deleted = freed = 0
+          for key, items in groups.items():
+              if key in keep or any(a["created_at"] >= cutoff for a in items):
+                  continue
+              # Avoid touching intermediate uploads from a still-running job.
+              status, event = subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/actions/runs/{key[1]}", "--jq", "[.status,.event] | @tsv"],
+                  text=True).strip().split("\t")
+              if status != "completed" or (key[0] == "legacy" and event != "push"):
+                  continue
+              # Delete the APK first (the space-consuming file), then its
+              # checksum and provenance; incomplete groups cannot be reused.
+              for artifact in sorted(items, key=lambda a: -a["size_in_bytes"]):
+                  result = subprocess.run(
+                      ["gh", "api", "--method", "DELETE", "--silent",
+                       f"repos/{repo}/actions/artifacts/{artifact['id']}"],
+                      text=True, capture_output=True)
+                  if result.returncode:
+                      if "HTTP 404" in result.stderr:
+                          continue  # expired or removed since the listing
+                      raise RuntimeError(result.stderr.strip() or "Artifact deletion failed")
+                  deleted += 1
+                  freed += artifact["size_in_bytes"]
+                  print(f"Deleted superseded CI artifact {artifact['id']}: {artifact['name']}", flush=True)
+                  time.sleep(0.5)  # be gentle on the destructive API rate limit
+          summary = f"Pruned {deleted} automatic Android artifacts ({freed / 1024**2:.1f} MiB); retained six validated main builds and two legacy builds where available."
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(summary + "\n")
+          PY
+
+  # Every distributable artifact is a non-debuggable Release APK with a
+  # monotonically increasing versionCode and the established community key.
+  android-apk:
+    needs: [cleanup-artifacts, cleanup-history]
+    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.historical_sha == '') || (github.event_name == 'issues' && github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] '))) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    # Latest requests share one running slot and one replaceable pending slot.
+    # Do not interrupt the running slot: repeated pushes must not starve compilation.
+    concurrency: &android_concurrency
+      group: ${{ github.event_name == 'pull_request' && format('dsrm-pr-{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && inputs.historical_sha != '' && format('dsrm-history-{0}', github.run_id)) || 'dsrm-latest-main' }}
+      cancel-in-progress: false
+    env: &android_env
+      APK_VARIANT: release
+      BUILD_MODE: ${{ github.event_name == 'pull_request' && 'pr' || (github.event_name == 'workflow_dispatch' && inputs.historical_sha != '' && 'historical') || 'latest' }}
+      HISTORICAL_SHA: ${{ inputs.historical_sha }}
+    outputs:
+      apk-url: ${{ steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && steps.apk.outputs.url || '' }}
+      source-sha: ${{ steps.source.outputs.sha }}
+      stale: ${{ steps.preflight.outputs.stale == 'true' || steps.freshness.outputs.stale == 'true' || steps.final_freshness.outputs.stale == 'true' }}
+    steps: &android_steps
+      - name: Resolve build source
+        id: target
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$BUILD_MODE" in
+            latest) ref=refs/heads/main ;;
+            pr) ref="$GITHUB_SHA" ;;
+            historical)
+              [[ "$HISTORICAL_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'Historical builds require a full commit SHA'; exit 1; }
+              ref="$HISTORICAL_SHA" ;;
+            *) exit 1 ;;
+          esac
+          printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.target.outputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record actual checked-out commit
+        id: source
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          printf 'DSRM_SOURCE_SHA=%s\n' "$sha" >> "$GITHUB_ENV"
+          printf '### Source snapshot\nMode: %s\n\nCommit: %s\n\nRun: %s / attempt %s\n' "$BUILD_MODE" "$sha" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # GitHub's Ubuntu runners ship the Android SDK at $ANDROID_HOME; just add what we need.
+      - name: Install NDK and CMake
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "ndk;26.1.10909125" "cmake;3.22.1" "platforms;android-34" "build-tools;34.0.0"
+
+      # The repo has no Gradle wrapper jar; use a pinned Gradle instead.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Verify Nexus v1 cryptographic interoperability
+        run: |
+          mkdir -p "$RUNNER_TEMP/nexus-handshake-tests"
+          javac -d "$RUNNER_TEMP/nexus-handshake-tests" android/app/src/main/java/com/dsrnative/app/NexusHandshake.java tests/java/NexusHandshakeTest.java
+          java -cp "$RUNNER_TEMP/nexus-handshake-tests" com.dsrnative.app.NexusHandshakeTest
+
+      - name: Verify Nexus packet AEAD and replay window
+        run: |
+          mkdir -p "$RUNNER_TEMP/nexus-packet-tests"
+          javac -d "$RUNNER_TEMP/nexus-packet-tests" android/app/src/main/java/com/dsrnative/app/NexusPacketCipher.java tests/java/NexusPacketCipherTest.java
+          java -cp "$RUNNER_TEMP/nexus-packet-tests" com.dsrnative.app.NexusPacketCipherTest
+
+      - name: Validate revisioned room directory
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          mkdir -p "$RUNNER_TEMP/room-directory-tests"
+          javac -d "$RUNNER_TEMP/room-directory-tests" android/app/src/main/java/com/dsrnative/app/RoomDirectoryState.java tests/java/RoomDirectoryStateTest.java
+          java -cp "$RUNNER_TEMP/room-directory-tests" com.dsrnative.app.RoomDirectoryStateTest
+
+      - name: Verify dynamic achievement catalog parser
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          mkdir -p "$RUNNER_TEMP/achievement-tests"
+          javac -d "$RUNNER_TEMP/achievement-tests" android/app/src/main/java/com/dsrnative/app/ItemNameTable.java android/app/src/main/java/com/dsrnative/app/AchievementCatalog.java tests/java/AchievementCatalogTest.java
+          java -cp "$RUNNER_TEMP/achievement-tests" com.dsrnative.app.AchievementCatalogTest
+          javac -d "$RUNNER_TEMP/achievement-tests" android/app/src/main/java/com/dsrnative/app/AchievementDefinitions.java tests/java/AchievementDefinitionsTest.java
+          java -cp "$RUNNER_TEMP/achievement-tests" com.dsrnative.app.AchievementDefinitionsTest
+          javac -d "$RUNNER_TEMP/estus-tests" android/app/src/main/java/com/dsrnative/app/EstusResearch.java tests/java/EstusResearchTest.java
+          java -cp "$RUNNER_TEMP/estus-tests" com.dsrnative.app.EstusResearchTest
+
+      - name: Verify native achievement trigger queue
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -pthread -I src tests/achievement_trigger_queue_tests.cpp -o "$RUNNER_TEMP/achievement-trigger-tests"
+          "$RUNNER_TEMP/achievement-trigger-tests"
+
+      - name: Verify Android startup request routing
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: python3 tests/startup_import_policy_test.py
+
+      - name: Verify ground item protocol policy
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/ground_item_tests.cpp -o "$RUNNER_TEMP/ground-item-tests"
+          "$RUNNER_TEMP/ground-item-tests"
+
+      - name: Verify offline Mimic defense catalogue
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/offline_defense_tests.cpp -o "$RUNNER_TEMP/offline-defense-tests"
+          "$RUNNER_TEMP/offline-defense-tests"
+
+      - name: Verify isolated Mimic animation policies
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_visual_sync_tests.cpp -o "$RUNNER_TEMP/mimic-visual-sync-tests"
+          "$RUNNER_TEMP/mimic-visual-sync-tests"
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_animation_tests.cpp -o "$RUNNER_TEMP/mimic-animation-tests"
+          "$RUNNER_TEMP/mimic-animation-tests"
+
+      - name: Verify isolated Mimic invasion policies
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_invasion_tests.cpp -o "$RUNNER_TEMP/mimic-invasion-tests"
+          "$RUNNER_TEMP/mimic-invasion-tests"
+
+      - name: Verify isolated Mimic combat authority policies
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/mimic_combat_tests.cpp -o "$RUNNER_TEMP/mimic-combat-tests"
+          "$RUNNER_TEMP/mimic-combat-tests"
+
+      - name: Verify combat receipt acknowledgement policy
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          mkdir -p "$RUNNER_TEMP/combat-receipt-test"
+          javac -d "$RUNNER_TEMP/combat-receipt-test" android/app/src/main/java/com/dsrnative/app/CombatReceiptPolicy.java tests/CombatReceiptPolicyTest.java
+          java -cp "$RUNNER_TEMP/combat-receipt-test" com.dsrnative.app.CombatReceiptPolicyTest
+          mkdir -p "$RUNNER_TEMP/enemy-health-test"
+          javac -d "$RUNNER_TEMP/enemy-health-test" android/app/src/main/java/com/dsrnative/app/EnemyHealthPolicy.java tests/EnemyHealthPolicyTest.java
+          java -cp "$RUNNER_TEMP/enemy-health-test" com.dsrnative.app.EnemyHealthPolicyTest
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/enemy_health_trial_tests.cpp -o "$RUNNER_TEMP/enemy-health-trial-tests"
+          "$RUNNER_TEMP/enemy-health-trial-tests"
+
+      - name: Entity Lab catalog and slot policy
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/entity_lab_tests.cpp -o "$RUNNER_TEMP/entity-lab-tests"
+          "$RUNNER_TEMP/entity-lab-tests"
+
+      - name: Verify room admission independence
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          mkdir -p "$RUNNER_TEMP/room-admission-test"
+          javac -d "$RUNNER_TEMP/room-admission-test" android/app/src/main/java/com/dsrnative/app/RoomAdmissionPolicy.java tests/RoomAdmissionPolicyTest.java
+          java -cp "$RUNNER_TEMP/room-admission-test" com.dsrnative.app.RoomAdmissionPolicyTest
+
+      - name: Verify menu pause policy
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          mkdir -p "$RUNNER_TEMP/menu-pause-test"
+          javac -d "$RUNNER_TEMP/menu-pause-test" android/app/src/main/java/com/dsrnative/app/MenuPausePolicy.java tests/MenuPausePolicyTest.java
+          java -cp "$RUNNER_TEMP/menu-pause-test" com.dsrnative.app.MenuPausePolicyTest
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/render_pause_policy_test.cpp -o "$RUNNER_TEMP/render-pause-test"
+          "$RUNNER_TEMP/render-pause-test"
+
+      - name: Verify join transition lifecycle
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/join_transition_policy_tests.cpp -o "$RUNNER_TEMP/join-transition-tests"
+          "$RUNNER_TEMP/join-transition-tests"
+
+      - name: Verify world transport timing and receipt rules
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          mkdir -p "$RUNNER_TEMP/world-transport-test"
+          javac -d "$RUNNER_TEMP/world-transport-test" android/app/src/main/java/com/dsrnative/app/WorldTransferPolicy.java tests/WorldTransferPolicyTest.java
+          java -cp "$RUNNER_TEMP/world-transport-test" com.dsrnative.app.WorldTransferPolicyTest
+      - name: Verify world registry identity without per-object strings
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          mkdir -p "$RUNNER_TEMP/world-registry-keys-test"
+          javac -d "$RUNNER_TEMP/world-registry-keys-test" android/app/src/main/java/com/dsrnative/app/WorldRegistryKeys.java tests/java/WorldRegistryKeysTest.java
+          java -cp "$RUNNER_TEMP/world-registry-keys-test" com.dsrnative.app.WorldRegistryKeysTest
+      - name: Verify world registry and save isolation foundations
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/world_registry_v3_tests.cpp -o "$RUNNER_TEMP/world-registry-tests"
+          "$RUNNER_TEMP/world-registry-tests"
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/world_session_isolation_tests.cpp -o "$RUNNER_TEMP/world-isolation-tests"
+          c++ -std=c++20 -Wall -Wextra -Werror -I src tests/temporary_save_tests.cpp -o "$RUNNER_TEMP/temporary-save-tests"
+          "$RUNNER_TEMP/temporary-save-tests"
+          "$RUNNER_TEMP/world-isolation-tests"
+
+      - name: Verify native CPU timing and wake protocol
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/cpu_performance_tests.cpp src/hle/os/primitives.cpp -o "$RUNNER_TEMP/cpu-performance-tests"
+          "$RUNNER_TEMP/cpu-performance-tests"
+
+      - name: Verify Vulkan render batching policy
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/render_batch_tests.cpp -o "$RUNNER_TEMP/render-batch-tests"
+          "$RUNNER_TEMP/render-batch-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/input_context_tests.cpp -o "$RUNNER_TEMP/input-context-tests"
+          "$RUNNER_TEMP/input-context-tests"
+          mkdir -p "$RUNNER_TEMP/menu-dynamics-tests"
+          javac -d "$RUNNER_TEMP/menu-dynamics-tests" android/app/src/main/java/com/dsrnative/app/MenuNavigationDynamics.java tests/java/MenuNavigationDynamicsTest.java
+          java -cp "$RUNNER_TEMP/menu-dynamics-tests" com.dsrnative.app.MenuNavigationDynamicsTest
+
+      - name: Verify streaming memory policy
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/stream_memory_tests.cpp src/hle/nvn/tex_disk_cache.cpp src/common/log.cpp -pthread -o "$RUNNER_TEMP/stream-memory-tests"
+          "$RUNNER_TEMP/stream-memory-tests"
+
+      - name: Verify asynchronous renderer status writer
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/async_status_writer_tests.cpp -o "$RUNNER_TEMP/async-status-writer-tests"
+          "$RUNNER_TEMP/async-status-writer-tests" "$RUNNER_TEMP/async-status-test.txt"
+
+      - name: Verify Reforged Shadows policy
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/reforged_shadows_tests.cpp -o "$RUNNER_TEMP/reforged-shadows-tests"
+          "$RUNNER_TEMP/reforged-shadows-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/reforged_water_tests.cpp -o "$RUNNER_TEMP/reforged-water-tests"
+          "$RUNNER_TEMP/reforged-water-tests"
+
+      - name: Verify Native Render Profiler
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_phantom_registry_tests.cpp -o "$RUNNER_TEMP/enhanced-phantom-registry-tests"
+          "$RUNNER_TEMP/enhanced-phantom-registry-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I src tests/native_render_profiler_tests.cpp -o "$RUNNER_TEMP/native-render-profiler-tests"
+          "$RUNNER_TEMP/native-render-profiler-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_frame_generation_capture_tests.cpp -o "$RUNNER_TEMP/efg-capture-tests"
+          "$RUNNER_TEMP/efg-capture-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_frame_generation_flow_tests.cpp -o "$RUNNER_TEMP/efg-flow-tests"
+          "$RUNNER_TEMP/efg-flow-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_frame_generation_reconstruction_tests.cpp -o "$RUNNER_TEMP/efg-reconstruction-tests"
+          "$RUNNER_TEMP/efg-reconstruction-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_frame_generation_scheduler_tests.cpp -o "$RUNNER_TEMP/efg-scheduler-tests"
+          "$RUNNER_TEMP/efg-scheduler-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_frame_generation_mobile_tests.cpp -o "$RUNNER_TEMP/efg-mobile-tests"
+          "$RUNNER_TEMP/efg-mobile-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_frame_generation_quality_tests.cpp -o "$RUNNER_TEMP/efg-quality-tests"
+          "$RUNNER_TEMP/efg-quality-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_temporal_core_tests.cpp -o "$RUNNER_TEMP/temporal-core-tests"
+          "$RUNNER_TEMP/temporal-core-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/enhanced_frame_generation_recovery_tests.cpp -o "$RUNNER_TEMP/efg-recovery-tests"
+          "$RUNNER_TEMP/efg-recovery-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/esr_capture_tests.cpp -o "$RUNNER_TEMP/esr-capture-tests"
+          "$RUNNER_TEMP/esr-capture-tests"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -I src tests/esr_spatial_tests.cpp -o "$RUNNER_TEMP/esr-spatial-tests"
+          "$RUNNER_TEMP/esr-spatial-tests"
+
+      - name: Bundle verified RADV Xclipse Android driver
+        run: |
+          set -euo pipefail
+          dest=android/app/src/main/assets/drivers/RADV_Xclipse_cc87fdf.zip
+          curl --fail --location --retry 3 --output "$dest" https://github.com/JimVulkan/radv-xclipse/releases/download/v1.9.0/radv-xclipse-27.0.0-devel-cc87fdf.zip
+          echo "204e0201bc70b0476fa134ab642071e79d1a943b07af0434478179406de28a8f  $dest" | sha256sum -c -
+          unzip -tq "$dest"
+          unzip -p "$dest" NOTICE.txt > android/app/src/main/assets/drivers/RADV_Xclipse_cc87fdf.NOTICE.txt
+
+      - name: Bundle verified PanVK Mali driver
+        run: |
+          set -euo pipefail
+          dest=android/app/src/main/assets/drivers/PanVK-FristOneRR-V.3.7.0.zip
+          curl --fail --location --retry 3 --output "$dest" https://github.com/FristOneRR/FristOneRR-Panvk-Driver/releases/download/v3.7.0/PanVK-FristOneRR-V.3.7.0.zip
+          echo "6e9129a3b9db5204c315df2ba5836fb88dea063686a0d11426de992e9e2409c5  $dest" | sha256sum -c -
+          unzip -tq "$dest"
+          unzip -p "$dest" LICENSE-Mesa.txt > android/app/src/main/assets/drivers/PanVK-FristOneRR-V.3.7.0.LICENSE.txt
+
+      - name: Check main before expensive compilation
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$BUILD_MODE" == latest ]]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            if [[ "$head" != "$DSRM_SOURCE_SHA" ]]; then
+              echo 'stale=true' >> "$GITHUB_OUTPUT"
+              printf '::notice::Snapshot %s superseded by %s; requesting a fresh build.\n' "$DSRM_SOURCE_SHA" "$head"
+              printf '\nSnapshot superseded by %s; not validated as Latest Main.\n' "$head" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo 'stale=false' >> "$GITHUB_OUTPUT"
+
+      - name: Build community Release APK (public development key)
+        if: steps.preflight.outputs.stale != 'true'
+        working-directory: android
+        run: |
+          set -euo pipefail
+          GITHUB_SHA="$DSRM_SOURCE_SHA" gradle assembleRelease --no-daemon --stacktrace
+          printf 'DSRM_EXPECTED_CERT=%s\n' '53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f' >> "$GITHUB_ENV"
+
+      - name: Verify website is excluded from APK
+        if: steps.preflight.outputs.stale != 'true'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import hashlib
+          import os
+
+          root = Path("docs")
+          site = [root / n for n in ("index.html", "style.css", "app.js", ".nojekyll")]
+          if (root / "assets").is_dir():
+              site.extend(p for p in (root / "assets").rglob("*") if p.is_file())
+          site = [p for p in site if p.is_file()]
+          signatures = {hashlib.sha256(p.read_bytes()).digest(): str(p) for p in site if p.stat().st_size}
+          relative_paths = {p.relative_to(root).as_posix() for p in site}
+          variant = "release"
+          apk_path = Path(f"android/app/build/outputs/apk/{variant}/app-{variant}.apk")
+          if not apk_path.is_file() or apk_path.stat().st_size == 0:
+              raise SystemExit("Expected variant APK missing or empty")
+          for apk in [apk_path]:
+              with ZipFile(apk) as z:
+                  for item in z.infolist():
+                      if item.is_dir():
+                          continue
+                      path = item.filename
+                      if path.startswith(("docs/", "assets/docs/", "assets/website/")) or path in relative_paths or (path.startswith("assets/") and path[7:] in relative_paths):
+                          raise SystemExit(f"Website path in APK: {path}")
+                      digest = hashlib.sha256(z.read(item)).digest()
+                      if digest in signatures:
+                          raise SystemExit(f"Website content in APK: {path} ({signatures[digest]})")
+                  print(f"Website excluded: {apk.name}")
+          PY
+
+      - name: Name the APK
+        if: steps.preflight.outputs.stale != 'true'
+        run: |
+          mkdir -p dist
+          filename="Dark-Souls-Reforged-Mobile-${BUILD_MODE}-${DSRM_SOURCE_SHA:0:12}.apk"
+          if [[ "$BUILD_MODE" == latest ]]; then
+            filename="Dark-Souls-Reforged-Mobile-main-${DSRM_SOURCE_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.apk"
+          fi
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/$filename"
+          printf 'DSRM_APK=dist/%s\n' "$filename" >> "$GITHUB_ENV"
+
+      - name: Verify APK structure, signing and ARM64 compatibility
+        if: steps.preflight.outputs.stale != 'true'
+        run: |
+          set -euo pipefail
+          apk="$DSRM_APK"
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          test -s "$apk"
+          unzip -tq "$apk"
+          "$tools/zipalign" -c 4 "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          "$tools/aapt" dump permissions "$apk" > "$RUNNER_TEMP/apk-permissions.txt"
+          if grep -Eq "'android\.permission\.(REQUEST_INSTALL_PACKAGES|INSTALL_PACKAGES)'" "$RUNNER_TEMP/apk-permissions.txt"; then
+            echo 'Release APK must not request package installation permissions'
+            exit 1
+          fi
+          offset=$(sed -n 's/^dsrmReleaseRunOffset=//p' android/gradle.properties)
+          [[ "$offset" =~ ^[0-9]+$ ]]
+          code=$((1000 + (offset + GITHUB_RUN_NUMBER) * 1000 + GITHUB_RUN_ATTEMPT))
+          # Reject any regression into the pre-migration version range.
+          (( code > 10000000 && code <= 2100000000 ))
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/apk-badging.txt"; then
+            echo 'Release APK must not be debuggable'; exit 1
+          fi
+          grep -F "package: name='com.dsrnative.app' versionCode='$code'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "application-label:'DSR: Reforged Mobile'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fx "sdkVersion:'29'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fx "targetSdkVersion:'34'" "$RUNNER_TEMP/apk-badging.txt"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/apk-signature.txt"
+          grep -F "Verified using v2 scheme (APK Signature Scheme v2): true" "$RUNNER_TEMP/apk-signature.txt"
+          "$tools/apksigner" verify --min-sdk-version 29 --max-sdk-version 29 "$apk"
+          expected=53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-signature.txt")
+          [[ "$actual" == "$expected" ]]
+          [[ $(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' "$RUNNER_TEMP/apk-signature.txt") == 1 ]]
+          python3 - "$apk" <<'PY'
+          import struct
+          import sys
+          import zipfile
+          from collections import Counter
+
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              names = apk.namelist()
+              duplicates = [name for name, count in Counter(names).items() if count > 1]
+              if duplicates:
+                  raise SystemExit(f"Duplicate APK entries: {duplicates}")
+              for name in ("AndroidManifest.xml", "classes.dex", "resources.arsc"):
+                  if name not in names or apk.getinfo(name).file_size == 0:
+                      raise SystemExit(f"Missing or empty APK entry: {name}")
+              libraries = sorted(n for n in names if n.startswith("lib/") and n.endswith(".so"))
+              if "lib/arm64-v8a/libdsr.so" not in libraries:
+                  raise SystemExit("Missing ARM64 runtime")
+              for name in libraries:
+                  data = apk.read(name)
+                  if not name.startswith("lib/arm64-v8a/") or data[:6] != b"\x7fELF\x02\x01":
+                      raise SystemExit(f"Unexpected native library: {name}")
+                  header = struct.unpack_from("<16sHHIQQQIHHHHHH", data)
+                  if header[2] != 183:
+                      raise SystemExit(f"Not AArch64: {name}")
+                  segments = [struct.unpack_from("<IIQQQQQQ", data, header[5] + i * header[9])
+                              for i in range(header[10])]
+                  loads = [s for s in segments if s[0] == 1]
+                  if not loads or any(s[-1] < 16384 or (s[2] - s[3]) % 16384 for s in loads):
+                      raise SystemExit(f"16 KiB ELF alignment missing: {name}")
+                  print(f"ARM64 / 16 KiB: {name}")
+          PY
+          sha256sum "$apk"
+          (cd dist && name=$(basename "$DSRM_APK") && sha256sum "$name" > "$name.sha256")
+
+      - name: Record APK provenance and security notice
+        if: steps.preflight.outputs.stale != 'true'
+        run: |
+          {
+            echo '### Community Release build — PUBLIC signing key'
+            echo 'Optimized non-debuggable APK signed with the legacy public development key. This signature cannot prove publisher authenticity; third parties may sign altered APKs.'
+            echo 'Check this APK against the project-published SHA-256 checksum. Keep Play Protect enabled and investigate warnings instead of bypassing them.'
+            printf 'Public certificate SHA-256: %s\n' "$DSRM_EXPECTED_CERT"
+            echo 'Keep Play Protect enabled. An APK checksum alone does not establish publisher authenticity.'
+            echo '```'
+            sha256sum "$DSRM_APK"
+            echo '```'
+            echo '### Package identity and Android compatibility'
+            echo '```'
+            grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)' "$RUNNER_TEMP/apk-badging.txt"
+            echo '```'
+            echo 'APK verification is not an on-device installation test. If Android reports App not installed, preserve saves and obtain the package installer error (for example, signature mismatch, downgrade, storage or policy). Do not bypass device protections.'
+            echo '### APK permissions (audit before distribution)'
+            echo '```'
+            cat "$RUNNER_TEMP/apk-permissions.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify launcher build ordering
+        if: steps.preflight.outputs.stale != 'true'
+        run: |
+          javac -d "$RUNNER_TEMP/update-tests" android/app/src/main/java/com/dsrnative/app/UpdateBuild.java tests/UpdateBuildTest.java
+          java -cp "$RUNNER_TEMP/update-tests" com.dsrnative.app.UpdateBuildTest
+
+      - name: Validate current main before uploading
+        id: freshness
+        if: steps.preflight.outputs.stale != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$BUILD_MODE" == latest ]]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            if [[ "$head" != "$DSRM_SOURCE_SHA" ]]; then
+              echo 'stale=true' >> "$GITHUB_OUTPUT"
+              printf '::notice::Snapshot %s superseded by %s; requesting a fresh build.\n' "$DSRM_SOURCE_SHA" "$head"
+              printf '\nSnapshot superseded by %s; not validated as Latest Main.\n' "$head" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo 'stale=false' >> "$GITHUB_OUTPUT"
+
+      - name: Create build provenance
+        if: steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true'
+        run: |
+          set -euo pipefail
+          prefix="$BUILD_MODE"
+          [[ "$BUILD_MODE" != latest ]] || prefix=main
+          marker="dist/dsrm-$prefix-$DSRM_SOURCE_SHA.json"
+          if [[ "$BUILD_MODE" == latest ]]; then
+            marker="dist/dsrm-main-$DSRM_SOURCE_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          fi
+          jq -n --arg sha "$DSRM_SOURCE_SHA" --arg mode "$BUILD_MODE" \
+            --arg apk "$(basename "$DSRM_APK")" --arg checksum "$(sha256sum "$DSRM_APK" | cut -d' ' -f1)" \
+            --arg built_at "$(date -u +%FT%TZ)" --arg run "$GITHUB_RUN_ID" \
+            --arg number "$GITHUB_RUN_NUMBER" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '{source_sha:$sha,mode:$mode,apk:$apk,sha256:$checksum,validated_at:$built_at,run_id:$run,run_number:$number,run_attempt:$attempt}' > "$marker"
+          echo "DSRM_PROVENANCE=$marker" >> "$GITHUB_ENV"
+
+      - name: Replace the previous private release with a new release
+        id: apk
+        if: env.BUILD_MODE == 'latest' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=dsrm-ci-latest
+          marker='<!-- dsrm-ci-rolling-release:v1 -->'
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" == true ]] || { echo 'Refusing release in a public repository'; exit 1; }
+          # Replace the release object itself, not just its assets. Only the reserved CI release is managed.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$DSRM_SOURCE_SHA" ]]; then
+            echo 'stale=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          release_list=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          old=$(jq -c --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]' <<< "$release_list")
+          jq -e --arg marker "$marker" 'all(.[]; (.prerelease or .draft) and (.immutable != true) and ((.body // "") | startswith($marker)))' <<< "$old" >/dev/null || { echo 'Reserved tag belongs to an unmanaged or immutable release'; exit 1; }
+          old_ids=$(jq -r '.[].id' <<< "$old")
+          while IFS= read -r old_id; do
+            [[ -n "$old_id" ]] || continue
+            gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/releases/$old_id"
+            echo "Deleted previous CI release $old_id"
+          done <<< "$old_ids"
+          # Keep the dedicated tag for the stable download page, but create a new release ID each time.
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
+          ref=$(jq -r --arg ref "refs/tags/$tag" '.[] | select(.ref == $ref) | .object.sha' <<< "$refs")
+          if [[ -n "$ref" && "$ref" != "$DSRM_SOURCE_SHA" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$DSRM_SOURCE_SHA" -F force=true >/dev/null
+          fi
+          release=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$DSRM_SOURCE_SHA" -f name="DSRM — Build #$GITHUB_RUN_NUMBER" -f body="$marker" -F draft=true -F prerelease=true -f make_latest=false)
+          jq -e --arg marker "$marker" --arg tag "$tag" '.draft and .tag_name == $tag and ((.body // "") | startswith($marker))' <<< "$release" >/dev/null
+          id=$(jq -er .id <<< "$release")
+          apk=$(basename "$DSRM_APK")
+          assets() { gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" | jq -c 'add // []'; }
+          # If the upload fails, remove the newly created draft rather than retain a broken release.
+          published=false
+          cleanup_incoming() {
+            status=$?
+            if [[ "$published" == false ]]; then
+              gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/releases/$id" || true
+            fi
+            exit "$status"
+          }
+          trap cleanup_incoming EXIT
+          echo "Uploading new CI release $id"
+          upload_url=$(jq -er '.upload_url | split("{")[0]' <<< "$release")
+          for path in "$DSRM_APK" "$DSRM_APK.sha256" "$DSRM_PROVENANCE"; do
+            name=$(basename "$path")
+            curl --fail-with-body --silent --show-error --request POST \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header "Content-Type: application/octet-stream" \
+              --data-binary "@$path" "$upload_url?name=$name" >/dev/null
+          done
+          uploaded=$(assets)
+          for path in "$DSRM_APK" "$DSRM_APK.sha256" "$DSRM_PROVENANCE"; do
+            name=$(basename "$path")
+            size=$(stat -c %s "$path")
+            jq -e --arg name "$name" --argjson size "$size" 'any(.[]; .name == $name and .state == "uploaded" and .size == $size)' <<< "$uploaded" >/dev/null
+          done
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$DSRM_SOURCE_SHA" ]]; then
+            # A newer main will be queued; the EXIT trap removes this draft.
+            echo 'stale=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Publish this build's newly created release only after all assets validate.
+          notes=$(printf '%s\n\nLatest validated main APK.\n\nSource: %s\nRun: %s / attempt %s\nAPK: %s\n\nPrivate CI distribution. Verify SHA-256; the legacy signing key is public.\n' "$marker" "$DSRM_SOURCE_SHA" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" "$apk")
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f body="$notes" -f target_commitish="$DSRM_SOURCE_SHA" -F draft=false -F prerelease=true -f make_latest=false >/dev/null
+          published=true
+          # Keep the rolling source tag aligned with the actual APK commit.
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)
+          if [[ "$ref" != "$DSRM_SOURCE_SHA" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$DSRM_SOURCE_SHA" -F force=true >/dev/null
+          fi
+          remaining=$(assets)
+          jq -e 'length == 3 and all(.[]; .state == "uploaded")' <<< "$remaining" >/dev/null
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
+          printf 'url=%s\nstale=false\n' "$url" >> "$GITHUB_OUTPUT"
+          printf '### Private rolling release\n%s\nOnly the current APK, checksum and provenance are retained.\n' "$url" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Recheck main after release publication
+        id: final_freshness
+        if: env.BUILD_MODE == 'latest' && steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$DSRM_SOURCE_SHA" || "${{ steps.apk.outputs.stale }}" == true ]]; then
+            echo 'stale=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'stale=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate non-main build without publishing
+        if: env.BUILD_MODE != 'latest'
+        run: echo 'PR/historical APK validated; the private Latest Main release was not changed.' >> "$GITHUB_STEP_SUMMARY"
+
+      # Function addresses of this build's native library, in the job log (the profiler logs dsr+0x... offsets).
+      - name: Symbol table
+        if: steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        continue-on-error: true
+        run: |
+          NM=$(ls $ANDROID_HOME/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm | head -1)
+          LIB=$(ls android/app/build/intermediates/cxx/*/*/obj/arm64-v8a/libdsr.so | head -1)
+          echo "DSR-SYMBOLS-BEGIN $LIB"
+          $NM -n -C --defined-only "$LIB" | grep -iE ' [tw] ' | sed 's/^0*//'
+          echo "DSR-SYMBOLS-END"
+
+      # Source lines of the render path's hot functions by profiler bucket (64 bytes), for reading profiles.
+      - name: Hot function lines
+        if: steps.preflight.outputs.stale != 'true' && steps.freshness.outputs.stale != 'true' && steps.final_freshness.outputs.stale != 'true' && github.event_name == 'workflow_dispatch' && inputs.full_tests == true
+        continue-on-error: true
+        run: |
+          BIN=$(dirname $(ls $ANDROID_HOME/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm | head -1))
+          LIB=$(ls android/app/build/intermediates/cxx/*/*/obj/arm64-v8a/libdsr.so | head -1)
+          echo "DSR-LINES-BEGIN"
+          python3 tools/ci_lines.py $BIN/llvm-nm $BIN/llvm-symbolizer "$LIB" \
+            "VulkanBackend::ExecuteCommands" "VulkanBackend::Draw(" "VulkanBackend::GeoCached" \
+            "VulkanBackend::GeoHash" "VulkanBackend::IndexRange" "VulkanBackend::UploadCached" \
+            "VulkanBackend::SampledView" "VulkanBackend::View(" "VulkanBackend::FindImage" "GuestRangeValidSlow"
+          echo "DSR-LINES-END"
+          # Machine code of the command loop (hot spots that the source lines do not explain).
+          OBJDUMP=$BIN/llvm-objdump
+          R=$($BIN/llvm-nm -C -S --defined-only "$LIB" | grep -F ' dsr::hle::nvn::(anonymous namespace)::VulkanBackend::ExecuteCommands(' | head -1)
+          if [ -n "$R" ]; then
+            S=$((16#$(echo $R | cut -d' ' -f1))); N=$((16#$(echo $R | cut -d' ' -f2)))
+            echo "DSR-DISASM-BEGIN"
+            $OBJDUMP -d --no-show-raw-insn -C --start-address=$S --stop-address=$((S+N)) "$LIB" | grep -v '^$' | sed 's/^ *//'
+            echo "DSR-DISASM-END"
+          fi
+
+  # PRs and historical requests never get release-write permissions or publish an APK.
+  validation-apk:
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.historical_sha != '')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    concurrency: *android_concurrency
+    env: *android_env
+    steps: *android_steps
+
+  retry-latest:
+    if: ${{ always() && needs.android-apk.outputs.stale == 'true' }}
+    needs: android-apk
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Queue newer main, with bounded retries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RETRY_COUNT: ${{ inputs.retry_count || 0 }}
+        run: |
+          set -euo pipefail
+          [[ "$RETRY_COUNT" =~ ^[0-9]+$ ]]
+          if (( RETRY_COUNT >= 3 )); then
+            echo '::warning::Freshness retry limit reached; a subsequent push or build request will compile current main.'
+            exit 0
+          fi
+          gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref main -f retry_count="$((RETRY_COUNT + 1))"
+          echo 'A fresh Latest Main run has been requested.' >> "$GITHUB_STEP_SUMMARY"
+
+  report-apk:
+    if: ${{ always() && github.event_name == 'issues' && github.event.issue.user.login == github.repository_owner && startsWith(github.event.issue.title, '[APK] ') }}
+    needs: android-apk
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Reply to the request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          APK_URL: ${{ needs.android-apk.outputs.apk-url }}
+          BUILD_RESULT: ${{ needs.android-apk.result }}
+          SOURCE_SHA: ${{ needs.android-apk.outputs.source-sha }}
+          STALE: ${{ needs.android-apk.outputs.stale }}
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [[ "$STALE" == "true" ]]; then
+            message="Snapshot $SOURCE_SHA desatualizado; consulte Actions para a nova build Latest Main."
+          elif [[ "$BUILD_RESULT" == "success" && -n "$APK_URL" ]]; then
+            message="APK community release validado para o commit $SOURCE_SHA. [Baixar APK]($APK_URL). Chave pública de teste; confira o SHA-256 e mantenha as proteções do Android ativas."
+          elif [[ "$BUILD_RESULT" == "cancelled" ]]; then
+            message="A geração do APK foi cancelada."
+          else
+            message="A geração do APK falhou."
+          fi
+          printf '%s\n\n[Ver execução e logs](%s)\n' "$message" "$run_url" |
+            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file -
+
