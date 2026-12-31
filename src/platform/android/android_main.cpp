@@ -338,7 +338,7 @@ std::atomic<bool> g_menu_open{false}; // input ownership, independent of simulat
 bool g_menu_hold = false; // guarded by g_pad_mutex
 bool g_menu_live_requested = false, g_menu_live_selected = false; // guarded by g_pad_mutex
 bool g_activity_paused = false;  // guarded by g_pad_mutex
-// Set by a swipe in from the left edge (no touch controls) or the Back key: MenuWatcher opens the menu.
+// Set by a swipe in from the left edge (when touch controls are off): MenuWatcher opens settings.
 std::atomic<bool> g_menu_request{false};
 std::string g_custom_game_dir;  // settings.txt `game_dir`: a game folder the player picked
 
@@ -2373,8 +2373,9 @@ uint64_t KeyToButton(int32_t key) {
         // By label (default): the button Android reports as A is the Switch's A, and so on.
         // `face_buttons = position` maps by position instead (Xbox-style pads, whose A sits where the Switch's
         // B is; this was the only behaviour before).
-        // Escape is the interface confirm (Switch A); Android Back remains the launcher shortcut.
-        case AKEYCODE_ESCAPE: return kA;
+        // Escape and Android Back both dispatch Switch A for interface back navigation.
+        case AKEYCODE_ESCAPE:
+        case AKEYCODE_BACK: return kA;
         case AKEYCODE_BUTTON_A: return g_face_by_position ? kB : kA;
         case AKEYCODE_BUTTON_B: return g_face_by_position ? kA : kB;
         case AKEYCODE_BUTTON_X: return g_face_by_position ? kY : kX;
@@ -2445,15 +2446,6 @@ int32_t OnInput(android_app* app, AInputEvent* ev) {
     if (type == AINPUT_EVENT_TYPE_MOTION && (AInputEvent_getSource(ev) & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN) {
         if (g_menu_cls) TrackEdgeSwipe(app, ev);
         return 0;
-    }
-    // Back (button, or the system's back gesture, itself a swipe in from an edge on gesture navigation) opens the
-    // settings menu once the game runs, instead of closing the app.
-    if (type == AINPUT_EVENT_TYPE_KEY && AKeyEvent_getKeyCode(ev) == AKEYCODE_BACK && g_menu_cls) {
-        if (AKeyEvent_getAction(ev) == AKEY_EVENT_ACTION_UP) {
-            LOGI(kTag, "Back: opening the settings menu");
-            g_menu_request = true;
-        }
-        return 1;
     }
     // The visual editor receives its touches on Android's UI thread. Ignore pad input while it owns the game.
     std::lock_guard<std::mutex> lock(g_pad_mutex);
