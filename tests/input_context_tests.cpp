@@ -39,6 +39,11 @@ int main(){
     assert(DialogTouchZone(.02f,.70f));
     assert(!DialogTouchZone(.5f,.55f));
     assert(!DialogTouchZone(.99f,.8f));
+    assert(TouchRectContains(.5f,.5f,.1f,.1f,.9f,.9f));
+    assert(TouchRectContains(.1f,.1f,.1f,.1f,.9f,.9f));
+    assert(TouchRectContains(.9f,.9f,.1f,.1f,.9f,.9f));
+    assert(!TouchRectContains(.95f,.5f,.1f,.1f,.9f,.9f));
+    assert(!TouchRectContains(.5f,.05f,.1f,.1f,.9f,.9f));
     Regions hud,menu;
     hud.Add({.01f,.01f,.30f,.07f});
     menu.Add({.01f,.01f,.30f,.07f});menu.Add({.5f,.2f,.9f,.7f});
