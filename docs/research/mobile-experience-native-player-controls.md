@@ -117,7 +117,7 @@ Those are Nintendo button bit definitions for the existing Npad transport. They 
 
 ### Diagnostic hook status
 
-`src/runtime/hooks.cpp` now contains `NativeLogicalActionBit` and `InstallNativeActionObserver`. The observer is gated by the 1.0.0 Build ID prefix `5a797a3a5da6c4f3468cb7c84e4dde63` and targets `main+0x69a240`. It mirrors the decompiled bitset read, returns the same boolean, and logs each active index through `0xff` only once per process. It does not set bits, inject input, or call gameplay actions. The hook is not installed on other game builds.
+`src/runtime/hooks.cpp` now contains `NativeLogicalActionBit` and `InstallNativeActionObserver`. The observer is gated by the 1.0.0 full Build ID `5a797a3a5da6c4f3468cb7c84e4dde6300000000000000000000000000000000` and targets `main+0x69a240`. It mirrors the decompiled bitset read, returns the same boolean, and logs each active index through `0xff` only once per process. It does not set bits, inject input, or call gameplay actions. The hook is not installed on other game builds.
 
 This is a full-function replacement via the existing `Module::HookFunction` mechanism, not a call-site redirect and not the `StickVector` prologue hook. The uploaded XML gives the function entry, 0x28-byte range and AAPCS64 argument types; the hook's safety therefore depends on the exact Switch 1.0.0 Build ID matching the supplied Ghidra export. The function's original bytes are not checked at runtime. A mismatch in build identity skips installation.
 
