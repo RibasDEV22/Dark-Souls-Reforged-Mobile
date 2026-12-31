@@ -37,6 +37,10 @@ void SetPad(const PadState& s) {
     std::lock_guard<std::mutex> lk(g_mutex);
     g_state = s;
 }
+void SetTouchLegacyMode(bool enabled) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_touch_legacy_mode = enabled;
+}
 void SetTouch(uint64_t buttons, float lx, float ly, float rx, float ry, uint64_t menuButtons, uint32_t menuToken) {
     std::lock_guard<std::mutex> lk(g_mutex);
     g_touch_buttons = buttons;
