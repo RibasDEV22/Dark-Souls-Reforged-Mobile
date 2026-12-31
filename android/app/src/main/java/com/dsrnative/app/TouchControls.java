@@ -889,13 +889,13 @@ public final class TouchControls extends View implements InputManager.InputDevic
         p = at("defend", w - 2.45f * u, h - 5.05f * u);
         place(L, p[0], p[1], 1.08f * u * sz("defend"), 1.08f * u * sz("defend"));
         p = at("dodge_run", w - 1.05f * u, h - 4.15f * u);
-        place(B, p[0], p[1], 1.08f * u * sz("dodge_run"), 1.08f * u * sz("dodge_run"));
+        place(A, p[0], p[1], 1.08f * u * sz("dodge_run"), 1.08f * u * sz("dodge_run"));
         p = at("parry", w - 1.05f * u, h - 2.35f * u);
         place(ZL, p[0], p[1], 1.08f * u * sz("parry"), 1.08f * u * sz("parry"));
         p = at("quick_item", w - 3.85f * u, h - 2.35f * u);
-        place(Y, p[0], p[1], 1.08f * u * sz("quick_item"), 1.08f * u * sz("quick_item"));
+        place(X, p[0], p[1], 1.08f * u * sz("quick_item"), 1.08f * u * sz("quick_item"));
         p = at("interact", w - 4.15f * u, h - 4.05f * u);
-        place(A, p[0], p[1], 0.88f * u * sz("interact"), 0.88f * u * sz("interact"));
+        place(B, p[0], p[1], 0.88f * u * sz("interact"), 0.88f * u * sz("interact"));
         // Keep the lock-on control separate from the action cluster.
         p = at("lock", w - 5.6f * u, h - 1.2f * u);
         place(R3, p[0], p[1], 1.3f * u * sz("lock"), 1.3f * u * sz("lock"));
