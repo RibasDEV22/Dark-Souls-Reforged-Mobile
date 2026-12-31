@@ -717,6 +717,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
             post(() -> touchLog("touch controls drawn on the " + (isHardwareAccelerated() ? "GPU" : "CPU")));
             sView = this;
             nativeVisible(mShown);
+            mMajorUiContext=isMajorUiContext(guestContext());
+            mHandler.removeCallbacks(mContextPoll);
+            mHandler.postDelayed(mContextPoll,100);
         } catch (Exception e) {
             android.util.Log.w("DSRNative", "touch controls: could not add the overlay", e);
         }
@@ -777,6 +780,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     private void releaseAll() {
         resetMenuSwipe();
+        mHandler.removeCallbacks(mTapPulseRelease);
+        mTapPulseButton=0;
+        mQueuedTapPulseButtons=0;
         mLatched = 0;
         for (int i = 0; i < 16; i++) {
             mKind[i] = K_NONE;
@@ -1194,7 +1200,60 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private final MenuNavigationDynamics mMenuDynamics=new MenuNavigationDynamics();
     private int mMenuFinger=-1, mMenuToken;
     private boolean mMenuFramePending, mMenuFingerCancelled;
+    private float mMenuStartX,mMenuStartY;
+    private long mMenuStartAt;
     private static final int MENU_DPAD=LEFT|UP|RIGHT|DOWN;
+
+    // Large native interfaces visually cover the player controls. Touches are
+    // still received by this transparent panel and routed to the native menu.
+    private boolean mMajorUiContext;
+    private static boolean isMajorUiContext(int token) {
+        int kind=token&3, navigation=(token>>>2)&3;
+        return kind==3 || (kind==2 && (navigation==1 || navigation==3));
+    }
+    private final Runnable mContextPoll = new Runnable() {
+        @Override public void run() {
+            if (!isAttachedToWindow()) return;
+            boolean next=isMajorUiContext(guestContext());
+            if(next!=mMajorUiContext) {
+                mMajorUiContext=next;
+                releaseAll();
+                invalidate();
+            }
+            mHandler.postDelayed(this,100);
+        }
+    };
+
+    // Short virtual A presses are emitted for taps on recognized native UI.
+    // A small queue keeps rapid taps/double taps as separate HID button edges.
+    private int mTapPulseButton,mQueuedTapPulseButtons;
+    private final Runnable mTapPulseRelease = new Runnable() {
+        @Override public void run() {
+            mTapPulseButton=0;
+            sendState();
+            if(mQueuedTapPulseButtons!=0 && mShown && !mEditing) {
+                int bit=Integer.lowestOneBit(mQueuedTapPulseButtons);
+                mQueuedTapPulseButtons&=~bit;
+                mHandler.postDelayed(() -> startTapPulse(bit),35);
+            }
+        }
+    };
+    private void startTapPulse(int bit) {
+        if(!mShown || mEditing || !isAttachedToWindow())return;
+        mTapPulseButton=bit;
+        sendState();
+        mHandler.removeCallbacks(mTapPulseRelease);
+        mHandler.postDelayed(mTapPulseRelease,70);
+    }
+    private void pulseMenuButton(int bit) {
+        int kind=guestContext()&3;
+        if(kind!=2 && kind!=3)return;
+        if(mTapPulseButton!=0) {
+            mQueuedTapPulseButtons|=bit;
+            return;
+        }
+        startTapPulse(bit);
+    }
 
     private int guestContext() {
         try { return nativeContext(); }
@@ -1248,6 +1307,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private void beginMenuSwipe(int id,float x,float y,long now,int token) {
         cancelMenuCommands();
         mMenuFinger=id; mMenuFingerCancelled=false; mMenuToken=token;
+        mMenuStartX=x; mMenuStartY=y; mMenuStartAt=now;
         mFresh[id]=false;
         mKind[id]=K_NONE;
         mOn[id]=null;
@@ -1389,9 +1449,15 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 if (e.getPointerId(i) >= 0 && e.getPointerId(i) < 16) mFresh[e.getPointerId(i)] = false;
                 int id = e.getPointerId(i);
                 if (id==mMenuFinger) {
-                    if ((e.getFlags()&0x20)==0) moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime());
+                    long now=android.os.SystemClock.uptimeMillis();
+                    boolean valid=(e.getFlags()&0x20)==0 && !mMenuFingerCancelled && menuGestureValid();
+                    if (valid) moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime());
                     else cancelMenuCommands();
-                    mMenuDynamics.end(android.os.SystemClock.uptimeMillis());
+                    float travel=(float)Math.hypot(e.getX(i)-mMenuStartX,e.getY(i)-mMenuStartY);
+                    boolean tap=valid && !mMenuDynamics.active()
+                            && now-mMenuStartAt<=550 && travel<=22f*mDensity;
+                    if(tap)pulseMenuButton(A);
+                    mMenuDynamics.end(now);
                     mMenuFinger=-1; mMenuFingerCancelled=false;
                     break;
                 }
@@ -1545,6 +1611,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
         if (id < 0 || id >= 16) return;
         mLastX[id] = x;
         mLastY[id] = y;
+        // Native UI hit testing has priority over virtual player controls.
+        // Dialogs own only their bottom text box; free space remains gameplay.
+        if(routeFreeTouch(id,x,y))return;
         Button b = hit(x, y);
         if (b != null) {
             mKind[id] = isToggle(sLayout, b.group) ? K_ACTION : K_BUTTON;
@@ -1555,8 +1624,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mStickPointer = id;
             mStickX = x;
             mStickY = y;
-        } else if (routeFreeTouch(id,x,y)) {
-            // Owned by native menu or ignored while another menu finger is active.
         } else if (mRStickPointer < 0 && x > getWidth() * 0.5f) {
             mKind[id] = K_RSTICK;
             mRStickPointer = id;
@@ -1580,12 +1647,23 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private boolean routeFreeTouch(int id,float x,float y) {
-        if(x<=EDGE_DP*mDensity || onStick(x,y))return false;
+        boolean major=mMajorUiContext || isMajorUiContext(guestContext());
         int token=menuAt(x,y);
-        if(token==0)return false;
-        mKind[id]=K_NONE;
-        if(mMenuFinger<0)beginMenuSwipe(id,x,y,android.os.SystemClock.uptimeMillis(),token);
-        return true;
+        if(token!=0) {
+            mKind[id]=K_NONE;
+            mOn[id]=null;
+            if(mMenuFinger<0)beginMenuSwipe(id,x,y,android.os.SystemClock.uptimeMillis(),token);
+            return true;
+        }
+        // If native state is transitioning but the last sampled state was a
+        // large menu, fail closed: never let an invisible player control fire.
+        if(major) {
+            mKind[id]=K_NONE;
+            mOn[id]=null;
+            return true;
+        }
+        if(x<=EDGE_DP*mDensity || onStick(x,y))return false;
+        return false;
     }
 
     private boolean onStick(float x, float y) {
@@ -1646,7 +1724,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     private void sendState() {
         redirectCameraToMenu();
-        int bits = mLatched;
+        int bits = mLatched | mTapPulseButton;
         for (Button b : mButtons)
             if (b.pressCount > 0 && !isToggle(sLayout, b.group)) bits |= b.bit;
         float lx = 0, ly = 0;
@@ -1743,6 +1821,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     @Override
     protected void onDetachedFromWindow() {
+        mHandler.removeCallbacks(mContextPoll);
+        mHandler.removeCallbacks(mTapPulseRelease);
         releaseAll();
         resetVisuals();
         super.onDetachedFromWindow();
@@ -1960,6 +2040,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 mText.setTextSize(oldSize);
             }
         }
+        // Native fullscreen/tab/grid interfaces are rendered by the game
+        // beneath this panel. Keep the DSRM session icon, but do not paint
+        // player controls over the large menu surface.
+        if(!mEditing && mMajorUiContext)return;
+
         // Stick (the knob stays inside the ring).
         final float bx = mStickBaseX, by = mStickBaseY;
         final boolean stickSel = mEditing && ("stick".equals(mDragGroup) || "stick".equals(mSelGroup));
