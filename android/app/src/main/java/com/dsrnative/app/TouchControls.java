@@ -1239,7 +1239,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private float mMenuStartX,mMenuStartY,mDrawerLerpX,mDrawerLerpY;
     private long mMenuStartAt,mDrawerLastAt;
     private static final int MENU_DPAD=LEFT|UP|RIGHT|DOWN;
-    private static final float MENU_SWIPE_DISTANCE_SCALE=0.8f;
+    private static final float MENU_SWIPE_DISTANCE_SCALE=0.6f;
 
     // Large native interfaces visually cover the player controls. Touches are
     // still received by this transparent panel and routed to the native menu.
@@ -1447,7 +1447,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         // Drawer/list hitboxes can be followed directly: interpolate the
         // finger position and update the game's selected-item channel instead
         // of synthesizing one DOWN press per row. A swipe remains navigation;
-        // only a tap emits A. If no native item is under the finger, retain the
+        // only a tap emits B. If no native item is under the finger, retain the
         // existing directional fallback for menus without hitbox data.
         float travel=(float)Math.hypot(x-mMenuStartX,y-mMenuStartY);
         if(travel>22f*mDensity || mDrawerTracking) {
@@ -1608,7 +1608,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         // When a platform/device doesn't expose an item rectangle,
                         // still forward confirm for the currently focused native item.
                         if(directSelection||menuSurface)
-                            pulseMenuButton(menuKind==3 && menuProfile==0 ? B : A,directSelection?45:0);
+                            pulseMenuButton(B,directSelection?45:0);
                     }
                     if(valid && mDrawerTracking) selectNativeMenuAt(e.getX(i),e.getY(i));
                     mMenuDynamics.end(now);
