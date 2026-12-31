@@ -728,7 +728,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             post(() -> touchLog("touch controls drawn on the " + (isHardwareAccelerated() ? "GPU" : "CPU")));
             sView = this;
             nativeVisible(mShown);
-            mMajorUiContext=isMajorUiContext(guestContext());
+            mMajorUiContext=mAwaitingGameplay || isMajorUiContext(guestContext());
             mHandler.removeCallbacks(mContextPoll);
             mHandler.postDelayed(mContextPoll,100);
         } catch (Exception e) {
@@ -1229,15 +1229,28 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     // Large native interfaces visually cover the player controls. Touches are
     // still received by this transparent panel and routed to the native menu.
-    private boolean mMajorUiContext;
+    // The app opens directly on the title screen. Keep player controls hidden
+    // until the native classifier reports stable gameplay, rather than
+    // flashing them while the first guest HID samples are still being read.
+    private boolean mAwaitingGameplay=true;
+    private int mGameplayContextSamples;
+    private boolean mMajorUiContext=true;
     private static boolean isMajorUiContext(int token) {
         int kind=token&3, navigation=(token>>>2)&3;
-        return kind==3 || (kind==2 && (navigation==1 || navigation==3));
+        return kind==3 || (kind==2 && navigation!=0);
     }
     private final Runnable mContextPoll = new Runnable() {
         @Override public void run() {
             if (!isAttachedToWindow()) return;
-            boolean next=isMajorUiContext(guestContext());
+            int context=guestContext();
+            if(mAwaitingGameplay) {
+                if(context!=0 && (context&3)==1) {
+                    if(++mGameplayContextSamples>=3) mAwaitingGameplay=false;
+                } else {
+                    mGameplayContextSamples=0;
+                }
+            }
+            boolean next=mAwaitingGameplay || isMajorUiContext(context);
             if(next!=mMajorUiContext) {
                 mMajorUiContext=next;
                 releaseAll();
@@ -1555,11 +1568,13 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         // initial multi-touch coordinate correction), then let
                         // the game's own update consume the selected index.
                         boolean directSelection=selectNativeMenuAt(mLastX[id],mLastY[id]);
-                        // Never confirm the previously focused row just because
-                        // a finger tapped empty space inside a menu. NPC Talk is
-                        // the only hitbox-free tap route: it advances the dialogue.
-                        boolean talkAdvance=((mMenuToken>>>2)&3)==2;
-                        if(directSelection||talkAdvance)
+                        // Native hitboxes select the exact option when exposed.
+                        // Fullscreen menus and modal dialog panels also need a
+                        // confirmation fallback when the guest does not publish
+                        // a usable item rectangle for that point.
+                        boolean fullscreenTap=(mMenuToken&3)==3;
+                        boolean dialogTap=((mMenuToken>>>2)&3)==2;
+                        if(directSelection||fullscreenTap||dialogTap)
                             pulseMenuButton(A,directSelection?45:0);
                     }
                     if(valid && mDrawerTracking) selectNativeMenuAt(e.getX(i),e.getY(i));
