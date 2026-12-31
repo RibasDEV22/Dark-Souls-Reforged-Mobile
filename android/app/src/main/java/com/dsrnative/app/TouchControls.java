@@ -1261,7 +1261,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         }
     };
 
-    // Short virtual B presses are emitted for taps on recognized native UI.
+    // Short virtual face-button presses are emitted for taps on recognized native UI.
     // A small queue keeps rapid taps/double taps as separate HID button edges.
     private static final int TAP_PULSE_QUEUE_SIZE=8;
     private final int[] mTapPulseQueue=new int[TAP_PULSE_QUEUE_SIZE];
@@ -1594,7 +1594,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         // When a platform/device doesn't expose an item rectangle,
                         // still forward confirm for the currently focused native item.
                         if(directSelection||menuSurface)
-                            pulseMenuButton(B,directSelection?45:0);
+                            pulseMenuButton(menuKind==3 && menuProfile==0 ? B : A,directSelection?45:0);
                     }
                     if(valid && mDrawerTracking) selectNativeMenuAt(e.getX(i),e.getY(i));
                     mMenuDynamics.end(now);
