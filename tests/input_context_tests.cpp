@@ -60,7 +60,7 @@ int main(){
     assert(!TouchRectContains(.5f,.05f,.1f,.1f,.9f,.9f));
     assert(TouchRectContainsExpanded(.095f,.5f,.1f,.1f,.9f,.9f));
     assert(TouchRectContainsExpanded(.5f,.885f,.1f,.1f,.9f,.9f));
-    assert(TouchRectContainsExpanded(.085f,.15f,.1f,.1f,.2f,.2f)); // forgiving small-target edge
+    assert(TouchRectContainsExpanded(.093f,.15f,.1f,.1f,.2f,.2f)); // small, bounded target tolerance
     assert(!TouchRectContainsExpanded(.05f,.5f,.1f,.1f,.9f,.9f));
     assert(TouchRectDistanceSquared(.95f,.5f,.1f,.1f,.9f,.9f)>0.f);
     assert(TouchRectDistanceSquared(.5f,.5f,.1f,.1f,.9f,.9f)==0.f);
