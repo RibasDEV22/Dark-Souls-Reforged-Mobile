@@ -527,7 +527,7 @@ public final class SettingsMenu {
     private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_LANGUAGE = 4, TAB_MULTIPLAYER = 5, TAB_UPDATES = 6;
     private final TextView[] mTabs = new TextView[TAB_KEYS.length];
     private static final String[] TAB_ICONS={"driver","settings","graphics","touch","language","multiplayer","download"};
-    private TextView mHint, mQuit, mScaleLabel;
+    private TextView mHint, mBack, mQuit, mScaleLabel;
     private int mTab = 0;
     private boolean mEditingLayout;
     private Map<String, String> mValues = new HashMap<>();
@@ -571,6 +571,15 @@ public final class SettingsMenu {
         TextView edition = text("A M E T H Y S T", 10, GOLD, true);
         brand.addView(edition);
         header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1f));
+        mBack = chip("", true);
+        MenuIcons.apply(mBack, "back");
+        mBack.setContentDescription(Strings.t("back"));
+        mBack.setOnClickListener(v -> closeAnimated());
+        narrow(mBack);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.leftMargin = dp(8);
+        header.addView(mBack, blp);
         ScrollView tabScroll = mTabScroll = new ScrollView(mA);
         tabScroll.setVerticalScrollBarEnabled(false);
         tabScroll.setFillViewport(true);
