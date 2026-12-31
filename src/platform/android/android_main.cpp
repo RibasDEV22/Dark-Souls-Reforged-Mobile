@@ -1128,9 +1128,10 @@ jboolean JNICALL TouchNativeOutside(JNIEnv*,jclass,jfloat x,jfloat y,jint contex
     if(!g_game_started.load()||g_menu_open.load())return JNI_FALSE;
     return dsr::input_context::OutsideNativeSurface(x,y,uint32_t(contextToken))?JNI_TRUE:JNI_FALSE;
 }
-void JNICALL TouchNativeState(JNIEnv*, jclass, jint buttons, jfloat lx, jfloat ly, jfloat rx, jfloat ry, jint menuButtons, jint menuToken) {
+void JNICALL TouchNativeState(JNIEnv*, jclass, jint buttons, jfloat lx, jfloat ly, jfloat rx, jfloat ry, jint menuButtons, jint menuToken, jboolean legacyMode) {
     if (g_menu_open) return;
     g_touch_buttons = uint64_t(uint32_t(buttons));
+    dsr::input::SetTouchLegacyMode(legacyMode != JNI_FALSE);
     CheckCaptureCombo("touch");
     dsr::input::SetTouch(uint64_t(uint32_t(buttons)), lx, ly, rx, g_touch.camera_invert ? -ry : ry,
                          uint64_t(uint32_t(menuButtons)),uint32_t(menuToken));
@@ -1182,7 +1183,7 @@ void StartTouchControls(android_app* app) {
         return;
     }
     const JNINativeMethod methods[] = {
-        {const_cast<char*>("nativeState"), const_cast<char*>("(IFFFFII)V"), reinterpret_cast<void*>(&TouchNativeState)},
+        {const_cast<char*>("nativeState"), const_cast<char*>("(IFFFFIIZ)V"), reinterpret_cast<void*>(&TouchNativeState)},
         {const_cast<char*>("nativeContext"), const_cast<char*>("()I"), reinterpret_cast<void*>(&TouchNativeContext)},
         {const_cast<char*>("nativeRoute"), const_cast<char*>("(FF)I"), reinterpret_cast<void*>(&TouchNativeRoute)},
         {const_cast<char*>("nativeTouchSelect"), const_cast<char*>("(FFI)Z"), reinterpret_cast<void*>(&TouchNativeSelect)},
