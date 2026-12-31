@@ -48,6 +48,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     static native void nativeState(int buttons, float lx, float ly, float rx, float ry, int menuButtons, int menuToken);
     static native int nativeContext();
     static native int nativeRoute(float x,float y);
+    static native boolean nativeTouchSelect(float x,float y);
     static native void nativeVisible(boolean visible);
     static native void nativeLog(String text);  // a line for our log (diagnostics)
 
@@ -781,8 +782,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private void releaseAll() {
         resetMenuSwipe();
         mHandler.removeCallbacks(mTapPulseRelease);
+        mHandler.removeCallbacks(mTapPulseStart);
+        mTapPulseStartPending=false;
         mTapPulseButton=0;
-        mQueuedTapPulseButtons=0;
+        mTapPulseHead=mTapPulseCount=0;
         mLatched = 0;
         for (int i = 0; i < 16; i++) {
             mKind[i] = K_NONE;
@@ -1226,33 +1229,64 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     // Short virtual A presses are emitted for taps on recognized native UI.
     // A small queue keeps rapid taps/double taps as separate HID button edges.
-    private int mTapPulseButton,mQueuedTapPulseButtons;
+    private static final int TAP_PULSE_QUEUE_SIZE=8;
+    private final int[] mTapPulseQueue=new int[TAP_PULSE_QUEUE_SIZE];
+    private int mTapPulseButton,mTapPulseHead,mTapPulseCount;
+    private boolean mTapPulseStartPending;
+    private final Runnable mTapPulseStart = new Runnable() {
+        @Override public void run() {
+            mTapPulseStartPending=false;
+            if(!mShown || mEditing || !isAttachedToWindow()) {
+                mTapPulseHead=mTapPulseCount=0;
+                return;
+            }
+            int kind=guestContext()&3;
+            if(kind!=2 && kind!=3) {
+                mTapPulseHead=mTapPulseCount=0;
+                return;
+            }
+            if(mTapPulseButton!=0 || mTapPulseCount==0)return;
+            int bit=mTapPulseQueue[mTapPulseHead];
+            mTapPulseHead=(mTapPulseHead+1)%TAP_PULSE_QUEUE_SIZE;
+            mTapPulseCount--;
+            mTapPulseButton=bit;
+            sendState();
+            mHandler.removeCallbacks(mTapPulseRelease);
+            mHandler.postDelayed(mTapPulseRelease,70);
+        }
+    };
     private final Runnable mTapPulseRelease = new Runnable() {
         @Override public void run() {
             mTapPulseButton=0;
             sendState();
-            if(mQueuedTapPulseButtons!=0 && mShown && !mEditing) {
-                int bit=Integer.lowestOneBit(mQueuedTapPulseButtons);
-                mQueuedTapPulseButtons&=~bit;
-                mHandler.postDelayed(() -> startTapPulse(bit),35);
-            }
+            scheduleTapPulse(35);
         }
     };
-    private void startTapPulse(int bit) {
+    private void scheduleTapPulse(long delayMs) {
+        if(mTapPulseStartPending || mTapPulseButton!=0 || mTapPulseCount==0)return;
         if(!mShown || mEditing || !isAttachedToWindow())return;
-        mTapPulseButton=bit;
-        sendState();
-        mHandler.removeCallbacks(mTapPulseRelease);
-        mHandler.postDelayed(mTapPulseRelease,70);
+        mTapPulseStartPending=true;
+        mHandler.postDelayed(mTapPulseStart,Math.max(0,delayMs));
     }
     private void pulseMenuButton(int bit) {
+        pulseMenuButton(bit,0);
+    }
+    private void pulseMenuButton(int bit,long delayMs) {
         int kind=guestContext()&3;
         if(kind!=2 && kind!=3)return;
-        if(mTapPulseButton!=0) {
-            mQueuedTapPulseButtons|=bit;
-            return;
+        if(mTapPulseCount>=TAP_PULSE_QUEUE_SIZE)return;
+        int tail=(mTapPulseHead+mTapPulseCount)%TAP_PULSE_QUEUE_SIZE;
+        mTapPulseQueue[tail]=bit;
+        mTapPulseCount++;
+        scheduleTapPulse(delayMs);
+    }
+    private boolean selectNativeMenuAt(float x,float y) {
+        if(getWidth()<=0 || getHeight()<=0)return false;
+        try {
+            return nativeTouchSelect(x/getWidth(),y/getHeight());
+        } catch(UnsatisfiedLinkError ignored) {
+            return false;
         }
-        startTapPulse(bit);
     }
 
     private int guestContext() {
@@ -1456,7 +1490,14 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     float travel=(float)Math.hypot(e.getX(i)-mMenuStartX,e.getY(i)-mMenuStartY);
                     boolean tap=valid && !mMenuDynamics.active()
                             && now-mMenuStartAt<=550 && travel<=22f*mDensity;
-                    if(tap)pulseMenuButton(A);
+                    if(tap) {
+                        // Use the same orientation correction as a fresh
+                        // pointer-down, then let the game's own menu update
+                        // consume the native selected-item index before A.
+                        float[] point=turned(sPointerTurn,e.getX(i),e.getY(i));
+                        boolean directSelection=selectNativeMenuAt(point[0],point[1]);
+                        pulseMenuButton(A,directSelection?45:0);
+                    }
                     mMenuDynamics.end(now);
                     mMenuFinger=-1; mMenuFingerCancelled=false;
                     break;
@@ -1823,6 +1864,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     protected void onDetachedFromWindow() {
         mHandler.removeCallbacks(mContextPoll);
         mHandler.removeCallbacks(mTapPulseRelease);
+        mHandler.removeCallbacks(mTapPulseStart);
         releaseAll();
         resetVisuals();
         super.onDetachedFromWindow();
