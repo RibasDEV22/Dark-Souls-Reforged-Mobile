@@ -375,8 +375,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     sView = null;
                     v.releaseAll();
                     nativeVisible(false);
-                    InputManager im = (InputManager) activity.getSystemService(Context.INPUT_SERVICE);
-                    if (im != null) im.unregisterInputDeviceListener(v);
+                    v.unregisterInputDeviceListener();
                     try {
                         activity.getWindowManager().removeView(v);
                     } catch (Exception e) {
@@ -416,6 +415,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private final Activity mActivity;
     private final float mDensity;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
+    private boolean mInputListenerRegistered;
     private boolean mShown = true;
     // Visual alpha is independent from mShown: input stops immediately, while the overlay fades out.
     private float mVisibilityAlpha = 1f;
@@ -469,15 +469,16 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     private final List<Button> mButtons = new ArrayList<>();
 
-    // Per finger (pointer id 0..15): what it does.
-    private final int[] mKind = new int[16];
-    private final Button[] mOn = new Button[16];
-    private final float[] mLastX = new float[16], mLastY = new float[16];
+    // Android pointer IDs range from 0 through 31; keep one slot per possible ID.
+    private static final int MAX_POINTERS = 32;
+    private final int[] mKind = new int[MAX_POINTERS];
+    private final Button[] mOn = new Button[MAX_POINTERS];
+    private final float[] mLastX = new float[MAX_POINTERS], mLastY = new float[MAX_POINTERS];
     // Attack is resolved from the duration of this finger's press. A short
     // release emits the native light-attack bit; a held press emits heavy.
     private static final long ATTACK_HOLD_MS = 190, ATTACK_TAP_PULSE_MS = 65;
-    private final long[] mAttackDownAt = new long[16];
-    private final boolean[] mAttackHeavy = new boolean[16];
+    private final long[] mAttackDownAt = new long[MAX_POINTERS];
+    private final boolean[] mAttackHeavy = new boolean[MAX_POINTERS];
     private boolean mAttackTapPulse;
     private final Runnable mAttackTapRelease = () -> {
         mAttackTapPulse = false;
@@ -490,9 +491,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
     // of the three turns of the screen puts the down where the move is, the finger is placed again where it really
     // is, and from then on that turn is applied to every such down at once (sPointerTurn: 1 = 90, 2 = 180, 3 = 270).
     private static int sPointerTurn = 0;
-    private final boolean[] mFresh = new boolean[16];
-    private final float[] mFreshX = new float[16], mFreshY = new float[16];
-    private final long[] mFreshAt = new long[16];
+    private final boolean[] mFresh = new boolean[MAX_POINTERS];
+    private final float[] mFreshX = new float[MAX_POINTERS], mFreshY = new float[MAX_POINTERS];
+    private final long[] mFreshAt = new long[MAX_POINTERS];
 
     private float[] turned(int turn, float x, float y) {
         final float w = getWidth(), h = getHeight();
@@ -506,7 +507,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
 
     // A finger's first move (see sPointerTurn). True when it was placed again.
     private boolean checkFreshPointer(int id, float x, float y) {
-        if (id < 0 || id >= 16 || !mFresh[id]) return false;
+        if (id < 0 || id >= MAX_POINTERS || !mFresh[id]) return false;
         mFresh[id] = false;
         if (android.os.SystemClock.uptimeMillis() - mFreshAt[id] > 250) return false;
         final float diag = (float) Math.hypot(getWidth(), getHeight());
@@ -709,19 +710,23 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mButtons.add(new Button("◀", LEFT, false, "dpad_left"));
         mButtons.add(new Button("▶", RIGHT, false, "dpad_right"));
         mButtons.add(new Button("LOCK", R3, true, "lock"));
-        for (int i = 0; i < 16; i++) mKind[i] = K_NONE;
+        for (int i = 0; i < MAX_POINTERS; i++) mKind[i] = K_NONE;
         // A recognized physical controller already connected: start hidden without an initial flash.
         if (controllerConnected()) mShown = false;
         mVisibilityAlpha = mShown ? 1f : 0f;
         mFadeStartAlpha = mFadeTargetAlpha = mVisibilityAlpha;
         InputManager im = (InputManager) activity.getSystemService(Context.INPUT_SERVICE);
-        if (im != null) im.registerInputDeviceListener(this, mHandler);
+        if (im != null) {
+            im.registerInputDeviceListener(this, mHandler);
+            mInputListenerRegistered = true;
+        }
     }
 
     private void addTo(final Activity activity, final int attempt) {
         final View decor = activity.getWindow().getDecorView();
         if (decor.getWindowToken() == null) {  // the game's window is not attached yet
             if (attempt < 50) mHandler.postDelayed(() -> addTo(activity, attempt + 1), 100);
+            else unregisterInputDeviceListener();
             return;
         }
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -744,8 +749,16 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mHandler.removeCallbacks(mContextPoll);
             mHandler.postDelayed(mContextPoll,100);
         } catch (Exception e) {
+            unregisterInputDeviceListener();
             android.util.Log.w("DSRNative", "touch controls: could not add the overlay", e);
         }
+    }
+
+    private void unregisterInputDeviceListener() {
+        if (!mInputListenerRegistered) return;
+        mInputListenerRegistered = false;
+        InputManager im = (InputManager) mActivity.getSystemService(Context.INPUT_SERVICE);
+        if (im != null) im.unregisterInputDeviceListener(this);
     }
 
     private boolean controllerConnected() {
@@ -815,7 +828,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         java.util.Arrays.fill(mAttackDownAt,0);
         java.util.Arrays.fill(mAttackHeavy,false);
         mLatched = 0;
-        for (int i = 0; i < 16; i++) {
+        for (int i = 0; i < MAX_POINTERS; i++) {
             mKind[i] = K_NONE;
             mOn[i] = null;
             mFresh[i] = false;
@@ -1041,8 +1054,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mOpacity = mSavedAlpha;
         mShown = mSavedShown;
         if (mEditTemp) {
-            InputManager im = (InputManager) mActivity.getSystemService(Context.INPUT_SERVICE);
-            if (im != null) im.unregisterInputDeviceListener(this);
+            unregisterInputDeviceListener();
             try {
                 mActivity.getWindowManager().removeView(this);
             } catch (Exception e) {
@@ -1385,7 +1397,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     // state or game simulation. The game receives a neutral right stick and
     // keeps its own ordinary camera behavior.
     private void clearCameraTouchInput() {
-        if (mRStickPointer>=0 && mRStickPointer<16) {
+        if (mRStickPointer>=0 && mRStickPointer < MAX_POINTERS) {
             mKind[mRStickPointer]=K_NONE;
             mFresh[mRStickPointer]=false;
         }
@@ -1430,7 +1442,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         clearCameraTouchInput();
         // Rebase at the current touch position. Camera travel before the menu
         // appeared must never count as a menu step.
-        if (id>=0 && id<16 && mMenuFinger<0)
+        if (id >= 0 && id < MAX_POINTERS && mMenuFinger<0)
             beginMenuSwipe(id,x,y,android.os.SystemClock.uptimeMillis(),token);
         return true;
     }
@@ -1441,7 +1453,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             cancelMenuCommands(); mMenuFingerCancelled=true;
             return;
         }
-        if(mMenuFinger>=0 && mMenuFinger<16) {
+        if(mMenuFinger>=0 && mMenuFinger < MAX_POINTERS) {
             mLastX[mMenuFinger]=x;
             mLastY[mMenuFinger]=y;
         }
@@ -1522,6 +1534,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         if (mBackPointer >= 0) {
             if (action == MotionEvent.ACTION_CANCEL) {
                 mBackPointer = -1;
+                invalidate();
                 return true;
             }
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
@@ -1570,7 +1583,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex(), id = e.getPointerId(i);
                 float x = e.getX(i), y = e.getY(i);
-                if (action == MotionEvent.ACTION_POINTER_DOWN && id >= 0 && id < 16) {
+                if (action == MotionEvent.ACTION_POINTER_DOWN && id >= 0 && id < MAX_POINTERS) {
                     mFresh[id] = true;
                     mFreshX[id] = x;
                     mFreshY[id] = y;
@@ -1603,7 +1616,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             case MotionEvent.ACTION_POINTER_UP: {
                 int i = e.getActionIndex();
                 logTouch(e, i, "up");
-                if (e.getPointerId(i) >= 0 && e.getPointerId(i) < 16) mFresh[e.getPointerId(i)] = false;
+                if (e.getPointerId(i) >= 0 && e.getPointerId(i) < MAX_POINTERS) mFresh[e.getPointerId(i)] = false;
                 int id = e.getPointerId(i);
                 if (id==mMenuFinger) {
                     long now=android.os.SystemClock.uptimeMillis();
@@ -1637,11 +1650,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     mMenuFinger=-1; mMenuFingerCancelled=false;
                     break;
                 }
-                Button actionButton = id >= 0 && id < 16 && mKind[id] == K_ACTION ? mOn[id] : null;
-                Button releasedButton = id >= 0 && id < 16 ? mOn[id] : null;
-                long attackHeldMs = id >= 0 && id < 16 && mAttackDownAt[id] != 0
+                Button actionButton = id >= 0 && id < MAX_POINTERS && mKind[id] == K_ACTION ? mOn[id] : null;
+                Button releasedButton = id >= 0 && id < MAX_POINTERS ? mOn[id] : null;
+                long attackHeldMs = id >= 0 && id < MAX_POINTERS && mAttackDownAt[id] != 0
                         ? android.os.SystemClock.uptimeMillis() - mAttackDownAt[id] : 0;
-                boolean lightAttackTap = id >= 0 && id < 16 && mKind[id] == K_BUTTON
+                boolean lightAttackTap = id >= 0 && id < MAX_POINTERS && mKind[id] == K_BUTTON
                         && releasedButton != null && "attack".equals(releasedButton.group)
                         && attackHeldMs < ATTACK_HOLD_MS && (e.getFlags() & 0x20) == 0
                         && hit(e.getX(i), e.getY(i)) == releasedButton;
@@ -1684,7 +1697,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private String targetOf(int id) {
-        if (id < 0 || id >= 16) return "?";
+        if (id < 0 || id >= MAX_POINTERS) return "?";
         switch (mKind[id]) {
             case K_ACTION:
             case K_BUTTON: return mOn[id] != null ? "button " + mOn[id].label : "button (slid off)";
@@ -1729,14 +1742,14 @@ public final class TouchControls extends View implements InputManager.InputDevic
     // (mostly sideways) opens the menu, whatever it was pressing (let go first). Without the touch controls, the
     // same gesture is caught by native code (android_main.cpp, OnInput).
     static final float EDGE_DP = 24f;
-    private final boolean[] mEdge = new boolean[16];
-    private final float[] mEdgeX = new float[16], mEdgeY = new float[16];
+    private final boolean[] mEdge = new boolean[MAX_POINTERS];
+    private final float[] mEdgeX = new float[MAX_POINTERS], mEdgeY = new float[MAX_POINTERS];
 
     private boolean edgeSwipe(MotionEvent e) {
         final int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             int i = e.getActionIndex(), id = e.getPointerId(i);
-            if (id >= 0 && id < 16) {
+            if (id >= 0 && id < MAX_POINTERS) {
                 float x=e.getX(i),y=e.getY(i);
                 // The DSRM settings edge gesture never steals a touch already
                 // owned by a game menu, dialogue panel or native item hitbox.
@@ -1748,7 +1761,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         } else if (action == MotionEvent.ACTION_MOVE) {
             for (int i = 0; i < e.getPointerCount(); i++) {
                 int id = e.getPointerId(i);
-                if (id < 0 || id >= 16 || !mEdge[id]) continue;
+                if (id < 0 || id >= MAX_POINTERS || !mEdge[id]) continue;
                 if(menuAt(e.getX(i),e.getY(i))!=0 || isMajorUiContext(guestContext())) {
                     mEdge[id]=false;
                     continue;
@@ -1768,7 +1781,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             int id = e.getPointerId(e.getActionIndex());
-            if (id >= 0 && id < 16) mEdge[id] = false;
+            if (id >= 0 && id < MAX_POINTERS) mEdge[id] = false;
         } else if (action == MotionEvent.ACTION_CANCEL) {
             java.util.Arrays.fill(mEdge, false);
         }
@@ -1807,7 +1820,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private void armAttackHold(int id, Button b) {
-        if (id < 0 || id >= 16 || b == null || !"attack".equals(b.group)) return;
+        if (id < 0 || id >= MAX_POINTERS || b == null || !"attack".equals(b.group)) return;
         final long started = android.os.SystemClock.uptimeMillis();
         mAttackDownAt[id] = started;
         mAttackHeavy[id] = false;
@@ -1822,7 +1835,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private void down(int id, float x, float y) {
-        if (id < 0 || id >= 16) return;
+        if (id < 0 || id >= MAX_POINTERS) return;
         mLastX[id] = x;
         mLastY[id] = y;
         // Native UI hit testing has priority over virtual player controls.
@@ -1887,7 +1900,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private void move(int id, float x, float y) {
-        if (id < 0 || id >= 16) return;
+        if (id < 0 || id >= MAX_POINTERS) return;
         switch (mKind[id]) {
             case K_BUTTON: {  // slide between buttons (e.g. across the face buttons)
                 Button b = hit(x, y);
@@ -1932,7 +1945,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private void up(int id) {
-        if (id < 0 || id >= 16) return;
+        if (id < 0 || id >= MAX_POINTERS) return;
         if ((mKind[id] == K_BUTTON || mKind[id] == K_ACTION) && mOn[id] != null) mOn[id].pressCount--;
         mAttackDownAt[id] = 0;
         mAttackHeavy[id] = false;
@@ -2059,6 +2072,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     @Override
     protected void onDetachedFromWindow() {
         mHandler.removeCallbacks(mContextPoll);
+        unregisterInputDeviceListener();
         mHandler.removeCallbacks(mTapPulseRelease);
         mHandler.removeCallbacks(mTapPulseStart);
         releaseAll();
