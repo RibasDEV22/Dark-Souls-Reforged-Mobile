@@ -34,6 +34,7 @@ int main(){
     assert(OutsideDismissible(Encode(17,Kind::Fullscreen,Navigation::Adaptive)));
     assert(OutsideDismissible(tabs)&&OutsideDismissible(grid));
     assert(!OutsideDismissible(dialog));
+    assert(!OutsideDismissible(Encode(18,Kind::Fullscreen,Navigation::Dialog)));
     assert(Fresh(4,0xfffffffeu)&&!Fresh(251,0));
     s={};s.words[8]=8;assert(Profile(s,false)==Navigation::Tabs);
     s.words[3]=1;assert(Profile(s,false)==Navigation::Grid);
