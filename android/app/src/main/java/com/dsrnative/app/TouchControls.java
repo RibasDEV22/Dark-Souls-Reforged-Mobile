@@ -1236,7 +1236,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     // actual menu state decides whether a free finger is a menu swipe or camera.
     private final MenuNavigationDynamics mMenuDynamics=new MenuNavigationDynamics();
     private int mMenuFinger=-1, mMenuToken;
-    private boolean mMenuFramePending, mMenuFingerCancelled, mDrawerTracking;
+    private boolean mMenuFramePending, mMenuFingerCancelled, mDrawerTracking, mMenuStartHit;
     private float mMenuStartX,mMenuStartY,mDrawerLerpX,mDrawerLerpY;
     private long mMenuStartAt,mDrawerLastAt;
     private static final int MENU_DPAD=LEFT|UP|RIGHT|DOWN;
@@ -1379,7 +1379,13 @@ public final class TouchControls extends View implements InputManager.InputDevic
         // transition into gameplay, a dialog, or another menu family.
         int oldKind=mMenuToken&3,newKind=live&3;
         int oldProfile=(mMenuToken>>>2)&3,newProfile=(live>>>2)&3;
-        if((oldKind==2||oldKind==3)&&newKind==oldKind&&newProfile==oldProfile){
+        boolean sameMenuFamily=(oldKind==2||oldKind==3)&&newKind==oldKind;
+        boolean safeProfileChange=oldProfile!=2&&newProfile!=2;
+        if(sameMenuFamily&&(newProfile==oldProfile||safeProfileChange)){
+            // Profile changes within a non-dialog menu can happen as tabs or
+            // groups update. Rebind the owner and discard stale directional
+            // pulses, but never carry a gesture into/out of a modal dialogue.
+            if(newProfile!=oldProfile)cancelMenuCommands();
             mMenuToken=live;
             return true;
         }
@@ -1391,7 +1397,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             android.view.Choreographer.getInstance().removeFrameCallback(mMenuFrame);
         mMenuFramePending=false;
         mMenuFinger=-1; mMenuFingerCancelled=false; mMenuToken=0;
-        mDrawerTracking=false; mDrawerLastAt=0;
+        mDrawerTracking=false; mMenuStartHit=false; mDrawerLastAt=0;
         mMenuDynamics.cancel();
     }
 
@@ -1428,13 +1434,15 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mMenuFinger=id; mMenuFingerCancelled=false; mMenuToken=token;
         mMenuStartX=x; mMenuStartY=y; mMenuStartAt=now;
         mDrawerLerpX=x; mDrawerLerpY=y; mDrawerLastAt=now; mDrawerTracking=false;
-        // Commit native selection only on release. Selecting on finger-down
-        // can change the native group/context before the gesture is completed,
-        // invalidating the token and preventing the confirmation pulse.
         mFresh[id]=false;
         mKind[id]=K_NONE;
         mOn[id]=null;
         mMenuDynamics.begin(token,x/mDensity,y/mDensity,now);
+        // Resolve the item under the initial contact immediately, without
+        // activating it. This preserves the exact target if a tap jitters a
+        // few pixels before release; B is still sent only on ACTION_UP.
+        mMenuStartHit=selectNativeMenuAt(x,y);
+        menuGestureValid(); // selection may refresh the native context serial
     }
 
     private boolean redirectCameraToMenu() {
@@ -1628,6 +1636,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         // hit-test even if Android delivered a few jitter moves.
                         cancelMenuCommands();
                         boolean directSelection=selectNativeMenuAt(e.getX(i),e.getY(i));
+                        if(!directSelection&&mMenuStartHit)
+                            directSelection=selectNativeMenuAt(mMenuStartX,mMenuStartY);
                         // A tap activates only the native item actually under
                         // the finger. Never confirm an unrelated focused row just
                         // because the touch landed somewhere on a fullscreen,
@@ -1651,7 +1661,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     if(valid && mDrawerTracking) selectNativeMenuAt(e.getX(i),e.getY(i));
                     mMenuDynamics.end(now);
                     mDrawerTracking=false; mDrawerLastAt=0;
-                    mMenuFinger=-1; mMenuFingerCancelled=false;
+                    mMenuFinger=-1; mMenuFingerCancelled=false; mMenuStartHit=false;
                     break;
                 }
                 Button actionButton = id >= 0 && id < MAX_POINTERS && mKind[id] == K_ACTION ? mOn[id] : null;
