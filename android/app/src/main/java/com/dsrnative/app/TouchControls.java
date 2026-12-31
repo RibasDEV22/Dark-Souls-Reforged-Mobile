@@ -882,23 +882,30 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mW = w;
         mH = h;
         final boolean legacy = mEditing ? mEditLegacyLayout : sLegacyLayout;
-        // Compact six-action cluster on the lower-right, following the supplied reference.
-        // Interaction sits behind/outside the combat arc so it is less likely to steal PvP touches.
-        float[] p = at("attack", w - 2.45f * u, h - 3.25f * u);
-        place(R, p[0], p[1], 1.42f * u * sz("attack"), 1.42f * u * sz("attack"));
-        p = at("defend", w - 2.45f * u, h - 5.05f * u);
-        place(L, p[0], p[1], 1.08f * u * sz("defend"), 1.08f * u * sz("defend"));
-        p = at("dodge_run", w - 1.05f * u, h - 4.15f * u);
-        place(A, p[0], p[1], 1.08f * u * sz("dodge_run"), 1.08f * u * sz("dodge_run"));
-        p = at("parry", w - 1.05f * u, h - 2.35f * u);
-        place(ZL, p[0], p[1], 1.08f * u * sz("parry"), 1.08f * u * sz("parry"));
-        p = at("quick_item", w - 3.85f * u, h - 2.35f * u);
-        place(X, p[0], p[1], 1.08f * u * sz("quick_item"), 1.08f * u * sz("quick_item"));
-        p = at("interact", w - 4.15f * u, h - 4.05f * u);
-        place(B, p[0], p[1], 0.88f * u * sz("interact"), 0.88f * u * sz("interact"));
-        // Keep the lock-on control separate from the action cluster.
-        p = at("lock", w - 5.6f * u, h - 1.2f * u);
-        place(R3, p[0], p[1], 1.3f * u * sz("lock"), 1.3f * u * sz("lock"));
+        // Right-side touch cluster: attack is the visual anchor, with five actions
+        // arranged around it as a balanced arc. Lock-on sits separately below-left.
+        // Coordinates are relative to the short screen side, so spacing scales with resolution.
+        float[] p = at("attack", w - 2.8f * u, h - 3.0f * u);
+        place(R, p[0], p[1], 1.55f * u * sz("attack"), 1.55f * u * sz("attack"));
+
+        p = at("defend", w - 2.8f * u, h - 5.2f * u);
+        place(L, p[0], p[1], 1.10f * u * sz("defend"), 1.10f * u * sz("defend"));
+
+        p = at("dodge_run", w - 1.1f * u, h - 4.15f * u);
+        place(A, p[0], p[1], 1.10f * u * sz("dodge_run"), 1.10f * u * sz("dodge_run"));
+
+        p = at("parry", w - 1.1f * u, h - 1.85f * u);
+        place(ZL, p[0], p[1], 1.10f * u * sz("parry"), 1.10f * u * sz("parry"));
+
+        p = at("quick_item", w - 4.5f * u, h - 1.85f * u);
+        place(X, p[0], p[1], 1.10f * u * sz("quick_item"), 1.10f * u * sz("quick_item"));
+
+        p = at("interact", w - 4.5f * u, h - 4.15f * u);
+        place(B, p[0], p[1], 1.00f * u * sz("interact"), 1.00f * u * sz("interact"));
+
+        // Lock-on is intentionally detached from the combat arc and kept above the HUD edge.
+        p = at("lock", w - 6.0f * u, h - 0.9f * u);
+        place(R3, p[0], p[1], 1.20f * u * sz("lock"), 1.20f * u * sz("lock"));
         // Minus / plus at the top centre.
         p = at("minus", w / 2f - 1.3f * u, 0.9f * u);
         place(MINUS, p[0], p[1], 1.0f * u * sz("minus"), 1.0f * u * sz("minus"));
