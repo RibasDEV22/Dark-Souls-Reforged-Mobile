@@ -42,6 +42,15 @@ template<class T> bool Read(uintptr_t base,size_t size,uintptr_t p,T& v) {
     return true;
     #endif
 }
+template<class T> bool Write(uintptr_t base,size_t size,uintptr_t p,const T& v) {
+    if(!InRange(base,size,p,sizeof(T)) || p%alignof(T))return false;
+    #if defined(_WIN32)
+    return vm::WriteGuest(p,&v,sizeof(T));
+    #else
+    std::memcpy(reinterpret_cast<void*>(p),&v,sizeof(T));
+    return true;
+    #endif
+}
 void Publish(Kind kind,uint32_t sig,unsigned reason,uint32_t now,Navigation nav=Navigation::Adaptive){
     if(kind!=priorKind || sig!=priorSignature || nav!=priorNav){
         serial=(serial+1)&0x07ffffff;
@@ -65,7 +74,11 @@ void Configure(const Runtime& rt){
     {std::lock_guard<std::mutex> lock(regionMutex);regionSnapshot={};gameplayBaseline={};regionToken=regionTime=0;baselineValid=false;}
     // Exact disassembly profile; never reuse addresses on a different build.
     supported.store(rt.main_nso.build_id_hex==player_reader::kSwitch100BuildId &&
-        InRange(0,moduleSize,0x2309700,sizeof(uintptr_t)),std::memory_order_release);
+        InRange(0,moduleSize,0x2309700,sizeof(uintptr_t)) &&
+        InRange(0,moduleSize,0x2309678,sizeof(uintptr_t)) &&
+        InRange(0,moduleSize,0x2301308,sizeof(uintptr_t)) &&
+        InRange(0,moduleSize,0x23011d8,sizeof(uint8_t)) &&
+        InRange(0,moduleSize,0x1b13940,sizeof(uint8_t)),std::memory_order_release);
 }
 void SetDeveloperAccess(bool allowed){developer.store(allowed,std::memory_order_relaxed);}
 void Observe(){
@@ -145,6 +158,91 @@ uint32_t Route(float x,float y){
     // a small/unknown partial overlay consume the entire screen.
     return 0;
 }
+
+// The original Switch menu pointer path uses DAT_7102301308 as a linked list
+// of groups and rectangular item hitboxes. FUN_7100488cdc performs this exact
+// bounds lookup, then FUN_71004870a8 consumes DAT_7101b13940 as the selected item.
+// We mirror only the memory-safe lookup and publish that existing one-byte
+// selection channel; no menu structures are allocated or rewritten.
+bool SelectTouchTarget(float x,float y){
+    if(!std::isfinite(x)||!std::isfinite(y)||x<0.f||y<0.f||x>1.f||y>1.f)return false;
+    const uint32_t token=Current();
+    if(!Menu(token)||!supported.load(std::memory_order_acquire))return false;
+
+    uintptr_t heap=0,manager=0,table=0,head=0;
+    size_t heapSize=0;
+    hle::os::GuestHeapRange(&heap,&heapSize);
+    if(!heap||!heapSize)return false;
+    if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,manager)||!manager||
+       !InRange(heap,heapSize,manager,0x140)||(manager&7))return false;
+
+    // The pointer selector is active only while the game's native 0x43 mode is
+    // enabled. Its byte-sized group is set by FUN_7100486c1c for the current UI.
+    uint32_t pointerMode=0;
+    uint8_t group=0xff;
+    if(!Read(heap,heapSize,manager+0x13c,pointerMode)||pointerMode==0||
+       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,group)||group==0xff)return false;
+
+    if(!Read(moduleBase,moduleSize,moduleBase+0x2301308,table)||!table||
+       !InRange(heap,heapSize,table,0x18)||(table&7)||
+       !Read(heap,heapSize,table,head))return false;
+
+    uintptr_t groupNode=head;
+    uint8_t selected=0xff;
+    for(size_t groups=0;groupNode&&groups<128;groups++){
+        if(!InRange(heap,heapSize,groupNode,0x18)||(groupNode&7))return false;
+        uintptr_t nextGroup=0,items=0;
+        uint8_t groupId=0xff;
+        if(!Read(heap,heapSize,groupNode,nextGroup)||
+           !Read(heap,heapSize,groupNode+8,groupId)||
+           !Read(heap,heapSize,groupNode+16,items))return false;
+        if(groupId==group){
+            uintptr_t itemNode=items;
+            for(size_t itemCount=0;itemNode&&itemCount<256;itemCount++){
+                if(!InRange(heap,heapSize,itemNode,0x20)||(itemNode&7))return false;
+                uintptr_t nextItem=0;
+                uint8_t itemId=0xff;
+                uint64_t minPair=0,maxPair=0;
+                if(!Read(heap,heapSize,itemNode,nextItem)||
+                   !Read(heap,heapSize,itemNode+8,itemId)||
+                   !Read(heap,heapSize,itemNode+16,minPair)||
+                   !Read(heap,heapSize,itemNode+24,maxPair))return false;
+                float left=0,top=0,right=0,bottom=0;
+                std::memcpy(&left,&minPair,sizeof(float));
+                std::memcpy(&top,reinterpret_cast<const uint8_t*>(&minPair)+4,sizeof(float));
+                std::memcpy(&right,&maxPair,sizeof(float));
+                std::memcpy(&bottom,reinterpret_cast<const uint8_t*>(&maxPair)+4,sizeof(float));
+                // The native helper returns a signed char; IDs 0x80..0xff are
+                // sentinels/negative and therefore cannot become selected rows.
+                if(itemId<0x80&&std::isfinite(left)&&std::isfinite(top)&&
+                   std::isfinite(right)&&std::isfinite(bottom)&&
+                   TouchRectContains(x,y,left,top,right,bottom)){
+                    selected=itemId;
+                    break;
+                }
+                itemNode=nextItem;
+            }
+            break;
+        }
+        groupNode=nextGroup;
+    }
+    if(selected==0xff||Current()!=token)return false;
+
+    // Recheck the active selector and group after the potentially long walk.
+    uintptr_t managerAgain=0,tableAgain=0;
+    uint32_t modeAgain=0;
+    uint8_t groupAgain=0xff;
+    if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,managerAgain)||managerAgain!=manager||
+       !Read(heap,heapSize,manager+0x13c,modeAgain)||modeAgain==0||
+       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,groupAgain)||groupAgain!=group||
+       !Read(moduleBase,moduleSize,moduleBase+0x2301308,tableAgain)||tableAgain!=table||
+       Current()!=token)return false;
+
+    // Mirror the original FUN_7100486c80 write: only the pending item index
+    // changes. The game's own update loop applies it to the current menu.
+    return Write(moduleBase,moduleSize,moduleBase+0x1b13940,selected);
+}
+
 void PublishRegions(uint32_t token,const Regions& regions){
     if(!token || Current()!=token)return;
     std::lock_guard<std::mutex> lock(regionMutex);
