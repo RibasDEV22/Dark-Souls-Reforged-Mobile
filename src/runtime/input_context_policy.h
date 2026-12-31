@@ -39,6 +39,9 @@ constexpr bool MajorUi(uint32_t token) {
 constexpr bool DialogTouchZone(float x,float y) {
     return x>=0.02f && x<=0.98f && y>=0.70f && y<=0.99f;
 }
+constexpr bool TouchRectContains(float x,float y,float left,float top,float right,float bottom) {
+    return x>=left && x<=right && y>=top && y<=bottom;
+}
 constexpr uint32_t Encode(uint32_t serial,Kind kind,Navigation nav){
     return ((serial&0x07ffffffu)<<4)|(uint32_t(nav)<<2)|uint32_t(kind);
 }
