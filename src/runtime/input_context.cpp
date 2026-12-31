@@ -181,7 +181,7 @@ bool SelectTouchTarget(float x,float y){
     uint32_t pointerMode=0;
     uint8_t group=0xff;
     if(!Read(heap,heapSize,manager+0x13c,pointerMode)||pointerMode==0||
-       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,group)||group>5)return false;
+       !Read(moduleBase,moduleSize,moduleBase+0x23011d8,group)||group==0xff)return false;
 
     if(!Read(moduleBase,moduleSize,moduleBase+0x2301308,table)||!table||
        !InRange(heap,heapSize,table,0x18)||(table&7)||
@@ -190,7 +190,7 @@ bool SelectTouchTarget(float x,float y){
     uintptr_t groupNode=head;
     uint8_t selected=0xff;
     for(size_t groups=0;groupNode&&groups<128;groups++){
-        if(!InRange(heap,heapSize,groupNode,0x18)||(groupNode&7))return false;
+        if(!InRange(heap,heapSize,groupNode,0x20)||(groupNode&7))return false;
         uintptr_t nextGroup=0,items=0;
         uint8_t groupId=0xff;
         if(!Read(heap,heapSize,groupNode,nextGroup)||
@@ -199,7 +199,7 @@ bool SelectTouchTarget(float x,float y){
         if(groupId==group){
             uintptr_t itemNode=items;
             for(size_t itemCount=0;itemNode&&itemCount<256;itemCount++){
-                if(!InRange(heap,heapSize,itemNode,0x20)||(itemNode&7))return false;
+                if(!InRange(heap,heapSize,itemNode,0x30)||(itemNode&7))return false;
                 uintptr_t nextItem=0;
                 uint8_t itemId=0xff;
                 uint64_t minPair=0,maxPair=0;
