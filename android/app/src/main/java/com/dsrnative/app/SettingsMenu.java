@@ -253,6 +253,7 @@ public final class SettingsMenu {
         Strings.setLanguage(v.containsKey("language") ? v.get("language") : "en-US");
         TouchControls.sRecenter = !"0".equals(v.get("touch_camera_recenter"));
         TouchControls.sSwipe = !"stick".equals(v.get("touch_camera_mode"));  // swipe by default
+        TouchControls.setMobileExperience("1".equals(v.get("mobile_experience")));
         TouchControls.sGpuDraw = "gpu".equals(v.get("touch_draw"));
         TouchControls.setLayout(v.get("touch_layout"));
         TouchControls.prepareSkinsDir(settingsPath);
@@ -1121,6 +1122,8 @@ public final class SettingsMenu {
         choice("fps_counter", Strings.t("performance_overlay"), Strings.t("overlay_note"),
                 new String[]{"0", "1", "2"}, new String[]{Strings.t("off"), Strings.t("compact"), Strings.t("detailed")}, "0");
 
+        toggle("mobile_experience", Strings.t("mobile_experience_t"), Strings.t("mobile_experience_n"),
+                "1", "0", "0");
     }
     private void buildGraphicsQuality(){
         section(Strings.t("sec_quality"));
@@ -2362,6 +2365,9 @@ public final class SettingsMenu {
             now = true;
         } else if (key.equals("touch_camera_mode")) {
             TouchControls.sSwipe = "swipe".equals(value);
+            now = true;
+        } else if (key.equals("mobile_experience")) {
+            TouchControls.setMobileExperience("1".equals(value));
             now = true;
         } else if (key.startsWith("touch_") && !key.equals("touch_camera_invert")) {
             boolean on = !"0".equals(mValues.get("touch_controls"));
