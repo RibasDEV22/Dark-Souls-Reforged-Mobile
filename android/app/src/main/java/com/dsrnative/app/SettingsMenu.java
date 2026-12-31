@@ -572,8 +572,8 @@ public final class SettingsMenu {
         brand.addView(edition);
         header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1f));
         mBack = chip("", true);
-        MenuIcons.apply(mBack, "back");
-        mBack.setContentDescription(Strings.t("back"));
+        MenuIcons.apply(mBack, "close");
+        mBack.setContentDescription(Strings.t("close"));
         mBack.setOnClickListener(v -> closeAnimated());
         narrow(mBack);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
