@@ -60,9 +60,15 @@ float signedCircleOfConfusion(highp float z, highp float proximity) {
         highp float farRamp=smoothstep(pc.farBegin,max(pc.farEnd,pc.farBegin+0.001),distance);
         highp float farGuard=smoothstep(3.0,9.0,distance);
         highp float nativeFar=0.30*farRamp*farGuard*clamp(pc.farStrength,0.0,1.0);
-        highp float fallbackFar=mix(0.12*farFallback,0.85*farFallback,
+        // Treat the native CoC as the preferred signal, not as a hard gate:
+        // areas can publish a valid zero/weak far strength while the Enhanced
+        // replacement is still requested. The old 0.12 floor produced only
+        // ~3% final compositing at zero proximity, making DOF effectively invisible.
+        // Keep a visible minimum far-field response and let a stronger native
+        // CoC win unchanged.
+        highp float fallbackFar=mix(0.34*farFallback,0.85*farFallback,
                                     clamp(proximity,0.0,1.0));
-        farCoc=pc.farStrength>0.001?nativeFar:fallbackFar;
+        farCoc=max(nativeFar,fallbackFar);
 
         // Preserve the guest near tuple when present. The bounded close-surface
         // ramp supplements it when the guest reports zero near strength, while
@@ -81,7 +87,7 @@ float signedCircleOfConfusion(highp float z, highp float proximity) {
     } else {
         // Projection-independent fallback when native camera parameters cannot
         // be validated. Keep the focus plane and protect the extreme near plane.
-        farCoc=mix(0.12*farFallback,0.85*farFallback,clamp(proximity,0.0,1.0));
+        farCoc=mix(0.34*farFallback,0.85*farFallback,clamp(proximity,0.0,1.0));
         highp float nearFallback=smoothstep(1.15,2.25,ratio)*
                                  (1.0-smoothstep(0.82,0.99,q));
         nearCoc=0.24*nearFallback;
