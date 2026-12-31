@@ -8,7 +8,7 @@ final class MenuNavigationDynamics {
     static final int ADAPTIVE=0,TABS=1,DIALOG=2,GRID=3;
     static final int LEFT=1<<12,UP=1<<13,RIGHT=1<<14,DOWN=1<<15;
     private static final int MAX_PENDING=12;
-    private static final float DISTANCE_SCALE=0.8f;
+    private static final float DISTANCE_SCALE=0.6f;
     private int profile,axis,direction,pending,held;
     private float originX,originY,lastX,lastY,distance,speed,crossTravel,reverseTravel;
     private long lastMove,lastTick,releaseAt,nextAt;
