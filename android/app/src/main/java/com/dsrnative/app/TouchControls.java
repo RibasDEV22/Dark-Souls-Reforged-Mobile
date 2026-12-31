@@ -1236,9 +1236,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
     // actual menu state decides whether a free finger is a menu swipe or camera.
     private final MenuNavigationDynamics mMenuDynamics=new MenuNavigationDynamics();
     private int mMenuFinger=-1, mMenuToken;
-    private boolean mMenuFramePending, mMenuFingerCancelled, mDrawerTracking, mMenuStartHit;
-    private float mMenuStartX,mMenuStartY,mDrawerLerpX,mDrawerLerpY;
-    private long mMenuStartAt,mDrawerLastAt;
+    private boolean mMenuFramePending, mMenuFingerCancelled, mDrawerTracking;
+    private float mMenuStartX,mMenuStartY;
+    private long mMenuStartAt;
     private static final int MENU_DPAD=LEFT|UP|RIGHT|DOWN;
 
 
@@ -1385,7 +1385,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             android.view.Choreographer.getInstance().removeFrameCallback(mMenuFrame);
         mMenuFramePending=false;
         mMenuFinger=-1; mMenuFingerCancelled=false; mMenuToken=0;
-        mDrawerTracking=false; mMenuStartHit=false; mDrawerLastAt=0;
+        mDrawerTracking=false;
         mMenuDynamics.cancel();
     }
 
@@ -1421,14 +1421,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
         cancelMenuCommands();
         mMenuFinger=id; mMenuFingerCancelled=false; mMenuToken=token;
         mMenuStartX=x; mMenuStartY=y; mMenuStartAt=now;
-        mDrawerLerpX=x; mDrawerLerpY=y; mDrawerLastAt=now; mDrawerTracking=false;
+        mDrawerTracking=false;
         mFresh[id]=false;
         mKind[id]=K_NONE;
         mOn[id]=null;
         mMenuDynamics.begin(token,x/mDensity,y/mDensity,now);
-        // Do not mutate native selection on DOWN. The guest may republish its
-        // active group in response, which used to invalidate the same gesture.
-        mMenuStartHit=false;
+        // Native selection is committed only after a hit-test on MOVE/UP.
     }
 
     private boolean redirectCameraToMenu() {
@@ -1632,8 +1630,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     }
                     if(valid && mDrawerTracking) selectNativeMenuAt(e.getX(i),e.getY(i));
                     mMenuDynamics.end(now);
-                    mDrawerTracking=false; mDrawerLastAt=0;
-                    mMenuFinger=-1; mMenuFingerCancelled=false; mMenuStartHit=false;
+                    mDrawerTracking=false;
+                    mMenuFinger=-1; mMenuFingerCancelled=false;
                     break;
                 }
                 Button actionButton = id >= 0 && id < MAX_POINTERS && mKind[id] == K_ACTION ? mOn[id] : null;
