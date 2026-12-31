@@ -802,6 +802,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     private void releaseAll() {
+        mBackPointer = -1;
         resetMenuSwipe();
         mHandler.removeCallbacks(mTapPulseRelease);
         mHandler.removeCallbacks(mTapPulseStart);
@@ -1508,7 +1509,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         final int action = e.getActionMasked();
         if (mShown && (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN)) {
             int index = e.getActionIndex();
-            if (mBackPointer < 0 && onBackButton(e.getX(index), e.getY(index))) {
+            if (!mEditing && mMajorUiContext && mBackPointer < 0 && onBackButton(e.getX(index), e.getY(index))) {
                 mBackPointer = e.getPointerId(index);
                 invalidate();
                 return true;
