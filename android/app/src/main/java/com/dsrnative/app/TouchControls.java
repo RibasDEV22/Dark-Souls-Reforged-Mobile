@@ -1466,7 +1466,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         if(travel>22f*mDensity || mDrawerTracking) {
             float targetX=x, targetY=y;
             long dt=Math.max(1L,Math.min(100L,now-mDrawerLastAt));
-            float k=1f-(float)Math.exp(-dt/32f);
+            float k=1f-(float)Math.exp(-dt/8f);
             mDrawerLerpX+= (targetX-mDrawerLerpX)*k;
             mDrawerLerpY+= (targetY-mDrawerLerpY)*k;
             mDrawerLastAt=now;
