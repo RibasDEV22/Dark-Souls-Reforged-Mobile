@@ -1593,14 +1593,22 @@ public final class TouchControls extends View implements InputManager.InputDevic
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             int i = e.getActionIndex(), id = e.getPointerId(i);
             if (id >= 0 && id < 16) {
-                mEdge[id] = e.getX(i) <= EDGE_DP * mDensity;
-                mEdgeX[id] = e.getX(i);
-                mEdgeY[id] = e.getY(i);
+                float x=e.getX(i),y=e.getY(i);
+                // The DSRM settings edge gesture never steals a touch already
+                // owned by a game menu, dialogue panel or native item hitbox.
+                boolean gameUi=menuAt(x,y)!=0 || mMajorUiContext || isMajorUiContext(guestContext());
+                mEdge[id] = !gameUi && x <= EDGE_DP * mDensity;
+                mEdgeX[id] = x;
+                mEdgeY[id] = y;
             }
         } else if (action == MotionEvent.ACTION_MOVE) {
             for (int i = 0; i < e.getPointerCount(); i++) {
                 int id = e.getPointerId(i);
                 if (id < 0 || id >= 16 || !mEdge[id]) continue;
+                if(menuAt(e.getX(i),e.getY(i))!=0 || isMajorUiContext(guestContext())) {
+                    mEdge[id]=false;
+                    continue;
+                }
                 float dx = e.getX(i) - mEdgeX[id], dy = Math.abs(e.getY(i) - mEdgeY[id]);
                 if (dy > 0.5f * Math.max(dx, 1f) && dy > 24 * mDensity) {
                     mEdge[id] = false;  // mostly up or down: not the gesture
