@@ -56,8 +56,12 @@ template<class T> bool Write(uintptr_t base,size_t size,uintptr_t p,const T& v) 
 // Lookup the active native menu group exactly as FUN_7100488cdc does.
 // It is shared by routing (which decides ownership) and selection (which
 // commits the selected index), so partial overlays only capture real hitboxes.
-bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
+// Read the active native item group once and derive both the closest selectable
+// item and the conservative envelope of all valid item rectangles. The latter
+// is used only for outside-tap dismissal; it never changes the guest selection.
+bool NativeTouchGeometryAt(float x,float y,uint32_t token,uint8_t& selected,Rect* surface){
     selected=0xff;
+    if(surface)*surface=Rect{};
     if(!std::isfinite(x)||!std::isfinite(y)||x<0.f||y<0.f||x>1.f||y>1.f||
        !token||Current()!=token||!Menu(token)||
        !supported.load(std::memory_order_acquire))return false;
@@ -69,10 +73,6 @@ bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
     if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,manager)||!manager||
        !InRange(heap,heapSize,manager,0x140)||(manager&7))return false;
 
-    // The active UI publishes its current byte-sized group through
-    // FUN_7100486c1c. Some partial overlays retain valid item hitboxes even
-    // when the native 0x43 pointer mode is off, so the group table—not that
-    // mode bit alone—decides whether a touch target exists.
     uint32_t pointerMode=0;
     uint8_t group=0xff;
     if(!Read(heap,heapSize,manager+0x13c,pointerMode)||
@@ -82,6 +82,8 @@ bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
        !InRange(heap,heapSize,table,0x18)||(table&7)||
        !Read(heap,heapSize,table,head))return false;
 
+    bool groupFound=false,hasBounds=false;
+    Rect bounds{1.f,1.f,0.f,0.f};
     uintptr_t groupNode=head;
     for(size_t groups=0;groupNode&&groups<128;groups++){
         if(!InRange(heap,heapSize,groupNode,0x20)||(groupNode&7))return false;
@@ -91,6 +93,7 @@ bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
            !Read(heap,heapSize,groupNode+8,groupId)||
            !Read(heap,heapSize,groupNode+16,items))return false;
         if(groupId==group){
+            groupFound=true;
             uintptr_t itemNode=items;
             bool found=false,foundExact=false;
             float bestDistance=std::numeric_limits<float>::infinity();
@@ -110,9 +113,21 @@ bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
                 std::memcpy(&top,reinterpret_cast<const uint8_t*>(&minPair)+4,sizeof(float));
                 std::memcpy(&right,&maxPair,sizeof(float));
                 std::memcpy(&bottom,reinterpret_cast<const uint8_t*>(&maxPair)+4,sizeof(float));
-                // Ignore sentinel IDs, malformed rectangles and non-finite data.
                 if(itemId<0x80&&std::isfinite(left)&&std::isfinite(top)&&
                    std::isfinite(right)&&std::isfinite(bottom)&&right>=left&&bottom>=top){
+                    // Only rectangles intersecting the normalized screen can
+                    // contribute to the panel envelope. Clamp partial bleed.
+                    if(right>=0.f&&bottom>=0.f&&left<=1.f&&top<=1.f){
+                        const float l=std::clamp(left,0.f,1.f);
+                        const float t=std::clamp(top,0.f,1.f);
+                        const float r=std::clamp(right,0.f,1.f);
+                        const float b=std::clamp(bottom,0.f,1.f);
+                        if(!hasBounds){bounds={l,t,r,b};hasBounds=true;}
+                        else{
+                            bounds.l=std::min(bounds.l,l);bounds.t=std::min(bounds.t,t);
+                            bounds.r=std::max(bounds.r,r);bounds.b=std::max(bounds.b,b);
+                        }
+                    }
                     const bool exact=TouchRectContains(x,y,left,top,right,bottom);
                     if(exact||TouchRectContainsExpanded(x,y,left,top,right,bottom)){
                         const float distance=TouchRectDistanceSquared(x,y,left,top,right,bottom);
@@ -132,7 +147,7 @@ bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
         }
         groupNode=nextGroup;
     }
-    if(selected==0xff||Current()!=token)return false;
+    if(!groupFound||!hasBounds||Current()!=token)return false;
 
     // Recheck native ownership after traversing heap-linked menu nodes.
     uintptr_t managerAgain=0,tableAgain=0,headAgain=0;
@@ -147,7 +162,13 @@ bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
         selected=0xff;
         return false;
     }
+    if(surface)*surface=bounds;
     return true;
+}
+
+bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
+    Rect unused{};
+    return NativeTouchGeometryAt(x,y,token,selected,&unused)&&selected!=0xff;
 }
 void Publish(Kind kind,uint32_t sig,unsigned reason,uint32_t now,Navigation nav=Navigation::Adaptive){
     if(kind!=priorKind || sig!=priorSignature || nav!=priorNav){
