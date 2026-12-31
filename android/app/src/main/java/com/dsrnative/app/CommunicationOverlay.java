@@ -472,11 +472,12 @@ final class CommunicationOverlay {
                 if (composer == this) composer = null;
             });
             dialog.setOnKeyListener((d, key, event) -> {
-                if (key == KeyEvent.KEYCODE_BUTTON_B || key == KeyEvent.KEYCODE_ESCAPE) {
+                if (key == KeyEvent.KEYCODE_BUTTON_A || key == KeyEvent.KEYCODE_ESCAPE
+                        || key == KeyEvent.KEYCODE_BACK) {
                     if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) dialog.dismiss();
                     return true;
                 }
-                if (key != KeyEvent.KEYCODE_BUTTON_A) return false;
+                if (key != KeyEvent.KEYCODE_BUTTON_B) return false;
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                     View focused = dialog.getCurrentFocus();
                     if (focused == draft) activity.getSystemService(InputMethodManager.class)
