@@ -1240,7 +1240,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private float mMenuStartX,mMenuStartY,mDrawerLerpX,mDrawerLerpY;
     private long mMenuStartAt,mDrawerLastAt;
     private static final int MENU_DPAD=LEFT|UP|RIGHT|DOWN;
-    private static final float MENU_SWIPE_DISTANCE_SCALE=0.6f;
+    // Finger tremor inside this radius is a tap, not a directional navigation
+    // command. The dynamics engine starts only after this threshold.
+    private static final float MENU_TAP_SLOP_DP=16f;
+    private static final long MENU_TAP_MAX_MS=750L;
 
     // Large native interfaces visually cover the player controls. Touches are
     // still received by this transparent panel and routed to the native menu.
@@ -1366,7 +1369,21 @@ public final class TouchControls extends View implements InputManager.InputDevic
         catch (UnsatisfiedLinkError ignored) { return 0; }
     }
     private boolean menuGestureValid() {
-        return mMenuToken!=0 && guestContext()==mMenuToken;
+        if(mMenuToken==0)return false;
+        int live=guestContext();
+        if(live==mMenuToken)return true;
+        if(live==0)return false;
+        // The native classifier's serial may change while the same screen is
+        // refreshing focus/selection. Rebind only when both menu kind and
+        // navigation profile are unchanged; never carry a touch across a
+        // transition into gameplay, a dialog, or another menu family.
+        int oldKind=mMenuToken&3,newKind=live&3;
+        int oldProfile=(mMenuToken>>>2)&3,newProfile=(live>>>2)&3;
+        if((oldKind==2||oldKind==3)&&newKind==oldKind&&newProfile==oldProfile){
+            mMenuToken=live;
+            return true;
+        }
+        return false;
     }
 
     private void resetMenuSwipe() {
@@ -1453,15 +1470,20 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mLastX[mMenuFinger]=x;
             mLastY[mMenuFinger]=y;
         }
-        // Drawer/list hitboxes can be followed directly: interpolate the
-        // finger position and update the game's selected-item channel instead
-        // of synthesizing one DOWN press per row. A swipe remains navigation;
-        // only a tap emits B. If no native item is under the finger, retain the
-        // existing directional fallback for menus without hitbox data.
         float travel=(float)Math.hypot(x-mMenuStartX,y-mMenuStartY);
+        // A tap naturally moves a little. Do not let that jitter generate a
+        // D-pad edge before ACTION_UP has had a chance to resolve the exact
+        // element under the fingertip.
+        if(!mDrawerTracking && travel<=MENU_TAP_SLOP_DP*mDensity){
+            cancelMenuCommands();
+            return;
+        }
+        // Drawer/list hitboxes follow the actual finger location. Smooth only
+        // the sampling, not the coordinates: a 0.6x offset selected neighbors
+        // instead of the element directly under the user's fingertip.
         if(travel>22f*mDensity || mDrawerTracking) {
-            float targetX=mMenuStartX+(x-mMenuStartX)*MENU_SWIPE_DISTANCE_SCALE;
-            float targetY=mMenuStartY+(y-mMenuStartY)*MENU_SWIPE_DISTANCE_SCALE;
+            float targetX=x;
+            float targetY=y;
             long dt=Math.max(1L,Math.min(100L,now-mDrawerLastAt));
             float k=1f-(float)Math.exp(-dt/8f);
             mDrawerLerpX+= (targetX-mDrawerLerpX)*k;
@@ -1575,12 +1597,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 for (int i = 0; i < e.getPointerCount(); i++) {
                     int id = e.getPointerId(i);
                     if (id==mMenuFinger) {
-                        // Consume batched touch samples in chronological order,
-                        // but tick the pulse scheduler only once per event.
-                        if(!mMenuFingerCancelled && menuGestureValid())
-                            for(int h=0;h<e.getHistorySize();h++)
-                                mMenuDynamics.move(e.getHistoricalX(i,h)/mDensity,
-                                    e.getHistoricalY(i,h)/mDensity,e.getHistoricalEventTime(h));
+                        // Feed the resolved finger position once per event.
+                        // Historical sub-slop samples are intentionally not
+                        // replayed: they used to turn a stationary tap into a
+                        // pending directional command.
                         moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime()); continue;
                     }
                     if (checkFreshPointer(id, e.getX(i), e.getY(i))) continue;
@@ -1599,13 +1619,15 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     if (valid) moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime());
                     else cancelMenuCommands();
                     float travel=(float)Math.hypot(e.getX(i)-mMenuStartX,e.getY(i)-mMenuStartY);
-                    boolean tap=valid && !mDrawerTracking && !mMenuDynamics.active()
-                            && now-mMenuStartAt<=550 && travel<=22f*mDensity;
+                    boolean tap=valid && !mDrawerTracking
+                            && now-mMenuStartAt<=MENU_TAP_MAX_MS
+                            && travel<=MENU_TAP_SLOP_DP*mDensity;
                     if(tap) {
-                        // Use the tracked logical point (including any
-                        // initial multi-touch coordinate correction), then let
-                        // the game's own update consume the selected index.
-                        boolean directSelection=selectNativeMenuAt(mLastX[id],mLastY[id]);
+                        // Cancel any tiny directional residue and resolve the
+                        // exact release point. A tap always gets one native
+                        // hit-test even if Android delivered a few jitter moves.
+                        cancelMenuCommands();
+                        boolean directSelection=selectNativeMenuAt(e.getX(i),e.getY(i));
                         // A tap activates only the native item actually under
                         // the finger. Never confirm an unrelated focused row just
                         // because the touch landed somewhere on a fullscreen,
