@@ -69,10 +69,10 @@ constexpr bool TouchRectContains(float x,float y,float left,float top,float righ
 // rectangle (exact hits still win) so edges remain forgiving without turning
 // the whole panel into one giant target.
 constexpr float TouchRectSlopX(float left,float right) {
-    return std::min(0.045f,std::max(0.018f,(right-left)*0.16f));
+    return std::min(0.012f,std::max(0.006f,(right-left)*0.08f));
 }
 constexpr float TouchRectSlopY(float top,float bottom) {
-    return std::min(0.040f,std::max(0.016f,(bottom-top)*0.20f));
+    return std::min(0.012f,std::max(0.006f,(bottom-top)*0.08f));
 }
 constexpr bool TouchRectContainsExpanded(float x,float y,float left,float top,float right,float bottom) {
     if(right<left || bottom<top)return false;
