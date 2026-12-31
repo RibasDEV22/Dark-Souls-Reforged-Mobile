@@ -341,10 +341,13 @@ bool OutsideNativeSurface(float x,float y,uint32_t expectedToken){
     if(!OutsideDismissible(expectedToken)||Current()!=expectedToken)return false;
     uint8_t selected=0xff;
     Rect bounds{};
-    if(!NativeTouchGeometryAt(x,y,expectedToken,selected,&bounds))return false;
-    // A point inside any item is never an outside-dismiss tap, even if a
-    // malformed or unusually sparse set of rectangles produced a narrow union.
-    if(selected!=0xff)return false;
+    bool anyTargetHit=false;
+    // Use all item groups to reconstruct the visible surface, while retaining
+    // the active group for exact selection. This survives inventory/tab screens
+    // whose focus group contains only one row or temporarily has no active ID.
+    if(!NativeTouchGeometryAt(x,y,expectedToken,selected,&bounds,true,&anyTargetHit))return false;
+    // Never dismiss on a live item, including a hitbox in a secondary group.
+    if(anyTargetHit)return false;
     return OutsideSurfaceAt(x,y,bounds)&&Current()==expectedToken;
 }
 
