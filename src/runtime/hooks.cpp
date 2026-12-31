@@ -470,6 +470,29 @@ void ObserveNativeStickVector(int ix, int iy, float x, float y) {
     LOGI("native-input", "active native stick-vector candidate: actions %d/%d = %.3f, %.3f", ix, iy, x, y);
 }
 
+// Observe the game's logical action bits without changing their meaning or state.
+void ObserveNativeActionBit(uint32_t action) {
+    // The inspected Switch 1.0.0 wrappers use IDs through 0xf8. Keep this
+    // bounded, one-time diagnostic independent of the game's bitset length.
+    if (action > 0xff) return;
+    static std::atomic<uint32_t> seen[8]{};
+    const uint32_t bit = 1u << (action & 31u);
+    if ((seen[action >> 5].fetch_or(bit, std::memory_order_relaxed) & bit) == 0)
+        LOGI("native-input", "active logical action candidate: id 0x%02x", action);
+}
+
+// Switch 1.0.0 main+0x69a240 (FUN_710069a240), AAPCS64:
+// (input-context pointer, uint action index) -> bool.
+// This mirrors the game's bitset getter exactly; it is an observer, not a
+// player-action dispatcher and does not inject or modify input.
+bool NativeLogicalActionBit(const uint8_t* self, uint32_t action) {
+    const uint8_t* state = *reinterpret_cast<const uint8_t* const*>(self + 8);
+    const uint32_t* words = *reinterpret_cast<const uint32_t* const*>(state + 0x50);
+    const bool active = (words[action >> 5] & (1u << (action & 31u))) != 0;
+    if (active) ObserveNativeActionBit(action);
+    return active;
+}
+
 uint64_t StickVector(const uint8_t* self, int ix, int iy) {
     const float* a = *reinterpret_cast<const float* const*>(*reinterpret_cast<const uint8_t* const*>(self + 8) + 32);
     const float x = a[ix], y = a[iy];
@@ -591,6 +614,26 @@ static void InstallSwipeCamera(Runtime& rt, const GameBuild& b) {
     }
     if (g_ramp && hooked == 3)
         LOGI("hooks", "swipe camera: fast swipes turn past the stick's top speed, no turn ramp or follow while swiping");
+}
+
+// The logical action bit getter was decompiled from the matching Switch 1.0.0
+// main.c/main.xml export. Install only on that exact build: this replaces the
+// getter with an equivalent read plus bounded diagnostics; it does not route
+// touch input or alter the physical Npad path.
+void InstallNativeActionObserver(Runtime& rt) {
+    constexpr char kSwitch100BuildId[] = "5a797a3a5da6c4f3468cb7c84e4dde63";
+    constexpr uint64_t kLogicalActionBitGetter = 0x69a240;
+    if (rt.main_nso.build_id_hex.rfind(kSwitch100BuildId, 0) != 0) return;
+    if (rt.main.Patched(kLogicalActionBitGetter, 16)) {
+        LOGW("hooks", "native logical action observer skipped: target range is already patched");
+        return;
+    }
+    std::string err;
+    if (rt.main.HookFunction(kLogicalActionBitGetter, DSR_HLE_TARGET(NativeLogicalActionBit), &err))
+        LOGI("hooks", "native logical action observer ready at main+0x%lx (Switch 1.0.0)",
+             (unsigned long)kLogicalActionBitGetter);
+    else
+        LOGW("hooks", "native logical action observer unavailable: %s", err.c_str());
 }
 
 // The engine's screen size block (1.0.0 main+0x1aeba90, 0x200 past GameBuild::shadow_size in every build):
@@ -1478,6 +1521,7 @@ void InstallGameHooks() {
             LOGW("hooks", "dynamic buffer size not changed (%s)", err.c_str());
     }
     InstallSwipeCamera(rt, b);
+    InstallNativeActionObserver(rt);
     const Hook hooks[] = {
         {b.log, DSR_HLE_TARGET(EngineLog), "engine log"},
         {b.vlog, DSR_HLE_TARGET(EngineLogV), "engine vlog"},
