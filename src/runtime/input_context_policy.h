@@ -41,6 +41,12 @@ constexpr Navigation Profile(const menu_swipe::State& s,bool dialogFlag){
 constexpr Kind Type(uint32_t token) { return Kind(token&3); }
 constexpr Navigation NavigationOf(uint32_t token){return Navigation((token>>2)&3);}
 constexpr bool FullSurface(Navigation nav) { return nav==Navigation::Tabs || nav==Navigation::Grid; }
+// Outside-tap dismissal is limited to screens that own the full touch surface.
+// Compact dialogues must keep their own cancel/confirm semantics.
+constexpr bool OutsideDismissible(uint32_t token) {
+    const Kind kind=Type(token);
+    return kind==Kind::Fullscreen || (kind==Kind::Partial && FullSurface(NavigationOf(token)));
+}
 constexpr bool MajorUi(uint32_t token) {
     const Kind kind=Type(token);
     return kind==Kind::Fullscreen || (kind==Kind::Partial &&
