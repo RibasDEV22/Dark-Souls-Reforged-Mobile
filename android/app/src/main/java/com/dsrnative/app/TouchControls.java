@@ -461,6 +461,16 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private final int[] mKind = new int[16];
     private final Button[] mOn = new Button[16];
     private final float[] mLastX = new float[16], mLastY = new float[16];
+    // Attack is resolved from the duration of this finger's press. A short
+    // release emits the native light-attack bit; a held press emits heavy.
+    private static final long ATTACK_HOLD_MS = 190, ATTACK_TAP_PULSE_MS = 65;
+    private final long[] mAttackDownAt = new long[16];
+    private final boolean[] mAttackHeavy = new boolean[16];
+    private boolean mAttackTapPulse;
+    private final Runnable mAttackTapRelease = () -> {
+        mAttackTapPulse = false;
+        sendState();
+    };
     // Second fingers placed while others are down (ACTION_POINTER_DOWN) arrived at wrong places on an OPPO Pad Air
     // (Android 13): their position in that one event was the panel's own, not turned with the screen (finger on
     // the A button at 91%, 70% reported at 18%, 152%), while every later event had it right, so the second button
@@ -786,6 +796,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mTapPulseStartPending=false;
         mTapPulseButton=0;
         mTapPulseHead=mTapPulseCount=0;
+        mHandler.removeCallbacks(mAttackTapRelease);
+        mAttackTapPulse=false;
+        java.util.Arrays.fill(mAttackDownAt,0);
+        java.util.Arrays.fill(mAttackHeavy,false);
         mLatched = 0;
         for (int i = 0; i < 16; i++) {
             mKind[i] = K_NONE;
@@ -1539,7 +1553,18 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     break;
                 }
                 Button actionButton = id >= 0 && id < 16 && mKind[id] == K_ACTION ? mOn[id] : null;
+                Button releasedButton = id >= 0 && id < 16 ? mOn[id] : null;
+                long attackHeldMs = id >= 0 && id < 16 && mAttackDownAt[id] != 0
+                        ? android.os.SystemClock.uptimeMillis() - mAttackDownAt[id] : 0;
+                boolean lightAttackTap = releasedButton != null && "attack".equals(releasedButton.group)
+                        && attackHeldMs < ATTACK_HOLD_MS && (e.getFlags() & 0x20) == 0
+                        && hit(e.getX(i), e.getY(i)) == releasedButton;
                 up(id);
+                if (lightAttackTap) {
+                    mAttackTapPulse = true;
+                    mHandler.removeCallbacks(mAttackTapRelease);
+                    mHandler.postDelayed(mAttackTapRelease, ATTACK_TAP_PULSE_MS);
+                }
                 if (actionButton != null && (e.getFlags() & 0x20) == 0
                         && hit(e.getX(i), e.getY(i)) == actionButton) {
                     mLatched ^= actionButton.bit;
@@ -1707,6 +1732,19 @@ public final class TouchControls extends View implements InputManager.InputDevic
             mKind[id] = isToggle(sLayout, b.group) ? K_ACTION : K_BUTTON;
             mOn[id] = b;
             b.pressCount++;
+            if ("attack".equals(b.group)) {
+                final long started = android.os.SystemClock.uptimeMillis();
+                mAttackDownAt[id] = started;
+                mAttackHeavy[id] = false;
+                mHandler.postDelayed(() -> {
+                    if (mAttackDownAt[id] == started && mKind[id] == K_BUTTON
+                            && mOn[id] == b && mShown && !mEditing) {
+                        mAttackHeavy[id] = true;
+                        sendState();
+                        invalidate();
+                    }
+                }, ATTACK_HOLD_MS);
+            }
         } else if (mStickPointer < 0 && onStick(x, y)) {
             mKind[id] = K_STICK;
             mStickPointer = id;
@@ -1804,6 +1842,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private void up(int id) {
         if (id < 0 || id >= 16) return;
         if ((mKind[id] == K_BUTTON || mKind[id] == K_ACTION) && mOn[id] != null) mOn[id].pressCount--;
+        mAttackDownAt[id] = 0;
+        mAttackHeavy[id] = false;
         if (mKind[id] == K_STICK) mStickPointer = -1;
         if (mKind[id] == K_RSTICK) mRStickPointer = -1;
         mKind[id] = K_NONE;
@@ -1813,8 +1853,19 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private void sendState() {
         redirectCameraToMenu();
         int bits = mLatched;
-        for (Button b : mButtons)
-            if (b.pressCount > 0 && !isToggle(sLayout, b.group)) bits |= b.bit;
+        for (Button b : mButtons) {
+            if (b.pressCount <= 0 || isToggle(sLayout, b.group)) continue;
+            if ("attack".equals(b.group)) {
+                boolean heavy = false;
+                for (int id = 0; id < mKind.length; id++)
+                    if (mOn[id] == b && mAttackHeavy[id]) { heavy = true; break; }
+                if (heavy) bits |= ZR;
+                // Light attack is emitted as a short pulse on release. This
+                // avoids accidentally starting a light attack before a hold
+                // can be classified as heavy.
+            } else bits |= b.bit;
+        }
+        if (mAttackTapPulse) bits |= R;
         float lx = 0, ly = 0;
         if (mStickPointer >= 0) {
             float dx = mStickX - mStickBaseX, dy = mStickY - mStickBaseY;
