@@ -27,10 +27,11 @@ constexpr Kind Classify(const menu_swipe::State& s, bool overrideKnown, bool dia
 enum class Navigation : uint32_t { Adaptive=0, Tabs=1, Dialog=2, Grid=3 };
 constexpr Navigation Profile(const menu_swipe::State& s,bool dialogFlag){
     const auto& w=s.words;
-    // Only the native Talk state (NPC/entity conversations) receives the
-    // expanded lower-screen advance zone. Ordinary message boxes keep their
-    // native item hitboxes and use the adaptive region route.
+    // NPC Talk, Yes/No message boxes and ordinary game message boxes all need
+    // a dialog route. Route() still prefers the game's native item hitboxes;
+    // the touch band is only the fallback when that table has no target.
     if(w[9]>=1 && w[9]<=4)return Navigation::Dialog;
+    if(w[0x11] || dialogFlag)return Navigation::Dialog;
     if(w[8]==8 && !menu_swipe::Fullscreen(s))return Navigation::Tabs;
     // FrpgMenuDlgEquip owns menu table slot 3. Keep its two axes precise.
     if(w[3])return Navigation::Grid;
@@ -41,12 +42,13 @@ constexpr Navigation NavigationOf(uint32_t token){return Navigation((token>>2)&3
 constexpr bool FullSurface(Navigation nav) { return nav==Navigation::Tabs || nav==Navigation::Grid; }
 constexpr bool MajorUi(uint32_t token) {
     const Kind kind=Type(token);
-    return kind==Kind::Fullscreen || (kind==Kind::Partial && FullSurface(NavigationOf(token)));
+    return kind==Kind::Fullscreen || (kind==Kind::Partial &&
+        (FullSurface(NavigationOf(token)) || NavigationOf(token)==Navigation::Dialog));
 }
-// Dialogs are rendered along the lower edge in the Switch 1.0.0 UI.
-// A wider activation band is easier to reach while leaving the upper world available.
+// Message boxes sit along the lower edge, while Yes/No and compact option
+// panels can extend toward the center. Native hitboxes are always tested first.
 constexpr bool DialogTouchZone(float x,float y) {
-    return x>=0.015f && x<=0.985f && y>=0.60f && y<=0.995f;
+    return x>=0.015f && x<=0.985f && y>=0.30f && y<=0.995f;
 }
 constexpr bool TouchRectContains(float x,float y,float left,float top,float right,float bottom) {
     return x>=left && x<=right && y>=top && y<=bottom;
@@ -84,8 +86,8 @@ constexpr bool TouchGameplayInputAllowed(uint32_t token) {
     return kind==Kind::Gameplay || (kind==Kind::Partial && !MajorUi(token));
 }
 constexpr bool SuppressCamera(uint32_t token,uint32_t /*owner*/) {
-    // A menu finger in a partial panel must not disable a second finger's
-    // camera input. Only visually full-surface interfaces suppress the camera.
+    // Modal dialogs and large native interfaces own touch focus; don't feed
+    // their touches into the gameplay camera.
     return MajorUi(token);
 }
 struct Rect { float l=0,t=0,r=0,b=0;
