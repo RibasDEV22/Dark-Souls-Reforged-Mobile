@@ -1240,10 +1240,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private float mMenuStartX,mMenuStartY,mDrawerLerpX,mDrawerLerpY;
     private long mMenuStartAt,mDrawerLastAt;
     private static final int MENU_DPAD=LEFT|UP|RIGHT|DOWN;
-    // Finger tremor inside this radius is a tap, not a directional navigation
-    // command. The dynamics engine starts only after this threshold.
-    private static final float MENU_TAP_SLOP_DP=16f;
-    private static final long MENU_TAP_MAX_MS=750L;
+
 
     // Large native interfaces visually cover the player controls. Touches are
     // still received by this transparent panel and routed to the native menu.
@@ -1373,19 +1370,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
         int live=guestContext();
         if(live==mMenuToken)return true;
         if(live==0)return false;
-        // The native classifier's serial may change while the same screen is
-        // refreshing focus/selection. Rebind only when both menu kind and
-        // navigation profile are unchanged; never carry a touch across a
-        // transition into gameplay, a dialog, or another menu family.
-        int oldKind=mMenuToken&3,newKind=live&3;
-        int oldProfile=(mMenuToken>>>2)&3,newProfile=(live>>>2)&3;
-        boolean sameMenuFamily=(oldKind==2||oldKind==3)&&newKind==oldKind;
-        boolean safeProfileChange=oldProfile!=2&&newProfile!=2;
-        if(sameMenuFamily&&(newProfile==oldProfile||safeProfileChange)){
-            // Profile changes within a non-dialog menu can happen as tabs or
-            // groups update. Rebind the owner and discard stale directional
-            // pulses, but never carry a gesture into/out of a modal dialogue.
-            if(newProfile!=oldProfile)cancelMenuCommands();
+        // Rebind a republished serial only when the new context still belongs
+        // to this menu family; dialog transitions remain strict boundaries.
+        if(MenuNavigationDynamics.compatibleContext(mMenuToken,live)){
+            if((live>>>2)!=(mMenuToken>>>2))cancelMenuCommands();
             mMenuToken=live;
             return true;
         }
@@ -1482,7 +1470,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         // A tap naturally moves a little. Do not let that jitter generate a
         // D-pad edge before ACTION_UP has had a chance to resolve the exact
         // element under the fingertip.
-        if(!mDrawerTracking && travel<=MENU_TAP_SLOP_DP*mDensity){
+        if(!mDrawerTracking && travel<=MenuNavigationDynamics.TAP_SLOP_DP*mDensity){
             cancelMenuCommands();
             return;
         }
@@ -1627,9 +1615,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     if (valid) moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime());
                     else cancelMenuCommands();
                     float travel=(float)Math.hypot(e.getX(i)-mMenuStartX,e.getY(i)-mMenuStartY);
-                    boolean tap=valid && !mDrawerTracking
-                            && now-mMenuStartAt<=MENU_TAP_MAX_MS
-                            && travel<=MENU_TAP_SLOP_DP*mDensity;
+                    boolean tap=valid&&MenuNavigationDynamics.isTap(travel/mDensity,
+                            now-mMenuStartAt,false,mDrawerTracking);
                     if(tap) {
                         // Cancel any tiny directional residue and resolve the
                         // exact release point. A tap always gets one native
