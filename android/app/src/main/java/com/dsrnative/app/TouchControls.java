@@ -1202,9 +1202,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
     // actual menu state decides whether a free finger is a menu swipe or camera.
     private final MenuNavigationDynamics mMenuDynamics=new MenuNavigationDynamics();
     private int mMenuFinger=-1, mMenuToken;
-    private boolean mMenuFramePending, mMenuFingerCancelled;
-    private float mMenuStartX,mMenuStartY;
-    private long mMenuStartAt;
+    private boolean mMenuFramePending, mMenuFingerCancelled, mDrawerTracking;
+    private float mMenuStartX,mMenuStartY,mDrawerLerpX,mDrawerLerpY;
+    private long mMenuStartAt,mDrawerLastAt;
     private static final int MENU_DPAD=LEFT|UP|RIGHT|DOWN;
 
     // Large native interfaces visually cover the player controls. Touches are
@@ -1307,6 +1307,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             android.view.Choreographer.getInstance().removeFrameCallback(mMenuFrame);
         mMenuFramePending=false;
         mMenuFinger=-1; mMenuFingerCancelled=false; mMenuToken=0;
+        mDrawerTracking=false; mDrawerLastAt=0;
         mMenuDynamics.cancel();
     }
 
@@ -1342,6 +1343,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         cancelMenuCommands();
         mMenuFinger=id; mMenuFingerCancelled=false; mMenuToken=token;
         mMenuStartX=x; mMenuStartY=y; mMenuStartAt=now;
+        mDrawerLerpX=x; mDrawerLerpY=y; mDrawerLastAt=now; mDrawerTracking=false;
         mFresh[id]=false;
         mKind[id]=K_NONE;
         mOn[id]=null;
@@ -1376,6 +1378,30 @@ public final class TouchControls extends View implements InputManager.InputDevic
         if(mMenuFinger>=0 && mMenuFinger<16) {
             mLastX[mMenuFinger]=x;
             mLastY[mMenuFinger]=y;
+        }
+        // Drawer/list hitboxes can be followed directly: interpolate the
+        // finger position and update the game's selected-item channel instead
+        // of synthesizing one DOWN press per row. A swipe remains navigation;
+        // only a tap emits A. If no native item is under the finger, retain the
+        // existing directional fallback for menus without hitbox data.
+        float targetX=x, targetY=y;
+        long dt=Math.max(1L,Math.min(100L,now-mDrawerLastAt));
+        float k=1f-(float)Math.exp(-dt/32f);
+        mDrawerLerpX+= (targetX-mDrawerLerpX)*k;
+        mDrawerLerpY+= (targetY-mDrawerLerpY)*k;
+        mDrawerLastAt=now;
+        boolean hit=selectNativeMenuAt(mDrawerLerpX,mDrawerLerpY);
+        if(hit) {
+            mDrawerTracking=true;
+            cancelMenuCommands();
+            sendState();
+            return;
+        }
+        if(mDrawerTracking) {
+            // Once a drawer has claimed the gesture, leaving a row must not
+            // turn the remainder into accidental D-pad navigation.
+            cancelMenuCommands();
+            return;
         }
         mMenuDynamics.move(x/mDensity,y/mDensity,now);
         // Dispatch the first earned step immediately. Also publish an
@@ -1492,7 +1518,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                     if (valid) moveMenuSwipe(e.getX(i),e.getY(i),e.getEventTime());
                     else cancelMenuCommands();
                     float travel=(float)Math.hypot(e.getX(i)-mMenuStartX,e.getY(i)-mMenuStartY);
-                    boolean tap=valid && !mMenuDynamics.active()
+                    boolean tap=valid && !mDrawerTracking && !mMenuDynamics.active()
                             && now-mMenuStartAt<=550 && travel<=22f*mDensity;
                     if(tap) {
                         // Use the tracked logical point (including any
@@ -1501,7 +1527,9 @@ public final class TouchControls extends View implements InputManager.InputDevic
                         boolean directSelection=selectNativeMenuAt(mLastX[id],mLastY[id]);
                         pulseMenuButton(A,directSelection?45:0);
                     }
+                    if(valid && mDrawerTracking) selectNativeMenuAt(e.getX(i),e.getY(i));
                     mMenuDynamics.end(now);
+                    mDrawerTracking=false; mDrawerLastAt=0;
                     mMenuFinger=-1; mMenuFingerCancelled=false;
                     break;
                 }
