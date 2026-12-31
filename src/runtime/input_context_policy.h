@@ -100,6 +100,17 @@ constexpr bool SuppressCamera(uint32_t token,uint32_t /*owner*/) {
 struct Rect { float l=0,t=0,r=0,b=0;
     bool Contains(float x,float y) const { return x>=l && x<=r && y>=t && y<=b; }
 };
+// Use the envelope of native item hitboxes as a conservative approximation of
+// the visible menu panel. A guard band protects non-interactive panel chrome;
+// uncertain/tiny bounds never authorize an outside-dismiss action.
+constexpr bool OutsideSurfaceAt(float x,float y,const Rect& bounds) {
+    if(!std::isfinite(x)||!std::isfinite(y)||x<0.f||y<0.f||x>1.f||y>1.f||
+       !std::isfinite(bounds.l)||!std::isfinite(bounds.t)||!std::isfinite(bounds.r)||!std::isfinite(bounds.b)||
+       bounds.r<bounds.l||bounds.b<bounds.t||
+       bounds.r-bounds.l<0.18f||bounds.b-bounds.t<0.12f)return false;
+    constexpr float guard=0.06f;
+    return x<bounds.l-guard||x>bounds.r+guard||y<bounds.t-guard||y>bounds.b+guard;
+}
 struct Regions {
     std::array<Rect,32> rects{};
     size_t count=0;
