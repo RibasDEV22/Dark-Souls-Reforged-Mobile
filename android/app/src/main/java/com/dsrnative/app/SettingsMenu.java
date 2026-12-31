@@ -701,10 +701,9 @@ public final class SettingsMenu {
         return NAV_ORDER[0];
     }
 
-    /** Texts of the tabs, Close and the hint, in the menu's language. */
+    /** Texts of the tabs, quit action and hint, in the menu's language. */
     private void relabel() {
         for (int i = 0; i < mTabs.length; i++) mTabs[i].setText(Strings.t(TAB_KEYS[i]));
-        mClose.setText(Strings.t("close"));
         mQuit.setText(Strings.t("quit"));
         mHint.setText(Strings.t("hint"));
         mPageTitle.setText(Strings.t(TAB_KEYS[mTab]));
