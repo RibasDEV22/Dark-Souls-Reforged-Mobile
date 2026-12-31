@@ -21,7 +21,10 @@ constexpr Kind Classify(const menu_swipe::State& s, bool overrideKnown, bool dia
 enum class Navigation : uint32_t { Adaptive=0, Tabs=1, Dialog=2, Grid=3 };
 constexpr Navigation Profile(const menu_swipe::State& s,bool dialogFlag){
     const auto& w=s.words;
-    if(w[0x11]||dialogFlag||w[9])return Navigation::Dialog;
+    // Only the native Talk state (NPC/entity conversations) receives the
+    // expanded lower-screen advance zone. Ordinary message boxes keep their
+    // native item hitboxes and use the adaptive region route.
+    if(w[9]>=1 && w[9]<=4)return Navigation::Dialog;
     if(w[8]==8 && !menu_swipe::Fullscreen(s))return Navigation::Tabs;
     // FrpgMenuDlgEquip owns menu table slot 3. Keep its two axes precise.
     if(w[3])return Navigation::Grid;
