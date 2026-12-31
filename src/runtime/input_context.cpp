@@ -121,13 +121,14 @@ bool NativeTouchTargetAt(float x,float y,uint32_t token,uint8_t& selected){
     if(selected==0xff||Current()!=token)return false;
 
     // Recheck native ownership after traversing heap-linked menu nodes.
-    uintptr_t managerAgain=0,tableAgain=0;
+    uintptr_t managerAgain=0,tableAgain=0,headAgain=0;
     uint32_t modeAgain=0;
     uint8_t groupAgain=0xff;
     if(!Read(moduleBase,moduleSize,moduleBase+0x2309678,managerAgain)||managerAgain!=manager||
        !Read(heap,heapSize,manager+0x13c,modeAgain)||modeAgain==0||
        !Read(moduleBase,moduleSize,moduleBase+0x23011d8,groupAgain)||groupAgain!=group||
        !Read(moduleBase,moduleSize,moduleBase+0x2301308,tableAgain)||tableAgain!=table||
+       !Read(heap,heapSize,tableAgain,headAgain)||headAgain!=head||
        Current()!=token){
         selected=0xff;
         return false;
