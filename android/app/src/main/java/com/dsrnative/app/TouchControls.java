@@ -1872,7 +1872,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 // can be classified as heavy.
             } else bits |= b.bit;
         }
-        if (mAttackTapPulse) bits |= R;
+        if (mAttackTapPulse && (bits & ZR) == 0) bits |= R;
         float lx = 0, ly = 0;
         if (mStickPointer >= 0) {
             float dx = mStickX - mStickBaseX, dy = mStickY - mStickBaseY;
