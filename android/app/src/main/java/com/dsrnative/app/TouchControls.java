@@ -795,6 +795,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mHandler.removeCallbacks(mTapPulseStart);
         mTapPulseStartPending=false;
         mTapPulseButton=0;
+        mTapPulseToken=0;
         mTapPulseHead=mTapPulseCount=0;
         mHandler.removeCallbacks(mAttackTapRelease);
         mAttackTapPulse=false;
@@ -1265,6 +1266,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private static final int TAP_PULSE_QUEUE_SIZE=8;
     private final int[] mTapPulseQueue=new int[TAP_PULSE_QUEUE_SIZE];
     private int mTapPulseButton,mTapPulseHead,mTapPulseCount;
+    // A confirm pulse has its own fresh owner token. Native row selection can
+    // update the menu's context between ACTION_UP and the queued A press; the
+    // finger's original token must not suppress that confirmation.
+    private int mTapPulseToken;
     private boolean mTapPulseStartPending;
     private final Runnable mTapPulseStart = new Runnable() {
         @Override public void run() {
@@ -1273,12 +1278,17 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 mTapPulseHead=mTapPulseCount=0;
                 return;
             }
-            int kind=guestContext()&3;
+            int context=guestContext();
+            int kind=context&3;
             if(kind!=2 && kind!=3) {
                 mTapPulseHead=mTapPulseCount=0;
+                mTapPulseToken=0;
                 return;
             }
             if(mTapPulseButton!=0 || mTapPulseCount==0)return;
+            // Refresh after the native selected-item byte was written. The
+            // title menu may publish a new token for the same still-open UI.
+            mTapPulseToken=context;
             int bit=mTapPulseQueue[mTapPulseHead];
             mTapPulseHead=(mTapPulseHead+1)%TAP_PULSE_QUEUE_SIZE;
             mTapPulseCount--;
@@ -1305,9 +1315,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
         pulseMenuButton(bit,0);
     }
     private void pulseMenuButton(int bit,long delayMs) {
-        int kind=guestContext()&3;
+        int context=guestContext();
+        int kind=context&3;
         if(kind!=2 && kind!=3)return;
         if(mTapPulseCount>=TAP_PULSE_QUEUE_SIZE)return;
+        mTapPulseToken=context;
         int tail=(mTapPulseHead+mTapPulseCount)%TAP_PULSE_QUEUE_SIZE;
         mTapPulseQueue[tail]=bit;
         mTapPulseCount++;
@@ -1949,7 +1961,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
         int menuBits=(bits & MENU_DPAD)==0?mMenuDynamics.held():0;
         menuBits |= mTapPulseButton;  // keep UI confirmation out of gameplay button state
         boolean tapPending=mTapPulseButton!=0 || mTapPulseCount>0 || mTapPulseStartPending;
-        int token=(mMenuFinger>=0&&!mMenuFingerCancelled || mMenuDynamics.active() || tapPending)?mMenuToken:0;
+        int token=0;
+        if(tapPending && (mTapPulseToken&3)>=2 && (mTapPulseToken&3)<=3)
+            token=mTapPulseToken;
+        else if(mMenuFinger>=0&&!mMenuFingerCancelled || mMenuDynamics.active())
+            token=mMenuToken;
         nativeState(bits, lx, ly, rx, ry, menuBits, token);
     }
 
