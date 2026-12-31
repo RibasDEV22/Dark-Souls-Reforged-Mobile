@@ -39,7 +39,7 @@ void SetPad(const PadState& s) {
 void SetTouch(uint64_t buttons, float lx, float ly, float rx, float ry, uint64_t menuButtons, uint32_t menuToken) {
     std::lock_guard<std::mutex> lk(g_mutex);
     g_touch_buttons = buttons;
-    g_menu_buttons=menuButtons & (kA|kUp|kDown|kLeft|kRight);
+    g_menu_buttons=menuButtons & (kB|kUp|kDown|kLeft|kRight);
     g_menu_token=menuToken;
     g_touch_lx = lx;
     g_touch_ly = ly;
@@ -86,7 +86,7 @@ PadState GetPad(int64_t* sampling) {
     // individual fingers; fullscreen/tab/grid surfaces remain UI-only.
     if(input_context::TouchGameplayInputAllowed(context)) s.buttons |= g_touch_buttons;
     if(input_context::ValidGesture(context,g_menu_token)) {
-        s.buttons |= g_menu_buttons & kA;  // tap-to-confirm belongs to this UI gesture
+        s.buttons |= g_menu_buttons & kB;  // title-screen tap confirmation belongs to this UI gesture
         if(!(s.buttons&(kUp|kDown|kLeft|kRight)))
             s.buttons |= g_menu_buttons & (kUp|kDown|kLeft|kRight);
     }
