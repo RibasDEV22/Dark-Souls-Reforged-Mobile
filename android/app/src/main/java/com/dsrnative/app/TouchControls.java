@@ -746,13 +746,14 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mText.setColor(0xFFFFFFFF);
         mText.setTextAlign(Paint.Align.CENTER);
         mText.setFakeBoldText(true);
-        mButtons.add(new Button("", A, true, "dodge_run"));
-        mButtons.add(new Button("", B, true, "interact"));
-        mButtons.add(new Button("", Y, true, "quick_item"));
-        mButtons.add(new Button("", X, true, "alternate"));
-        mButtons.add(new Button("", L, true, "defend"));
-        mButtons.add(new Button("", ZL, true, "parry"));
-        mButtons.add(new Button("", R, true, "attack"));
+        // Preserve the original DSRM control identities and editor groups.
+        mButtons.add(new Button("", A, true, "a"));
+        mButtons.add(new Button("", B, true, "b"));
+        mButtons.add(new Button("", X, true, "x"));
+        mButtons.add(new Button("", Y, true, "y"));
+        mButtons.add(new Button("", L, false, "l"));
+        mButtons.add(new Button("", ZL, false, "zl"));
+        mButtons.add(new Button("", R, false, "r"));
         mButtons.add(new Button("", ZR, false, "zr"));
         mButtons.add(new Button("−", MINUS, true, "minus"));
         mButtons.add(new Button("+", PLUS, true, "plus"));
@@ -964,34 +965,30 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     /** Exact legacy Switch-style gamepad arrangement, scaled against the screen's short side. */
-    /** Legacy geometry copied from the Dec 29, 2026 TouchControls implementation. */
+    /** Exact DSRM legacy geometry from the pre-Mobile-Experience implementation. */
     private void layoutLegacyControls(int w, int h, float u) {
-        // Face cluster: the historical layout used one shared anchor and per-button size factors.
+        // Original DSRM face cluster: X top, A right, B bottom, Y left.
         float[] f = at("face", w - 3.0f * u, h - 3.0f * u);
         final float fs = sz("face"), fcx = f[0], fcy = f[1];
         final float d = 1.45f * u * fs, fb = 1.3f * u * fs;
-        float[] p = at("dodge_run", fcx + d, fcy);
-        place(A, p[0], p[1], fb * sz("dodge_run"), fb * sz("dodge_run"));
-        p = at("interact", fcx, fcy + d);
-        place(B, p[0], p[1], fb * sz("interact"), fb * sz("interact"));
-        p = at("alternate", fcx, fcy - d);
-        place(X, p[0], p[1], fb * sz("alternate"), fb * sz("alternate"));
-        p = at("quick_item", fcx - d, fcy);
-        place(Y, p[0], p[1], fb * sz("quick_item"), fb * sz("quick_item"));
+        placeGroupedButton(A, fcx + d, fcy, fb);
+        placeGroupedButton(B, fcx, fcy + d, fb);
+        placeGroupedButton(X, fcx, fcy - d, fb);
+        placeGroupedButton(Y, fcx - d, fcy, fb);
 
-        p = at("lock", w - 5.6f * u, h - 1.2f * u);
+        float[] p = at("lock", w - 5.6f * u, h - 1.2f * u);
         place(R3, p[0], p[1], 1.3f * u * sz("lock"), 1.3f * u * sz("lock"));
 
-        // Legacy shoulder buttons are rectangular, with the original 2.4 x 1.1 unit proportions.
+        // Original legacy shoulders: two rectangular controls on each side.
         final float sw = 2.4f * u, sh = 1.1f * u;
-        p = at("parry", 1.7f * u, 1.0f * u);
-        place(ZL, p[0], p[1], sw * sz("parry"), sh * sz("parry"));
-        p = at("defend", 1.7f * u, 2.5f * u);
-        place(L, p[0], p[1], sw * sz("defend"), sh * sz("defend"));
+        p = at("zl", 1.7f * u, 1.0f * u);
+        place(ZL, p[0], p[1], sw * sz("zl"), sh * sz("zl"));
+        p = at("l", 1.7f * u, 2.5f * u);
+        place(L, p[0], p[1], sw * sz("l"), sh * sz("l"));
         p = at("zr", w - 1.7f * u, 1.0f * u);
         place(ZR, p[0], p[1], sw * sz("zr"), sh * sz("zr"));
-        p = at("attack", w - 1.7f * u, 2.5f * u);
-        place(R, p[0], p[1], sw * sz("attack"), sh * sz("attack"));
+        p = at("r", w - 1.7f * u, 2.5f * u);
+        place(R, p[0], p[1], sw * sz("r"), sh * sz("r"));
 
         p = at("minus", w / 2f - 1.3f * u, 0.9f * u);
         place(MINUS, p[0], p[1], 1.0f * u * sz("minus"), 1.0f * u * sz("minus"));
@@ -999,8 +996,8 @@ public final class TouchControls extends View implements InputManager.InputDevic
         place(PLUS, p[0], p[1], 1.0f * u * sz("plus"), 1.0f * u * sz("plus"));
 
         p = at("dpad", 6.9f * u, h - 2.0f * u);
-        final float dps = sz("dpad"), dcx = p[0], dcy = p[1], ds = 0.95f * u * dps;
-        final float db = 0.9f * u * dps;
+        final float dps = sz("dpad"), dcx = p[0], dcy = p[1];
+        final float ds = 0.95f * u * dps, db = 0.9f * u * dps;
         placeGroupedButton(UP, dcx, dcy - ds, db);
         placeGroupedButton(DOWN, dcx, dcy + ds, db);
         placeGroupedButton(LEFT, dcx - ds, dcy, db);
@@ -1030,26 +1027,26 @@ public final class TouchControls extends View implements InputManager.InputDevic
             // Right-side touch cluster: attack is the visual anchor, with five actions
             // arranged around it as a balanced arc. Lock-on sits separately below-left.
             // Coordinates are relative to the short screen side, so spacing scales with resolution.
-            float[] p = at("attack", w - 2.8f * u, h - 3.0f * u);
-            place(R, p[0], p[1], 1.7825f * u * sz("attack"), 1.7825f * u * sz("attack"));
+            float[] p = at("r", w - 2.8f * u, h - 3.0f * u);
+            place(R, p[0], p[1], 1.7825f * u * sz("r"), 1.7825f * u * sz("r"));
     
-            p = at("defend", w - 2.8f * u, h - 4.85f * u);
-            place(L, p[0], p[1], 1.265f * u * sz("defend"), 1.265f * u * sz("defend"));
+            p = at("l", w - 2.8f * u, h - 4.85f * u);
+            place(L, p[0], p[1], 1.265f * u * sz("l"), 1.265f * u * sz("l"));
     
-            p = at("dodge_run", w - 1.25f * u, h - 3.95f * u);
-            place(A, p[0], p[1], 1.265f * u * sz("dodge_run"), 1.265f * u * sz("dodge_run"));
+            p = at("a", w - 1.25f * u, h - 3.95f * u);
+            place(A, p[0], p[1], 1.265f * u * sz("a"), 1.265f * u * sz("a"));
     
-            p = at("parry", w - 1.25f * u, h - 2.05f * u);
-            place(ZL, p[0], p[1], 1.265f * u * sz("parry"), 1.265f * u * sz("parry"));
+            p = at("zl", w - 1.25f * u, h - 2.05f * u);
+            place(ZL, p[0], p[1], 1.265f * u * sz("zl"), 1.265f * u * sz("zl"));
     
-            p = at("quick_item", w - 4.25f * u, h - 2.05f * u);
-            place(Y, p[0], p[1], 1.265f * u * sz("quick_item"), 1.265f * u * sz("quick_item"));
+            p = at("y", w - 4.25f * u, h - 2.05f * u);
+            place(Y, p[0], p[1], 1.265f * u * sz("y"), 1.265f * u * sz("y"));
     
-            p = at("interact", w - 4.25f * u, h - 3.95f * u);
-            place(B, p[0], p[1], 1.15f * u * sz("interact"), 1.15f * u * sz("interact"));
+            p = at("b", w - 4.25f * u, h - 3.95f * u);
+            place(B, p[0], p[1], 1.15f * u * sz("b"), 1.15f * u * sz("b"));
     
-            p = at("alternate", w - 2.8f * u, h - 1.15f * u);
-            place(X, p[0], p[1], 1.265f * u * sz("alternate"), 1.265f * u * sz("alternate"));
+            p = at("x", w - 2.8f * u, h - 1.15f * u);
+            place(X, p[0], p[1], 1.265f * u * sz("x"), 1.265f * u * sz("x"));
     
             // Lock-on is placed just left of the main action cluster, clear of the screen edge.
             p = at("lock", w - 5.55f * u, h - 1.45f * u);
