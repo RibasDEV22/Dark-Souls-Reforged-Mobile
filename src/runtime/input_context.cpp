@@ -128,14 +128,22 @@ uint32_t Route(float x,float y){
     const uint32_t token=Current();
     if(Type(token)==Kind::Fullscreen)return token;
     if(Type(token)!=Kind::Partial)return 0;
+
+    const Navigation navigation=NavigationOf(token);
+    // Large tab/grid interfaces own the full touch surface. Their controls are
+    // visually occluded by the game UI and navigation is provided by tap/swipe.
+    if(FullSurface(navigation))return token;
+    // A dialogue owns only its bottom text panel. Camera swipes elsewhere in
+    // the world remain gameplay input.
+    if(navigation==Navigation::Dialog)return DialogTouchZone(x,y)?token:0;
+
     std::lock_guard<std::mutex> lock(regionMutex);
     if(Current()!=token)return 0;
     if(regionToken==token && Fresh(Now(),regionTime) && regionSnapshot.count)
         return regionSnapshot.Hit(x,y)?token:0;
-    // The native menu is positively known; a missing geometric sample must not
-    // make navigation unusable. Free-space fallback is temporary, never used
-    // for an unknown context.
-    return token;
+    // No trustworthy region sample: fail open to gameplay instead of letting
+    // a small/unknown partial overlay consume the entire screen.
+    return 0;
 }
 void PublishRegions(uint32_t token,const Regions& regions){
     if(!token || Current()!=token)return;
