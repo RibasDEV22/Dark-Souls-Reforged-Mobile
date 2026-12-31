@@ -54,10 +54,15 @@ float signedCircleOfConfusion(highp float z, highp float proximity) {
     highp float nearCoc=0.0;
     if(dofNative()) {
         highp float distance=dofDistance(z);
-        // Native far strength is authoritative: an explicit zero must stay off.
+        // Use the captured native ramp whenever the game supplies a meaningful
+        // far strength. A valid tuple can still contain zero, however; that must
+        // not collapse Enhanced DOF to foreground-only blur.
         highp float farRamp=smoothstep(pc.farBegin,max(pc.farEnd,pc.farBegin+0.001),distance);
         highp float farGuard=smoothstep(3.0,9.0,distance);
-        farCoc=0.30*farRamp*farGuard*clamp(pc.farStrength,0.0,1.0);
+        highp float nativeFar=0.30*farRamp*farGuard*clamp(pc.farStrength,0.0,1.0);
+        highp float fallbackFar=mix(0.12*farFallback,0.85*farFallback,
+                                    clamp(proximity,0.0,1.0));
+        farCoc=pc.farStrength>0.001?nativeFar:fallbackFar;
 
         // Preserve the guest near tuple when present. The bounded close-surface
         // ramp supplements it when the guest reports zero near strength, while
