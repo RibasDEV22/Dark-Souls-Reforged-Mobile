@@ -48,7 +48,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     static native void nativeState(int buttons, float lx, float ly, float rx, float ry, int menuButtons, int menuToken);
     static native int nativeContext();
     static native int nativeRoute(float x,float y);
-    static native boolean nativeTouchSelect(float x,float y);
+    static native boolean nativeTouchSelect(float x,float y,int contextToken);
     static native void nativeVisible(boolean visible);
     static native void nativeLog(String text);  // a line for our log (diagnostics)
 
@@ -1283,7 +1283,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private boolean selectNativeMenuAt(float x,float y) {
         if(getWidth()<=0 || getHeight()<=0)return false;
         try {
-            return nativeTouchSelect(x/getWidth(),y/getHeight());
+            return nativeTouchSelect(x/getWidth(),y/getHeight(),mMenuToken);
         } catch(UnsatisfiedLinkError ignored) {
             return false;
         }
