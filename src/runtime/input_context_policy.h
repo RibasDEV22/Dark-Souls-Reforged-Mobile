@@ -46,7 +46,9 @@ constexpr bool Menu(uint32_t token) { return Type(token)==Kind::Partial || Type(
 constexpr bool Fresh(uint32_t now,uint32_t then) { return uint32_t(now-then)<=250; }
 constexpr bool ValidGesture(uint32_t token,uint32_t owner) { return Menu(token)&&token==owner; }
 constexpr bool SuppressCamera(uint32_t token,uint32_t owner) {
-    return Type(token)==Kind::Fullscreen || ValidGesture(token,owner);
+    // Fullscreen and large tab/grid menus suppress camera even between
+    // gesture samples; partial dialogues suppress it only for their owner.
+    return MajorUi(token) || ValidGesture(token,owner);
 }
 struct Rect { float l=0,t=0,r=0,b=0;
     bool Contains(float x,float y) const { return x>=l && x<=r && y>=t && y<=b; }
