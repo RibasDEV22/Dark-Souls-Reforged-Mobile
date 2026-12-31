@@ -1360,10 +1360,12 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mMenuFinger=id; mMenuFingerCancelled=false; mMenuToken=token;
         mMenuStartX=x; mMenuStartY=y; mMenuStartAt=now;
         mDrawerLerpX=x; mDrawerLerpY=y; mDrawerLastAt=now; mDrawerTracking=false;
-        // Select the native row at finger-down as well as on release. This
-        // makes fullscreen entry menus respond to the actual tapped option,
-        // while the later A pulse still confirms it through the original HID path.
-        selectNativeMenuAt(x,y);
+        // Fullscreen title/menu surfaces need immediate native focus because
+        // they may not expose a reliable partial-panel region. For partial
+        // overlays, defer selection until release: changing the native item
+        // while the finger is still down can transition the panel/group and
+        // invalidate its gesture token, which makes a simple tap dismiss it.
+        if ((token & 3) == 3) selectNativeMenuAt(x,y);
         mFresh[id]=false;
         mKind[id]=K_NONE;
         mOn[id]=null;
