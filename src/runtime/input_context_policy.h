@@ -18,10 +18,11 @@ constexpr Kind Classify(const menu_swipe::State& s, bool overrideKnown, bool dia
     // StartTab (8), Talk (9), YesNoMsgbox (0x11), Gesture (0x34).
     if (w[8]==8 || (w[9]>=1 && w[9]<=4) || w[0x11] || dialogFlag || w[0x34])
         return Kind::Partial;
-    // Some native menus (notably the title/menu screen) expose a live item group
-    // without setting one of the dialog flags above. An active native pointer
-    // group is positive UI evidence: it must never be treated as gameplay.
-    if (nativeMenuActive) return Kind::Fullscreen;
+    // A live native item group is useful fallback evidence only when the
+    // optional fullscreen override is unavailable. After leaving the title,
+    // the game may retain the last group briefly; when the override is known,
+    // trust its current state instead of keeping gameplay controls hidden.
+    if (nativeMenuActive && !overrideKnown) return Kind::Fullscreen;
     return overrideKnown ? Kind::Gameplay : Kind::Unknown;
 }
 enum class Navigation : uint32_t { Adaptive=0, Tabs=1, Dialog=2, Grid=3 };
