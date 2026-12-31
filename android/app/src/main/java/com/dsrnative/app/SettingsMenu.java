@@ -2207,6 +2207,7 @@ public final class SettingsMenu {
             mValues.put(key, value);
             applyChoice(key, title, value);
         });
+        state.setOnClickListener(v -> row.performClick());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(10);
