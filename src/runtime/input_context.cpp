@@ -341,13 +341,11 @@ bool OutsideNativeSurface(float x,float y,uint32_t expectedToken){
     if(!OutsideDismissible(expectedToken)||Current()!=expectedToken)return false;
     uint8_t selected=0xff;
     Rect bounds{};
-    bool anyTargetHit=false;
-    // Use all item groups to reconstruct the visible surface, while retaining
-    // the active group for exact selection. This survives inventory/tab screens
-    // whose focus group contains only one row or temporarily has no active ID.
-    if(!NativeTouchGeometryAt(x,y,expectedToken,selected,&bounds,true,&anyTargetHit))return false;
-    // Never dismiss on a live item, including a hitbox in a secondary group.
-    if(anyTargetHit)return false;
+    // Keep dismissal geometry tied to the active group, exactly like item
+    // selection. Unioning hidden/inactive groups made the inferred panel huge
+    // and caused unrelated screen areas to be treated as part of the UI.
+    if(!NativeTouchGeometryAt(x,y,expectedToken,selected,&bounds,false,nullptr))return false;
+    if(selected!=0xff)return false;
     return OutsideSurfaceAt(x,y,bounds)&&Current()==expectedToken;
 }
 
