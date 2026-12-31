@@ -54,7 +54,7 @@ import org.json.JSONObject;
  * (the game's language, and the menu's at once). Choices are saved to settings.txt at once; those
  * that can change while the game runs are applied at once (native code), the others at the next start (a message
  * says so). The game is held while the menu shows. Works with touch and with a controller (D-pad / stick to move,
- * A to choose, B to close, L / R to switch tabs).
+ * B to choose, A to close, L / R to switch tabs).
  */
 public final class SettingsMenu {
     /** Applies a setting now if it can be; false = at the next start. */
@@ -527,7 +527,7 @@ public final class SettingsMenu {
     private static final int TAB_GRAPHICS = 2, TAB_TOUCH = 3, TAB_LANGUAGE = 4, TAB_MULTIPLAYER = 5, TAB_UPDATES = 6;
     private final TextView[] mTabs = new TextView[TAB_KEYS.length];
     private static final String[] TAB_ICONS={"driver","settings","graphics","touch","language","multiplayer","download"};
-    private TextView mHint, mClose, mQuit, mScaleLabel;
+    private TextView mHint, mQuit, mScaleLabel;
     private int mTab = 0;
     private boolean mEditingLayout;
     private Map<String, String> mValues = new HashMap<>();
@@ -590,18 +590,10 @@ public final class SettingsMenu {
             tabs.addView(mTabs[t],item);
         }
         tabScroll.addView(tabs,new ScrollView.LayoutParams(-1,-2));
-        mClose = chip("", true);
-        MenuIcons.apply(mClose,"close");
-        mClose.setOnClickListener(v -> closeAnimated());
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.leftMargin = dp(12);
-        header.addView(mClose, clp);
         // Quit: ends the game (TV boxes and controllers have no easy way to close the app). Asks first.
         mQuit = chip("", true);
         MenuIcons.apply(mQuit,"exit");
         mQuit.setOnClickListener(v -> confirmExit());
-        narrow(mClose);
         narrow(mQuit);
         LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -660,12 +652,12 @@ public final class SettingsMenu {
         mDialog.setOnKeyListener((d, keyCode, e) -> {
             boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
             switch (keyCode) {
-                case KeyEvent.KEYCODE_BUTTON_B:
+                case KeyEvent.KEYCODE_BUTTON_A:
                 case KeyEvent.KEYCODE_BACK:
+                case KeyEvent.KEYCODE_ESCAPE:
                     if (down && e.getRepeatCount() == 0) closeAnimated();
                     return true;
-                case KeyEvent.KEYCODE_BUTTON_A:
-                case KeyEvent.KEYCODE_ESCAPE: {
+                case KeyEvent.KEYCODE_BUTTON_B: {
                     if (down && e.getRepeatCount() == 0) {
                         View f = mDialog.getCurrentFocus();
                         if (f instanceof EditText) {
