@@ -316,7 +316,48 @@ public final class TouchControls extends View implements InputManager.InputDevic
     }
 
     /** The skin image name of a button. */
+    private static boolean isLegacyOnlyBit(int bit) {
+        return bit == ZR || bit == L3;
+    }
+
+    private static String buttonLabel(Button b) {
+        if (sMobileExperience) return b.label;
+        switch (b.bit) {
+            case A: return "A";
+            case B: return "B";
+            case X: return "X";
+            case Y: return "Y";
+            case L: return "L";
+            case R: return "R";
+            case ZL: return "ZL";
+            case ZR: return "ZR";
+            case L3: return "L3";
+            default: return b.label;
+        }
+    }
+
     private static String skinName(int bit) {
+        if (!sMobileExperience) {
+            switch (bit) {
+                case A: return "a";
+                case B: return "b";
+                case X: return "x";
+                case Y: return "y";
+                case L: return "l";
+                case R: return "r";
+                case ZL: return "zl";
+                case ZR: return "zr";
+                case MINUS: return "minus";
+                case PLUS: return "plus";
+                case L3: return "l3";
+                case R3: return "lock";
+                case UP: return "dpad_up";
+                case DOWN: return "dpad_down";
+                case LEFT: return "dpad_left";
+                case RIGHT: return "dpad_right";
+                default: return "";
+            }
+        }
         switch (bit) {
             case A: return "dodge_run";
             case B: return "interact";
@@ -337,7 +378,6 @@ public final class TouchControls extends View implements InputManager.InputDevic
             default: return "";
         }
     }
-
     /**
      * Lets the player move the controls (shown for it even when they are off or hidden). Save writes the layout to
      * settings.txt; `done` runs on the UI thread when the editor closes (saved or not).
@@ -410,6 +450,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             v.mGameplayContextSamples=0;
             v.mMajorUiContext=enabled;
             if(enabled && v.isAttachedToWindow())v.mHandler.postDelayed(v.mContextPoll,100);
+            v.relayout();
             v.invalidate();
         });
     }
@@ -453,7 +494,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
     private static final class Button {
         final String label;
         final int bit;
-        final boolean round;
+        boolean round;
         final String group;  // moved together in the layout editor
         float cx, cy, w, h;  // centre and size (px)
         int pressCount;
@@ -467,6 +508,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             this.group = group;
         }
         boolean hit(float x, float y, float slop) {
+            if (sMobileExperience && isLegacyOnlyBit(bit)) return false;
             if (round) {
                 float r = w / 2 + slop, dx = x - cx, dy = y - cy;
                 return dx * dx + dy * dy <= r * r;
@@ -711,12 +753,14 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mButtons.add(new Button("", L, true, "defend"));
         mButtons.add(new Button("", ZL, true, "parry"));
         mButtons.add(new Button("", R, true, "attack"));
+        mButtons.add(new Button("", ZR, false, "zr"));
         mButtons.add(new Button("−", MINUS, true, "minus"));
         mButtons.add(new Button("+", PLUS, true, "plus"));
         mButtons.add(new Button("▲", UP, false, "dpad_up"));
         mButtons.add(new Button("▼", DOWN, false, "dpad_down"));
         mButtons.add(new Button("◀", LEFT, false, "dpad_left"));
         mButtons.add(new Button("▶", RIGHT, false, "dpad_right"));
+        mButtons.add(new Button("L3", L3, true, "l3"));
         mButtons.add(new Button("LOCK", R3, true, "lock"));
         for (int i = 0; i < MAX_POINTERS; i++) mKind[i] = K_NONE;
         // A recognized physical controller already connected: start hidden without an initial flash.
@@ -911,58 +955,121 @@ public final class TouchControls extends View implements InputManager.InputDevic
         return p;
     }
 
+    private void configureButtonShapes() {
+        // The original gamepad used rectangular shoulder buttons; the experimental cluster uses circles.
+        for (int bit : new int[] {L, R, ZL, ZR}) {
+            Button button = find(bit);
+            if (button != null) button.round = sMobileExperience;
+        }
+    }
+
+    /** Exact legacy Switch-style gamepad arrangement, scaled against the screen's short side. */
+    private void layoutLegacyControls(int w, int h, float u) {
+        float fcx = w - 3.0f * u, fcy = h - 3.0f * u;
+        float d = 1.45f * u, fb = 1.3f * u;
+        float[] p = at("dodge_run", fcx + d, fcy);
+        place(A, p[0], p[1], fb * sz("dodge_run"), fb * sz("dodge_run"));
+        p = at("interact", fcx, fcy + d);
+        place(B, p[0], p[1], fb * sz("interact"), fb * sz("interact"));
+        p = at("alternate", fcx, fcy - d);
+        place(X, p[0], p[1], fb * sz("alternate"), fb * sz("alternate"));
+        p = at("quick_item", fcx - d, fcy);
+        place(Y, p[0], p[1], fb * sz("quick_item"), fb * sz("quick_item"));
+
+        p = at("lock", w - 5.6f * u, h - 1.2f * u);
+        place(R3, p[0], p[1], 1.3f * u * sz("lock"), 1.3f * u * sz("lock"));
+
+        final float sw = 2.4f * u, sh = 1.1f * u;
+        p = at("parry", 1.7f * u, 1.0f * u);
+        place(ZL, p[0], p[1], sw * sz("parry"), sh * sz("parry"));
+        p = at("defend", 1.7f * u, 2.5f * u);
+        place(L, p[0], p[1], sw * sz("defend"), sh * sz("defend"));
+        p = at("zr", w - 1.7f * u, 1.0f * u);
+        place(ZR, p[0], p[1], sw * sz("zr"), sh * sz("zr"));
+        p = at("attack", w - 1.7f * u, 2.5f * u);
+        place(R, p[0], p[1], sw * sz("attack"), sh * sz("attack"));
+
+        p = at("minus", w / 2f - 1.3f * u, 0.9f * u);
+        place(MINUS, p[0], p[1], 1.0f * u * sz("minus"), 1.0f * u * sz("minus"));
+        p = at("plus", w / 2f + 1.3f * u, 0.9f * u);
+        place(PLUS, p[0], p[1], 1.0f * u * sz("plus"), 1.0f * u * sz("plus"));
+
+        p = at("dpad", 6.9f * u, h - 2.0f * u);
+        final float dps = sz("dpad"), dcx = p[0], dcy = p[1], ds = 0.95f * u * dps;
+        final float db = 0.9f * u * dps;
+        placeGroupedButton(UP, dcx, dcy - ds, db);
+        placeGroupedButton(DOWN, dcx, dcy + ds, db);
+        placeGroupedButton(LEFT, dcx - ds, dcy, db);
+        placeGroupedButton(RIGHT, dcx + ds, dcy, db);
+
+        p = at("l3", 4.7f * u, h - 0.9f * u);
+        place(L3, p[0], p[1], 1.0f * u * sz("l3"), 1.0f * u * sz("l3"));
+
+        mStickRadius = 1.6f * u * sz("stick");
+        mRRadius = 1.05f * u;
+        p = at("stick", 2.8f * u, h - 3.0f * u);
+        mStickBaseX = Math.max(mStickRadius, Math.min(w - mStickRadius, p[0]));
+        mStickBaseY = Math.max(mStickRadius, Math.min(h - mStickRadius, p[1]));
+        mPlaced.put("stick", new float[] {mStickBaseX, mStickBaseY});
+    }
+
     private void layout(int w, int h) {
         final float u = Math.min(w, h) / 10f;  // layout unit: a tenth of the short side
         mU = u;
         mW = w;
         mH = h;
         final boolean legacy = mEditing ? mEditLegacyLayout : sLegacyLayout;
-        // Right-side touch cluster: attack is the visual anchor, with five actions
-        // arranged around it as a balanced arc. Lock-on sits separately below-left.
-        // Coordinates are relative to the short screen side, so spacing scales with resolution.
-        float[] p = at("attack", w - 2.8f * u, h - 3.0f * u);
-        place(R, p[0], p[1], 1.7825f * u * sz("attack"), 1.7825f * u * sz("attack"));
-
-        p = at("defend", w - 2.8f * u, h - 4.85f * u);
-        place(L, p[0], p[1], 1.265f * u * sz("defend"), 1.265f * u * sz("defend"));
-
-        p = at("dodge_run", w - 1.25f * u, h - 3.95f * u);
-        place(A, p[0], p[1], 1.265f * u * sz("dodge_run"), 1.265f * u * sz("dodge_run"));
-
-        p = at("parry", w - 1.25f * u, h - 2.05f * u);
-        place(ZL, p[0], p[1], 1.265f * u * sz("parry"), 1.265f * u * sz("parry"));
-
-        p = at("quick_item", w - 4.25f * u, h - 2.05f * u);
-        place(Y, p[0], p[1], 1.265f * u * sz("quick_item"), 1.265f * u * sz("quick_item"));
-
-        p = at("interact", w - 4.25f * u, h - 3.95f * u);
-        place(B, p[0], p[1], 1.15f * u * sz("interact"), 1.15f * u * sz("interact"));
-
-        p = at("alternate", w - 2.8f * u, h - 1.15f * u);
-        place(X, p[0], p[1], 1.265f * u * sz("alternate"), 1.265f * u * sz("alternate"));
-
-        // Lock-on is placed just left of the main action cluster, clear of the screen edge.
-        p = at("lock", w - 5.55f * u, h - 1.45f * u);
-        place(R3, p[0], p[1], 1.38f * u * sz("lock"), 1.38f * u * sz("lock"));
-        // Minus / plus at the top centre.
-        p = at("minus", w / 2f - 1.3f * u, 0.9f * u);
-        place(MINUS, p[0], p[1], 1.0f * u * sz("minus"), 1.0f * u * sz("minus"));
-        p = at("plus", w / 2f + 1.3f * u, 0.9f * u);
-        place(PLUS, p[0], p[1], 1.0f * u * sz("plus"), 1.0f * u * sz("plus"));
-        // D-pad, bottom, right of the stick.
-        p = at("dpad", 6.9f * u, h - 2.0f * u);
-        final float dps = sz("dpad"), dcx = p[0], dcy = p[1], ds = 0.95f * u * dps, db = (legacy ? 0.9f : 0.8f) * u * dps;
-        placeGroupedButton(UP, dcx, dcy - ds, db);
-        placeGroupedButton(DOWN, dcx, dcy + ds, db);
-        placeGroupedButton(LEFT, dcx - ds, dcy, db);
-        placeGroupedButton(RIGHT, dcx + ds, dcy, db);
-        // Stick: resting spot, and the area where a finger grabs it.
-        mStickRadius = (legacy ? 1.6f : 1.5f) * u * sz("stick");
-        mRRadius = 1.05f * u;
-        p = at("stick", (legacy ? 2.8f : 2.9f) * u, h - (legacy ? 3.0f : 2.5f) * u);
-        mStickBaseX = Math.max(mStickRadius, Math.min(w - mStickRadius, p[0]));
-        mStickBaseY = Math.max(mStickRadius, Math.min(h - mStickRadius, p[1]));
-        mPlaced.put("stick", new float[] {mStickBaseX, mStickBaseY});
+        configureButtonShapes();
+        if (!sMobileExperience) {
+            layoutLegacyControls(w, h, u);
+        } else {
+            // Right-side touch cluster: attack is the visual anchor, with five actions
+            // arranged around it as a balanced arc. Lock-on sits separately below-left.
+            // Coordinates are relative to the short screen side, so spacing scales with resolution.
+            float[] p = at("attack", w - 2.8f * u, h - 3.0f * u);
+            place(R, p[0], p[1], 1.7825f * u * sz("attack"), 1.7825f * u * sz("attack"));
+    
+            p = at("defend", w - 2.8f * u, h - 4.85f * u);
+            place(L, p[0], p[1], 1.265f * u * sz("defend"), 1.265f * u * sz("defend"));
+    
+            p = at("dodge_run", w - 1.25f * u, h - 3.95f * u);
+            place(A, p[0], p[1], 1.265f * u * sz("dodge_run"), 1.265f * u * sz("dodge_run"));
+    
+            p = at("parry", w - 1.25f * u, h - 2.05f * u);
+            place(ZL, p[0], p[1], 1.265f * u * sz("parry"), 1.265f * u * sz("parry"));
+    
+            p = at("quick_item", w - 4.25f * u, h - 2.05f * u);
+            place(Y, p[0], p[1], 1.265f * u * sz("quick_item"), 1.265f * u * sz("quick_item"));
+    
+            p = at("interact", w - 4.25f * u, h - 3.95f * u);
+            place(B, p[0], p[1], 1.15f * u * sz("interact"), 1.15f * u * sz("interact"));
+    
+            p = at("alternate", w - 2.8f * u, h - 1.15f * u);
+            place(X, p[0], p[1], 1.265f * u * sz("alternate"), 1.265f * u * sz("alternate"));
+    
+            // Lock-on is placed just left of the main action cluster, clear of the screen edge.
+            p = at("lock", w - 5.55f * u, h - 1.45f * u);
+            place(R3, p[0], p[1], 1.38f * u * sz("lock"), 1.38f * u * sz("lock"));
+            // Minus / plus at the top centre.
+            p = at("minus", w / 2f - 1.3f * u, 0.9f * u);
+            place(MINUS, p[0], p[1], 1.0f * u * sz("minus"), 1.0f * u * sz("minus"));
+            p = at("plus", w / 2f + 1.3f * u, 0.9f * u);
+            place(PLUS, p[0], p[1], 1.0f * u * sz("plus"), 1.0f * u * sz("plus"));
+            // D-pad, bottom, right of the stick.
+            p = at("dpad", 6.9f * u, h - 2.0f * u);
+            final float dps = sz("dpad"), dcx = p[0], dcy = p[1], ds = 0.95f * u * dps, db = (legacy ? 0.9f : 0.8f) * u * dps;
+            placeGroupedButton(UP, dcx, dcy - ds, db);
+            placeGroupedButton(DOWN, dcx, dcy + ds, db);
+            placeGroupedButton(LEFT, dcx - ds, dcy, db);
+            placeGroupedButton(RIGHT, dcx + ds, dcy, db);
+            // Stick: resting spot, and the area where a finger grabs it.
+            mStickRadius = (legacy ? 1.6f : 1.5f) * u * sz("stick");
+            mRRadius = 1.05f * u;
+            p = at("stick", (legacy ? 2.8f : 2.9f) * u, h - (legacy ? 3.0f : 2.5f) * u);
+            mStickBaseX = Math.max(mStickRadius, Math.min(w - mStickRadius, p[0]));
+            mStickBaseY = Math.max(mStickRadius, Math.min(h - mStickRadius, p[1]));
+            mPlaced.put("stick", new float[] {mStickBaseX, mStickBaseY});
+        }
         mText.setTextSize(0.45f * u);
         mStroke.setStrokeWidth(Math.max(2f, 0.05f * u));
         // Layout editor: Save / Reset / Cancel in the middle of the screen, the size row (- size +) below them.
@@ -2347,6 +2454,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         }
         // Buttons.
         for (Button b : mButtons) {
+            if (sMobileExperience && isLegacyOnlyBit(b.bit)) continue;
             float lit = visualEase(b.visualPress);
             boolean sel = mEditing && (b.group.equals(mDragGroup) || b.group.equals(mSelGroup));
             if (drawSkin(c, skin, skinName(b.bit), lit, b.cx, b.cy, b.w, b.round ? b.w : b.h, 255)) {
@@ -2375,9 +2483,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 c.drawRoundRect(mRect, r, r, mStroke);
             }
             mText.setColor(0xFFFFFFFF);
+            String label = buttonLabel(b);
             float size = mText.getTextSize();
-            if (b.label.length() > 2) mText.setTextSize(size * 0.7f);
-            c.drawText(b.label, b.cx, b.cy - (mText.descent() + mText.ascent()) / 2, mText);
+            if (label.length() > 2) mText.setTextSize(size * 0.7f);
+            c.drawText(label, b.cx, b.cy - (mText.descent() + mText.ascent()) / 2, mText);
             mText.setTextSize(size);
         }
         if (mEditing) drawEditor(c);
