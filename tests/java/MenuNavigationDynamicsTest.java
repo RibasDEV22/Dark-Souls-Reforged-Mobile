@@ -25,7 +25,7 @@ public final class MenuNavigationDynamicsTest {
         d.cancel();check(!d.active()&&d.tick(1000)==0);
         d.begin(token(1),0,0,1000);d.move(0,140,1020);check(!d.active());
         d.move(60,140,1040);check(d.tick(1040)==MenuNavigationDynamics.RIGHT);
-        d.end(1041);check(d.tick(1200)==0);check(d.tick(1260)==MenuNavigationDynamics.RIGHT);
+        d.end(1041);check(d.tick(1200)==0);check(d.tick(1260)==0&&!d.active()); // release cannot invent a second tab step
         d.cancel();
         d.begin(token(2),0,0,2000);d.move(0,500,2010);check(d.tick(2010)==MenuNavigationDynamics.DOWN);
         d.end(2011);check(d.tick(2100)==0);check(d.tick(2160)==MenuNavigationDynamics.DOWN);
