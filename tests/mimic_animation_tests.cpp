@@ -695,8 +695,8 @@ int main(){
     CHECK(baseWatch.Observe(100,false,false,3420,true));
     CHECK(!baseWatch.Observe(100,true,false,3421,true));
     CHECK(!baseWatch.Observe(100,false,false,3422,true));
-    CHECK(!baseWatch.Observe(100,false,false,4119,true));
-    CHECK(baseWatch.Observe(100,false,false,4122,true));
+    CHECK(!baseWatch.Observe(100,false,false,3841,true));
+    CHECK(baseWatch.Observe(100,false,false,3842,true));
     LoopWatch pendingBase;
     CHECK(!pendingBase.Observe(100,false,true,5000,true));
     CHECK(!pendingBase.Observe(100,false,true,6099,true));
