@@ -3,6 +3,7 @@
 #include "runtime/mimic_animation/animation_continuous.h"
 #include "runtime/mimic_motion/motion_engine.h"
 #include "runtime/mimic_animation/action_events.h"
+#include "runtime/mimic_animation/animation_timeline.h"
 #include "runtime/mimic_animation/pair_clip_policy.h"
 #include "runtime/mimic_animation/pair_alignment.h"
 #include "runtime/mimic_parry_policy.h"
@@ -824,6 +825,9 @@ int main(){
     CHECK(!RetireOldLoop(0,0,14,true));
     CHECK(!RetireOldLoop(0,2,0,true));
     CHECK(!RetireOldLoop(0,2,14,false));
+    CHECK(!NewNativeCommandSerial(false,9,8)); // mutex contention preserves the watermark
+    CHECK(!NewNativeCommandSerial(true,8,8));
+    CHECK(NewNativeCommandSerial(true,9,8));
     InstanceId ids;
     TriggerLedger wrap;
     wrap.Consume(0x7ffffffe);

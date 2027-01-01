@@ -1,4 +1,5 @@
 #include "runtime/mimic_animation/animation_native.h"
+#include "runtime/mimic_animation/animation_timeline.h"
 #include "runtime/hybrid_animation/critical_capture.h"
 #include "runtime/mimic_animation/animation_catalog.h"
 #include "runtime/mimic_animation/pair_clip_runtime.h"
@@ -200,7 +201,8 @@ void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState
             float rate=-1;
             bool explicitCommand=false;
             const auto command=ReadNativeActionCommand(layer,ss);
-            if(command.serial!=previousCommandSerial[size_t(layer)]){
+            if(network_animation::NewNativeCommandSerial(
+                command.readable,command.serial,previousCommandSerial[size_t(layer)])){
                 const auto commandAge=std::chrono::duration_cast<std::chrono::milliseconds>(
                     sampleAt-command.at).count();
                 const bool commandMatches=command.id>=0&&command.id==request&&request==t.id&&

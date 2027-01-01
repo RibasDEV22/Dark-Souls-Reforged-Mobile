@@ -1,8 +1,14 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include "runtime/hybrid_animation/action_handoff.h"
 namespace dsr::network_animation {
+// A failed try-lock is not an empty command slot: keep the last observed serial
+// so temporary contention cannot make the same native command look new again.
+constexpr bool NewNativeCommandSerial(bool readable,uint64_t serial,uint64_t previous){
+    return readable&&serial!=previous;
+}
 // Native allocation keys are not reliable playback instance identities.
 // A loop crossing its boundary or a recycled track must not restart a clip.
 struct InstanceId {

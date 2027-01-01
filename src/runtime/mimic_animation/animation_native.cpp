@@ -92,11 +92,18 @@ void ResetNetworkActions(){
     std::lock_guard lock(actionCaptureMutex);actionCommands={};actionCommandSerial={};
 }
 NativeActionCommand ReadNativeActionCommand(int layer,uintptr_t sourceSlots){
-    if(layer<0||layer>1||!sourceSlots||sourceSlots!=actionSourceSlots.load(std::memory_order_acquire))return {};
+    if(layer<0||layer>1||!sourceSlots)return {};
     std::unique_lock lock(actionCaptureMutex,std::try_to_lock);
     if(!lock)return {};
+    NativeActionCommand result{};
+    result.readable=true;
+    // The source can be reset while this reader waits for the capture lock.
+    // Return a readable empty slot in that case so the consumer clears its
+    // previous serial, without confusing lock contention with missing data.
+    if(sourceSlots!=actionSourceSlots.load(std::memory_order_acquire))return result;
     const auto& command=actionCommands[size_t(layer)];
-    return {command.id,command.serial,command.at};
+    result.id=command.id;result.serial=command.serial;result.at=command.at;
+    return result;
 }
 void ObserveNetworkActions(const Heap& heap,uintptr_t local,uint32_t map,unsigned epoch,const NetState& v,Clock::time_point now){
     using namespace network_animation;
@@ -127,7 +134,7 @@ void ObserveNetworkActions(const Heap& heap,uintptr_t local,uint32_t map,unsigne
             // successor. Claim only the exact command record we inspected.
             std::unique_lock lock(actionCaptureMutex,std::try_to_lock);
             auto& current=actionCommands[size_t(l)];
-            if(lock&&current.at==cmd.at&&current.id==cmd.id&&current.claimedToken<0){
+            if(lock&&current.serial==cmd.serial&&current.at==cmd.at&&current.id==cmd.id&&current.claimedToken<0){
                 current.claimedToken=e[Token];
                 e[Kind]=cmd.kind;e[Blend]=cmd.blend;e[Rate]=cmd.rate;
             }
