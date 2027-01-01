@@ -1,6 +1,6 @@
 # Native Reaction Synchronization
 
-**Status: architecture proposal / investigation target. No implementation is claimed by this document.**
+**Status: initial diagnostic foundation committed; build and runtime validation pending. Full reaction synchronization is not implemented.**
 
 ## 1. Goal
 
@@ -143,7 +143,18 @@ Existing reaction-related fields or receipts are not proof that the full native 
 7. Only after local playback is reliable, prototype bounded publication and receiver validation over the existing transport.
 8. Run two-device tests across latency/jitter, different frame rates, reconnects, map transitions, actor respawn and duplicate/out-of-order samples.
 
-## 9. Open questions
+## 9. Initial implementation checkpoint
+
+The first implementation slice is now present on main:
+
+- When offline attack mirroring is disabled, TickOfflineBot() keeps the Mimic's native graph advancing through TickLocalPassive(), including while defense capture is active. This avoids treating disabled mirroring as permission to stop native graph updates.
+- The authorized offline player-victim Process path now opens a scoped, read-only native presentation observer. Existing verified hooks record whether Effects, Impulse and Reaction stages ran; a newly observed critical track is captured when the current observer can identify one.
+- A per-contact diagnostic log reports the native stage mask and any captured reaction clip/slot/token.
+- Static policy assertions cover which authority types may enter native presentation observation.
+
+This slice does not force a clip, widen the attack whitelist, change HP/damage authority, or modify the network protocol. A Reaction stage call is evidence that the native reaction routine ran, not proof that a complete visible reaction track advanced. Build validation and in-game observation are still pending.
+
+## 10. Open questions
 
 - Does artificial damage currently invoke the same native reaction-selection path as a normal hit?
 - Which verified native hook/track boundary exposes the selected victim reaction?
@@ -152,7 +163,7 @@ Existing reaction-related fields or receipts are not proof that the full native 
 - What is the correct source of playback phase when the source and destination native tracks have different start times or durations?
 - How should interrupted, blended, late-starting and zero-damage reactions be represented?
 
-## 10. Scope and status
+## 11. Scope and status
 
 This is a design record, not an implementation specification with all native offsets or a finalized wire protocol. It does not claim complete animation coverage, successful reaction playback, two-device validation or production readiness. The immediate objective is to prove the native observation and local playback boundaries offline before introducing network synchronization.
 
