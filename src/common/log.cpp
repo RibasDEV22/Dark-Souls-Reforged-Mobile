@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -85,13 +86,19 @@ static void WriteFileLine(LogLevel lvl, const char* tag, const char* msg) {
         n = sizeof(line);
         line[n - 1] = '\n';
     }
-    // One write() per line and no buffering, so the file is complete even if the process crashes.
+    // Serialize each line and finish partial writes; retry interrupted system calls.
     std::lock_guard<std::mutex> lk(g_file_mutex);
+    size_t offset=0;
+    while(offset<size_t(n)){
 #if defined(_WIN32)
-    (void)_write(fd, line, static_cast<unsigned>(n));
+        const int written=_write(fd,line+offset,static_cast<unsigned>(size_t(n)-offset));
 #else
-    (void)write(fd, line, size_t(n));
+        const ssize_t written=write(fd,line+offset,size_t(n)-offset);
 #endif
+        if(written>0){offset+=size_t(written);continue;}
+        if(written<0&&errno==EINTR)continue;
+        break;
+    }
 }
 
 void LogV(LogLevel lvl, const char* tag, const char* fmt, va_list ap) {
