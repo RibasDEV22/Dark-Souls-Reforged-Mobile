@@ -16,7 +16,7 @@ std::atomic<uintptr_t> updateLocalSlots{0}, updateMimicSlots{0};
 std::atomic<uint64_t> localTicks{0}, mimicTicks{0}, manualTicks{0}, suppressedRepeats{0};
 std::atomic<int64_t> lastLocalTick{0}, lastMimicTick{0};
 std::atomic<float> nativeStep{0};
-std::atomic<int> localTickIntervalMs{17};
+std::atomic<int> localTickIntervalMs{17},mimicTickIntervalMs{0};
 std::atomic<bool> updateHook{false};
 std::atomic<int32_t> localTrack{-1}, mimicTrack{-1};
 std::atomic<int32_t> localTrackId{-1}, mimicTrackId{-1};
@@ -380,7 +380,18 @@ void ConsumeSlotsHook(uintptr_t slots,float step){
         }
         nativeStep.store(step);++localTicks;
     }else if(slots && slots==updateMimicSlots.load(std::memory_order_acquire)){
-        ++mimicTicks;lastMimicTick.store(TickStamp());
+        const auto stamp=TickStamp();
+        const auto previous=lastMimicTick.exchange(stamp,std::memory_order_acq_rel);
+        if(previous>0){
+            const auto interval=stamp-previous;
+            if(interval>=4&&interval<=300){
+                const int old=mimicTickIntervalMs.load(std::memory_order_relaxed);
+                mimicTickIntervalMs.store(
+                    network_animation::BlendNativeTickInterval(old,int(interval)),
+                    std::memory_order_release);
+            }
+        }
+        ++mimicTicks;
     }else if(slots){
         for(size_t i=0;i<kNetPeers;++i)if(slots==remoteSlots[i].load(std::memory_order_acquire)){
             // Count the actual slot-consumer call reached by a manual
@@ -474,7 +485,7 @@ void InstallHooks(Runtime& runtime){
 }
 void ResetLocalDiagnostics(){
     animationReplayed=0;animationSkipped=0;animationCaptured=0;resourceRejected=0;
-    mimicTicks=0;manualTicks=0;suppressedRepeats=0;lastMimicTick=0;
+    mimicTicks=0;manualTicks=0;suppressedRepeats=0;lastMimicTick=0;mimicTickIntervalMs=0;
 }
 LocalCounters GetLocalCounters(){return {animationHooks.load(),animationReplayed.load(),animationSkipped.load()};}
 void Diagnose(const Runtime& runtime,const Heap& heap,uintptr_t local,uintptr_t entity,LocalState& state,Clock::time_point now){
@@ -499,7 +510,7 @@ void Diagnose(const Runtime& runtime,const Heap& heap,uintptr_t local,uintptr_t 
             targetAnim.store(targetIds[1]>=0?targetIds[1]:Locomotion(runtime,heap,target));
             targetRequest.store(RequestedId(heap,target));
             const auto ds=Slots(heap,target);
-            if(updateMimicSlots.exchange(ds)!=ds){lastMimicTick=0;}
+            if(updateMimicSlots.exchange(ds)!=ds){lastMimicTick=0;mimicTickIntervalMs=0;}
             const auto probe=ProbeTrack(heap,target);
             mimicTrack.store(probe.key);mimicTrackId.store(probe.id);mimicTrackTime.store(probe.time);mimicTrackFlags.store(probe.flags);
             if(now>=state.nextGraphLog){

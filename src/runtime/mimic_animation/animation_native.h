@@ -19,7 +19,7 @@ extern std::atomic<uintptr_t> updateLocalSlots, updateMimicSlots;
 extern std::atomic<uint64_t> localTicks, mimicTicks, manualTicks, suppressedRepeats;
 extern std::atomic<int64_t> lastLocalTick, lastMimicTick;
 extern std::atomic<float> nativeStep;
-extern std::atomic<int> localTickIntervalMs;
+extern std::atomic<int> localTickIntervalMs,mimicTickIntervalMs;
 extern std::atomic<bool> updateHook;
 extern std::atomic<int32_t> localTrack, mimicTrack;
 extern std::atomic<int32_t> localTrackId, mimicTrackId;

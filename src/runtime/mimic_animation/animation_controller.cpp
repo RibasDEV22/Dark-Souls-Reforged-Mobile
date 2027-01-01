@@ -471,7 +471,7 @@ void EnsureAnimationUpdate(const Runtime& rt,const Heap& heap,uintptr_t local,ui
     // A previously observed native consumer can stall after a graph transition.
     // Use the same per-source-tick watchdog as online, including special slots.
     const auto sourceTick=localTicks.load();
-    if(!network_animation::NeedsManualTick(stamp,mt,localTickIntervalMs.load(),
+    if(!network_animation::NeedsManualTick(stamp,mt,mimicTickIntervalMs.load(),
         sourceTick,active.lastManualSourceTick))return;
     std::array<int32_t,29> requestedSlots{};
     for(int slot=0;slot<29;++slot)
