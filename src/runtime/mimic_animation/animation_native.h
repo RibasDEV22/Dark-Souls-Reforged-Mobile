@@ -29,7 +29,7 @@ extern std::mutex animationMutex;
 extern std::deque<AnimationCommand> animationQueue;
 extern std::array<std::atomic<uintptr_t>,kNetPeers> remoteSlots,remoteComponents;
 extern std::array<std::atomic<unsigned>,kNetPeers> remoteTicks,remoteManualTicks;
-extern thread_local bool remoteManual;
+extern thread_local uintptr_t remoteManualSlots;
 extern std::array<std::atomic<int64_t>,kNetPeers> remoteLastTick,remoteLease;
 extern std::array<std::atomic<uint32_t>,kNetPeers> remoteProtected,remoteActionMask;
 extern std::array<std::atomic<uint64_t>,kNetPeers> remoteNativeLoopGrant;

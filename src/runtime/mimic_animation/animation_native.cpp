@@ -26,9 +26,9 @@ std::mutex animationMutex;
 std::deque<AnimationCommand> animationQueue;
 std::array<std::atomic<uintptr_t>,kNetPeers> remoteSlots{},remoteComponents{};
 std::array<std::atomic<unsigned>,kNetPeers> remoteTicks{},remoteManualTicks{};
-// Only the thread executing kUpdateComponent may classify its nested slot-consumer call as manual.
-// A global flag could hide a concurrent engine tick from the native watchdog.
-thread_local bool remoteManual=false;
+// Only the exact slot table being manually advanced is marked; unrelated native
+// consumers (including nested work on this thread) remain visible to the watchdog.
+thread_local uintptr_t remoteManualSlots=0;
 std::array<std::atomic<int64_t>,kNetPeers> remoteLastTick{},remoteLease{};
 std::array<std::atomic<uint32_t>,kNetPeers> remoteProtected{},remoteActionMask{};
 std::array<std::atomic<uint64_t>,kNetPeers> remoteNativeLoopGrant{};
@@ -381,7 +381,7 @@ void ConsumeSlotsHook(uintptr_t slots,float step){
         for(size_t i=0;i<kNetPeers;++i)if(slots==remoteSlots[i].load(std::memory_order_acquire)){
             // Count the actual slot-consumer call reached by a manual
             // component update separately from ordinary engine-driven ticks.
-            if(remoteManual)++remoteManualTicks[i];
+            if(slots==remoteManualSlots)++remoteManualTicks[i];
             else {++remoteTicks[i];remoteLastTick[i]=TickStamp();}
             break;
         }

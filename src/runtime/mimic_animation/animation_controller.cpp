@@ -711,12 +711,12 @@ bool AdvanceRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintp
     if(!std::isfinite(step)||step<=0||step>2.f){report(RemoteGraphDecision::InvalidStep);return false;}
     n.lastManualSourceTick=sourceTick;
     struct RemoteManualScope {
-        const bool previous=remoteManual;
-        RemoteManualScope(){remoteManual=true;}
-        ~RemoteManualScope(){remoteManual=previous;}
+        const uintptr_t previous=remoteManualSlots;
+        explicit RemoteManualScope(uintptr_t target){remoteManualSlots=target;}
+        ~RemoteManualScope(){remoteManualSlots=previous;}
     };
     {
-        RemoteManualScope manualScope;
+        RemoteManualScope manualScope(ds);
         Call(rt,kUpdateComponent,dc,step);
     }
     ++netManualUpdates;
