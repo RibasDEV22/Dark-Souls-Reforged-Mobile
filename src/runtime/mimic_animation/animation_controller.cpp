@@ -14,6 +14,7 @@ struct RemoteAnimationProbe {
     bool valid=false,passive=false,controllerBound=false;
     int ageMs=-1;
     std::array<int,2> sourceId{-1,-1},sourceSlot{-1,-1},sourceRequest{-1,-1};
+    std::array<int,2> sourceRateMilli{-1,-1},sourceToken{-1,-1},phaseSlowSamples{-1,-1};
     std::array<int,2> layerId{-1,-1},layerSlot{-1,-1},writerClip{-1,-1};
     std::array<int,2> trackId{-1,-1},trackToken{-1,-1},trackState{-1,-1},trackTimeMs{-1,-1},trackLoop{-1,-1};
     std::array<int,2> handleId{-1,-1},handleSlot{-1,-1};
@@ -81,8 +82,12 @@ void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,s
     for(int layer=0;layer<2;++layer){
         const int idWord=layer==0?108:111;
         const int slotWord=layer==0?109:112;
+        const int base=layer==0?113:118;
         const int sourceSlot=snapshot[slotWord];
         probe.sourceId[size_t(layer)]=snapshot[idWord];
+        probe.sourceRateMilli[size_t(layer)]=snapshot[base+2];
+        probe.sourceToken[size_t(layer)]=snapshot[base+4];
+        probe.phaseSlowSamples[size_t(layer)]=int(state.phase[size_t(layer)].slowSamples);
         probe.sourceSlot[size_t(layer)]=sourceSlot;
         if(sourceSlot>=0&&sourceSlot<=28)
             probe.sourceRequest[size_t(layer)]=snapshot[8+sourceSlot];
@@ -407,20 +412,15 @@ void ReconcileTimeline(const Heap& heap,uintptr_t local,uintptr_t dc,uintptr_t d
     }
     const float dt=std::chrono::duration<float>(now-prev.at).count();
     const bool sameClock=prev.sourceToken==v[base+4]&&prev.trackToken==t.token;
-    if(sameClock&&dt>=0.f&&dt<.008f)return;
-    float measured=-1.f;
-    if(sameClock&&dt>=.008f&&dt<=.12f){
-        float delta=t.time-prev.time;
-        if(delta<-.05f)delta+=t.duration;
-        if(delta>=0.f)measured=delta/dt;
-    }
-    const unsigned slow=measured>=0.f&&measured<sourceRate*.8f?std::min(prev.slowSamples+1,3u):0;
-    prev={v[base+4],t.token,t.time,slow,now};
-    if(slow<2)return;
+    const auto observation=network_animation::ObserveLoopProgress(sameClock,
+        prev.time,t.time,t.duration,sourceRate,dt,prev.slowSamples);
+    if(observation.skip)return;
+    prev={v[base+4],t.token,t.time,observation.slowSamples,now};
+    if(observation.slowSamples<2)return;
     // Replace only the measured missing progression. Do not chase absolute
     // network phase (ambiguous after wrap), restart clips or rewind clocks.
     // Bound the correction to a single frame of source playback.
-    const float next=network_animation::MissingLoopProgress(t.time,t.duration,sourceRate,measured,dt);
+    const float next=network_animation::MissingLoopProgress(t.time,t.duration,sourceRate,observation.measuredRate,dt);
     if(next<=t.time)return;
     // Paired body tracks may refer to a single native clock.
     if(layer==1&&n.layerLoop[0]&&n.layerSlot[0]>=0&&
@@ -735,6 +735,9 @@ std::string PassiveGraphStatus(){
             out+=layer==0?" · lower [":" · upper [";
             out+="source="+label(probe.sourceId[layer])+"/"+label(probe.sourceSlot[layer])+
                 " request="+label(probe.sourceRequest[layer])+
+                " · sourceRate="+(probe.sourceRateMilli[layer]>=0?
+                    std::to_string(probe.sourceRateMilli[layer]/1000.f):std::string("-"))+
+                " token="+label(probe.sourceToken[layer])+" phaseSlow="+label(probe.phaseSlowSamples[layer])+
                 " · owner="+label(probe.layerId[layer])+"/"+label(probe.layerSlot[layer])+
                 " · writer="+label(probe.writerClip[layer])+
                 " · track="+label(probe.trackId[layer])+" token="+label(probe.trackToken[layer])+

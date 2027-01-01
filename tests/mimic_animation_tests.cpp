@@ -656,6 +656,20 @@ int main(){
     CHECK(SlowLoopAdvance(.5f,1.f,.2f,1.f,1.f)==.5f);
     CHECK(SlowLoopAdvance(.5f,1.f,-.2f,.4f,1.f)==.5f);
     CHECK(SlowLoopAdvance(.99f,1.f,.2f,.4f,1.f)==.99f);
+    const auto stalledFirst=ObserveLoopProgress(true,.2f,.2f,1.f,1.f,.016f,0);
+    CHECK(stalledFirst.measuredRate==0.f&&stalledFirst.slowSamples==1&&!stalledFirst.skip);
+    const auto stalledSecond=ObserveLoopProgress(true,.2f,.2f,1.f,1.f,.016f,stalledFirst.slowSamples);
+    CHECK(stalledSecond.measuredRate==0.f&&stalledSecond.slowSamples==2);
+    const auto resumed=ObserveLoopProgress(true,.2f,.216f,1.f,1.f,.016f,stalledSecond.slowSamples);
+    CHECK(resumed.measuredRate>.99f&&resumed.slowSamples==0);
+    const auto wrapped=ObserveLoopProgress(true,.99f,.01f,1.f,1.f,.02f,0);
+    CHECK(wrapped.measuredRate>.99f&&wrapped.slowSamples==0);
+    const auto changedToken=ObserveLoopProgress(false,.2f,.2f,1.f,1.f,.016f,1);
+    CHECK(changedToken.measuredRate<0.f&&changedToken.slowSamples==0);
+    const auto tooSoon=ObserveLoopProgress(true,.2f,.2f,1.f,1.f,.005f,1);
+    CHECK(tooSoon.skip&&tooSoon.measuredRate<0.f&&tooSoon.slowSamples==1);
+    const auto tooLate=ObserveLoopProgress(true,.2f,.2f,1.f,1.f,.121f,1);
+    CHECK(!tooLate.skip&&tooLate.measuredRate<0.f&&tooLate.slowSamples==0);
     // One-shot stays authoritative across an intervening bool snapshot.
     CHECK(ActionOwnsSlot(true,true,true,false,false,false,true));
     CHECK(ActionOwnsSlot(true,true,false,false,false,false,true));

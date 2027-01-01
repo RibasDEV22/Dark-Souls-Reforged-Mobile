@@ -167,6 +167,29 @@ inline float SlowLoopAdvance(float time,float duration,float error,float remoteR
        error>.35f||time>=duration-.03f)return time;
     return std::min(time+std::min(error*.15f,.018f),duration-.02f);
 }
+// Keep the slow-loop detector deterministic so native timeline recovery
+// can be tested independently from engine memory and render-thread timing.
+struct LoopProgressObservation {
+    float measuredRate=-1.f;
+    unsigned slowSamples=0;
+    bool skip=false;
+};
+inline LoopProgressObservation ObserveLoopProgress(bool sameClock,float previousTime,
+        float currentTime,float duration,float sourceRate,float dt,unsigned previousSlowSamples){
+    LoopProgressObservation result{};
+    result.slowSamples=previousSlowSamples;
+    // Preserve the old sub-8ms behavior: retain the prior observation so
+    // high-refresh displays can accumulate a measurable interval.
+    if(sameClock&&dt>=0.f&&dt<.008f){result.skip=true;return result;}
+    if(sameClock&&dt>=.008f&&dt<=.12f){
+        float delta=currentTime-previousTime;
+        if(delta<-.05f)delta+=duration;
+        if(delta>=0.f)result.measuredRate=delta/dt;
+    }
+    result.slowSamples=result.measuredRate>=0.f&&result.measuredRate<sourceRate*.8f?
+        std::min(previousSlowSamples+1,3u):0u;
+    return result;
+}
 // Small corrections compensate only measured missing native advancement.
 // Never push a looping clock into its wrap boundary; let native consume it.
 inline float MissingLoopProgress(float time,float duration,float sourceRate,float measured,float dt){
