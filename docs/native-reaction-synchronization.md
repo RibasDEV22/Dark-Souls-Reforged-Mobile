@@ -152,6 +152,7 @@ The first implementation slice is now present on main:
 - A per-contact diagnostic log reports the native stage mask and any captured reaction clip/slot/token.
 - A read-only snapshot now samples all 29 native animation slots before and after the hit pipeline. It reports newly started/replaced tracks and same-clip restarts when the native token or playback clock demonstrates a new occurrence.
 - Static policy assertions cover which authority types may enter native presentation observation.
+- The animation policy suite now exercises valid tracks, replacements, same-clip restarts, state-start transitions, loop changes and invalid slot/token rejection.
 
 The first diagnostic slice passed an ARM64 release build through GitLab, including native C++ compilation and APK signature/alignment checks. The all-29-slot snapshot was committed afterward and is awaiting its own build result. This work does not force a clip, widen the attack whitelist, change HP/damage authority, or modify the network protocol. A Reaction stage call is evidence that the native reaction routine ran; a new resolved track is stronger evidence of playback, but device testing is still required to confirm visible pose progression.
 
