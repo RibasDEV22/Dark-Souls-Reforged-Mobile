@@ -729,6 +729,9 @@ int main(){
     CHECK(!PreferResolvedGripClip(3,804300,20000,true,false));
     CHECK(!PreferResolvedGripClip(3,804300,20000,false,true));
     CHECK(!PreferResolvedGripClip(3,20000,20000,true,true));
+    CHECK(NativeTickGraceMs(0)==200);
+    CHECK(NativeTickGraceMs(3)==200);
+    CHECK(NativeTickGraceMs(301)==200);
     CHECK(NativeTickGraceMs(17)==51);
     CHECK(NativeTickGraceMs(33)==99);
     CHECK(NativeTickGraceMs(60)==180);
@@ -740,6 +743,8 @@ int main(){
     CHECK(BlendNativeTickInterval(500,34)==34);
     CHECK(ManualTickGate(100,80,17,0,0)==ManualTickReadiness::NoSourceTick);
     CHECK(ManualTickGate(100,80,17,3,3)==ManualTickReadiness::SourceTickAlreadyUsed);
+    CHECK(ManualTickGate(100,80,0,3,2)==ManualTickReadiness::NativeTickRecent);
+    CHECK(ManualTickGate(140,80,0,3,2)==ManualTickReadiness::Ready);
     CHECK(ManualTickGate(100,80,17,3,2)==ManualTickReadiness::NativeTickRecent);
     CHECK(ManualTickGate(140,80,17,3,2)==ManualTickReadiness::Ready);
     // A 33 ms peer cadence gets a 99 ms grace even when the local player

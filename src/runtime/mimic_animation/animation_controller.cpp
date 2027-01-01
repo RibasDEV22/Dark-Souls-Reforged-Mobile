@@ -668,7 +668,7 @@ bool AdvanceRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintp
     const auto stamp=TickStamp(),lastTick=remoteLastTick[index].load();
     const auto sourceTick=localTicks.load(),lastManualSourceTick=n.lastManualSourceTick;
     const int observedNativeInterval=remoteTickIntervalMs[index].load(std::memory_order_acquire);
-    const auto intervalMs=observedNativeInterval>=4?observedNativeInterval:localTickIntervalMs.load();
+    const auto intervalMs=observedNativeInterval;
     auto lt=lastLocalTick.load();
     float step=nativeStep.load();
     const auto report=[&](RemoteGraphDecision reason){

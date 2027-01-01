@@ -137,7 +137,9 @@ constexpr bool PreferResolvedGripClip(int grip,int resolved,int requested,bool t
 // Grace follows the actual local native cadence rather than waiting 250ms
 // after a single remote tick. Never request two manual updates for one tick.
 constexpr int NativeTickGraceMs(int intervalMs){
-    return std::clamp(intervalMs*3,50,200);
+    // Until this peer has supplied two native ticks its cadence is unknown.
+    // Use the conservative cap rather than borrowing the local player's rate.
+    return intervalMs<4||intervalMs>300?200:std::clamp(intervalMs*3,50,200);
 }
 // Ignore implausible intervals and smooth per-peer cadence so manual graph
 // recovery waits for three observed native periods, not three local periods.
