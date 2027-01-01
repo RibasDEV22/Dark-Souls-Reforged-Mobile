@@ -48,6 +48,12 @@ Combat presentation and gameplay authority are separate. An animation appearing 
 
 Backstabs and parries require coordinated attacker and recipient behavior. Independent visual playback and native paired-action integration are development paths; correct alignment, reciprocal gameplay state, damage consistency and transition recovery still require validation. Visual-only fallback must not be described as a completed native paired interaction.
 
+### Proposed Native Reaction Synchronization
+
+A proposed experimental path would let the victim PlayerMimic receive an impact, execute the reaction selected by the native game engine, observe that actual reaction, and publish its animation/track and playback evidence to its owning local player. The local player would validate the actor and reaction occurrence before applying the corresponding native presentation. This is a design proposal only; implementation, protocol and two-device validation are not yet claimed.
+
+See [Native Reaction Synchronization](native-reaction-synchronization.md) for the proposed flow, candidate observation data, authority boundaries and validation plan.
+
 ## Effects and world interaction
 
 Equipment appearance, selected character effects, phantom presentation and gameplay observations have separate synchronization responsibilities. Full effect coverage, world event synchronization, enemy behavior and save progression are not implied by a working remote actor.
