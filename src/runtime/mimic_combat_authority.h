@@ -836,6 +836,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     {
         // Do not make Apply sample a different animation occurrence in the
         // middle of an already authorized incoming native contact.
+        const auto nativeTracksBefore=offlinePlayerContact?animation::ReadNativeTracks(heap,victim):animation::NativeTrackSnapshot{};
         NativeContactScope contact(victim,attacker,payload,accepted,observeNativeContact,false,
             observeNativeContact?animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{},
             incomingPvp&&!(mode&1u)&&!canAdmit,offlinePlayerContact);
@@ -844,10 +845,23 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
         const int32_t stabilityBefore=incomingPvp?heap.Read<int32_t>(victim+0x398):0;
         original(incomingPvp&&OnlineHit(authority)?IncomingProcessMode(mode,admitPair):
             NativeHitMode(mode,authority));
-        if(contact.offlineObservation)
-            LOGI("MimicCombat","offline native impact actor=%d stages=%u reaction=%d slot=%d token=%d",
+        if(contact.offlineObservation){
+            LOGI("MimicCombat","offline native impact actor=%d stages=%u critical=%d slot=%d token=%d",
                 accepted.key,unsigned(contact.feedback.stages),contact.feedback.reactionTrack,
                 contact.feedback.reactionSlot,contact.feedback.reactionToken);
+            const auto nativeTracksAfter=animation::ReadNativeTracks(heap,victim);
+            unsigned observedTracks=0;
+            for(size_t slot=0;slot<nativeTracksAfter.size();++slot){
+                const auto& track=nativeTracksAfter[slot];
+                if(!track.NewOccurrenceFrom(nativeTracksBefore[slot]))continue;
+                ++observedTracks;
+                LOGI("MimicCombat","offline native track actor=%d clip=%d slot=%d token=%d state=%d time=%.3f duration=%.3f loop=%d",
+                    accepted.key,track.id,track.slot,track.token,track.state,track.time,track.duration,int(track.loop));
+            }
+            if(!observedTracks)
+                LOGI("MimicCombat","offline native impact actor=%d has no newly resolved track after reaction stage",
+                    accepted.key);
+        }
         if(incomingPvp&&OnlineHit(authority)&&!contact.impactJournaled&&!(mode&1u)&&
            heap.Contains(victim,0x4b8)){
             auto feedback=contact.feedback;
