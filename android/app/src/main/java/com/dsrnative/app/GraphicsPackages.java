@@ -42,8 +42,8 @@ final class GraphicsPackages {
         // Enhanced AA uses 0 = off, 1-3 = edge search, 4-6 = directional,
         // and 7-9 = hybrid. Keep the full enum when importing/exporting presets.
         rule("fxaa","0","i:0:9");
-        for (String k : "mali_bc skip_prepass skip_hidden fps_counter enhanced_dof_focus".split(" "))
-            rule(k, k.equals("enhanced_dof_focus") ? "1" : "0","0|1|2");
+        for (String k : "mali_bc skip_prepass skip_hidden fps_counter".split(" "))
+            rule(k,"0","0|1");
         rule("enhanced_phantom_quality","2","0|1|2|3|4");
         for (String k : "shadow_quality color_grade enhanced_water_quality enhanced_motion_blur".split(" "))
             rule(k, k.equals("shadow_quality") ? "3" : k.equals("color_grade") ? "0" : "1","0|1|2|3");
