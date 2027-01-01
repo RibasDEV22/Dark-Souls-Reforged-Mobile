@@ -1219,13 +1219,15 @@ void TickOfflineBot(const Runtime& runtime,const Heap& heap,const World& world) 
         const animation::DefenseCatalog empty{};
         animation::ReplayLocalDefense(runtime,heap,world.local,active.entity,active.animation,empty,now);
         animation::ClearAnimation();
+        animation::TickLocalPassive(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
     }else if(heap.Read<int32_t>(world.local+0x388)>0){
         if(attacks)animation::ReplayLocalAttacks(runtime,heap,world.local,active.entity,active.animation,active.spawned,now,defense?&defenseCatalog:nullptr);
         else animation::ClearAnimation();
         const animation::DefenseCatalog empty{};
         if(defense||active.animation.defenseRequest[0]>=0||active.animation.defenseRequest[1]>=0)
             animation::ReplayLocalDefense(runtime,heap,world.local,active.entity,active.animation,defense?defenseCatalog:empty,now);
-        if(!attacks&&defense)animation::TickLocalPassive(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
+        // With attack mirroring disabled, keep the native Mimic graph advancing.
+        if(!attacks)animation::TickLocalPassive(runtime,heap,world.local,active.entity,active.animation,active.spawned,now);
     }else animation::ClearAnimation();
     // No pose, HP, equipment, effects or locomotion copying after spawn.
     if(now>=active.nextReport){
