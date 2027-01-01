@@ -48,7 +48,8 @@ highp float dofProximity() {
 float signedCircleOfConfusion(highp float z, highp float proximity) {
     highp float q=invDistance(z);
     highp float ratio=q/max(pc.focusQ,0.000001);
-    highp float farFallback=(1.0-smoothstep(0.35,1.25,ratio))*
+    // Fixed close focus: lower reciprocal depth means farther background.
+    highp float farFallback=(1.0-smoothstep(0.15,0.95,ratio))*
                             (1.0-smoothstep(0.025,0.075,q));
     highp float farCoc=0.0;
     highp float nearCoc=0.0;
@@ -57,9 +58,7 @@ float signedCircleOfConfusion(highp float z, highp float proximity) {
         // Use the captured native ramp whenever the game supplies a meaningful
         // far strength. A valid tuple can still contain zero, however; that must
         // not collapse Enhanced DOF to foreground-only blur.
-        highp float farRamp=smoothstep(pc.farBegin,max(pc.farEnd,pc.farBegin+0.001),distance);
-        highp float farGuard=smoothstep(3.0,9.0,distance);
-        highp float nativeFar=0.30*farRamp*farGuard*clamp(pc.farStrength,0.0,1.0);
+        // Far focus is fixed by Enhanced DOF, not by regional native distance data.
         // Treat the native CoC as the preferred signal, not as a hard gate:
         // areas can publish a valid zero/weak far strength while the Enhanced
         // replacement is still requested. The old 0.12 floor produced only
@@ -68,7 +67,7 @@ float signedCircleOfConfusion(highp float z, highp float proximity) {
         // CoC win unchanged.
         highp float fallbackFar=mix(0.34*farFallback,0.85*farFallback,
                                     clamp(proximity,0.0,1.0));
-        farCoc=max(nativeFar,fallbackFar);
+        farCoc=fallbackFar;
 
         // Preserve the guest near tuple when present. The bounded close-surface
         // ramp supplements it when the guest reports zero near strength, while
