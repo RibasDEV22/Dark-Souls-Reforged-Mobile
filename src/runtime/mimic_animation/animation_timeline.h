@@ -9,6 +9,13 @@ namespace dsr::network_animation {
 constexpr bool NewNativeCommandSerial(bool readable,uint64_t serial,uint64_t previous){
     return readable&&serial!=previous;
 }
+// Native clip clocks advance at the Play command's rate. A zero/unknown rate
+// represents the engine default (1x), not a frozen clip.
+constexpr int64_t NativeCommandElapsedMs(int64_t ageMs,int rateMilli){
+    if(ageMs<0||ageMs>120000||rateMilli>4000)return -1;
+    const int boundedRate=rateMilli>0?rateMilli:1000;
+    return ageMs*boundedRate/1000;
+}
 // Native allocation keys are not reliable playback instance identities.
 // A loop crossing its boundary or a recycled track must not restart a clip.
 struct InstanceId {

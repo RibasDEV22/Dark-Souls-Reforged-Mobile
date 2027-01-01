@@ -828,6 +828,12 @@ int main(){
     CHECK(!NewNativeCommandSerial(false,9,8)); // mutex contention preserves the watermark
     CHECK(!NewNativeCommandSerial(true,8,8));
     CHECK(NewNativeCommandSerial(true,9,8));
+    CHECK(NativeCommandElapsedMs(100,2000)==200);
+    CHECK(NativeCommandElapsedMs(100,500)==50);
+    CHECK(NativeCommandElapsedMs(100,0)==100); // native default rate
+    CHECK(NativeCommandElapsedMs(100,-1)==100); // unknown rate fallback
+    CHECK(NativeCommandElapsedMs(-1,1000)==-1);
+    CHECK(NativeCommandElapsedMs(100,4001)==-1);
     InstanceId ids;
     TriggerLedger wrap;
     wrap.Consume(0x7ffffffe);

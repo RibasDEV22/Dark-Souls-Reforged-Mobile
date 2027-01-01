@@ -49,6 +49,7 @@ struct NativeActionCommand {
     int id=-1;
     uint64_t serial=0;
     std::chrono::steady_clock::time_point at{};
+    int rateMilli=0;
     bool readable=false;
 };
 NativeActionCommand ReadNativeActionCommand(int layer,uintptr_t sourceSlots);

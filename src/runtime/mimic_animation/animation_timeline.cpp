@@ -205,11 +205,13 @@ void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState
                 command.readable,command.serial,previousCommandSerial[size_t(layer)])){
                 const auto commandAge=std::chrono::duration_cast<std::chrono::milliseconds>(
                     sampleAt-command.at).count();
+                const auto commandElapsed=network_animation::NativeCommandElapsedMs(
+                    commandAge,command.rateMilli);
                 const bool commandMatches=command.id>=0&&command.id==request&&request==t.id&&
                     slot==(layer==0?0:14)&&!pending&&!requestedLoop&&!t.loop&&
                     t.state>=1&&t.state<3&&t.time<t.duration-.035f&&
-                    commandAge>=0&&commandAge<=350&&
-                    std::abs(double(commandAge)-double(t.time)*1000.0)<=85.0;
+                    commandAge>=0&&commandAge<=350&&commandElapsed>=0&&
+                    std::abs(double(commandElapsed)-double(t.time)*1000.0)<=85.0;
                 if(commandMatches){
                     explicitCommand=true;
                     previousCommandSerial[size_t(layer)]=command.serial;

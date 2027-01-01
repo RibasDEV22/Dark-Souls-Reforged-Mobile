@@ -1,5 +1,6 @@
 #include "arch/guest_target.h"
 #include "runtime/mimic_animation/animation_native.h"
+#include "runtime/mimic_animation/animation_timeline.h"
 #include "runtime/mimic_death/death_controller.h"
 #include "runtime/mimic_death/death_resolver.h"
 #include "runtime/mimic_animation/animation_catalog.h"
@@ -102,7 +103,7 @@ NativeActionCommand ReadNativeActionCommand(int layer,uintptr_t sourceSlots){
     // previous serial, without confusing lock contention with missing data.
     if(sourceSlots!=actionSourceSlots.load(std::memory_order_acquire))return result;
     const auto& command=actionCommands[size_t(layer)];
-    result.id=command.id;result.serial=command.serial;result.at=command.at;
+    result.id=command.id;result.serial=command.serial;result.at=command.at;result.rateMilli=command.rate;
     return result;
 }
 void ObserveNetworkActions(const Heap& heap,uintptr_t local,uint32_t map,unsigned epoch,const NetState& v,Clock::time_point now){
@@ -124,10 +125,13 @@ void ObserveNetworkActions(const Heap& heap,uintptr_t local,uint32_t map,unsigne
         if(!ValidAction(e))continue;
         const auto& cmd=commands[l];
         const auto commandAge=std::chrono::duration_cast<std::chrono::milliseconds>(now-cmd.at).count();
+        const auto commandElapsed=NativeCommandElapsedMs(commandAge,cmd.rate);
         // Match the known start of this resolved instance, not a previous
-        // command with the same animation ID or an unobserved request.
+        // command with the same animation ID or an unobserved request. The
+        // source clock follows the native Play rate rather than assuming 1x.
         if(cmd.id==e[Request]&&cmd.claimedToken<0&&e[Clip]==e[Request]&&
-           commandAge>=0&&commandAge<=350&&std::abs(commandAge-e[Time])<=85){
+           commandAge>=0&&commandAge<=350&&commandElapsed>=0&&
+           std::abs(commandElapsed-e[Time])<=85){
             // Command parameters belong to one observed action instance.
             // A repeated attack may reuse the same clip ID and slot, so the
             // timestamp match alone must never lend old parameters to its
