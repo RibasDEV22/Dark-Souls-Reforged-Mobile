@@ -10,6 +10,72 @@
 
 namespace dsr::player_mimic::animation {
 namespace {
+struct RemoteAnimationProbe {
+    bool valid=false,passive=false,controllerBound=false;
+    int ageMs=-1;
+    std::array<int,2> sourceId{-1,-1},sourceSlot{-1,-1},sourceRequest{-1,-1};
+    std::array<int,2> layerId{-1,-1},layerSlot{-1,-1},writerClip{-1,-1};
+    std::array<int,2> trackId{-1,-1},trackToken{-1,-1},trackState{-1,-1},trackTimeMs{-1,-1},trackLoop{-1,-1};
+    std::array<int,2> handleId{-1,-1},handleSlot{-1,-1};
+    std::array<int,2> triggerId{-1,-1},triggerRequested{-1,-1},triggerRemainingMs{-1,-1},triggerSourceLayer{-1,-1};
+    uint32_t actionMask=0;
+    Clock::time_point updated{};
+};
+std::array<RemoteAnimationProbe,kNetPeers> remoteAnimationProbes{};
+std::mutex remoteAnimationProbeMutex;
+void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,size_t index,
+                                const RemoteState& state,const NetState& snapshot,int64_t age,
+                                uint32_t actionMask,Clock::time_point now,bool passive){
+    if(index>=remoteAnimationProbes.size())return;
+    RemoteAnimationProbe probe{};
+    probe.valid=true;
+    probe.passive=passive;
+    probe.ageMs=int(std::clamp<int64_t>(age,-1,60000));
+    probe.actionMask=actionMask;
+    probe.updated=now;
+    const auto controller=Controller(heap,entity);
+    probe.controllerBound=controller&&heap.Read<uintptr_t>(controller+8)==dc;
+    for(int layer=0;layer<2;++layer){
+        const int idWord=layer==0?108:111;
+        const int slotWord=layer==0?109:112;
+        const int sourceSlot=snapshot[slotWord];
+        probe.sourceId[size_t(layer)]=snapshot[idWord];
+        probe.sourceSlot[size_t(layer)]=sourceSlot;
+        if(sourceSlot>=0&&sourceSlot<=28)
+            probe.sourceRequest[size_t(layer)]=snapshot[8+sourceSlot];
+        probe.layerId[size_t(layer)]=state.layerId[size_t(layer)];
+        probe.layerSlot[size_t(layer)]=state.layerSlot[size_t(layer)];
+        int targetSlot=state.layerSlot[size_t(layer)];
+        if(targetSlot<0||targetSlot>28)targetSlot=sourceSlot;
+        if(targetSlot>=0&&targetSlot<=28){
+            const auto slot=size_t(targetSlot);
+            probe.writerClip[size_t(layer)]=state.clips[slot];
+            const auto track=ReadTimeline(heap,dc,targetSlot);
+            probe.trackId[size_t(layer)]=track.id;
+            probe.trackToken[size_t(layer)]=track.token;
+            probe.trackState[size_t(layer)]=track.state;
+            if(std::isfinite(track.time)&&track.time>=0.f)
+                probe.trackTimeMs[size_t(layer)]=int(std::lround(track.time*1000.f));
+            probe.trackLoop[size_t(layer)]=track.loop?1:0;
+            const auto& trigger=state.playingTriggers[slot];
+            probe.triggerId[size_t(layer)]=trigger.id;
+            probe.triggerRequested[size_t(layer)]=trigger.requested;
+            probe.triggerSourceLayer[size_t(layer)]=trigger.sourceLayer;
+            if(trigger.deadline!=Clock::time_point{}){
+                const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(
+                    trigger.deadline-now).count();
+                probe.triggerRemainingMs[size_t(layer)]=int(std::clamp<int64_t>(remaining,-60000,60000));
+            }
+        }
+        if(probe.controllerBound){
+            const auto handle=heap.Read<uint64_t>(controller+(layer==0?0x78:0x70));
+            probe.handleId[size_t(layer)]=int32_t(uint32_t(handle));
+            probe.handleSlot[size_t(layer)]=int32_t(uint32_t(handle>>32));
+        }
+    }
+    std::lock_guard lock(remoteAnimationProbeMutex);
+    remoteAnimationProbes[index]=probe;
+}
 // DS1 TAE keys: category*10000 + hand (3000/4000/5000) + action.
 // Restrict to documented attack families; no rolls, locomotion, interactions
 // or stop commands. Special moves outside this schema stay native.
@@ -505,6 +571,12 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     SuspendRemote(index);
     const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
     if(!graph)return; // local recipient recovery is owned exclusively by TickNetwork
+    if(now>=n.nextGraphLog){
+        n.nextGraphLog=now+std::chrono::milliseconds(250);
+        const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-sampled).count();
+        RecordRemoteAnimationProbe(heap,entity,graph.dc,index,n,rawSnapshot,age,
+            remoteActionMask[index].load(),now,true);
+    }
     if(!n.passiveOwnership){
         // Native paired playback may replace a request with the same ID.
         // Discard stale writer ownership, but never reset source token ledgers.
@@ -554,7 +626,7 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     else ++nativeVisualRejected;
 }
 std::string PassiveGraphStatus(){
-    return "\nNative pair visual · passive ticks "+std::to_string(passiveGraphTicks.load())+
+    std::string out="\nNative pair visual · passive ticks "+std::to_string(passiveGraphTicks.load())+
         " · missing entry "+std::to_string(nativeVisualMissing.load())+
         " · requests accepted "+std::to_string(nativeVisualSubmitted.load())+
         " · observed recovery "+std::to_string(nativeVisualRecovered.load())+
@@ -563,6 +635,36 @@ std::string PassiveGraphStatus(){
         "\nMimic actions · parâmetros "+std::to_string(richPlayed.load())+" · relógios recuperados "+std::to_string(richRecovered.load())+" · pares reparados "+std::to_string(bodyPairRepairs.load())+" · pares recusados "+std::to_string(bodyPairRepairFailed.load())+
         "\nMimic handoff · poses órfãs "+std::to_string(strandedPoseReleases.load())+
         " · leases recuperadas "+std::to_string(leaseReclaims.load());
+    bool reported=false;
+    const auto now=Clock::now();
+    const auto label=[](int value){return value>=0?std::to_string(value):std::string("-");
+    };
+    std::lock_guard lock(remoteAnimationProbeMutex);
+    for(size_t peer=0;peer<remoteAnimationProbes.size();++peer){
+        const auto& probe=remoteAnimationProbes[peer];
+        if(!probe.valid||now-probe.updated>std::chrono::seconds(3))continue;
+        reported=true;
+        out+="\nEnhanced animation sync · peer "+std::to_string(peer)+
+            " · "+(probe.passive?std::string("passive/native"):std::string("network writer"))+
+            " · controller "+(probe.controllerBound?std::string("bound"):std::string("unbound"))+
+            " · snapshot age "+std::to_string(probe.ageMs)+" ms"+
+            " · action mask "+std::to_string(probe.actionMask);
+        for(size_t layer=0;layer<2;++layer){
+            out+=layer==0?" · lower [":" · upper [";
+            out+="source="+label(probe.sourceId[layer])+"/"+label(probe.sourceSlot[layer])+
+                " request="+label(probe.sourceRequest[layer])+
+                " · owner="+label(probe.layerId[layer])+"/"+label(probe.layerSlot[layer])+
+                " · writer="+label(probe.writerClip[layer])+
+                " · track="+label(probe.trackId[layer])+" token="+label(probe.trackToken[layer])+
+                " state="+label(probe.trackState[layer])+" time="+label(probe.trackTimeMs[layer])+
+                "ms loop="+label(probe.trackLoop[layer])+
+                " · trigger="+label(probe.triggerId[layer])+"/"+label(probe.triggerRequested[layer])+
+                " deadline="+label(probe.triggerRemainingMs[layer])+"ms layer="+label(probe.triggerSourceLayer[layer])+
+                " · handle="+label(probe.handleId[layer])+"/"+label(probe.handleSlot[layer])+"]";
+        }
+    }
+    if(!reported)out+="\nEnhanced animation sync · aguardando amostra remota";
+    return out;
 }
 void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,Clock::time_point spawned,size_t index,RemoteState& n,const NetState& rawSnapshot,const NetHints& hints,const network_animation::ActionBatch& actions,Clock::time_point sampled,Clock::time_point now){
     // A native interaction can begin after the frame-level ownership check.
@@ -582,6 +684,13 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     NetState snapshot=rawSnapshot;
     RetireRecipientEchoes(index,n,snapshot,sampled,now);
     const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-sampled).count();
+    // Diagnostics are independent from the movement presentation clock.
+    // This captures source intent and destination graph state without writes.
+    if(now>=n.nextGraphLog){
+        n.nextGraphLog=now+std::chrono::milliseconds(250);
+        RecordRemoteAnimationProbe(heap,entity,graph.dc,index,n,snapshot,age,
+            remoteActionMask[index].load(),now,false);
+    }
     // The native controller may have replaced any old request while our
     // lease was suspended, even if the graph pointer/clip ID did not change.
     // Drop only destination ownership once, not the received action ledger.

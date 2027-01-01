@@ -4009,7 +4009,6 @@ void TickNetwork(const Runtime& rt){
         const auto criticalTrack=animation::ReadActiveCritical(heap,a.entity);
         const bool criticalHold=n.criticalMotion.Update(criticalTrack,
             std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
-        const NetInput* visualInput=&in;
         if(nativePairOwned||criticalHold||independentHold){n.ResetMotion();n.rnmDiverged={};n.rnmMotionOwned=false;}
         else {
         const bool nativeOwns=RnmOwnsMotion(rt,heap,n,in,now);
@@ -4075,19 +4074,8 @@ void TickNetwork(const Runtime& rt){
         while(n.history.size()>1&&n.history[1].time<=when)n.history.pop_front();
         if(n.visualHistory.empty()||n.visualHistory.back().sequence!=in.sequence){n.visualHistory.push_back(in);}
         while(n.visualHistory.size()>1&&n.visualHistory[1].at<=when)n.visualHistory.pop_front();
-        const auto& candidate=n.visualHistory.front();
-        const auto continuous=[](const NetState& state){return state[113]>=0&&(state[116]&1)&&
-            (state[111]<0||(state[118]>=0&&(state[121]&1)));};
-        // Only smooth verified continuous visuals on the movement clock.
-        // Actions, health, critical pairs, changed equipment and RNM remain current.
-        if(candidate.state[0]==v[0]&&candidate.state[1]>0&&v[1]>0&&candidate.at==n.history.front().time&&candidate.at>=n.animation.lastAnimSample&&
-           now-candidate.at<=std::chrono::milliseconds(250)&&continuous(v)&&continuous(candidate.state)&&
-           std::equal(v.begin()+37,v.begin()+60,candidate.state.begin()+37)&&
-           // A changed loop identity (e.g. run -> idle) is an immediate visual transition.
-           v[108]==candidate.state[108]&&v[109]==candidate.state[109]&&
-           v[111]==candidate.state[111]&&v[112]==candidate.state[112]&&
-           v[68]==candidate.state[68]&&
-           !hybrid_animation::CriticalClip(v[108])&&!hybrid_animation::CriticalClip(v[111]))visualInput=&candidate;
+        // Keep visualHistory for paired-playback evidence, but do not use its
+        // presentation-delayed samples as the authority for ordinary body animation.
         auto target=n.history.front();
         if(n.history.size()>1){
             const auto& b=n.history[1];float span=std::chrono::duration<float>(b.time-target.time).count();
@@ -4211,7 +4199,7 @@ void TickNetwork(const Runtime& rt){
         const bool sourceCritical=hybrid_animation::CriticalClip(v[108])||hybrid_animation::CriticalClip(v[111]);
         if(nativePairOwned||(criticalHold&&!sourceCritical)||independentHold)
             animation::TickPassiveRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,v,in.at,Clock::now());
-        else animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,visualInput->state,visualInput->hints,visualInput->actions,visualInput->at,Clock::now());
+        else animation::TickRemote(rt,heap,w.local,a.entity,a.spawned,index,n.animation,in.state,in.hints,in.actions,in.at,Clock::now());
     }
     netCount=count;
 }
