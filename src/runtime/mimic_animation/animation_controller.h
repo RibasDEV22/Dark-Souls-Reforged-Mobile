@@ -16,6 +16,24 @@ void ReplayLocalDefense(const Runtime&,const Heap&,uintptr_t local,uintptr_t ent
 void ReplayLocalAttacks(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,LocalState&,Clock::time_point spawned,Clock::time_point now,const DefenseCatalog* reserved=nullptr);
 void TickLocalPassive(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,LocalState&,Clock::time_point spawned,Clock::time_point now);
 void TickLocalClips(const Runtime&,const Heap&,uintptr_t local,uintptr_t entity,LocalState&,bool following,Clock::time_point now);
+struct NativeTrackObservation {
+    int32_t id=-1,slot=-1,token=-1,state=-1;
+    float time=-1.f,duration=-1.f;
+    bool loop=false;
+    bool Valid()const{
+        return id>=0&&slot>=0&&slot<29&&token>=0&&state>=0&&state<3&&
+            std::isfinite(time)&&std::isfinite(duration)&&time>=0.f&&duration>0.f&&
+            time<=duration+.25f;
+    }
+    bool NewOccurrenceFrom(const NativeTrackObservation& previous)const{
+        if(!Valid())return false;
+        if(!previous.Valid())return true;
+        if(id!=previous.id||token!=previous.token||loop!=previous.loop)return true;
+        return time+.06f<previous.time||(state!=previous.state&&time<=.12f);
+    }
+};
+using NativeTrackSnapshot=std::array<NativeTrackObservation,29>;
+NativeTrackSnapshot ReadNativeTracks(const Heap&,uintptr_t actor);
 CriticalObservation ReadActiveCritical(const Heap&,uintptr_t actor);
 void CaptureSnapshot(const Runtime&,const Heap&,uintptr_t local,NetState&,NetHints&,unsigned epoch=0,uint32_t map=0);
 void ObserveNetworkActions(const Heap&,uintptr_t local,uint32_t map,unsigned epoch,const NetState&,Clock::time_point now);
