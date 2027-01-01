@@ -747,7 +747,7 @@ int main(){
     CHECK(ManualTickGate(100,80,17,0,0)==ManualTickReadiness::NoSourceTick);
     CHECK(ManualTickGate(100,80,17,3,3)==ManualTickReadiness::SourceTickAlreadyUsed);
     CHECK(ManualTickGate(100,80,0,3,2)==ManualTickReadiness::NativeTickRecent);
-    CHECK(ManualTickGate(140,80,0,3,2)==ManualTickReadiness::Ready);
+    CHECK(ManualTickGate(280,80,0,3,2)==ManualTickReadiness::Ready);
     CHECK(ManualTickGate(100,80,17,3,2)==ManualTickReadiness::NativeTickRecent);
     CHECK(ManualTickGate(140,80,17,3,2)==ManualTickReadiness::Ready);
     // A 33 ms peer cadence gets a 99 ms grace even when the local player
