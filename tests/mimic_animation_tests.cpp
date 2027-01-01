@@ -664,6 +664,10 @@ int main(){
     CHECK(resumed.measuredRate>.99f&&resumed.slowSamples==0);
     const auto wrapped=ObserveLoopProgress(true,.99f,.01f,1.f,1.f,.02f,0);
     CHECK(wrapped.measuredRate>.99f&&wrapped.slowSamples==0);
+    const auto backwardJump=ObserveLoopProgress(true,.72f,.31f,1.f,1.f,.016f,2);
+    CHECK(backwardJump.measuredRate<0.f&&backwardJump.slowSamples==0);
+    const auto genuineWrap=ObserveLoopProgress(true,.91f,.02f,1.f,1.f,.11f,0);
+    CHECK(genuineWrap.measuredRate>.99f&&genuineWrap.slowSamples==0);
     const auto changedToken=ObserveLoopProgress(false,.2f,.2f,1.f,1.f,.016f,1);
     CHECK(changedToken.measuredRate<0.f&&changedToken.slowSamples==0);
     const auto tooSoon=ObserveLoopProgress(true,.2f,.2f,1.f,1.f,.005f,1);
