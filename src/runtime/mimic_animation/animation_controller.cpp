@@ -834,7 +834,7 @@ std::string PassiveGraphStatus(){
         " · observed recovery "+std::to_string(nativeVisualRecovered.load())+
         " · rejected "+std::to_string(nativeVisualRejected.load())+
         " · recipient echoes retired "+std::to_string(recipientEchoesRetired.load())+
-        "\nMimic actions · parâmetros "+std::to_string(richPlayed.load())+" · relógios recuperados "+std::to_string(richRecovered.load())+" · pares reparados "+std::to_string(bodyPairRepairs.load())+" · pares recusados "+std::to_string(bodyPairRepairFailed.load())+
+        "\nMimic actions · parâmetros "+std::to_string(richPlayed.load())+" · relógios recuperados "+std::to_string(richRecovered.load())+" · reanexados "+std::to_string(netTriggerReattached.load())+" · pares reparados "+std::to_string(bodyPairRepairs.load())+" · pares recusados "+std::to_string(bodyPairRepairFailed.load())+
         "\nMimic handoff · poses órfãs "+std::to_string(strandedPoseReleases.load())+
         " · leases recuperadas "+std::to_string(leaseReclaims.load());
     bool reported=false;

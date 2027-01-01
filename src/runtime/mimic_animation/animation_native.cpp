@@ -37,6 +37,7 @@ std::atomic<unsigned> netNativeLoopAllowed{0},netNativeLoopAdopted{0},netNativeL
 std::array<std::array<std::atomic<int32_t>,29>,kNetPeers> remoteWanted{};
 std::atomic<unsigned> netNativeSuppressed{0},netManualUpdates{0},netLoopRecoveries{0};
 std::atomic<unsigned> netTriggersPlayed{0},netTriggersIgnored{0},netTriggersExpired{0},netTriggerLoopsStopped{0};
+std::atomic<unsigned> netTriggerReattached{0};
 std::atomic<unsigned> netTriggerPosesReleased{0},netTriggerReleaseRetries{0},netTriggerClaimsReleased{0};
 std::atomic<unsigned> netTriggerContinuations{0},netTriggerHandoffDeferred{0};
 std::atomic<unsigned> netUpperPoseRestored{0},netCriticalHandleSamples{0},netCriticalFallbackSamples{0},netCriticalPlayed{0};

@@ -38,6 +38,7 @@ extern std::atomic<unsigned> netNativeLoopAllowed,netNativeLoopAdopted,netNative
 extern std::array<std::array<std::atomic<int32_t>,29>,kNetPeers> remoteWanted;
 extern std::atomic<unsigned> netNativeSuppressed,netManualUpdates,netLoopRecoveries;
 extern std::atomic<unsigned> netTriggersPlayed,netTriggersIgnored,netTriggersExpired,netTriggerLoopsStopped;
+extern std::atomic<unsigned> netTriggerReattached;
 extern std::atomic<unsigned> netTriggerPosesReleased,netTriggerReleaseRetries,netTriggerClaimsReleased;
 extern std::atomic<unsigned> netTriggerContinuations,netTriggerHandoffDeferred;
 extern std::atomic<unsigned> netUpperPoseRestored,netCriticalHandleSamples,netCriticalFallbackSamples,netCriticalPlayed;

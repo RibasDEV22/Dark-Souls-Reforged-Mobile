@@ -62,6 +62,7 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                             Write(ctl+size_t(offset),uint64_t(uint32_t(id))|
                                 (uint64_t(uint32_t(slot))<<32));
                         if(!ledger.Seen(token))ledger.Consume(token);
+                        ++netTriggerReattached;
                     }
                 }
                 if(expired||duplicate){
