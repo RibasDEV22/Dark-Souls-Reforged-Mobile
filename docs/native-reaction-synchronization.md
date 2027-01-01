@@ -1,0 +1,159 @@
+# Native Reaction Synchronization
+
+**Status: architecture proposal / investigation target. No implementation is claimed by this document.**
+
+## 1. Goal
+
+Synchronize a hit reaction from the PlayerMimic that actually received an attack to the corresponding owning local player. The Mimic should receive the impact, let the game's native animation/combat machinery select and execute its reaction, observe the resulting native playback, and publish evidence to its own player. The local player then validates that evidence and applies the corresponding reaction presentation.
+
+```mermaid
+sequenceDiagram
+ participant A as Attack / impact path
+ participant M as Victim PlayerMimic
+ participant N as Native game animation
+ participant O as Reaction observer
+ participant T as Existing peer transport
+ participant P as Owning local player
+ A->>M: Impact / damage reaches Mimic
+ M->>N: Native hit/reaction processing
+ N-->>M: Native reaction executes
+ O->>N: Observe actual track and playback
+ O->>T: Publish bounded reaction evidence
+ T->>P: Deliver observation
+ P->>P: Validate identity, epoch, freshness and occurrence
+ P->>N: Apply safe native reaction presentation
+```
+
+## 2. Core rule: observe, do not guess
+
+The Mimic is the source of truth for **what reaction its native actor actually executed**. Damage amount, damage receipt, attacker action ID or a peer-selected clip must not be treated as proof that a particular victim reaction played.
+
+The observer should read the native result after the impact path has had an opportunity to execute. It must distinguish a real new reaction from an already-running track, a persistent loop, a stale track, a track replacement, a blend or a native paired-action interval.
+
+If the artificial damage path does not cause the Mimic's native machinery to select a reaction, the observer must report that no native reaction was observed. A later experiment may investigate a controlled native request path, but it must not silently fabricate evidence.
+
+## 3. Proposed stages
+
+### 3.1 Native impact and reaction
+
+- Impact/damage reaches the victim Mimic through the existing combat path.
+- Native game logic processes the impact and selects the reaction, if any.
+- The Mimic's native animation system executes that reaction.
+- Existing combat authority and damage validation remain unchanged.
+
+### 3.2 Native Reaction Observer
+
+Observe only verified native state. Candidate observation fields:
+
+| Field | Purpose |
+| --- | --- |
+| Actor identity / generation | Scope observation to the correct Mimic instance |
+| Slot / track identity | Locate the native playback source |
+| Resolved animation identity | Identify the actual selected clip, if available |
+| Track token / allocation identity | Detect replacement and distinguish occurrences |
+| Playback time, duration and rate | Describe current phase without assuming identical clocks |
+| Loop / one-shot / state flags | Separate reaction playback from continuous state |
+| Native occurrence token | Deduplicate and correlate one reaction instance |
+| Event sequence and timestamp | Reject out-of-order and stale observations |
+| Map / session / room epoch | Reject observations crossing lifecycle boundaries |
+
+These are candidate fields, not a finalized network schema. Only fields backed by verified native observations should be published.
+
+### 3.3 Reaction publication
+
+Publish a bounded occurrence record to the owning player over the existing transport path if the current protocol can safely carry it. Prefer reusing established receipt/publication infrastructure where semantics match; do not overload an unrelated receipt type merely to avoid a protocol design.
+
+Each occurrence should have an explicit lifecycle such as `Observed → Published → Accepted → Playing → Completed/Expired`. The implementation may use a smaller state machine if the native evidence supports it.
+
+Publication must be bounded by freshness and capacity. Duplicate samples of the same active track should update the same occurrence rather than create a new reaction every frame. A genuine same-ID restart must be distinguishable from repeated observations of one track.
+
+### 3.4 Local-player receiver
+
+The local player should:
+
+1. Resolve the target actor to the currently valid local-player generation/session.
+2. Validate map/session epoch, sequence, occurrence token and age.
+3. Confirm that the observation describes a plausible native reaction track and supported playback state.
+4. Check current native action ownership, including critical and paired-action ownership.
+5. Apply the reaction through a verified native playback mechanism only when safe.
+6. Track completion/expiry and prevent duplicate replay.
+
+Receiving a clip ID must not automatically authorize a native write. Native resource validity, slot ownership, actor isolation and controller arbitration remain mandatory.
+
+## 4. Relationship to Pair Alignment
+
+The useful shared philosophy from `mimic_animation/pair_alignment.h` and the paired publication path is:
+
+- observe a real native occurrence;
+- capture an initial state and stable identity;
+- publish bounded updates at a controlled cadence;
+- let the receiver follow the occurrence with smoothing/phase awareness;
+- expire the occurrence and reject stale updates.
+
+Reaction synchronization is not identical to transform alignment. It must additionally handle native track identity, one-shot lifecycle, animation ownership, interruptions and possible engine-side prerequisites for hit reactions. Do not assume the Pair Alignment payload or smoothing policy can be copied directly.
+
+## 5. Offline Mimic playback experiment
+
+The offline path is a possible sandbox for learning whether broader native animation playback can reproduce reactions. Current offline replay restrictions must be inventoried rather than removed indiscriminately. Relevant restrictions include animation-key filtering (`OfflineAttackKey`), the source timelines/layers sampled by `ReplayAnimations()`, slot and resource validation, command-age checks, one-shot/token deduplication, overlay handling, and native controller/paired-action arbitration.
+
+An experimental playback policy may broaden which **verified and valid** native animation requests are eligible. It must retain:
+
+- valid actor and destination component identity;
+- valid animation/resource keys and native allocations;
+- valid slot/layer boundaries and overlay rules;
+- event age, occurrence identity and duplicate suppression;
+- native controller and paired-action ownership;
+- bounded command and update budgets;
+- separation between visual playback and combat authority.
+
+Removing `OfflineAttackKey` alone may not be sufficient if source capture still samples only selected timelines/layers. Conversely, sampling more layers without preserving ownership rules can cause locomotion, interaction, stop or unrelated state commands to compete with reactions. Inventory and test each gate independently.
+
+## 6. Existing code areas to investigate
+
+- `src/runtime/mimic_animation/animation_controller.cpp` — offline replay, native playback requests, layer arbitration and paired/native ownership.
+- `src/runtime/mimic_animation/animation_timeline.*` — native track observation and timeline capture.
+- `src/runtime/mimic_animation/animation_state.h` — per-actor offline/remote playback state.
+- `src/runtime/mimic_animation/animation_native.*` — native hooks, resource validation and playback interfaces.
+- `src/runtime/mimic_combat_runtime.h` — impact observations, PvP receipts, reaction track/slot/token evidence and publication lifecycle.
+- `src/runtime/mimic_combat_authority.h` and `src/runtime/mimic_parry_policy.h` — authority gates that must remain intact.
+- `src/runtime/mimic_impact.h` — impact and presentation evidence types.
+- `src/runtime/player_mimic.h` — existing PvP submit/receipt interfaces and protocol-facing boundaries.
+- `docs/mimic-animation-module.md` — current animation architecture and limitations.
+
+Existing reaction-related fields or receipts are not proof that the full native reaction has been observed or can be reproduced. Trace the complete path from artificial impact through native track selection, capture, publication, receipt and local playback before deciding whether any existing field can be reused.
+
+## 7. Authority and safety invariants
+
+- Damage/HP/stamina and gameplay outcomes remain governed by existing combat authority.
+- A visual reaction message cannot apply damage, confirm a hit, open a riposte window or establish parry success.
+- Do not weaken `mimic_combat_authority` or parry policy to make visual reactions appear.
+- Native paired actions and their participant alignment retain priority over independent reaction playback.
+- Never trust remote raw pointers, unchecked slot IDs, arbitrary clip IDs or stale actor generations.
+- Keep actor identity, session/map epoch, freshness, deduplication and resource validation at both publication and receive boundaries.
+- Do not change the existing 123-word snapshot or add protocol fields until a concrete need is demonstrated and compatibility is assessed.
+
+## 8. Investigation and test plan
+
+1. Trace an artificial hit delivered to an offline Mimic and determine whether native reaction selection actually occurs.
+2. Identify the exact native track/slot transition that proves a new reaction began; distinguish it from unrelated action changes.
+3. Trace all offline replay gates and source-layer sampling before broadening the experiment.
+4. Build a diagnostic-only observer first; log actor/slot/track/token/clip/time and lifecycle without issuing playback writes.
+5. Compare observed reactions against controlled native gameplay cases, including ordinary hits, repeated same-clip reactions, interrupted reactions and paired critical actions.
+6. In an isolated offline experiment, test safe native playback on a separate destination actor/slot while retaining all ownership and resource guards.
+7. Only after local playback is reliable, prototype bounded publication and receiver validation over the existing transport.
+8. Run two-device tests across latency/jitter, different frame rates, reconnects, map transitions, actor respawn and duplicate/out-of-order samples.
+
+## 9. Open questions
+
+- Does artificial damage currently invoke the same native reaction-selection path as a normal hit?
+- Which verified native hook/track boundary exposes the selected victim reaction?
+- Does the Mimic's reaction depend on transient hit context, attacker/weapon state, damage class, poise/stability, or native paired-action state that cannot be reproduced by clip ID alone?
+- Can the local player's native actor safely accept the observed reaction, or must it be triggered through a higher-level native event?
+- What is the correct source of playback phase when the source and destination native tracks have different start times or durations?
+- How should interrupted, blended, late-starting and zero-damage reactions be represented?
+
+## 10. Scope and status
+
+This is a design record, not an implementation specification with all native offsets or a finalized wire protocol. It does not claim complete animation coverage, successful reaction playback, two-device validation or production readiness. The immediate objective is to prove the native observation and local playback boundaries offline before introducing network synchronization.
+
+Related: `docs/mimic-animation-module.md`, `src/runtime/mimic_animation/pair_alignment.h`, `src/runtime/mimic_combat_runtime.h`.
