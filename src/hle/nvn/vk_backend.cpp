@@ -7241,8 +7241,7 @@ uint32_t qn = 0;
           << " shadow_compare=" << c.shadow_compare << " unlit=" << unlit_frame_ << "\n"
           << "depth_requested=" << dsr::enhanced_rendering::RequestedDepthEffects(c)
           << " depth_replacement_armed=" << enhanced_depth_armed_
-          << " native_depth_state=" << dsr::NativeDepthFxState() << " depth_algorithm=5 focus_preset="
-          << c.enhanced_dof_focus << "\n"
+          << " native_depth_state=" << dsr::NativeDepthFxState() << " depth_algorithm=6 fixed_focus_q=0.035\n"
           << "No shader binaries, SPIR-V, textures, screenshots or memory dumps exported.\n"
           << "Resource addresses identify guest storage within this trace; uid/serial identify host images.\n"
           << "Draws and passes are queued work, not proof of successful GPU execution.\n"
