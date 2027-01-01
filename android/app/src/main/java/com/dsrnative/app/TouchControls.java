@@ -980,7 +980,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
         // Combat controls follow the reference's stacked right-edge arrangement.
         // Keep the native Switch bits: R=attack, L=defend, ZL=parry, ZR=strong attack.
         final float sw = 2.4f * u, sh = 1.1f * u;
-        p = at("zl", w - 1.7f * u, 1.0f * u);
+        float[] p = at("zl", w - 1.7f * u, 1.0f * u);
         place(ZL, p[0], p[1], sw * sz("zl"), sh * sz("zl"));
         p = at("l", w - 1.7f * u, 2.5f * u);
         place(L, p[0], p[1], sw * sz("l"), sh * sz("l"));
