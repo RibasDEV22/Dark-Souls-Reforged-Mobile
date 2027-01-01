@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include "runtime/mimic_animation/animation_controller.h"
 #include "runtime/native_clip_timeline.h"
 #include "runtime/mimic_animation/animation_trigger_release.h"
