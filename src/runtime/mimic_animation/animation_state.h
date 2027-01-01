@@ -81,7 +81,11 @@ struct RemoteState {
     std::array<bool,2> layerLoop{};
     std::array<int,2> continuousRaw{-1,-1},continuousGrip{-1,-1};
     uint64_t lastManualSourceTick=0;
-    struct PairRepair {int id=-1,token=-1;Clock::time_point until{},retry{};};
+    struct PairRepair {
+        int id=-1,token=-1,previousRequest=-1,previousTrackToken=-1;
+        bool previousPending=false;
+        Clock::time_point until{},retry{};
+    };
     PairRepair pairRepair{};
     hybrid_animation::NativeLoopWindow nativeLoop{};
     pair_clip::VisualRepair nativeVisual{};

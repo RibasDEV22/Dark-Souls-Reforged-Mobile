@@ -1051,6 +1051,10 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)Write(ctl+(layer==0?0x78:0x70),handle);
         }
         if(pair&&slot==0&&IsolatedAnimation(rt,heap,local,entity)&&Component(heap,entity)==dc&&Slots(heap,dc)==ds&&SlotPool(heap,ds)==dp){
+            const auto upperRecord=ds+14*0xa8;
+            const int previousUpperRequest=heap.Read<int32_t>(upperRecord);
+            const bool previousUpperPending=heap.Read<uint8_t>(upperRecord+0xa1)!=0;
+            const auto previousUpperTrack=ReadTimeline(heap,dc,14);
             auto paired=command(14);
             if(uint32_t(paired>>32)==14&&int32_t(paired)==id){
                 n.pairRepair={};
@@ -1060,7 +1064,9 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                     if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc)Write(ctl+0x70,paired);
                 }
             }else if(!loop&&deadline!=Clock::time_point{}&&OrdinaryAttack(id)&&snapshot[117]>0){
-                n.pairRepair={id,snapshot[117],std::min(deadline,now+std::chrono::milliseconds(250)),now+std::chrono::milliseconds(80)};
+                n.pairRepair={id,snapshot[117],previousUpperRequest,previousUpperTrack.token,
+                    previousUpperPending,std::min(deadline,now+std::chrono::milliseconds(250)),
+                    now+std::chrono::milliseconds(80)};
             }
         }
         return true;
@@ -1241,7 +1247,12 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const auto pending=heap.Read<uint8_t>(record+0xa1)!=0;
             const bool live=upper.id>=0&&upper.state>=0&&!TimelineEnded(upper)&&!upper.loop;
             const int request=heap.Read<int32_t>(record);
-            if(request==repair.id&&(pending||(live&&upper.id==repair.id))){
+            const bool newPending=request==repair.id&&pending&&
+                (repair.previousRequest!=repair.id||!repair.previousPending||
+                 (upper.token>=0&&upper.token!=repair.previousTrackToken));
+            const bool newResolved=request==repair.id&&!pending&&live&&upper.id==repair.id&&
+                upper.token>=0&&upper.token!=repair.previousTrackToken;
+            if(newPending||newResolved){
                 n.clips[14]=repair.id;n.clipLoop[14]=false;remoteWanted[index][14]=repair.id;
                 n.playingTriggers[14]={repair.id,repair.id,n.playingTriggers[0].deadline};
                 n.playingTriggers[14].sourceLayer=0;
