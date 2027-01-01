@@ -72,6 +72,6 @@ void main() {
         color*=1.0-clamp((1.0-visibility)*pc.aoIntensity,0.0,0.55);
     }
     // Blend the shaded sharp scene with the already shaded optical gather.
-    if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.035,0.85,c));
+    if(c>=0.025) color=mix(color,data.rgb,smoothstep(0.025,0.72,c));
     outColor=vec4(color,raw.a);
 }
