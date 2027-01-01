@@ -9,6 +9,12 @@ namespace dsr::network_animation {
 constexpr bool NewNativeCommandSerial(bool readable,uint64_t serial,uint64_t previous){
     return readable&&serial!=previous;
 }
+// Capture canonical one-shot Play evidence for all resolved animation families.
+// The consumer still requires an exact active, non-looping track and clock match.
+constexpr bool NativeCommandIdentityCandidate(int id,int slot,int flag,int variant,uint64_t handle){
+    return id>=0&&id<=0xffffff&&(slot==0||slot==14)&&flag==0&&variant==0&&
+        int32_t(uint32_t(handle))==id&&uint32_t(handle>>32)==uint32_t(slot);
+}
 // Native clip clocks advance at the Play command's rate. A zero/unknown rate
 // represents the engine default (1x), not a frozen clip.
 constexpr int64_t NativeCommandElapsedMs(int64_t ageMs,int rateMilli){

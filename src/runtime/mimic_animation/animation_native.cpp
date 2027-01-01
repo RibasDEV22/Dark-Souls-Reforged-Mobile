@@ -76,8 +76,7 @@ std::atomic<unsigned> richCapture{0},richObserved{0},richMissed{0};
 void CaptureNetworkCommand(uintptr_t slots,int id,int slot,int flag,int variant,float blend,float rate,
                            int kind,uint64_t handle){
     if(networkPlay||!slots||slots!=actionSourceSlots.load()||
-       (slot!=0&&slot!=14)||!OrdinaryAttack(id)||flag!=0||variant!=0||
-       int32_t(handle)!=id||uint32_t(handle>>32)!=uint32_t(slot)||
+       !NativeCommandIdentityCandidate(id,slot,flag,variant,handle)||
        !std::isfinite(blend)||blend<0.f||blend>1.f||!std::isfinite(rate)||rate<0.f||rate>4.f)return;
     std::unique_lock lock(actionCaptureMutex,std::try_to_lock);
     if(!lock){++richMissed;return;}

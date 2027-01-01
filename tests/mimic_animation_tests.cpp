@@ -834,6 +834,13 @@ int main(){
     CHECK(NativeCommandElapsedMs(100,-1)==100); // unknown rate fallback
     CHECK(NativeCommandElapsedMs(-1,1000)==-1);
     CHECK(NativeCommandElapsedMs(100,4001)==-1);
+    CHECK(NativeCommandIdentityCandidate(1234,0,0,0,ProbeHandle(1234,0)));
+    CHECK(NativeCommandIdentityCandidate(804301,14,0,0,ProbeHandle(804301,14)));
+    CHECK(!NativeCommandIdentityCandidate(-1,0,0,0,ProbeHandle(-1,0)));
+    CHECK(!NativeCommandIdentityCandidate(1234,1,0,0,ProbeHandle(1234,1)));
+    CHECK(!NativeCommandIdentityCandidate(1234,0,1,0,ProbeHandle(1234,0)));
+    CHECK(!NativeCommandIdentityCandidate(1234,0,0,1,ProbeHandle(1234,0)));
+    CHECK(!NativeCommandIdentityCandidate(1234,0,0,0,ProbeHandle(1235,0)));
     InstanceId ids;
     TriggerLedger wrap;
     wrap.Consume(0x7ffffffe);
