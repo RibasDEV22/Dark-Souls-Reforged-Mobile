@@ -24,7 +24,10 @@ int main(){
     s={};assert(Classify(s,true,true)==Kind::Partial);
     s.words[2]=1;assert(Classify(s,false,false)==Kind::Fullscreen);
     s={};s.overrideValue=1;assert(Classify(s,true,false)==Kind::Fullscreen);
-    uint32_t a=(10<<2)|2,b=(11<<2)|2,g=(12<<2)|1,f=(13<<2)|3;
+    uint32_t a=Encode(10,Kind::Partial,Navigation::Adaptive);
+    uint32_t b=Encode(11,Kind::Partial,Navigation::Adaptive);
+    uint32_t g=Encode(12,Kind::Gameplay,Navigation::Adaptive);
+    uint32_t f=Encode(13,Kind::Fullscreen,Navigation::Adaptive);
     assert(ValidGesture(a,a)&&!ValidGesture(b,a)&&!ValidGesture(g,a));
     assert(!SuppressCamera(a,a)&&!SuppressCamera(b,a)&&!SuppressCamera(g,0)&&SuppressCamera(f,0));
     const auto tabs=Encode(14,Kind::Partial,Navigation::Tabs);
