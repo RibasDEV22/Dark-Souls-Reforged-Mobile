@@ -1,4 +1,5 @@
 #include "runtime/mimic_animation/animation_native.h"
+#include "runtime/mimic_animation/animation_probe_policy.h"
 #include "runtime/mimic_death/death_controller.h"
 #include "runtime/mimic_animation/animation_trigger_playback.h"
 #include "runtime/mimic_animation/animation_trigger_release.h"
@@ -18,6 +19,10 @@ struct RemoteAnimationProbe {
     std::array<int,2> layerId{-1,-1},layerSlot{-1,-1},writerClip{-1,-1};
     std::array<int,2> trackId{-1,-1},trackToken{-1,-1},trackState{-1,-1},trackTimeMs{-1,-1},trackLoop{-1,-1};
     std::array<int,2> handleId{-1,-1},handleSlot{-1,-1};
+    std::array<int,2> handleRequest{-1,-1},handleBinding{-1,-1};
+    std::array<int,2> handleTrackId{-1,-1},handleTrackToken{-1,-1},handleTrackState{-1,-1};
+    std::array<int,2> handleTrackTimeMs{-1,-1},handleTrackDurationMs{-1,-1},handleTrackLoop{-1,-1};
+    std::array<int,2> handleClockStatus{-1,-1},handleClockDeltaMs{-1,-1},handleClockWindowMs{-1,-1};
     std::array<int,2> triggerId{-1,-1},triggerRequested{-1,-1},triggerRemainingMs{-1,-1},triggerSourceLayer{-1,-1};
     std::array<int,2> triggerProgressToken{-1,-1},triggerProgressAgeMs{-1,-1},triggerProgressSampleAgeMs{-1,-1};
     std::array<bool,2> triggerSourceHandoffConfirmed{},triggerProgressStalled{};
@@ -73,6 +78,11 @@ void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,s
                                 const RemoteState& state,const NetState& snapshot,int64_t age,
                                 uint32_t actionMask,Clock::time_point now,bool passive){
     if(index>=remoteAnimationProbes.size())return;
+    RemoteAnimationProbe previousSample{};
+    {
+        std::lock_guard lock(remoteAnimationProbeMutex);
+        previousSample=remoteAnimationProbes[index];
+    }
     RemoteAnimationProbe probe{};
     probe.valid=true;
     probe.passive=passive;
@@ -81,6 +91,7 @@ void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,s
     probe.updated=now;
     const auto controller=Controller(heap,entity);
     probe.controllerBound=controller&&heap.Read<uintptr_t>(controller+8)==dc;
+    const auto destinationSlots=Slots(heap,dc);
     for(int layer=0;layer<2;++layer){
         const int idWord=layer==0?108:111;
         const int slotWord=layer==0?109:112;
@@ -133,11 +144,64 @@ void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,s
                 }
             }
         }
+        const auto handle=probe.controllerBound?
+            heap.Read<uint64_t>(controller+(layer==0?0x78:0x70)):uint64_t(0);
         if(probe.controllerBound){
-            const auto handle=heap.Read<uint64_t>(controller+(layer==0?0x78:0x70));
             probe.handleId[size_t(layer)]=int32_t(uint32_t(handle));
             probe.handleSlot[size_t(layer)]=int32_t(uint32_t(handle>>32));
         }
+        int requestId=-1;
+        bool pending=false,trackActive=false;
+        Timeline handleTrack{};
+        const uint32_t rawHandleSlot=uint32_t(handle>>32);
+        if(probe.controllerBound&&handle!=0&&rawHandleSlot<=28&&destinationSlots){
+            const int slot=int(rawHandleSlot);
+            const auto record=destinationSlots+size_t(slot)*0xa8;
+            if(heap.Contains(record,0xa8)){
+                requestId=heap.Read<int32_t>(record);
+                pending=heap.Read<uint8_t>(record+0xa1)!=0;
+                handleTrack=ReadTimeline(heap,dc,slot);
+                trackActive=handleTrack.id>=0&&handleTrack.token>=0&&
+                    handleTrack.state>=1&&handleTrack.state<3;
+                probe.handleRequest[size_t(layer)]=requestId;
+                probe.handleTrackId[size_t(layer)]=handleTrack.id;
+                probe.handleTrackToken[size_t(layer)]=handleTrack.token;
+                probe.handleTrackState[size_t(layer)]=handleTrack.state;
+                probe.handleTrackLoop[size_t(layer)]=handleTrack.loop?1:0;
+                if(std::isfinite(handleTrack.time)&&handleTrack.time>=0.f)
+                    probe.handleTrackTimeMs[size_t(layer)]=int(std::lround(handleTrack.time*1000.f));
+                if(std::isfinite(handleTrack.duration)&&handleTrack.duration>0.f)
+                    probe.handleTrackDurationMs[size_t(layer)]=int(std::lround(handleTrack.duration*1000.f));
+            }
+        }
+        using probe_policy::ClassifyHandleBinding;
+        using probe_policy::HandleBinding;
+        probe.handleBinding[size_t(layer)]=int(ClassifyHandleBinding(
+            probe.controllerBound,handle,requestId,pending,trackActive));
+        int elapsedMs=-1;
+        if(previousSample.valid&&previousSample.updated!=Clock::time_point{}&&now>previousSample.updated){
+            const auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
+                now-previousSample.updated).count();
+            elapsedMs=int(std::clamp<int64_t>(elapsed,-1,60000));
+        }
+        const probe_policy::TrackClockSample previousTrack{
+            previousSample.handleTrackId[size_t(layer)],
+            previousSample.handleTrackToken[size_t(layer)],
+            previousSample.handleSlot[size_t(layer)],
+            previousSample.handleTrackState[size_t(layer)],
+            previousSample.handleTrackTimeMs[size_t(layer)],
+            previousSample.handleTrackDurationMs[size_t(layer)],
+            previousSample.handleTrackLoop[size_t(layer)]>0
+        };
+        const probe_policy::TrackClockSample currentTrack{
+            handleTrack.id,handleTrack.token,int(rawHandleSlot),handleTrack.state,
+            probe.handleTrackTimeMs[size_t(layer)],probe.handleTrackDurationMs[size_t(layer)],
+            handleTrack.loop
+        };
+        const auto clock=probe_policy::ObserveTrackClock(previousTrack,currentTrack,elapsedMs);
+        probe.handleClockStatus[size_t(layer)]=int(clock.status);
+        probe.handleClockDeltaMs[size_t(layer)]=clock.deltaMs;
+        probe.handleClockWindowMs[size_t(layer)]=clock.windowMs;
     }
     std::lock_guard lock(remoteAnimationProbeMutex);
     const auto& previous=remoteAnimationProbes[index];
@@ -768,7 +832,21 @@ std::string PassiveGraphStatus(){
                 " sample="+label(probe.triggerProgressSampleAgeMs[layer])+"ms"+
                 " token="+label(probe.triggerProgressToken[layer])+
                 (probe.triggerProgressStalled[layer]?std::string(" STALLED"):std::string(""))+
-                " · handle="+label(probe.handleId[layer])+"/"+label(probe.handleSlot[layer])+"]";
+                " · handle="+label(probe.handleId[layer])+"/"+label(probe.handleSlot[layer])+
+                " bind="+std::string(probe_policy::HandleBindingName(
+                    static_cast<probe_policy::HandleBinding>(probe.handleBinding[layer])))+
+                " request="+label(probe.handleRequest[layer])+
+                " track="+label(probe.handleTrackId[layer])+" token="+label(probe.handleTrackToken[layer])+
+                " state="+label(probe.handleTrackState[layer])+
+                " time="+label(probe.handleTrackTimeMs[layer])+"ms"+
+                " clock="+std::string(probe_policy::TrackClockStatusName(
+                    static_cast<probe_policy::TrackClockStatus>(probe.handleClockStatus[layer])))+
+                ((probe.handleClockStatus[layer]>=int(probe_policy::TrackClockStatus::Advancing)&&
+                  probe.handleClockWindowMs[layer]>0)?
+                    std::string(" (")+(probe.handleClockDeltaMs[layer]>=0?"+":"")+
+                    std::to_string(probe.handleClockDeltaMs[layer])+"/"+
+                    std::to_string(probe.handleClockWindowMs[layer])+"ms)":
+                    std::string(""))+"]";
         }
         if(probe.graphUpdated!=Clock::time_point{}&&now-probe.graphUpdated<=std::chrono::seconds(3)){
             out+=" · graph="+std::string(RemoteGraphDecisionName(probe.graphDecision))+

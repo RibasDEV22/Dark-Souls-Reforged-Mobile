@@ -1,4 +1,5 @@
 #include "runtime/mimic_animation/animation_trigger_release.h"
+#include "runtime/mimic_animation/animation_probe_policy.h"
 #include "runtime/mimic_animation/animation_continuous.h"
 #include "runtime/mimic_motion/motion_engine.h"
 #include "runtime/mimic_animation/action_events.h"
@@ -6,6 +7,43 @@
 #include "runtime/mimic_animation/pair_alignment.h"
 #include "runtime/mimic_parry_policy.h"
 namespace mimic_recovery=dsr::network_animation;
+namespace mimic_probe=dsr::player_mimic::animation::probe_policy;
+constexpr uint64_t ProbeHandle(int id,int slot){
+    return uint64_t(uint32_t(slot))<<32|uint32_t(id);
+}
+constexpr bool MimicProbePolicyTests(){
+    using B=mimic_probe::HandleBinding;
+    if(mimic_probe::ClassifyHandleBinding(false,0,-1,false,false)!=B::Unbound||
+       mimic_probe::ClassifyHandleBinding(true,0,-1,false,false)!=B::Empty||
+       mimic_probe::ClassifyHandleBinding(true,ProbeHandle(9000,29),9000,false,false)!=B::InvalidSlot||
+       mimic_probe::ClassifyHandleBinding(true,ProbeHandle(9000,0),-1,false,false)!=B::NoRequest||
+       mimic_probe::ClassifyHandleBinding(true,ProbeHandle(9000,0),9001,false,true)!=B::RequestMismatch||
+       mimic_probe::ClassifyHandleBinding(true,ProbeHandle(9000,0),9000,true,false)!=B::Pending||
+       mimic_probe::ClassifyHandleBinding(true,ProbeHandle(9000,0),9000,false,true)!=B::Active||
+       mimic_probe::ClassifyHandleBinding(true,ProbeHandle(9000,0),9000,false,false)!=B::MissingTrack)
+        return false;
+    using C=mimic_probe::TrackClockStatus;
+    const mimic_probe::TrackClockSample start{9000,17,0,2,100,1000,true};
+    const auto advancing=mimic_probe::ObserveTrackClock(
+        start,{9000,17,0,2,240,1000,true},250);
+    if(advancing.status!=C::Advancing||advancing.deltaMs!=140||advancing.windowMs!=250)return false;
+    const auto stalled=mimic_probe::ObserveTrackClock(
+        start,{9000,17,0,2,100,1000,true},250);
+    if(stalled.status!=C::Stalled||stalled.deltaMs!=0)return false;
+    const auto wrapped=mimic_probe::ObserveTrackClock(
+        {9000,17,0,2,910,1000,true},{9000,17,0,2,30,1000,true},250);
+    if(wrapped.status!=C::Advancing||wrapped.deltaMs!=120)return false;
+    const auto rewound=mimic_probe::ObserveTrackClock(
+        {9000,17,0,2,700,1000,true},{9000,17,0,2,300,1000,true},250);
+    if(rewound.status!=C::Rewound||rewound.deltaMs!=-400)return false;
+    if(mimic_probe::ObserveTrackClock(start,{9000,18,0,2,240,1000,true},250).status!=C::Unknown||
+       mimic_probe::ObserveTrackClock(start,{9000,17,0,2,240,1000,true},5).status!=C::Unknown||
+       mimic_probe::ObserveTrackClock(start,{9000,17,0,3,240,1000,true},250).status!=C::Unknown||
+       mimic_probe::ObserveTrackClock(start,{9000,17,1,2,240,1000,true},250).status!=C::Unknown)
+        return false;
+    return true;
+}
+static_assert(MimicProbePolicyTests());
 constexpr bool MimicAnimationRecoveryPolicyTests(){
     constexpr std::array<int32_t,3> empty{-1,-1,-1};
     constexpr std::array<int32_t,3> nonCanonical{-1,-1,9100};
