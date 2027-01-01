@@ -102,6 +102,8 @@ inline std::atomic<unsigned> pvpIncoming{0},pvpOutgoing{0},pvpIncomingReduced{0}
 inline std::atomic<unsigned> hpHooks{0},setterCalls{0},applySites{0},processSites{0};
 inline std::atomic<unsigned> pvpNativeEntries{0},pvpNativeApply{0},pvpPolicyNative{0},pvpRecovery{0},pvpNoHp{0};
 inline std::atomic<unsigned> pvpLocalRecovery{0},presentationHooks{0};
+inline std::atomic<unsigned> offlineNativeContacts{0},offlineNativeEffects{0},offlineNativeImpulses{0};
+inline std::atomic<unsigned> offlineNativeReactions{0},offlineNativeReactionTracks{0};
 inline std::atomic<unsigned> pvpCalculated{0},pvpProduced{0},pvpProducerRejected{0},pvpNativeSuppressed{0},pvpConfirmedFallback{0};
 inline std::atomic<unsigned> pvpScopedAdmission{0},pvpPairAdmission{0},pvpIncomingNoHp{0},pvpOutgoingNoHp{0};
 // Authority is scoped to the actual native call stack, never a network
@@ -113,13 +115,13 @@ struct NativeContactScope {
     impact::Change recovered{};
     impact::Feedback feedback{};
     uintptr_t recoveredProfile=0;
-    bool impactCaptured=false,impactJournaled=false,ordinaryImpactAllowed=false;
+    bool impactCaptured=false,impactJournaled=false,ordinaryImpactAllowed=false,offlineObservation=false;
     NativeContactScope* previous=nullptr;
     static inline thread_local NativeContactScope* current=nullptr;
     NativeContactScope(uintptr_t v,uintptr_t a,const void* payload,const Binding& b,bool enabled,bool pairDispatch=false,
-                       animation::CriticalObservation prior={},bool ordinaryImpact=false):
+                       animation::CriticalObservation prior={},bool ordinaryImpact=false,bool offline=false):
         key{enabled?v:0,enabled?a:0,reinterpret_cast<uintptr_t>(payload),pairDispatch},
-        binding(b),priorReaction(prior),ordinaryImpactAllowed(ordinaryImpact),previous(current){current=this;}
+        binding(b),priorReaction(prior),ordinaryImpactAllowed(ordinaryImpact),offlineObservation(offline),previous(current){current=this;}
     ~NativeContactScope(){current=previous;}
     NativeContactScope(const NativeContactScope&)=delete;
     NativeContactScope& operator=(const NativeContactScope&)=delete;
@@ -138,7 +140,13 @@ struct NativeContactScope {
         animation::CriticalObservation observed{};
         for(auto* s=current;s;s=s->previous)
             if(s->key.Matches(v,a,payload)){
+                const bool firstStage=!s->feedback.Dispatched(stage);
                 s->feedback.Mark(stage);
+                if(s->offlineObservation&&firstStage){
+                    if(stage==impact::Stage::Effects)++offlineNativeEffects;
+                    else if(stage==impact::Stage::Impulse)++offlineNativeImpulses;
+                    else if(stage==impact::Stage::Reaction)++offlineNativeReactions;
+                }
                 if(stage==impact::Stage::Reaction&&(s->binding.actor==a||s->binding.actor==v)&&v!=a){
                     if(!observedRead){
                         Heap heap;
@@ -149,6 +157,7 @@ struct NativeContactScope {
                         s->feedback.reactionTrack=observed.id;
                         s->feedback.reactionSlot=observed.slot;
                         s->feedback.reactionToken=observed.token;
+                        if(s->offlineObservation)++offlineNativeReactionTracks;
                     }
                 }
             }
@@ -775,6 +784,9 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     // reaction/death logic; preserve all other flags and all arguments.
     const bool incomingPvp=authority!=HitAuthority::Offline&&accepted.actor==attacker&&
         heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable);
+    const bool offlinePlayerContact=authority==HitAuthority::Offline&&
+        ObserveNativePresentation(authority,PlayerContact(rt,heap,victim,attacker));
+    const bool observeNativeContact=incomingPvp||outgoingPvp||offlinePlayerContact;
     // Capture authorized incoming contact even when the original Process
     // takes a paired/reaction branch without reaching Apply.
     if(incomingPvp)RecordIncomingContact(accepted,victim);
@@ -824,13 +836,21 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     {
         // Do not make Apply sample a different animation occurrence in the
         // middle of an already authorized incoming native contact.
-        NativeContactScope contact(victim,attacker,payload,accepted,incomingPvp||outgoingPvp,false,
-            (incomingPvp||outgoingPvp)?animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{},
-            incomingPvp&&!(mode&1u)&&!canAdmit);
+        NativeContactScope contact(victim,attacker,payload,accepted,observeNativeContact,false,
+            observeNativeContact?animation::ReadActiveCritical(heap,victim):animation::CriticalObservation{},
+            incomingPvp&&!(mode&1u)&&!canAdmit,offlinePlayerContact);
+        if(offlinePlayerContact)++offlineNativeContacts;
         const int32_t localHpBefore=incomingPvp?heap.Read<int32_t>(victim+0x388):0;
         const int32_t stabilityBefore=incomingPvp?heap.Read<int32_t>(victim+0x398):0;
         original(incomingPvp&&OnlineHit(authority)?IncomingProcessMode(mode,admitPair):
             NativeHitMode(mode,authority));
+        if(contact.offlineObservation&&contact.feedback.Dispatched(impact::Stage::Reaction)){
+            if(contact.feedback.HasReactionTrack())
+                LOGI("MimicCombat","offline native reaction observed actor=%d clip=%d slot=%d token=%d",
+                    accepted.key,contact.feedback.reactionTrack,contact.feedback.reactionSlot,contact.feedback.reactionToken);
+            else
+                LOGI("MimicCombat","offline native reaction stage observed actor=%d; no new critical track captured",accepted.key);
+        }
         if(incomingPvp&&OnlineHit(authority)&&!contact.impactJournaled&&!(mode&1u)&&
            heap.Contains(victim,0x4b8)){
             auto feedback=contact.feedback;
