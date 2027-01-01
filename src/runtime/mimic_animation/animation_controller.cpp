@@ -1061,6 +1061,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             if(claim.sourceLayer>=0?claim.sourceLayer!=l:(n.layerSlot[l]!=slot&&!mirrored))continue;
             const int iw=l==0?108:111,b=l==0?113:118,canonical=l==0?0:14;
             const bool timed=snapshot[b]>=0&&snapshot[b+3]>=0;
+            const int selected=snapshot[iw+1];
             const auto repeatAt=[&](int s){
                 return s>=0&&s<=28&&snapshot[8+s]>=0&&ExplicitSlotRepeat(hints[0],s);
             };
