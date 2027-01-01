@@ -28,8 +28,8 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                 // claims while preserving the token watermark. On return,
                 // re-adopt only the exact already-running native one-shot
                 // represented by the last consumed source token; never replay it.
-                const bool consumedInstance=ledger.Seen(token)||
-                    (l==1&&sharedTrigger&&n.triggers[0].Seen(v[117]));
+                const bool consumedInstance=ledger.consumed==token||
+                    (l==1&&sharedTrigger&&n.triggers[0].consumed==v[117]);
                 if(duplicate&&consumedInstance&&n.playingTriggers[slot].id<0&&
                    sampleAge>=0&&sampleAge<=300){
                     const auto record=ds+size_t(slot)*0xa8;
