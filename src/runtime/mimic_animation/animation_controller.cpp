@@ -29,6 +29,7 @@ struct RemoteAnimationProbe {
     std::array<int,2> handleClockStatus{-1,-1},handleClockDeltaMs{-1,-1},handleClockWindowMs{-1,-1};
     std::array<int,2> posePipelineStatus{-1,-1};
     std::array<int,2> triggerId{-1,-1},triggerRequested{-1,-1},triggerRemainingMs{-1,-1},triggerSourceLayer{-1,-1};
+    std::array<int,2> triggerSourceToken{-1,-1},phaseAlignedSourceToken{-1,-1},phaseAlignedTrackToken{-1,-1};
     std::array<int,2> triggerProgressToken{-1,-1},triggerProgressAgeMs{-1,-1},triggerProgressSampleAgeMs{-1,-1};
     std::array<bool,2> triggerSourceHandoffConfirmed{},triggerProgressStalled{};
     uint32_t actionMask=0;
@@ -138,6 +139,9 @@ void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,s
             probe.triggerId[size_t(layer)]=trigger.id;
             probe.triggerRequested[size_t(layer)]=trigger.requested;
             probe.triggerSourceLayer[size_t(layer)]=trigger.sourceLayer;
+            probe.triggerSourceToken[size_t(layer)]=trigger.sourceToken;
+            probe.phaseAlignedSourceToken[size_t(layer)]=trigger.phaseAlignedSourceToken;
+            probe.phaseAlignedTrackToken[size_t(layer)]=trigger.phaseAlignedTrackToken;
             probe.triggerSourceHandoffConfirmed[size_t(layer)]=trigger.sourceHandoffConfirmed;
             if(trigger.deadline!=Clock::time_point{}){
                 const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -870,6 +874,8 @@ std::string PassiveGraphStatus(){
                     static_cast<probe_policy::PosePipelineStatus>(probe.posePipelineStatus[layer])))+
                 " · trigger="+label(probe.triggerId[layer])+"/"+label(probe.triggerRequested[layer])+
                 " deadline="+label(probe.triggerRemainingMs[layer])+"ms layer="+label(probe.triggerSourceLayer[layer])+
+                " phase-align="+label(probe.triggerSourceToken[layer])+"/"+
+                    label(probe.phaseAlignedSourceToken[layer])+"@"+label(probe.phaseAlignedTrackToken[layer])+
                 " handoff="+(probe.triggerSourceHandoffConfirmed[layer]?std::string("yes"):std::string("no"))+
                 " progress="+label(probe.triggerProgressAgeMs[layer])+"ms"+
                 " sample="+label(probe.triggerProgressSampleAgeMs[layer])+"ms"+
