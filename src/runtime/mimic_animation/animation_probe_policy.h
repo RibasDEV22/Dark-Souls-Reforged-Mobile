@@ -94,4 +94,29 @@ constexpr const char* TrackClockStatusName(TrackClockStatus state){
     return "unknown";
 }
 
+// Selection ownership is deliberately separate from graph execution:
+// passive presentation yields request selection to the native engine, while
+// a live ordinary lease assigns selection to the network writer.
+enum class SelectionOwner : uint8_t {
+    Unavailable, NativePassive, NetworkWriter, NativeController
+};
+
+constexpr SelectionOwner ClassifySelectionOwner(bool graphValid,bool passive,
+                                                  bool ordinaryLeaseHeld,bool leaseValid){
+    if(!graphValid)return SelectionOwner::Unavailable;
+    if(passive)return SelectionOwner::NativePassive;
+    if(ordinaryLeaseHeld&&leaseValid)return SelectionOwner::NetworkWriter;
+    return SelectionOwner::NativeController;
+}
+
+constexpr const char* SelectionOwnerName(SelectionOwner owner){
+    switch(owner){
+        case SelectionOwner::Unavailable:return "unavailable";
+        case SelectionOwner::NativePassive:return "native-passive";
+        case SelectionOwner::NetworkWriter:return "network-writer";
+        case SelectionOwner::NativeController:return "native-controller";
+    }
+    return "unknown";
+}
+
 } // namespace dsr::player_mimic::animation::probe_policy

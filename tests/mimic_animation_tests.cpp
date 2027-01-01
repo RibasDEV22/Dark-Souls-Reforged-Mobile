@@ -22,6 +22,13 @@ constexpr bool MimicProbePolicyTests(){
        mimic_probe::ClassifyHandleBinding(true,ProbeHandle(9000,0),9000,false,true)!=B::Active||
        mimic_probe::ClassifyHandleBinding(true,ProbeHandle(9000,0),9000,false,false)!=B::MissingTrack)
         return false;
+    using O=mimic_probe::SelectionOwner;
+    if(mimic_probe::ClassifySelectionOwner(false,true,true,true)!=O::Unavailable||
+       mimic_probe::ClassifySelectionOwner(true,true,true,true)!=O::NativePassive||
+       mimic_probe::ClassifySelectionOwner(true,false,true,true)!=O::NetworkWriter||
+       mimic_probe::ClassifySelectionOwner(true,false,true,false)!=O::NativeController||
+       mimic_probe::ClassifySelectionOwner(true,false,false,true)!=O::NativeController)
+        return false;
     using C=mimic_probe::TrackClockStatus;
     const mimic_probe::TrackClockSample start{9000,17,0,2,100,1000,true};
     const auto advancing=mimic_probe::ObserveTrackClock(

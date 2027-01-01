@@ -13,6 +13,10 @@ namespace dsr::player_mimic::animation {
 namespace {
 struct RemoteAnimationProbe {
     bool valid=false,passive=false,controllerBound=false;
+    int selectionOwner=-1;
+    uint32_t protectedMask=0;
+    uint32_t nativeConsumeTicks=0,manualConsumeTicks=0;
+    uint32_t nativeConsumeDelta=0,manualConsumeDelta=0;
     int ageMs=-1;
     std::array<int,2> sourceId{-1,-1},sourceSlot{-1,-1},sourceRequest{-1,-1};
     std::array<int,2> sourceRateMilli{-1,-1},sourceToken{-1,-1},phaseSlowSamples{-1,-1};
@@ -85,13 +89,24 @@ void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,s
     }
     RemoteAnimationProbe probe{};
     probe.valid=true;
-    probe.passive=passive;
+    probe.passive=passive||state.passiveOwnership;
     probe.ageMs=int(std::clamp<int64_t>(age,-1,60000));
     probe.actionMask=actionMask;
+    probe.protectedMask=remoteProtected[index].load(std::memory_order_acquire);
+    probe.nativeConsumeTicks=remoteTicks[index].load(std::memory_order_acquire);
+    probe.manualConsumeTicks=remoteManualTicks[index].load(std::memory_order_acquire);
+    probe.nativeConsumeDelta=probe.nativeConsumeTicks>=previousSample.nativeConsumeTicks?
+        probe.nativeConsumeTicks-previousSample.nativeConsumeTicks:probe.nativeConsumeTicks;
+    probe.manualConsumeDelta=probe.manualConsumeTicks>=previousSample.manualConsumeTicks?
+        probe.manualConsumeTicks-previousSample.manualConsumeTicks:probe.manualConsumeTicks;
     probe.updated=now;
     const auto controller=Controller(heap,entity);
     probe.controllerBound=controller&&heap.Read<uintptr_t>(controller+8)==dc;
     const auto destinationSlots=Slots(heap,dc);
+    const auto stamp=TickStamp();
+    probe.selectionOwner=int(probe_policy::ClassifySelectionOwner(
+        dc&&destinationSlots,probe.passive,state.ordinaryLeaseHeld,
+        remoteLease[index].load(std::memory_order_acquire)>stamp));
     for(int layer=0;layer<2;++layer){
         const int idWord=layer==0?108:111;
         const int slotWord=layer==0?109:112;
@@ -605,7 +620,7 @@ void TickLocalClips(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t
     if(now>=state.nextAnim){state.nextAnim=now+std::chrono::milliseconds(50);MirrorClips(rt,heap,local,entity,state,following,now);}
 }
 void SuspendRemote(size_t index){remoteNativeLoopGrant[index]=0;remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;}
-void DetachRemote(size_t index){remoteNativeLoopGrant[index]=0;death::ClearDeath(int(index));remoteLease[index]=0;remoteActionMask[index]=0;remoteProtected[index]=0;remoteSlots[index]=0;remoteComponents[index]=0;remoteTicks[index]=0;remoteLastTick[index]=0;}
+void DetachRemote(size_t index){remoteNativeLoopGrant[index]=0;death::ClearDeath(int(index));remoteLease[index]=0;remoteActionMask[index]=0;remoteProtected[index]=0;remoteSlots[index]=0;remoteComponents[index]=0;remoteTicks[index]=0;remoteManualTicks[index]=0;remoteLastTick[index]=0;}
 RemoteState PreserveOnRetirement(const RemoteState& previous){RemoteState state;state.triggers=previous.triggers;return state;}
 void StartRemote(size_t index,RemoteState& state,bool generationChanged){
     death::ClearDeath(int(index));
@@ -636,7 +651,7 @@ RemoteGraph BindRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,u
     for(size_t other=0;other<kNetPeers;++other)if(other!=index&&ds==remoteSlots[other].load()){SuspendRemote(index);++netAnimUnavailable;return {};}
     if(remoteSlots[index].load()!=ds||remoteComponents[index].load()!=dc){
         ResetRemotePlayback(index,n,false);
-        remoteTicks[index]=0;remoteLastTick[index]=0;
+        remoteTicks[index]=0;remoteManualTicks[index]=0;remoteLastTick[index]=0;
         remoteComponents[index]=dc;
         remoteSlots[index]=ds;
     }
@@ -809,10 +824,17 @@ std::string PassiveGraphStatus(){
         if(!probe.valid||now-probe.updated>std::chrono::seconds(3))continue;
         reported=true;
         out+="\nEnhanced animation sync · peer "+std::to_string(peer)+
-            " · "+(probe.passive?std::string("passive/native"):std::string("network writer"))+
+            " · selection owner "+std::string(probe_policy::SelectionOwnerName(
+                static_cast<probe_policy::SelectionOwner>(probe.selectionOwner)))+
+            " · passive "+(probe.passive?std::string("yes"):std::string("no"))+
             " · controller "+(probe.controllerBound?std::string("bound"):std::string("unbound"))+
             " · snapshot age "+std::to_string(probe.ageMs)+" ms"+
-            " · action mask "+std::to_string(probe.actionMask);
+            " · masks action="+std::to_string(probe.actionMask)+
+            " protected="+std::to_string(probe.protectedMask)+
+            " · consumer native="+std::to_string(probe.nativeConsumeTicks)+
+            " (+"+std::to_string(probe.nativeConsumeDelta)+") manual="+
+            std::to_string(probe.manualConsumeTicks)+" (+"+
+            std::to_string(probe.manualConsumeDelta)+")";
         for(size_t layer=0;layer<2;++layer){
             out+=layer==0?" · lower [":" · upper [";
             out+="source="+label(probe.sourceId[layer])+"/"+label(probe.sourceSlot[layer])+
