@@ -57,9 +57,26 @@ jobs:
             .[] | select(.status == "completed" and (.id | tostring) != $current) | .id
           ' "$RUNNER_TEMP/build-runs.json" > "$RUNNER_TEMP/old-build-runs.txt"
           while IFS= read -r id; do
-            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .status)
-            [[ "$status" == completed ]] || continue
-            gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/actions/runs/$id"
+            [[ -n "$id" ]] || continue
+            # The workflow_run retention job may delete the same run concurrently.
+            # Treat a 404 as an already-completed cleanup, not a failed APK build.
+            status_output=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .status 2>&1) || {
+              if grep -qiE 'Not Found|HTTP 404' <<< "$status_output"; then
+                echo "Old Build run $id was already removed; skipping"
+                continue
+              fi
+              echo "$status_output" >&2
+              exit 1
+            }
+            [[ "$status_output" == completed ]] || continue
+            delete_output=$(gh api --method DELETE --silent "repos/$GITHUB_REPOSITORY/actions/runs/$id" 2>&1) || {
+              if grep -qiE 'Not Found|HTTP 404' <<< "$delete_output"; then
+                echo "Old Build run $id was already removed; skipping"
+                continue
+              fi
+              echo "$delete_output" >&2
+              exit 1
+            }
             echo "Deleted old Build run $id"
             sleep 1
           done < "$RUNNER_TEMP/old-build-runs.txt"
