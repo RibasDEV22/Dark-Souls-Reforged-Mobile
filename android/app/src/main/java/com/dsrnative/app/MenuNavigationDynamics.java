@@ -62,9 +62,9 @@ final class MenuNavigationDynamics {
     }
     void move(float x,float y,long now){
         if(!touching)return;
-        float dx=(x-lastX)*DISTANCE_SCALE,dy=-(y-lastY)*DISTANCE_SCALE; // vertical lists follow natural finger direction
+        float dx=(x-lastX)*DISTANCE_SCALE,dy=(y-lastY)*DISTANCE_SCALE; // Android touch Y grows downward; follow the finger
         if(axis==0){
-            float sx=(x-originX)*DISTANCE_SCALE,sy=-(y-originY)*DISTANCE_SCALE;
+            float sx=(x-originX)*DISTANCE_SCALE,sy=(y-originY)*DISTANCE_SCALE;
             if(Math.max(Math.abs(sx),Math.abs(sy))<slop()){lastX=x;lastY=y;return;}
             axis=profile==TABS?1:(Math.abs(sx)>=Math.abs(sy)?1:2);
             dx=sx;dy=sy;
