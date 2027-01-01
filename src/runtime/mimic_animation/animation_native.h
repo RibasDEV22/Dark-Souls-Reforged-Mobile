@@ -44,6 +44,12 @@ extern std::atomic<unsigned> netTriggerContinuations,netTriggerHandoffDeferred;
 extern std::atomic<unsigned> netUpperPoseRestored,netCriticalHandleSamples,netCriticalFallbackSamples,netCriticalPlayed;
 extern std::atomic<int32_t> netLastCriticalId;
 extern std::array<network_animation::TriggerIds,kNetPeers> remoteTriggerIds;
+struct NativeActionCommand {
+    int id=-1;
+    uint64_t serial=0;
+    std::chrono::steady_clock::time_point at{};
+};
+NativeActionCommand ReadNativeActionCommand(int layer,uintptr_t sourceSlots);
 extern thread_local bool networkPlay;
 extern std::atomic<unsigned> netAnimSamples,netAnimFallbackSamples,netAnimUnavailable,netAnimRejected;
 extern std::atomic<unsigned> netPhaseCorrections,netAnimRestarts,netAnimSuppressed,netAnimSlotChanges;

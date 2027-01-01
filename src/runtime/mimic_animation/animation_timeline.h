@@ -11,7 +11,7 @@ struct InstanceId {
         actionToken_=loopToken_=0;actionTime_=0.f;leftAction_=false;
         // Preserve sequence across actor/map changes for remote deduplication.
     }
-    int Observe(int id,int slot,int raw,int state,float time,bool loop){
+    int Observe(int id,int slot,int raw,int state,float time,bool loop,bool explicitCommand=false){
         if(id<0||slot<0||slot>28||state<0||!std::isfinite(time)||time<0.f)return -1;
         if(loop){
             leftAction_=true;
@@ -25,7 +25,7 @@ struct InstanceId {
             dsr::player_mimic::hybrid_animation::ActionRestart(state>=0&&state<3,
             actionState_>=3,slot==actionSlot_&&raw!=actionRaw_,leftAction_,actionTime_,time));
         leftAction_=false;
-        const bool newAction=id!=actionId_||restart;
+        const bool newAction=id!=actionId_||restart||explicitCommand;
         if(newAction)actionToken_=NextToken();
         if(newAction||slot==actionSlot_||time>=actionTime_){
             actionId_=id;actionSlot_=slot;actionRaw_=raw;actionState_=state;

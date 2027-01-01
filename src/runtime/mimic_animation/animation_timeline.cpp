@@ -112,10 +112,12 @@ void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState
         static std::array<Timeline,2> previous{};
         static std::array<Clock::time_point,2> previousAt{};
         static std::array<float,2> rates{-1.f,-1.f};
+        static std::array<uint64_t,2> previousCommandSerial{};
         static std::array<network_animation::InstanceId,2> instances{};
         const auto sampleAt=Clock::now();
         if(previousActor!=local||previousSlots!=ss||previousEpoch!=epoch||previousMap!=map){
-            previousActor=local;previousSlots=ss;previousEpoch=epoch;previousMap=map;previous={};previousAt={};rates.fill(-1.f);
+            previousActor=local;previousSlots=ss;previousEpoch=epoch;previousMap=map;
+            previous={};previousAt={};rates.fill(-1.f);previousCommandSerial.fill(0);
             for(auto& instance:instances)instance.ResetTracks();
         }
         // Resolve both normal layer handles first; special paired actions
@@ -196,7 +198,23 @@ void CaptureSnapshot(const Runtime& rt,const Heap& heap,uintptr_t local,NetState
             const auto& old=previous[layer];
             const float dt=std::chrono::duration<float>(sampleAt-previousAt[layer]).count();
             float rate=-1;
-            const int logical=instances[layer].Observe(t.id,t.slot,t.token,t.state,t.time,t.loop);
+            bool explicitCommand=false;
+            const auto command=ReadNativeActionCommand(layer,ss);
+            if(command.serial!=previousCommandSerial[size_t(layer)]){
+                const auto commandAge=std::chrono::duration_cast<std::chrono::milliseconds>(
+                    sampleAt-command.at).count();
+                const bool commandMatches=command.id>=0&&command.id==request&&request==t.id&&
+                    slot==(layer==0?0:14)&&!requestedLoop&&!t.loop&&t.state>=1&&t.state<3&&
+                    commandAge>=0&&commandAge<=350&&
+                    std::abs(double(commandAge)-double(t.time)*1000.0)<=85.0;
+                if(commandMatches){
+                    explicitCommand=true;
+                    previousCommandSerial[size_t(layer)]=command.serial;
+                }else if(command.serial==0||commandAge<0||commandAge>350){
+                    previousCommandSerial[size_t(layer)]=command.serial;
+                }
+            }
+            const int logical=instances[layer].Observe(t.id,t.slot,t.token,t.state,t.time,t.loop,explicitCommand);
             if(logical<0)continue;
             if(old.id==t.id&&old.token==logical&&old.slot==t.slot&&old.loop==t.loop&&dt>=.015f&&dt<=.25f){
                 float delta=t.time-old.time;

@@ -62,10 +62,12 @@ struct CommandEvidence {
     int id=-1,kind=0,blend=100,rate=0;
     Clock::time_point at{};
     int claimedToken=-1;
+    uint64_t serial=0;
 };
 std::atomic<uintptr_t> actionSourceSlots{0};
 std::mutex actionCaptureMutex;
 std::array<CommandEvidence,2> actionCommands{};
+std::array<uint64_t,2> actionCommandSerial{};
 struct JournalEntry {ActionEvent event{};Clock::time_point at{};};
 std::array<JournalEntry,kActionEventCount> actionJournal{};
 uintptr_t actionActor=0;uint32_t actionMap=0;unsigned actionEpoch=0;
@@ -79,13 +81,22 @@ void CaptureNetworkCommand(uintptr_t slots,int id,int slot,int flag,int variant,
     std::unique_lock lock(actionCaptureMutex,std::try_to_lock);
     if(!lock){++richMissed;return;}
     if(slots!=actionSourceSlots.load())return;
-    actionCommands[slot==0?0:1]={id,kind,int(std::round(blend*1000.f)),int(std::round(rate*1000.f)),Clock::now()};
+    const size_t layer=slot==0?0u:1u;
+    actionCommands[layer]={id,kind,int(std::round(blend*1000.f)),int(std::round(rate*1000.f)),
+        Clock::now(),-1,++actionCommandSerial[layer]};
     ++richCapture;
 }
 }
 void ResetNetworkActions(){
     actionSourceSlots=0;actionActor=0;actionMap=0;actionEpoch=0;actionJournal={};
-    std::lock_guard lock(actionCaptureMutex);actionCommands={};
+    std::lock_guard lock(actionCaptureMutex);actionCommands={};actionCommandSerial={};
+}
+NativeActionCommand ReadNativeActionCommand(int layer,uintptr_t sourceSlots){
+    if(layer<0||layer>1||!sourceSlots||sourceSlots!=actionSourceSlots.load(std::memory_order_acquire))return {};
+    std::unique_lock lock(actionCaptureMutex,std::try_to_lock);
+    if(!lock)return {};
+    const auto& command=actionCommands[size_t(layer)];
+    return {command.id,command.serial,command.at};
 }
 void ObserveNetworkActions(const Heap& heap,uintptr_t local,uint32_t map,unsigned epoch,const NetState& v,Clock::time_point now){
     using namespace network_animation;

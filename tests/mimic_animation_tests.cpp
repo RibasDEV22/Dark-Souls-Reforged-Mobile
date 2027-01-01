@@ -863,6 +863,11 @@ int main(){
     const int again=repeated.Observe(300,0,43,2,.65f,false);
     CHECK(again==second);
     CHECK(repeated.Observe(300,0,43,2,.02f,false)!=second);
+    InstanceId commandRestart;
+    const int commandFirst=commandRestart.Observe(400,0,55,2,.02f,false);
+    const int commandSecond=commandRestart.Observe(400,0,55,2,.03f,false,true);
+    CHECK(commandSecond!=commandFirst);
+    CHECK(commandRestart.Observe(400,0,55,2,.04f,false)==commandSecond);
     InstanceId mirrored;
     const int mirroredToken=mirrored.Observe(300,0,40,2,.55f,false);
     CHECK(mirrored.Observe(300,14,41,2,.03f,false)==mirroredToken);
