@@ -62,8 +62,10 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 }
                 return;
             }
-            if(!network_animation::SameMissingLoopTarget(n.layerId[l],n.layerSlot[l],id,slot))
-                n.layerMissing[l]={};n.layerPendingSince[l]={};
+            if(!network_animation::SameMissingLoopTarget(n.layerId[l],n.layerSlot[l],id,slot)){
+                n.layerMissing[l]={};
+                n.layerPendingSince[l]={};
+            }
             if(network_animation::LoopBlocked(actionMask,slot)){
                 n.layerMissing[l]={};n.layerPendingSince[l]={};return;
             }
