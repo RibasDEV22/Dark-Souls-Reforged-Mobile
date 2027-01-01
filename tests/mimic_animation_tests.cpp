@@ -751,7 +751,7 @@ int main(){
     CHECK(NativeTickGraceMs(17)==51);
     CHECK(NativeTickGraceMs(33)==99);
     CHECK(NativeTickGraceMs(60)==180);
-    CHECK(NativeTickGraceMs(100)==200);
+    CHECK(NativeTickGraceMs(100)==300); // three measured 100 ms peer periods
     CHECK(BlendNativeTickInterval(0,33)==33);
     CHECK(BlendNativeTickInterval(33,37)==34);
     CHECK(BlendNativeTickInterval(33,3)==33);
