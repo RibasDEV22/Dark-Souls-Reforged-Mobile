@@ -13309,8 +13309,8 @@ uint32_t qn = 0;
             if (render_trace_.Active()) render_trace_.Event("enhanced_depth native_disabled state=" + std::to_string(native_state), true);
             return nullptr;
         }
-        constexpr float focus[] = {0.035f, 0.018f, 0.008f};
-        const float q = focus[std::clamp(dsr::GetRuntime().config.enhanced_dof_focus, 0, 2)];
+        // Fixed close focus plane. No runtime/UI preset can move it.
+        constexpr float q = 0.035f;
         uint32_t half_push[19]={active,FloatBits(1.0f/w),FloatBits(1.0f/h),FloatBits(1.0f/src.width),FloatBits(1.0f/src.height),FloatBits(q),nf.valid,
             FloatBits(nf.clip_near),FloatBits(nf.clip_far),FloatBits(nf.far_begin),FloatBits(nf.far_end),FloatBits(nf.far_strength),
             FloatBits(nf.near_begin),FloatBits(nf.near_end),FloatBits(nf.near_strength),FloatBits(nf.ao_radius),FloatBits(nf.ao_bias),FloatBits(nf.ao_power),FloatBits(float(std::clamp(dsr::GetRuntime().config.enhanced_ao_intensity,0,200))*0.01f)};
