@@ -57,7 +57,11 @@ void ClearAnimation() {
 // command evidence under a nonblocking lock. Scope is reset on map/actor/epoch.
 namespace {
 using namespace network_animation;
-struct CommandEvidence {int id=-1,kind=0,blend=100,rate=0;Clock::time_point at{};};
+struct CommandEvidence {
+    int id=-1,kind=0,blend=100,rate=0;
+    Clock::time_point at{};
+    int claimedToken=-1;
+};
 std::atomic<uintptr_t> actionSourceSlots{0};
 std::mutex actionCaptureMutex;
 std::array<CommandEvidence,2> actionCommands{};
@@ -103,9 +107,18 @@ void ObserveNetworkActions(const Heap& heap,uintptr_t local,uint32_t map,unsigne
         const auto commandAge=std::chrono::duration_cast<std::chrono::milliseconds>(now-cmd.at).count();
         // Match the known start of this resolved instance, not a previous
         // command with the same animation ID or an unobserved request.
-        if(cmd.id==e[Request]&&e[Clip]==e[Request]&&commandAge>=0&&commandAge<=350&&
-           std::abs(commandAge-e[Time])<=85){
-            e[Kind]=cmd.kind;e[Blend]=cmd.blend;e[Rate]=cmd.rate;
+        if(cmd.id==e[Request]&&cmd.claimedToken<0&&e[Clip]==e[Request]&&
+           commandAge>=0&&commandAge<=350&&std::abs(commandAge-e[Time])<=85){
+            // Command parameters belong to one observed action instance.
+            // A repeated attack may reuse the same clip ID and slot, so the
+            // timestamp match alone must never lend old parameters to its
+            // successor. Claim only the exact command record we inspected.
+            std::unique_lock lock(actionCaptureMutex,std::try_to_lock);
+            auto& current=actionCommands[size_t(l)];
+            if(lock&&current.at==cmd.at&&current.id==cmd.id&&current.claimedToken<0){
+                current.claimedToken=e[Token];
+                e[Kind]=cmd.kind;e[Blend]=cmd.blend;e[Rate]=cmd.rate;
+            }
         }
         bool existing=false;
         for(auto& row:actionJournal)if(row.at!=Clock::time_point{}&&row.event[Layer]==l&&row.event[Token]==e[Token]){
