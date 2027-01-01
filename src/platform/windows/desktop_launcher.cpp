@@ -29,7 +29,6 @@ const Option options[]={
     {L"Post-processing",L"Enhanced ambient occlusion","enhanced_ao","1",onoff},
     {L"Post-processing",L"AO intensity","enhanced_ao_intensity","100",{{L"50%","50"},{L"75%","75"},{L"100%","100"},{L"125%","125"},{L"150%","150"},{L"200%","200"}}},
     {L"Post-processing",L"Enhanced depth of field","enhanced_dof","1",onoff},
-    {L"Post-processing",L"Depth of field focus","enhanced_dof_focus","1",{{L"Near","0"},{L"Medium","1"},{L"Far","2"}}},
     {L"Post-processing",L"Enhanced bloom","enhanced_bloom","1",onoff},
     {L"Post-processing",L"Enhanced motion blur","enhanced_motion_blur","1",qualities},
     {L"Post-processing",L"Enhanced color grading","enhanced_grade","1",onoff},
