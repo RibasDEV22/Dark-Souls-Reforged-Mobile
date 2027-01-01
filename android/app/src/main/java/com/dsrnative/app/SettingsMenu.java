@@ -942,8 +942,6 @@ public final class SettingsMenu {
                 new String[]{"0","25","50","75","100","125","150","175","200"},
                 new String[]{"0%","25%","50%","75%","100%","125%","150%","175%","200%"}, "100");
         toggle("enhanced_dof", Strings.t("enhanced_dof_t"), Strings.t("enhanced_dof_n") + " " + Strings.t("graphics_live_note"), "1", "0", "1");
-        choice("enhanced_dof_focus", Strings.t("enhanced_dof_focus_t"), Strings.t("enhanced_dof_focus_n") + " " + Strings.t("graphics_live_note"),
-                new String[]{"0","1","2"}, new String[]{Strings.t("enhanced_focus_near"),Strings.t("enhanced_focus_mid"),Strings.t("enhanced_focus_far")}, "1");
         choice("enhanced_motion_blur", Strings.t("enhanced_motion_blur_t"), Strings.t("enhanced_motion_blur_n") + " " + Strings.t("graphics_live_note"),
                 new String[]{"0","1","2","3"}, new String[]{Strings.t("off"),Strings.t("shq_low"),Strings.t("shq_med"),Strings.t("shq_high")}, "1");
         section("Enhanced Phantom");
@@ -2298,7 +2296,6 @@ public final class SettingsMenu {
             case "enhanced_ao":
             case "enhanced_ao_intensity":
             case "enhanced_dof":
-            case "enhanced_dof_focus":
             case "esr_quality":
             case "esr_sharpness":
             case "esr_aa":
