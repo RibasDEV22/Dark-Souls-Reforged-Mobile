@@ -11,6 +11,15 @@ namespace dsr::network_animation {
 constexpr bool PlaybackSampleUsable(int64_t ageMs){return ageMs>=0&&ageMs<=1200;}
 constexpr bool ActionSampleUsable(int64_t ageMs){return ageMs>=0&&ageMs<=300;}
 constexpr bool ExplicitSlotRepeat(int mask,int slot){return mask>=0&&slot>=0&&slot<=28&&(static_cast<uint32_t>(mask)&(1u<<slot));}
+constexpr int SourceHandoffRepeatSlot(int selected,int canonical,int selectedId,
+                                      int canonicalId,int previousRequest,int repeatMask){
+    const auto eligible=[&](int slot,int id){
+        return id>=0&&id!=previousRequest&&ExplicitSlotRepeat(repeatMask,slot);
+    };
+    if(eligible(selected,selectedId))return selected;
+    if(eligible(canonical,canonicalId))return canonical;
+    return -1;
+}
 // Locomotion is a persistent behavior even if the transient raw-slot
 // repeat bit is cleared while the engine rebuilds its clip.
 constexpr bool LocomotionRepeat(int id,int slot,int locomotion){

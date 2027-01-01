@@ -69,6 +69,14 @@ constexpr bool MimicManualGraphOwnershipTests(){
         !mimic_recovery::IsManualGraphTick(0x1000,0);
 }
 static_assert(MimicManualGraphOwnershipTests());
+constexpr bool MimicSourceHandoffSlotTests(){
+    return mimic_recovery::SourceHandoffRepeatSlot(12,0,9000,3000,9000,(1<<12)|(1<<0))==0&&
+        mimic_recovery::SourceHandoffRepeatSlot(12,0,3000,9000,9000,(1<<12)|(1<<0))==12&&
+        mimic_recovery::SourceHandoffRepeatSlot(12,0,9000,9000,9000,(1<<12)|(1<<0))==-1&&
+        mimic_recovery::SourceHandoffRepeatSlot(12,0,3000,9000,9000,0)==-1&&
+        mimic_recovery::SourceHandoffRepeatSlot(29,0,3000,9000,9000,(1<<0))==0;
+}
+static_assert(MimicSourceHandoffSlotTests());
 constexpr bool MimicSourceContinuousHandoffTests(){
     return mimic_recovery::SourceContinuousHandoff(9000,3000,true,false)&&
         !mimic_recovery::SourceContinuousHandoff(9000,9000,true,false)&&

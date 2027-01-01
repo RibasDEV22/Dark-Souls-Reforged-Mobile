@@ -1062,9 +1062,10 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const int iw=l==0?108:111,b=l==0?113:118,canonical=l==0?0:14;
             const bool timed=snapshot[b]>=0&&snapshot[b+3]>=0;
             const int selected=snapshot[iw+1];
-            const auto repeatAt=[&](int s){
-                return s>=0&&s<=28&&snapshot[8+s]>=0&&ExplicitSlotRepeat(hints[0],s);
-            };
+            const int selectedRaw=selected>=0&&selected<=28?snapshot[8+selected]:-1;
+            const int canonicalRaw=snapshot[8+canonical];
+            const int repeatSlot=network_animation::SourceHandoffRepeatSlot(
+                selected,canonical,selectedRaw,canonicalRaw,claim.requested,hints[0]);
             if(timed&&!(snapshot[b+3]&1)&&snapshot[iw]>=0){
                 const bool sourceEnded=SourceTriggerEndedAt(
                     snapshot[b],snapshot[b+1],snapshot[b+3]/2,snapshot[b+2],age);
@@ -1072,13 +1073,13 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 const bool sourceActionStillOwns=snapshot[iw]==claim.id?
                     !sourceEnded:SourceActionOpen(
                         snapshot[b],snapshot[b+1],snapshot[b+3]/2,snapshot[b+2],age);
-                const int raw=selected>=0&&selected<=28?snapshot[8+selected]:-1;
+                const int raw=repeatSlot>=0?snapshot[8+repeatSlot]:-1;
                 if(SourceContinuousHandoff(claim.requested,raw,
-                    repeatAt(selected),sourceActionStillOwns))return true;
+                    repeatSlot>=0,sourceActionStillOwns))return true;
                 continue; // a different still-open source action retains ownership
             }
-            if((timed&&(snapshot[b+3]&1)&&snapshot[iw]>=0&&repeatAt(selected))||
-               (!timed&&repeatAt(canonical)&&snapshot[8+canonical]!=claim.requested))return true;
+            if((timed&&(snapshot[b+3]&1)&&snapshot[iw]>=0&&repeatSlot>=0)||
+               (!timed&&repeatSlot==canonical))return true;
         }
         return false;
     };
