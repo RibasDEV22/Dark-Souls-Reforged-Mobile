@@ -23,6 +23,8 @@ struct RemoteAnimationProbe {
 };
 std::array<RemoteAnimationProbe,kNetPeers> remoteAnimationProbes{};
 std::mutex remoteAnimationProbeMutex;
+// Frame-thread throttle kept outside RemoteState so playback resets cannot erase it.
+std::array<Clock::time_point,kNetPeers> remoteAnimationProbeNext{};
 void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,size_t index,
                                 const RemoteState& state,const NetState& snapshot,int64_t age,
                                 uint32_t actionMask,Clock::time_point now,bool passive){
@@ -571,8 +573,8 @@ void TickPassiveRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintpt
     SuspendRemote(index);
     const auto graph=BindRemoteGraph(rt,heap,local,entity,index,n);
     if(!graph)return; // local recipient recovery is owned exclusively by TickNetwork
-    if(now>=n.nextGraphLog){
-        n.nextGraphLog=now+std::chrono::milliseconds(250);
+    if(now>=remoteAnimationProbeNext[index]){
+        remoteAnimationProbeNext[index]=now+std::chrono::milliseconds(250);
         const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-sampled).count();
         RecordRemoteAnimationProbe(heap,entity,graph.dc,index,n,rawSnapshot,age,
             remoteActionMask[index].load(),now,true);
@@ -686,8 +688,8 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(now-sampled).count();
     // Diagnostics are independent from the movement presentation clock.
     // This captures source intent and destination graph state without writes.
-    if(now>=n.nextGraphLog){
-        n.nextGraphLog=now+std::chrono::milliseconds(250);
+    if(now>=remoteAnimationProbeNext[index]){
+        remoteAnimationProbeNext[index]=now+std::chrono::milliseconds(250);
         RecordRemoteAnimationProbe(heap,entity,graph.dc,index,n,snapshot,age,
             remoteActionMask[index].load(),now,false);
     }
