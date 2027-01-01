@@ -1061,15 +1061,21 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             if(claim.sourceLayer>=0?claim.sourceLayer!=l:(n.layerSlot[l]!=slot&&!mirrored))continue;
             const int iw=l==0?108:111,b=l==0?113:118,canonical=l==0?0:14;
             const bool timed=snapshot[b]>=0&&snapshot[b+3]>=0;
-            if(timed&&!(snapshot[b+3]&1)&&snapshot[iw]>=0){
-                if(snapshot[iw]==claim.id&&SourceTriggerEndedAt(
-                    snapshot[b],snapshot[b+1],snapshot[b+3]/2,snapshot[b+2],age))return true;
-                continue; // another active action is not evidence of a bool
-            }
-            const int selected=snapshot[iw+1];
             const auto repeatAt=[&](int s){
                 return s>=0&&s<=28&&snapshot[8+s]>=0&&ExplicitSlotRepeat(hints[0],s);
             };
+            if(timed&&!(snapshot[b+3]&1)&&snapshot[iw]>=0){
+                const bool sourceEnded=SourceTriggerEndedAt(
+                    snapshot[b],snapshot[b+1],snapshot[b+3]/2,snapshot[b+2],age);
+                if(snapshot[iw]==claim.id&&sourceEnded)return true;
+                const bool sourceActionStillOwns=snapshot[iw]==claim.id?
+                    !sourceEnded:SourceActionOpen(
+                        snapshot[b],snapshot[b+1],snapshot[b+3]/2,snapshot[b+2],age);
+                const int raw=selected>=0&&selected<=28?snapshot[8+selected]:-1;
+                if(SourceContinuousHandoff(claim.requested,raw,
+                    repeatAt(selected),sourceActionStillOwns))return true;
+                continue; // a different still-open source action retains ownership
+            }
             if((timed&&(snapshot[b+3]&1)&&snapshot[iw]>=0&&repeatAt(selected))||
                (!timed&&repeatAt(canonical)&&snapshot[8+canonical]!=claim.requested))return true;
         }

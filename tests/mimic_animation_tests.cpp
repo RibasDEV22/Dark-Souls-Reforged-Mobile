@@ -69,6 +69,15 @@ constexpr bool MimicManualGraphOwnershipTests(){
         !mimic_recovery::IsManualGraphTick(0x1000,0);
 }
 static_assert(MimicManualGraphOwnershipTests());
+constexpr bool MimicSourceContinuousHandoffTests(){
+    return mimic_recovery::SourceContinuousHandoff(9000,3000,true,false)&&
+        !mimic_recovery::SourceContinuousHandoff(9000,9000,true,false)&&
+        !mimic_recovery::SourceContinuousHandoff(9000,3000,false,false)&&
+        !mimic_recovery::SourceContinuousHandoff(9000,3000,true,true)&&
+        !mimic_recovery::SourceContinuousHandoff(-1,3000,true,false)&&
+        !mimic_recovery::SourceContinuousHandoff(9000,-1,true,false);
+}
+static_assert(MimicSourceContinuousHandoffTests());
 constexpr bool MimicAnimationRecoveryPolicyTests(){
     constexpr std::array<int32_t,3> empty{-1,-1,-1};
     constexpr std::array<int32_t,3> nonCanonical{-1,-1,9100};

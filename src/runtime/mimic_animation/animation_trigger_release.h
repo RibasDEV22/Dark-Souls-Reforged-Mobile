@@ -32,6 +32,14 @@ constexpr bool SourceActionOpen(int elapsed,int duration,int state,int rate,int6
     return ageMs>=0&&ageMs<=300&&elapsed>=0&&duration>35&&duration<=120000&&
         state>=0&&state<3&&SourceElapsedAt(elapsed,rate,ageMs)<duration-35;
 }
+// An explicit, different repeating source request can hand the layer back
+// to locomotion once the old timed action no longer owns that source layer.
+// Same-ID repeats and a still-open replacement action are never handoffs.
+constexpr bool SourceContinuousHandoff(int requestedClip,int repeatedClip,
+                                       bool explicitRepeat,bool sourceActionStillOwns){
+    return requestedClip>=0&&repeatedClip>=0&&repeatedClip!=requestedClip&&
+        explicitRepeat&&!sourceActionStillOwns;
+}
 // Observe a real, same-allocation clock after the source has relinquished
 // the action. A lease deadline alone cannot prove a stranded pose.
 struct TriggerProgress {
