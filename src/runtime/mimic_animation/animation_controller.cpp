@@ -625,7 +625,7 @@ void TickLocalClips(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t
     if(now>=state.nextAnim){state.nextAnim=now+std::chrono::milliseconds(50);MirrorClips(rt,heap,local,entity,state,following,now);}
 }
 void SuspendRemote(size_t index){remoteNativeLoopGrant[index]=0;remoteLease[index]=0;remoteProtected[index]=0;remoteActionMask[index]=0;}
-void DetachRemote(size_t index){remoteNativeLoopGrant[index]=0;death::ClearDeath(int(index));remoteLease[index]=0;remoteActionMask[index]=0;remoteProtected[index]=0;remoteSlots[index]=0;remoteComponents[index]=0;remoteTicks[index]=0;remoteManualTicks[index]=0;remoteLastTick[index]=0;}
+void DetachRemote(size_t index){remoteNativeLoopGrant[index]=0;death::ClearDeath(int(index));remoteLease[index]=0;remoteActionMask[index]=0;remoteProtected[index]=0;remoteSlots[index]=0;remoteComponents[index]=0;remoteTicks[index]=0;remoteManualTicks[index]=0;remoteTickIntervalMs[index]=0;remoteLastTick[index]=0;}
 RemoteState PreserveOnRetirement(const RemoteState& previous){RemoteState state;state.triggers=previous.triggers;return state;}
 void StartRemote(size_t index,RemoteState& state,bool generationChanged){
     death::ClearDeath(int(index));
@@ -656,7 +656,7 @@ RemoteGraph BindRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,u
     for(size_t other=0;other<kNetPeers;++other)if(other!=index&&ds==remoteSlots[other].load()){SuspendRemote(index);++netAnimUnavailable;return {};}
     if(remoteSlots[index].load()!=ds||remoteComponents[index].load()!=dc){
         ResetRemotePlayback(index,n,false);
-        remoteTicks[index]=0;remoteManualTicks[index]=0;remoteLastTick[index]=0;
+        remoteTicks[index]=0;remoteManualTicks[index]=0;remoteTickIntervalMs[index]=0;remoteLastTick[index]=0;
         remoteComponents[index]=dc;
         remoteSlots[index]=ds;
     }
@@ -667,7 +667,8 @@ bool AdvanceRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintp
     const auto sc=graph.sc,dc=graph.dc,ss=graph.ss,ds=graph.ds;
     const auto stamp=TickStamp(),lastTick=remoteLastTick[index].load();
     const auto sourceTick=localTicks.load(),lastManualSourceTick=n.lastManualSourceTick;
-    const auto intervalMs=localTickIntervalMs.load();
+    const int observedNativeInterval=remoteTickIntervalMs[index].load(std::memory_order_acquire);
+    const auto intervalMs=observedNativeInterval>=4?observedNativeInterval:localTickIntervalMs.load();
     auto lt=lastLocalTick.load();
     float step=nativeStep.load();
     const auto report=[&](RemoteGraphDecision reason){
@@ -1342,6 +1343,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             int id=v[iw],slot=v[iw+1];
             const bool timed=id>=0&&slot>=0&&slot<=28&&v[base]>=0;
             if(!freshAction&&l==1&&id<0&&!network_animation::IndependentUpperRepeat(v[8],v[22],hints[0])){
+                n.layerMissing[l]={};
                 const int old=n.layerSlot[l];if(old>=0&&old<=28)reserved[old]=true;
                 continue; // a filtered stale action is not an explicit pose release
             }
@@ -1362,6 +1364,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const bool ownAction=actionActive(previousSlot)||(l==0&&previousSlot==0&&
                 actionActive(14)&&n.playingTriggers[14].id==previousId);
             if(!newAction&&(ownAction||(!sourceTrigger&&network_animation::LoopBlocked(actionMask,slot)))){
+                n.layerMissing[l]={};
                 if(previousSlot>=0)reserved[previousSlot]=true;
                 if(slot>=0&&slot<=28)reserved[slot]=true;
                 continue;
@@ -1398,8 +1401,10 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const bool upperReplacement=l==1&&ending&&slot==14&&
                 network_animation::IndependentUpperRepeat(v[8],v[22],hints[0])&&
                 v[22]!=id&&slot!=n.layerSlot[0]&&!sourceBodyPair;
-            if(actionOwns&&!upperReplacement)continue;
-            if(upperReplacement&&network_animation::LoopBlocked(actionMask,slot))continue;
+            if(actionOwns&&!upperReplacement){n.layerMissing[l]={};continue;}
+            if(upperReplacement&&network_animation::LoopBlocked(actionMask,slot)){
+                n.layerMissing[l]={};continue;
+            }
             if(upperReplacement){
                 reserved[slot]=false;
                 ReplayContinuous(rt,heap,index,n,v,hints,entity,dc,ds,dp,now,l,v[22],slot,iw,

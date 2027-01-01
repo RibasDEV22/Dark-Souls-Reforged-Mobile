@@ -94,6 +94,11 @@ constexpr bool MimicAnimationRecoveryPolicyTests(){
         mimic_recovery::PlaybackCompletionEvidenceUsable(1200)&&
         !mimic_recovery::PlaybackCompletionEvidenceUsable(-1)&&
         !mimic_recovery::PlaybackCompletionEvidenceUsable(1201)&&
+        mimic_recovery::SameMissingLoopTarget(9000,0,9000,0)&&
+        !mimic_recovery::SameMissingLoopTarget(9000,0,9001,0)&&
+        !mimic_recovery::SameMissingLoopTarget(9000,0,9000,14)&&
+        !mimic_recovery::SameMissingLoopTarget(-1,-1,9000,0)&&
+        !mimic_recovery::SameMissingLoopTarget(9000,0,9000,29)&&
         !mimic_recovery::RecoverPersistentLoopForLayer(false,false,419,true)&&
         mimic_recovery::RecoverPersistentLoopForLayer(false,false,420,true)&&
         !mimic_recovery::RecoverPersistentLoopForLayer(false,true,1099,true)&&
@@ -726,11 +731,21 @@ int main(){
     CHECK(!PreferResolvedGripClip(3,20000,20000,true,true));
     CHECK(NativeTickGraceMs(17)==51);
     CHECK(NativeTickGraceMs(33)==99);
+    CHECK(NativeTickGraceMs(60)==180);
     CHECK(NativeTickGraceMs(100)==200);
+    CHECK(BlendNativeTickInterval(0,33)==33);
+    CHECK(BlendNativeTickInterval(33,37)==34);
+    CHECK(BlendNativeTickInterval(33,3)==33);
+    CHECK(BlendNativeTickInterval(33,301)==33);
+    CHECK(BlendNativeTickInterval(500,34)==34);
     CHECK(ManualTickGate(100,80,17,0,0)==ManualTickReadiness::NoSourceTick);
     CHECK(ManualTickGate(100,80,17,3,3)==ManualTickReadiness::SourceTickAlreadyUsed);
     CHECK(ManualTickGate(100,80,17,3,2)==ManualTickReadiness::NativeTickRecent);
     CHECK(ManualTickGate(140,80,17,3,2)==ManualTickReadiness::Ready);
+    // A 33 ms peer cadence gets a 99 ms grace even when the local player
+    // ticks at 17 ms; manual advancement must not race a healthy peer tick.
+    CHECK(ManualTickGate(140,80,33,3,2)==ManualTickReadiness::NativeTickRecent);
+    CHECK(ManualTickGate(180,80,33,3,2)==ManualTickReadiness::Ready);
     CHECK(ManualTickGate(100,0,17,3,2)==ManualTickReadiness::Ready);
     CHECK(!NeedsManualTick(100,80,17,3,2));
     CHECK(NeedsManualTick(140,80,17,3,2));

@@ -43,6 +43,12 @@ constexpr bool RecoverPersistentLoopForLayer(bool live,bool pendingOrAllocated,
 constexpr int64_t PersistentLoopRetryDelayMs(bool baseLayer){
     return baseLayer?450:750;
 }
+// A missing-track timer belongs to one exact continuous request. Never carry
+// elapsed absence across a different clip or slot.
+constexpr bool SameMissingLoopTarget(int ownedId,int ownedSlot,int requestedId,int requestedSlot){
+    return requestedId>=0&&requestedSlot>=0&&requestedSlot<=28&&
+        ownedId==requestedId&&ownedSlot==requestedSlot;
+}
 // The lease ends with the accepted snapshot, not an arbitrary 400 ms
 // interval shorter than the reliable 500 ms fallback channel.
 constexpr int64_t PlaybackLeaseRemaining(int64_t ageMs){
@@ -132,6 +138,13 @@ constexpr bool PreferResolvedGripClip(int grip,int resolved,int requested,bool t
 // after a single remote tick. Never request two manual updates for one tick.
 constexpr int NativeTickGraceMs(int intervalMs){
     return std::clamp(intervalMs*3,50,200);
+}
+// Ignore implausible intervals and smooth per-peer cadence so manual graph
+// recovery waits for three observed native periods, not three local periods.
+constexpr int BlendNativeTickInterval(int previousMs,int observedMs){
+    if(observedMs<4||observedMs>300)return previousMs>=4&&previousMs<=300?previousMs:0;
+    const int previous=previousMs>=4&&previousMs<=300?previousMs:0;
+    return previous?((previous*3+observedMs+2)/4):observedMs;
 }
 constexpr bool IsManualGraphTick(uintptr_t consumedSlots,uintptr_t manualSlots){
     return consumedSlots!=0&&consumedSlots==manualSlots;

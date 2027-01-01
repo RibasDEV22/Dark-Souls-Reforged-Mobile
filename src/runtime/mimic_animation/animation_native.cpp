@@ -26,6 +26,7 @@ std::mutex animationMutex;
 std::deque<AnimationCommand> animationQueue;
 std::array<std::atomic<uintptr_t>,kNetPeers> remoteSlots{},remoteComponents{};
 std::array<std::atomic<unsigned>,kNetPeers> remoteTicks{},remoteManualTicks{};
+std::array<std::atomic<int>,kNetPeers> remoteTickIntervalMs{};
 // Only the exact slot table being manually advanced is marked; unrelated native
 // consumers (including nested work on this thread) remain visible to the watchdog.
 thread_local uintptr_t remoteManualSlots=0;
@@ -382,7 +383,20 @@ void ConsumeSlotsHook(uintptr_t slots,float step){
             // Count the actual slot-consumer call reached by a manual
             // component update separately from ordinary engine-driven ticks.
             if(network_animation::IsManualGraphTick(slots,remoteManualSlots))++remoteManualTicks[i];
-            else {++remoteTicks[i];remoteLastTick[i]=TickStamp();}
+            else {
+                const auto stamp=TickStamp();
+                const auto previous=remoteLastTick[i].exchange(stamp,std::memory_order_acq_rel);
+                if(previous>0){
+                    const auto interval=stamp-previous;
+                    if(interval>=4&&interval<=300){
+                        const int old=remoteTickIntervalMs[i].load(std::memory_order_relaxed);
+                        remoteTickIntervalMs[i].store(
+                            network_animation::BlendNativeTickInterval(old,int(interval)),
+                            std::memory_order_release);
+                    }
+                }
+                ++remoteTicks[i];
+            }
             break;
         }
     }

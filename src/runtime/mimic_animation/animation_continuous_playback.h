@@ -49,6 +49,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 else if(id<0&&v[8]>=0&&(!triggerIds.Contains(v[8])||requestLoops(v[8],0))){id=v[8];slot=0;}
             }
             if(id<0||slot<0||slot>28){
+                n.layerMissing[l]={};
                 const int previous=n.layerSlot[l];
                 if(previous>=0&&previous<=28){
                     if(l==1&&n.layerCandidate[l].Observe(-1)&&v[8+previous]!=n.layerId[l]&&previous!=n.layerSlot[0]){
@@ -61,14 +62,20 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 }
                 return;
             }
-            if(network_animation::LoopBlocked(actionMask,slot))return;
-            if(l==1&&(slot==n.layerSlot[0]||(reserved[slot]&&!(slot==14&&independentUpper))))return;
+            if(!network_animation::SameMissingLoopTarget(n.layerId[l],n.layerSlot[l],id,slot))
+                n.layerMissing[l]={};
+            if(network_animation::LoopBlocked(actionMask,slot)){
+                n.layerMissing[l]={};return;
+            }
+            if(l==1&&(slot==n.layerSlot[0]||(reserved[slot]&&!(slot==14&&independentUpper)))){
+                n.layerMissing[l]={};return;
+            }
             reserved[slot]=true;
             if(n.layerSlot[l]>=0&&n.layerSlot[l]<=28&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l])reserved[n.layerSlot[l]]=true;
             if(fallback)loop=keepPersistentRequest||requestLoops(id,slot);
             // Continuous arbitration has no action token. Never start a
             // one-shot here, even if its ID has not reached the catalog yet.
-            if(!loop){++netTriggersIgnored;return;}
+            if(!loop){n.layerMissing[l]={};++netTriggersIgnored;return;}
             // A resolved loop can change asset IDs while its native request
             // remains unchanged. Use the stable requested key if it is valid.
             // Do not alter trigger keys or any of their replay rules.
@@ -199,7 +206,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     // layer or the same slot (actionMask was already checked
                     // by the caller, but re-check the playingTriggers edge).
                     if(n.playingTriggers[slot].id>=0&&now<n.playingTriggers[slot].deadline&&!recovery){
-                        ++netAnimSuppressed;return;
+                        n.layerMissing[l]={};++netAnimSuppressed;return;
                     }
                     if(n.layerMissing[l]==Clock::time_point{})n.layerMissing[l]=now;
                     const auto missingMs=std::chrono::duration_cast<std::chrono::milliseconds>(now-n.layerMissing[l]).count();
