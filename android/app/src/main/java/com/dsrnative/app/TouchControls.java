@@ -977,19 +977,21 @@ public final class TouchControls extends View implements InputManager.InputDevic
         placeGroupedButton(X, fcx, fcy - d, fb);
         placeGroupedButton(Y, fcx - d, fcy, fb);
 
-        float[] p = at("lock", w - 5.6f * u, h - 1.2f * u);
-        place(R3, p[0], p[1], 1.3f * u * sz("lock"), 1.3f * u * sz("lock"));
-
-        // Original legacy shoulders: two rectangular controls on each side.
+        // Combat controls follow the reference's stacked right-edge arrangement.
+        // Keep the native Switch bits: R=attack, L=defend, ZL=parry, ZR=strong attack.
         final float sw = 2.4f * u, sh = 1.1f * u;
-        p = at("zl", 1.7f * u, 1.0f * u);
+        p = at("zl", w - 1.7f * u, 1.0f * u);
         place(ZL, p[0], p[1], sw * sz("zl"), sh * sz("zl"));
-        p = at("l", 1.7f * u, 2.5f * u);
+        p = at("l", w - 1.7f * u, 2.5f * u);
         place(L, p[0], p[1], sw * sz("l"), sh * sz("l"));
-        p = at("zr", w - 1.7f * u, 1.0f * u);
+        p = at("zr", w - 1.7f * u, 4.0f * u);
         place(ZR, p[0], p[1], sw * sz("zr"), sh * sz("zr"));
-        p = at("r", w - 1.7f * u, 2.5f * u);
+        p = at("r", w - 1.7f * u, 5.5f * u);
         place(R, p[0], p[1], sw * sz("r"), sh * sz("r"));
+
+        // Lock-on moves to the lower-right, clear of the face-button cluster.
+        p = at("lock", w - 1.7f * u, h - 1.7f * u);
+        place(R3, p[0], p[1], 1.3f * u * sz("lock"), 1.3f * u * sz("lock"));
 
         p = at("minus", w / 2f - 1.3f * u, 0.9f * u);
         place(MINUS, p[0], p[1], 1.0f * u * sz("minus"), 1.0f * u * sz("minus"));
