@@ -21,6 +21,19 @@ constexpr bool RecoverPersistentLoop(bool live,bool pendingOrAllocated,int64_t m
     // Brief native timeline gaps and track recycling must not restart loops.
     return !live&&missingMs>= (pendingOrAllocated?1100:700);
 }
+constexpr int64_t PersistentLoopRecoveryDelayMs(bool baseLayer,bool pendingOrAllocated){
+    // The base body layer is the visible fallback for the whole replica.
+    // Recover it sooner after a confirmed empty track, but keep the longer
+    // allocation grace when native playback is still pending/unresolved.
+    return pendingOrAllocated?1100:(baseLayer?420:700);
+}
+constexpr bool RecoverPersistentLoopForLayer(bool live,bool pendingOrAllocated,
+                                             int64_t missingMs,bool baseLayer){
+    return !live&&missingMs>=PersistentLoopRecoveryDelayMs(baseLayer,pendingOrAllocated);
+}
+constexpr int64_t PersistentLoopRetryDelayMs(bool baseLayer){
+    return baseLayer?450:750;
+}
 // The lease ends with the accepted snapshot, not an arbitrary 400 ms
 // interval shorter than the reliable 500 ms fallback channel.
 constexpr int64_t PlaybackLeaseRemaining(int64_t ageMs){

@@ -69,6 +69,15 @@ constexpr bool MimicAnimationRecoveryPolicyTests(){
         mimic_recovery::PlaybackCompletionEvidenceUsable(1200)&&
         !mimic_recovery::PlaybackCompletionEvidenceUsable(-1)&&
         !mimic_recovery::PlaybackCompletionEvidenceUsable(1201)&&
+        !mimic_recovery::RecoverPersistentLoopForLayer(false,false,419,true)&&
+        mimic_recovery::RecoverPersistentLoopForLayer(false,false,420,true)&&
+        !mimic_recovery::RecoverPersistentLoopForLayer(false,true,1099,true)&&
+        mimic_recovery::RecoverPersistentLoopForLayer(false,true,1100,true)&&
+        !mimic_recovery::RecoverPersistentLoopForLayer(false,false,699,false)&&
+        mimic_recovery::RecoverPersistentLoopForLayer(false,false,700,false)&&
+        !mimic_recovery::RecoverPersistentLoopForLayer(true,false,2000,true)&&
+        mimic_recovery::PersistentLoopRetryDelayMs(true)==450&&
+        mimic_recovery::PersistentLoopRetryDelayMs(false)==750&&
         mimic_recovery::SourceTriggerEndedAt(750,1000,2,1000,215)&&
         !mimic_recovery::SourceTriggerEndedAt(750,1000,2,1000,214)&&
         mimic_recovery::SourceTriggerEndedAt(500,1000,2,1000,600)&&

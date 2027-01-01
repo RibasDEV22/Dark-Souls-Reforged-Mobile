@@ -205,9 +205,12 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     const auto missingMs=std::chrono::duration_cast<std::chrono::milliseconds>(now-n.layerMissing[l]).count();
                     // Longer confirmed absence + rate limit. Never restart a
                     // one-shot or a still-pending request on every sample.
-                    if(budget&&now>=n.tokenRetry[l]&&
-                       (recovery||network_animation::RecoverPersistentLoop(false,pending||unresolvedTrack,missingMs))){
-                        n.tokenRetry[l]=now+std::chrono::milliseconds(750);
+                    const bool layerRecovery=recovery||
+                        network_animation::RecoverPersistentLoopForLayer(false,
+                            pending||unresolvedTrack,missingMs,l==0);
+                    if(budget&&now>=n.tokenRetry[l]&&layerRecovery){
+                        n.tokenRetry[l]=now+std::chrono::milliseconds(
+                            network_animation::PersistentLoopRetryDelayMs(l==0));
                         --budget;
                         if(submitClip(id,slot,l,pair,true)){++netLoopRecoveries;n.layerMissing[l]={};}
                     }else if(pending||unresolvedTrack){++netAnimSuppressed;ensurePair();}
