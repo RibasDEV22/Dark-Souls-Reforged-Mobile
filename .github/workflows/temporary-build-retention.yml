@@ -24,5 +24,15 @@ jobs:
           runs=$(gh api --paginate "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?per_page=100" --jq '.workflow_runs[] | {id,created_at,status}' | jq -s 'sort_by(.created_at,.id) | reverse | .[10:] | reverse | .[] | select(.status == "completed") | .id')
           while IFS= read -r id; do
             [[ -z "$id" ]] && continue
-            gh api --method DELETE "repos/$REPO/actions/runs/$id"
+            # Another retention worker can remove this run after the listing.
+            # A 404 therefore means the desired state has already been reached.
+            output=$(gh api --method DELETE --silent "repos/$REPO/actions/runs/$id" 2>&1) || {
+              if grep -qiE 'Not Found|HTTP 404' <<< "$output"; then
+                echo "Run $id was already removed; skipping"
+                continue
+              fi
+              echo "$output" >&2
+              exit 1
+            }
+            echo "Deleted old workflow run $id"
           done <<< "$runs"
