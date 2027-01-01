@@ -1343,7 +1343,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             int id=v[iw],slot=v[iw+1];
             const bool timed=id>=0&&slot>=0&&slot<=28&&v[base]>=0;
             if(!freshAction&&l==1&&id<0&&!network_animation::IndependentUpperRepeat(v[8],v[22],hints[0])){
-                n.layerMissing[l]={};
+                n.layerMissing[l]={};n.layerPendingSince[l]={};
                 const int old=n.layerSlot[l];if(old>=0&&old<=28)reserved[old]=true;
                 continue; // a filtered stale action is not an explicit pose release
             }
@@ -1364,7 +1364,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const bool ownAction=actionActive(previousSlot)||(l==0&&previousSlot==0&&
                 actionActive(14)&&n.playingTriggers[14].id==previousId);
             if(!newAction&&(ownAction||(!sourceTrigger&&network_animation::LoopBlocked(actionMask,slot)))){
-                n.layerMissing[l]={};
+                n.layerMissing[l]={};n.layerPendingSince[l]={};
                 if(previousSlot>=0)reserved[previousSlot]=true;
                 if(slot>=0&&slot<=28)reserved[slot]=true;
                 continue;
@@ -1390,7 +1390,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                     releaseLoop(14);
                     if(n.layerSlot[1]==14&&n.layerLoop[1]){
                         n.layerId[1]=n.layerSlot[1]=-1;n.layerLoop[1]=false;
-                        n.layerCandidate[1]={};n.layerMissing[1]={};n.tokenRetry[1]={};
+                        n.layerCandidate[1]={};n.layerMissing[1]={};n.layerPendingSince[1]={};n.tokenRetry[1]={};
                     }
                 }
                 refreshActions();
@@ -1401,9 +1401,9 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             const bool upperReplacement=l==1&&ending&&slot==14&&
                 network_animation::IndependentUpperRepeat(v[8],v[22],hints[0])&&
                 v[22]!=id&&slot!=n.layerSlot[0]&&!sourceBodyPair;
-            if(actionOwns&&!upperReplacement){n.layerMissing[l]={};continue;}
+            if(actionOwns&&!upperReplacement){n.layerMissing[l]={};n.layerPendingSince[l]={};continue;}
             if(upperReplacement&&network_animation::LoopBlocked(actionMask,slot)){
-                n.layerMissing[l]={};continue;
+                n.layerMissing[l]={};n.layerPendingSince[l]={};continue;
             }
             if(upperReplacement){
                 reserved[slot]=false;
@@ -1570,7 +1570,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             if(track.loop)++netTriggerLoopsStopped;else ++netTriggerPosesReleased;
             if(abandoned&&!TimelineEnded(track,corroborated))++strandedPoseReleases;
             if(obsoleteUpper&&n.layerSlot[1]==slot&&!n.layerLoop[1]){
-                n.layerId[1]=n.layerSlot[1]=-1;n.layerCandidate[1]={};n.layerMissing[1]={};n.tokenRetry[1]={};
+                n.layerId[1]=n.layerSlot[1]=-1;n.layerCandidate[1]={};n.layerMissing[1]={};n.layerPendingSince[1]={};n.tokenRetry[1]={};
             }
         }
         // Clear only the retired action's claim, not an independently

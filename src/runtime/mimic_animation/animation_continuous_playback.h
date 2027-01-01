@@ -49,7 +49,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 else if(id<0&&v[8]>=0&&(!triggerIds.Contains(v[8])||requestLoops(v[8],0))){id=v[8];slot=0;}
             }
             if(id<0||slot<0||slot>28){
-                n.layerMissing[l]={};
+                n.layerMissing[l]={};n.layerPendingSince[l]={};
                 const int previous=n.layerSlot[l];
                 if(previous>=0&&previous<=28){
                     if(l==1&&n.layerCandidate[l].Observe(-1)&&v[8+previous]!=n.layerId[l]&&previous!=n.layerSlot[0]){
@@ -63,19 +63,19 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                 return;
             }
             if(!network_animation::SameMissingLoopTarget(n.layerId[l],n.layerSlot[l],id,slot))
-                n.layerMissing[l]={};
+                n.layerMissing[l]={};n.layerPendingSince[l]={};
             if(network_animation::LoopBlocked(actionMask,slot)){
-                n.layerMissing[l]={};return;
+                n.layerMissing[l]={};n.layerPendingSince[l]={};return;
             }
             if(l==1&&(slot==n.layerSlot[0]||(reserved[slot]&&!(slot==14&&independentUpper)))){
-                n.layerMissing[l]={};return;
+                n.layerMissing[l]={};n.layerPendingSince[l]={};return;
             }
             reserved[slot]=true;
             if(n.layerSlot[l]>=0&&n.layerSlot[l]<=28&&n.layerSlot[l]!=slot&&n.layerSlot[l]!=n.layerSlot[1-l])reserved[n.layerSlot[l]]=true;
             if(fallback)loop=keepPersistentRequest||requestLoops(id,slot);
             // Continuous arbitration has no action token. Never start a
             // one-shot here, even if its ID has not reached the catalog yet.
-            if(!loop){n.layerMissing[l]={};++netTriggersIgnored;return;}
+            if(!loop){n.layerMissing[l]={};n.layerPendingSince[l]={};++netTriggersIgnored;return;}
             // A resolved loop can change asset IDs while its native request
             // remains unchanged. Use the stable requested key if it is valid.
             // Do not alter trigger keys or any of their replay rules.
@@ -134,7 +134,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     resolved&&TimelineEnded(upper,old.sourceHandoffConfirmed||upperEnded||(sourceBodyPair&&repeatRequested)),resolved&&upper.loop,now<old.deadline))return;
                 const auto clearRetiredUpper=[&](){
                     if(n.layerSlot[1]==14&&!n.layerLoop[1]){
-                        n.layerId[1]=n.layerSlot[1]=-1;n.layerCandidate[1]={};n.layerMissing[1]={};n.tokenRetry[1]={};
+                        n.layerId[1]=n.layerSlot[1]=-1;n.layerCandidate[1]={};n.layerMissing[1]={};n.layerPendingSince[1]={};n.tokenRetry[1]={};
                     }
                     if(old.id>=0){n.playingTriggers[14]={};++netUpperPoseRestored;}
                 };
@@ -198,7 +198,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     }
                     n.clips[slot]=id;n.clipLoop[slot]=true;remoteWanted[index][slot]=id;
                     if(n.playingTriggers[slot].id>=0)n.playingTriggers[slot]={};
-                    n.layerMissing[l]={};++netAnimSuppressed;ensurePair();
+                    n.layerMissing[l]={};n.layerPendingSince[l]={};++netAnimSuppressed;ensurePair();
                     return;
                 }
                 if(loop){
@@ -206,20 +206,29 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                     // layer or the same slot (actionMask was already checked
                     // by the caller, but re-check the playingTriggers edge).
                     if(n.playingTriggers[slot].id>=0&&now<n.playingTriggers[slot].deadline&&!recovery){
-                        n.layerMissing[l]={};++netAnimSuppressed;return;
+                        n.layerMissing[l]={};n.layerPendingSince[l]={};++netAnimSuppressed;return;
                     }
-                    if(n.layerMissing[l]==Clock::time_point{})n.layerMissing[l]=now;
-                    const auto missingMs=std::chrono::duration_cast<std::chrono::milliseconds>(now-n.layerMissing[l]).count();
-                    // Longer confirmed absence + rate limit. Never restart a
-                    // one-shot or a still-pending request on every sample.
+                    // Pending/unresolved allocation time and confirmed-empty
+                    // time are separate clocks. If a request finally stops
+                    // being pending, the short empty-track delay starts then.
+                    const bool pendingOrAllocated=pending||unresolvedTrack;
+                    auto& recoverySince=pendingOrAllocated?
+                        n.layerPendingSince[l]:n.layerMissing[l];
+                    auto& inactiveSince=pendingOrAllocated?
+                        n.layerMissing[l]:n.layerPendingSince[l];
+                    inactiveSince={};
+                    if(recoverySince==Clock::time_point{})recoverySince=now;
+                    const auto missingMs=std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now-recoverySince).count();
+                    // Never restart a one-shot or a still-pending request on every sample.
                     const bool layerRecovery=recovery||
                         network_animation::RecoverPersistentLoopForLayer(false,
-                            pending||unresolvedTrack,missingMs,l==0);
+                            pendingOrAllocated,missingMs,l==0);
                     if(budget&&now>=n.tokenRetry[l]&&layerRecovery){
                         n.tokenRetry[l]=now+std::chrono::milliseconds(
                             network_animation::PersistentLoopRetryDelayMs(l==0));
                         --budget;
-                        if(submitClip(id,slot,l,pair,true)){++netLoopRecoveries;n.layerMissing[l]={};}
+                        if(submitClip(id,slot,l,pair,true)){++netLoopRecoveries;n.layerMissing[l]={};n.layerPendingSince[l]={};}
                     }else if(pending||unresolvedTrack){++netAnimSuppressed;ensurePair();}
                 }else if(pending||unresolvedTrack){++netAnimSuppressed;}
                 return;
@@ -262,7 +271,7 @@ inline void ReplayContinuous(const Runtime& rt,const Heap& heap,size_t index,Rem
                         remoteWanted[index][old]=-1;
                 }
                 n.layerId[l]=id;n.layerSlot[l]=slot;
-                n.layerLoop[l]=loop;n.layerMissing[l]={};
+                n.layerLoop[l]=loop;n.layerMissing[l]={};n.layerPendingSince[l]={};
                 if(loop){n.continuousRaw[l]=raw;
                     if(v[57]>=0&&v[57]<=3)n.continuousGrip[l]=v[57];
                     else n.continuousGrip[l]=-1;}

@@ -101,6 +101,9 @@ constexpr bool MimicAnimationRecoveryPolicyTests(){
         !mimic_recovery::SameMissingLoopTarget(9000,0,9000,29)&&
         !mimic_recovery::RecoverPersistentLoopForLayer(false,false,419,true)&&
         mimic_recovery::RecoverPersistentLoopForLayer(false,false,420,true)&&
+        mimic_recovery::PersistentLoopRecoveryDelayMs(true,true)==1100&&
+        mimic_recovery::PersistentLoopRecoveryDelayMs(true,false)==420&&
+        mimic_recovery::PersistentLoopRecoveryDelayMs(false,false)==700&&
         !mimic_recovery::RecoverPersistentLoopForLayer(false,true,1099,true)&&
         mimic_recovery::RecoverPersistentLoopForLayer(false,true,1100,true)&&
         !mimic_recovery::RecoverPersistentLoopForLayer(false,false,699,false)&&

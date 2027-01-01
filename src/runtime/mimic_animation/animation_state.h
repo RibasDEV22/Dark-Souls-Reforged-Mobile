@@ -75,7 +75,7 @@ struct RemoteState {
     std::array<network_animation::StableSlot,29> stableSlots{};
     Clock::time_point lastAnimSample{};
     std::array<network_animation::StableSlot,2> layerCandidate{};
-    std::array<Clock::time_point,2> layerMissing{};
+    std::array<Clock::time_point,2> layerMissing{},layerPendingSince{};
     std::array<bool,2> layerLoop{};
     std::array<int,2> continuousRaw{-1,-1},continuousGrip{-1,-1};
     uint64_t lastManualSourceTick=0;
