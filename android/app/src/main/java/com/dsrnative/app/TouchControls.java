@@ -326,7 +326,7 @@ public final class TouchControls extends View implements InputManager.InputDevic
             case B: return "B";
             case X: return "X";
             case Y: return "Y";
-            case L: return "L";
+            case L: return "Z";
             case R: return "R";
             case ZL: return "ZL";
             case ZR: return "ZR";
@@ -343,9 +343,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 case B: return "b";
                 case X: return "x";
                 case Y: return "y";
-                case L: return "l";
-                case R: return "r";
-                case ZL: return "zl";
+                // Prefer the action-specific artwork when the selected skin provides it.
+                // Older custom skins keep working through their original shoulder-image names.
+                case L: return sSkin.containsKey("defend") ? "defend" : "l";
+                case R: return sSkin.containsKey("attack") ? "attack" : "r";
+                case ZL: return sSkin.containsKey("parry") ? "parry" : "zl";
                 case ZR: return "zr";
                 case MINUS: return "minus";
                 case PLUS: return "plus";
@@ -977,21 +979,23 @@ public final class TouchControls extends View implements InputManager.InputDevic
         placeGroupedButton(X, fcx, fcy - d, fb);
         placeGroupedButton(Y, fcx - d, fcy, fb);
 
-        // Combat controls follow the reference's stacked right-edge arrangement.
-        // Keep the native Switch bits: R=attack, L=defend, ZL=parry, ZR=strong attack.
-        final float sw = 2.4f * u, sh = 1.1f * u;
-        float[] p = at("zl", w - 1.7f * u, 1.0f * u);
+        // Compact combat rail, matching the reference while leaving a clear gap
+        // above the face-button cluster. All four controls share one visual footprint.
+        // Keep native Switch bits: ZL=parry, L=defend, ZR=strong attack, R=normal attack.
+        final float sw = 2.2f * u, sh = 0.82f * u;
+        final float combatX = w - 1.55f * u;
+        float[] p = at("zl", combatX, 1.0f * u);
         place(ZL, p[0], p[1], sw * sz("zl"), sh * sz("zl"));
-        p = at("l", w - 1.7f * u, 2.5f * u);
+        p = at("l", combatX, 2.1f * u);
         place(L, p[0], p[1], sw * sz("l"), sh * sz("l"));
-        p = at("zr", w - 1.7f * u, 4.0f * u);
+        p = at("zr", combatX, 3.2f * u);
         place(ZR, p[0], p[1], sw * sz("zr"), sh * sz("zr"));
-        p = at("r", w - 1.7f * u, 5.5f * u);
+        p = at("r", combatX, 4.3f * u);
         place(R, p[0], p[1], sw * sz("r"), sh * sz("r"));
 
-        // Lock-on moves to the lower-right, clear of the face-button cluster.
-        p = at("lock", w - 1.7f * u, h - 1.7f * u);
-        place(R3, p[0], p[1], 1.3f * u * sz("lock"), 1.3f * u * sz("lock"));
+        // Lock-on sits near the lower-right corner, separated from B and the combat rail.
+        p = at("lock", w - 1.1f * u, h - 0.85f * u);
+        place(R3, p[0], p[1], 1.05f * u * sz("lock"), 1.05f * u * sz("lock"));
 
         p = at("minus", w / 2f - 1.3f * u, 0.9f * u);
         place(MINUS, p[0], p[1], 1.0f * u * sz("minus"), 1.0f * u * sz("minus"));
