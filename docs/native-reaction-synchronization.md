@@ -150,9 +150,10 @@ The first implementation slice is now present on main:
 - When offline attack mirroring is disabled, TickOfflineBot() keeps the Mimic's native graph advancing through TickLocalPassive(), including while defense capture is active. This avoids treating disabled mirroring as permission to stop native graph updates.
 - The authorized offline player-victim Process path now opens a scoped, read-only native presentation observer. Existing verified hooks record whether Effects, Impulse and Reaction stages ran; a newly observed critical track is captured when the current observer can identify one.
 - A per-contact diagnostic log reports the native stage mask and any captured reaction clip/slot/token.
+- A read-only snapshot now samples all 29 native animation slots before and after the hit pipeline. It reports newly started/replaced tracks and same-clip restarts when the native token or playback clock demonstrates a new occurrence.
 - Static policy assertions cover which authority types may enter native presentation observation.
 
-This slice does not force a clip, widen the attack whitelist, change HP/damage authority, or modify the network protocol. A Reaction stage call is evidence that the native reaction routine ran, not proof that a complete visible reaction track advanced. Build validation and in-game observation are still pending.
+The first diagnostic slice passed an ARM64 release build through GitLab, including native C++ compilation and APK signature/alignment checks. The all-29-slot snapshot was committed afterward and is awaiting its own build result. This work does not force a clip, widen the attack whitelist, change HP/damage authority, or modify the network protocol. A Reaction stage call is evidence that the native reaction routine ran; a new resolved track is stronger evidence of playback, but device testing is still required to confirm visible pose progression.
 
 ## 10. Open questions
 
