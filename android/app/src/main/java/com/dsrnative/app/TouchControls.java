@@ -747,10 +747,11 @@ public final class TouchControls extends View implements InputManager.InputDevic
         mText.setTextAlign(Paint.Align.CENTER);
         mText.setFakeBoldText(true);
         // Preserve the original DSRM control identities and editor groups.
-        mButtons.add(new Button("", A, true, "a"));
-        mButtons.add(new Button("", B, true, "b"));
-        mButtons.add(new Button("", X, true, "x"));
-        mButtons.add(new Button("", Y, true, "y"));
+        // Keep the original legacy labels as a fallback when a skin image is unavailable.
+        mButtons.add(new Button("A", A, true, "a"));
+        mButtons.add(new Button("B", B, true, "b"));
+        mButtons.add(new Button("X", X, true, "x"));
+        mButtons.add(new Button("Y", Y, true, "y"));
         mButtons.add(new Button("", L, false, "l"));
         mButtons.add(new Button("", ZL, false, "zl"));
         mButtons.add(new Button("", R, false, "r"));
