@@ -36,6 +36,10 @@ struct NativeContactKey {
     }
 };
 constexpr bool OnlineHit(HitAuthority a){return a==HitAuthority::Host||a==HitAuthority::Client;}
+// Observe native presentation for authorized online hits and registered offline player actors.
+constexpr bool ObserveNativePresentation(HitAuthority authority,bool playerContact){
+    return playerContact&&(OnlineHit(authority)||authority==HitAuthority::Offline);
+}
 constexpr uintptr_t NativeHitMode(uintptr_t mode,HitAuthority authority){
     return (authority==HitAuthority::None||authority==HitAuthority::Blocked)?mode:mode&~uintptr_t(1);
 }
