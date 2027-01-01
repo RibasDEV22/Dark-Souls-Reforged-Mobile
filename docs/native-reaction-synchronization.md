@@ -1,6 +1,6 @@
 # Native Reaction Synchronization
 
-**Status: initial diagnostic foundation and all-slot observer committed; ARM64 release build passed. Runtime validation and full reaction synchronization remain pending.**
+**Status: initial diagnostic foundation and all-slot observer committed; ARM64 release build and extended host regression suite passed. Runtime validation and full reaction synchronization remain pending.**
 
 ## 1. Goal
 
@@ -154,7 +154,7 @@ The first implementation slice is now present on main:
 - Static policy assertions cover which authority types may enter native presentation observation.
 - The animation policy suite now exercises valid tracks, replacements, same-clip restarts, state-start transitions, loop changes and invalid slot/token rejection.
 
-The initial diagnostic slice and the all-29-slot snapshot both passed an ARM64 release build through GitLab, including native C++ compilation and APK signature/alignment checks. The resulting APK was approximately 24 MB. A GitHub Actions full-regression run was also queued by the test commit. This work does not force a clip, widen the attack whitelist, change HP/damage authority, or modify the network protocol. A Reaction stage call is evidence that the native reaction routine ran; a new resolved track is stronger evidence of playback, but device testing is still required to confirm visible pose progression.
+The initial diagnostic slice and the all-29-slot snapshot passed an ARM64 release build through GitLab, including native C++ compilation and APK signature/alignment checks. The resulting APK was approximately 24 MB. GitHub Actions run #916 passed the extended host regression suite, including the Mimic animation policy tests and isolated Mimic combat authority tests. This work does not force a clip, widen the attack whitelist, change HP/damage authority, or modify the network protocol. A Reaction stage call is evidence that the native reaction routine ran; a new resolved track is stronger evidence of playback, but device testing is still required to confirm visible pose progression.
 
 ## 10. Open questions
 
