@@ -36,7 +36,7 @@ public final class MenuNavigationDynamicsTest {
         // A grid can follow an L-shaped gesture without replaying old rows.
         d.begin(token(3),0,0,5000);d.move(0,20,5010);
         check(d.tick(5010)==MenuNavigationDynamics.DOWN);
-        d.move(9,20,5020);d.move(18,20,5030);
+        d.move(9,20,5020);d.move(24,20,5030); // exceed the 14 dp cross-axis hysteresis
         check(d.tick(5030)==0);check(d.tick(5066)==MenuNavigationDynamics.RIGHT);
         d.cancel();
         // A reversal built out of small movements cancels forward travel.
