@@ -711,8 +711,9 @@ bool AdvanceRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintp
     if(!std::isfinite(step)||step<=0||step>2.f){report(RemoteGraphDecision::InvalidStep);return false;}
     n.lastManualSourceTick=sourceTick;
     struct RemoteManualScope {
-        RemoteManualScope(){remoteManual.store(true,std::memory_order_release);}
-        ~RemoteManualScope(){remoteManual.store(false,std::memory_order_release);}
+        const bool previous=remoteManual;
+        RemoteManualScope(){remoteManual=true;}
+        ~RemoteManualScope(){remoteManual=previous;}
     };
     {
         RemoteManualScope manualScope;
