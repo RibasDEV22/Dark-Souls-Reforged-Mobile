@@ -844,13 +844,10 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
         const int32_t stabilityBefore=incomingPvp?heap.Read<int32_t>(victim+0x398):0;
         original(incomingPvp&&OnlineHit(authority)?IncomingProcessMode(mode,admitPair):
             NativeHitMode(mode,authority));
-        if(contact.offlineObservation&&contact.feedback.Dispatched(impact::Stage::Reaction)){
-            if(contact.feedback.HasReactionTrack())
-                LOGI("MimicCombat","offline native reaction observed actor=%d clip=%d slot=%d token=%d",
-                    accepted.key,contact.feedback.reactionTrack,contact.feedback.reactionSlot,contact.feedback.reactionToken);
-            else
-                LOGI("MimicCombat","offline native reaction stage observed actor=%d; no new critical track captured",accepted.key);
-        }
+        if(contact.offlineObservation)
+            LOGI("MimicCombat","offline native impact actor=%d stages=%u reaction=%d slot=%d token=%d",
+                accepted.key,unsigned(contact.feedback.stages),contact.feedback.reactionTrack,
+                contact.feedback.reactionSlot,contact.feedback.reactionToken);
         if(incomingPvp&&OnlineHit(authority)&&!contact.impactJournaled&&!(mode&1u)&&
            heap.Contains(victim,0x4b8)){
             auto feedback=contact.feedback;
