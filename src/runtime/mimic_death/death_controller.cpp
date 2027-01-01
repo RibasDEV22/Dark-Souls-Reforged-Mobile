@@ -241,7 +241,16 @@ bool TickDeath(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t enti
                lt>0&&stamp-lt<=100&&std::isfinite(step)&&step>0.f&&step<=2.f){
                 d.lastManualSourceTick=sourceTick;
                 if(remoteIndex>=0){
-                    remoteManual=true;Call(rt,kUpdateComponent,dc,step);remoteManual=false;++netManualUpdates;
+                    struct RemoteManualScope {
+                        const uintptr_t previous=remoteManualSlots;
+                        explicit RemoteManualScope(uintptr_t slots){remoteManualSlots=slots;}
+                        ~RemoteManualScope(){remoteManualSlots=previous;}
+                    };
+                    {
+                        RemoteManualScope manualScope(ds);
+                        Call(rt,kUpdateComponent,dc,step);
+                    }
+                    ++netManualUpdates;
                 }else{
                     updateMimicSlots.store(0);Call(rt,kUpdateComponent,dc,step);updateMimicSlots.store(ds);++manualTicks;
                 }
