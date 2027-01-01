@@ -45,7 +45,7 @@ highp float dofProximity() {
 }
 // Signed circle of confusion: negative values defocus foreground, positive
 // values defocus background. The same function is used by prepare and composite.
-float signedCircleOfConfusion(highp float z, highp float proximity) {
+float signedCircleOfConfusion(highp float z) {
     highp float q=invDistance(z);
     highp float ratio=q/max(pc.focusQ,0.000001);
     // Fixed close focus plane: this far CoC uses only the captured world
