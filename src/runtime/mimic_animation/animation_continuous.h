@@ -183,7 +183,9 @@ inline LoopProgressObservation ObserveLoopProgress(bool sameClock,float previous
     if(sameClock&&dt>=0.f&&dt<.008f){result.skip=true;return result;}
     if(sameClock&&dt>=.008f&&dt<=.12f){
         float delta=currentTime-previousTime;
-        if(delta<-.05f)delta+=duration;
+        // A backward jump is a wrap only when the clock crossed the
+        // actual end-to-start boundary. Other rewinds are resets/discontinuities.
+        if(delta<-.05f&&previousTime>duration*.75f&&currentTime<duration*.25f)delta+=duration;
         if(delta>=0.f)result.measuredRate=delta/dt;
     }
     result.slowSamples=result.measuredRate>=0.f&&result.measuredRate<sourceRate*.8f?
