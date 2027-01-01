@@ -784,9 +784,8 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     // reaction/death logic; preserve all other flags and all arguments.
     const bool incomingPvp=authority!=HitAuthority::Offline&&accepted.actor==attacker&&
         heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable);
-    const bool offlinePlayerContact=authority==HitAuthority::Offline&&
+    const bool offlinePlayerContact=authority==HitAuthority::Offline&&accepted.actor==victim&&
         ObserveNativePresentation(authority,PlayerContact(rt,heap,victim,attacker));
-    const bool observeNativeContact=incomingPvp||outgoingPvp||offlinePlayerContact;
     // Capture authorized incoming contact even when the original Process
     // takes a paired/reaction branch without reaching Apply.
     if(incomingPvp)RecordIncomingContact(accepted,victim);
@@ -799,6 +798,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     // both nodes; never synthesize an action from a network receipt.
     const bool outgoingPvp=authority!=HitAuthority::Offline&&accepted.actor==victim&&
         heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable);
+    const bool observeNativeContact=incomingPvp||outgoingPvp||offlinePlayerContact;
     const auto before=outgoingPvp?heap.Read<int32_t>(victim+0x388):0;
     // The original visual mode can be promoted by NativeHitMode; observing
     // it is harmless and must not exclude an otherwise authorized contact.
