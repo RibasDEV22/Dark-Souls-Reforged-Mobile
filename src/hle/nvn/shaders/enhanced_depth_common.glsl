@@ -48,26 +48,19 @@ highp float dofProximity() {
 float signedCircleOfConfusion(highp float z, highp float proximity) {
     highp float q=invDistance(z);
     highp float ratio=q/max(pc.focusQ,0.000001);
-    // Fixed close focus: lower reciprocal depth means farther background.
-    highp float farFallback=(1.0-smoothstep(0.15,0.95,ratio))*
+    // Fixed close focus plane: this far CoC uses only the captured world
+    // depth and the DSRM-owned focusQ. Native farBegin/farEnd/farStrength,
+    // native clip distances and foreground proximity never move or weaken it.
+    highp float farFallback=(1.0-smoothstep(0.25,0.95,ratio))*
                             (1.0-smoothstep(0.025,0.075,q));
     highp float farCoc=0.0;
     highp float nearCoc=0.0;
     if(dofNative()) {
         highp float distance=dofDistance(z);
-        // Use the captured native ramp whenever the game supplies a meaningful
-        // far strength. A valid tuple can still contain zero, however; that must
-        // not collapse Enhanced DOF to foreground-only blur.
-        // Far focus is fixed by Enhanced DOF, not by regional native distance data.
-        // Treat the native CoC as the preferred signal, not as a hard gate:
-        // areas can publish a valid zero/weak far strength while the Enhanced
-        // replacement is still requested. The old 0.12 floor produced only
-        // ~3% final compositing at zero proximity, making DOF effectively invisible.
-        // Keep a visible minimum far-field response and let a stronger native
-        // CoC win unchanged.
-        highp float fallbackFar=mix(0.34*farFallback,0.85*farFallback,
-                                    clamp(proximity,0.0,1.0));
-        farCoc=fallbackFar;
+        // Fixed background CoC: deliberately independent from every native
+        // far-focus distance/strength value and from foreground proximity.
+        // Only the native near tuple below is consulted for foreground blur.
+        farCoc=farFallback;
 
         // Preserve the guest near tuple when present. The bounded close-surface
         // ramp supplements it when the guest reports zero near strength, while
@@ -86,12 +79,12 @@ float signedCircleOfConfusion(highp float z, highp float proximity) {
     } else {
         // Projection-independent fallback when native camera parameters cannot
         // be validated. Keep the focus plane and protect the extreme near plane.
-        farCoc=mix(0.34*farFallback,0.85*farFallback,clamp(proximity,0.0,1.0));
+        farCoc=farFallback;
         highp float nearFallback=smoothstep(1.15,2.25,ratio)*
                                  (1.0-smoothstep(0.82,0.99,q));
         nearCoc=0.24*nearFallback;
     }
-    farCoc=clamp(farCoc,0.0,0.85);
+    farCoc=clamp(farCoc,0.0,1.0);
     nearCoc=clamp(nearCoc,0.0,0.72);
     // Never average opposite signs: that would create an artificial in-focus
     // band when foreground and background kernels meet.
