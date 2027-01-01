@@ -76,7 +76,7 @@ void main() {
         highp float proximity=dofProximity();
         uv=(vec2(center)+0.5)/vec2(size);
         vec3 centerColor=textureLod(scene,uv,0.0).rgb*aoLighting(ao);
-        float signedC=signedCircleOfConfusion(z,proximity);
+        float signedC=signedCircleOfConfusion(z);
         float c=abs(signedC);
         blur=centerColor;
         if(c>0.025) {
@@ -97,7 +97,7 @@ void main() {
                 highp vec2 p=uv+disk[i]*r;
                 if(any(lessThan(p,0.5*t))||any(greaterThan(p,vec2(1.0)-0.5*t))) continue;
                 highp float other=depthAt(p);
-                float neighborSigned=signedCircleOfConfusion(other,proximity);
+                float neighborSigned=signedCircleOfConfusion(other);
                 float neighborC=abs(neighborSigned);
                 float ringWeight=diskWeight[i];
                 float weight=ringWeight*
