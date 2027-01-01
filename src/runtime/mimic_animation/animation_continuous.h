@@ -10,6 +10,9 @@ namespace dsr::network_animation {
 // extended window to start an old one-shot.
 constexpr bool PlaybackSampleUsable(int64_t ageMs){return ageMs>=0&&ageMs<=1200;}
 constexpr bool ActionSampleUsable(int64_t ageMs){return ageMs>=0&&ageMs<=300;}
+// A consumer call with a zero or unusable delta does not advance animation time.
+// Treat only steps accepted by both native and manual graph paths as real ticks.
+inline bool UsableGraphStep(float step){return std::isfinite(step)&&step>0.f&&step<=2.f;}
 constexpr bool ExplicitSlotRepeat(int mask,int slot){return mask>=0&&slot>=0&&slot<=28&&(static_cast<uint32_t>(mask)&(1u<<slot));}
 constexpr int SourceHandoffRepeatSlot(int selected,int canonical,int selectedId,
                                       int canonicalId,int previousRequest,int repeatMask){

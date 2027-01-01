@@ -368,6 +368,9 @@ int64_t TickStamp(){
 
 void ConsumeSlotsHook(uintptr_t slots,float step){
     Call(GetRuntime(),kConsumeSlots,slots,step);
+    // The original consumer can be called with a zero/invalid delta during
+    // transitions. It must not refresh the watchdog or hide a stalled graph.
+    if(!network_animation::UsableGraphStep(step))return;
     if(slots && slots==updateLocalSlots.load(std::memory_order_acquire)){
         const auto stamp=TickStamp(),previous=lastLocalTick.exchange(stamp);
         const auto interval=stamp-previous;

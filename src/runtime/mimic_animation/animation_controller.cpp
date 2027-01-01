@@ -466,7 +466,7 @@ void EnsureAnimationUpdate(const Runtime& rt,const Heap& heap,uintptr_t local,ui
        !heap.Contains(heap.Read<uintptr_t>(pool+0x20),0x48))return;
     const auto stamp=TickStamp(),lt=lastLocalTick.load(),mt=lastMimicTick.load();
     const float step=nativeStep.load();
-    if(lt<=0||stamp-lt>100||!std::isfinite(step)||step<=0||step>2.f||
+    if(lt<=0||stamp-lt>100||!network_animation::UsableGraphStep(step)||
        now-spawned<std::chrono::seconds(2))return;
     // A previously observed native consumer can stall after a graph transition.
     // Use the same per-source-tick watchdog as online, including special slots.
@@ -709,7 +709,7 @@ bool AdvanceRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintp
     }
     lt=lastLocalTick.load();step=nativeStep.load();
     if(lt<=0||stamp-lt>100){report(RemoteGraphDecision::LocalTickStale);return false;}
-    if(!std::isfinite(step)||step<=0||step>2.f){report(RemoteGraphDecision::InvalidStep);return false;}
+    if(!network_animation::UsableGraphStep(step)){report(RemoteGraphDecision::InvalidStep);return false;}
     n.lastManualSourceTick=sourceTick;
     struct RemoteManualScope {
         const uintptr_t previous=remoteManualSlots;
