@@ -27,6 +27,7 @@ struct RemoteAnimationProbe {
     std::array<int,2> handleTrackId{-1,-1},handleTrackToken{-1,-1},handleTrackState{-1,-1};
     std::array<int,2> handleTrackTimeMs{-1,-1},handleTrackDurationMs{-1,-1},handleTrackLoop{-1,-1};
     std::array<int,2> handleClockStatus{-1,-1},handleClockDeltaMs{-1,-1},handleClockWindowMs{-1,-1};
+    std::array<int,2> posePipelineStatus{-1,-1};
     std::array<int,2> triggerId{-1,-1},triggerRequested{-1,-1},triggerRemainingMs{-1,-1},triggerSourceLayer{-1,-1};
     std::array<int,2> triggerProgressToken{-1,-1},triggerProgressAgeMs{-1,-1},triggerProgressSampleAgeMs{-1,-1};
     std::array<bool,2> triggerSourceHandoffConfirmed{},triggerProgressStalled{};
@@ -217,6 +218,10 @@ void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,s
         probe.handleClockStatus[size_t(layer)]=int(clock.status);
         probe.handleClockDeltaMs[size_t(layer)]=clock.deltaMs;
         probe.handleClockWindowMs[size_t(layer)]=clock.windowMs;
+        probe.posePipelineStatus[size_t(layer)]=int(probe_policy::ClassifyPosePipeline(
+            bool(dc&&destinationSlots),
+            probe.nativeConsumeDelta>0||probe.manualConsumeDelta>0,
+            probe.controllerBound,clock.status));
     }
     std::lock_guard lock(remoteAnimationProbeMutex);
     const auto& previous=remoteAnimationProbes[index];
@@ -847,6 +852,8 @@ std::string PassiveGraphStatus(){
                 " · track="+label(probe.trackId[layer])+" token="+label(probe.trackToken[layer])+
                 " state="+label(probe.trackState[layer])+" time="+label(probe.trackTimeMs[layer])+
                 "ms loop="+label(probe.trackLoop[layer])+
+                " · pose-path="+std::string(probe_policy::PosePipelineStatusName(
+                    static_cast<probe_policy::PosePipelineStatus>(probe.posePipelineStatus[layer])))+
                 " · trigger="+label(probe.triggerId[layer])+"/"+label(probe.triggerRequested[layer])+
                 " deadline="+label(probe.triggerRemainingMs[layer])+"ms layer="+label(probe.triggerSourceLayer[layer])+
                 " handoff="+(probe.triggerSourceHandoffConfirmed[layer]?std::string("yes"):std::string("no"))+

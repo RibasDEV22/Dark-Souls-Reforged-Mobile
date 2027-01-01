@@ -29,7 +29,17 @@ constexpr bool MimicProbePolicyTests(){
        mimic_probe::ClassifySelectionOwner(true,false,true,false)!=O::NativeController||
        mimic_probe::ClassifySelectionOwner(true,false,false,true)!=O::NativeController)
         return false;
+    using P=mimic_probe::PosePipelineStatus;
     using C=mimic_probe::TrackClockStatus;
+    if(mimic_probe::ClassifyPosePipeline(false,true,true,C::Advancing)!=P::Unavailable||
+       mimic_probe::ClassifyPosePipeline(true,false,true,C::Advancing)!=P::ConsumerIdle||
+       mimic_probe::ClassifyPosePipeline(true,true,false,C::Advancing)!=P::ControllerUnbound||
+       mimic_probe::ClassifyPosePipeline(true,true,true,C::Unknown)!=P::TimelineUnknown||
+       mimic_probe::ClassifyPosePipeline(true,true,true,C::Stalled)!=P::TimelineStalled||
+       mimic_probe::ClassifyPosePipeline(true,true,true,C::Rewound)!=P::TimelineRewound||
+       mimic_probe::ClassifyPosePipeline(true,true,true,C::Advancing)!=P::ConsumerAndTimelineAdvancing||
+       std::string(mimic_probe::PosePipelineStatusName(P::ConsumerAndTimelineAdvancing))!="consumer+timeline-advancing")
+        return false;
     const mimic_probe::TrackClockSample start{9000,17,0,2,100,1000,true};
     const auto advancing=mimic_probe::ObserveTrackClock(
         start,{9000,17,0,2,240,1000,true},250);

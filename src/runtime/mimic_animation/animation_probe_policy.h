@@ -119,4 +119,38 @@ constexpr const char* SelectionOwnerName(SelectionOwner owner){
     return "unknown";
 }
 
+// Read-only diagnosis of the last verified boundary. "consumer-advanced"
+// means the slot consumer returned; it is not proof of skeleton application.
+enum class PosePipelineStatus : uint8_t {
+    Unavailable, ConsumerIdle, ControllerUnbound, TimelineUnknown,
+    TimelineStalled, TimelineRewound, ConsumerAndTimelineAdvancing
+};
+
+constexpr PosePipelineStatus ClassifyPosePipeline(bool graphValid,bool consumerAdvanced,
+                                                    bool controllerBound,TrackClockStatus clock){
+    if(!graphValid)return PosePipelineStatus::Unavailable;
+    if(!consumerAdvanced)return PosePipelineStatus::ConsumerIdle;
+    if(!controllerBound)return PosePipelineStatus::ControllerUnbound;
+    switch(clock){
+        case TrackClockStatus::Advancing:return PosePipelineStatus::ConsumerAndTimelineAdvancing;
+        case TrackClockStatus::Stalled:return PosePipelineStatus::TimelineStalled;
+        case TrackClockStatus::Rewound:return PosePipelineStatus::TimelineRewound;
+        case TrackClockStatus::Unknown:return PosePipelineStatus::TimelineUnknown;
+    }
+    return PosePipelineStatus::TimelineUnknown;
+}
+
+constexpr const char* PosePipelineStatusName(PosePipelineStatus status){
+    switch(status){
+        case PosePipelineStatus::Unavailable:return "unavailable";
+        case PosePipelineStatus::ConsumerIdle:return "consumer-idle";
+        case PosePipelineStatus::ControllerUnbound:return "controller-unbound";
+        case PosePipelineStatus::TimelineUnknown:return "timeline-unknown";
+        case PosePipelineStatus::TimelineStalled:return "timeline-stalled";
+        case PosePipelineStatus::TimelineRewound:return "timeline-rewound";
+        case PosePipelineStatus::ConsumerAndTimelineAdvancing:return "consumer+timeline-advancing";
+    }
+    return "unknown";
+}
+
 } // namespace dsr::player_mimic::animation::probe_policy
