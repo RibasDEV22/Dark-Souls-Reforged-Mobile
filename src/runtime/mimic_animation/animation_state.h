@@ -61,6 +61,7 @@ struct RemoteState {
         int sourceLayer=-1;
         network_animation::TriggerProgress progress{};
         int sourceToken=-1;
+        int phaseAlignedSourceToken=-1;
         int phaseAlignedTrackToken=-1;
     };
     Clock::time_point nextAnim{},nextManual{};

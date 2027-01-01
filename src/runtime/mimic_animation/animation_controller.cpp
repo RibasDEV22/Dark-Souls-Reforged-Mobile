@@ -1109,7 +1109,9 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
     };
     const auto alignTriggerPhase=[&](int slot,RemoteState::PlayingTrigger& action,
                                      const Timeline& track,bool matches,bool pending){
-        if(action.sourceToken<0||track.token<0||action.phaseAlignedTrackToken==track.token||
+        if(action.sourceToken<0||track.token<0||
+           (action.phaseAlignedSourceToken==action.sourceToken&&
+            action.phaseAlignedTrackToken==track.token)||
            !matches||pending||track.id!=action.id||track.loop||track.state<0||track.state>=3||
            !track.clock||!network_animation::ActionSampleUsable(age))return;
         const int layer=action.sourceLayer;
@@ -1143,6 +1145,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         // One forward snap per native track. Never rewind an animation that
         // the recipient's graph has already advanced beyond the source phase.
         if(target>current.time+.04f)Write(current.clock+0x14,target);
+        action.phaseAlignedSourceToken=action.sourceToken;
         action.phaseAlignedTrackToken=current.token;
     };
     const auto actionActive=[&](int slot){
