@@ -381,7 +381,7 @@ void ConsumeSlotsHook(uintptr_t slots,float step){
         for(size_t i=0;i<kNetPeers;++i)if(slots==remoteSlots[i].load(std::memory_order_acquire)){
             // Count the actual slot-consumer call reached by a manual
             // component update separately from ordinary engine-driven ticks.
-            if(slots==remoteManualSlots)++remoteManualTicks[i];
+            if(network_animation::IsManualGraphTick(slots,remoteManualSlots))++remoteManualTicks[i];
             else {++remoteTicks[i];remoteLastTick[i]=TickStamp();}
             break;
         }

@@ -61,6 +61,14 @@ constexpr bool MimicProbePolicyTests(){
     return true;
 }
 static_assert(MimicProbePolicyTests());
+constexpr bool MimicManualGraphOwnershipTests(){
+    return mimic_recovery::IsManualGraphTick(0x1000,0x1000)&&
+        !mimic_recovery::IsManualGraphTick(0x1000,0x2000)&&
+        !mimic_recovery::IsManualGraphTick(0x2000,0x1000)&&
+        !mimic_recovery::IsManualGraphTick(0,0)&&
+        !mimic_recovery::IsManualGraphTick(0x1000,0);
+}
+static_assert(MimicManualGraphOwnershipTests());
 constexpr bool MimicAnimationRecoveryPolicyTests(){
     constexpr std::array<int32_t,3> empty{-1,-1,-1};
     constexpr std::array<int32_t,3> nonCanonical{-1,-1,9100};

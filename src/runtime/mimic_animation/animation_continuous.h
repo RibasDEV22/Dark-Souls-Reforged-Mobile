@@ -124,6 +124,9 @@ constexpr bool PreferResolvedGripClip(int grip,int resolved,int requested,bool t
 constexpr int NativeTickGraceMs(int intervalMs){
     return std::clamp(intervalMs*3,50,200);
 }
+constexpr bool IsManualGraphTick(uintptr_t consumedSlots,uintptr_t manualSlots){
+    return consumedSlots!=0&&consumedSlots==manualSlots;
+}
 enum class ManualTickReadiness : uint8_t {
     Ready,
     NoSourceTick,
