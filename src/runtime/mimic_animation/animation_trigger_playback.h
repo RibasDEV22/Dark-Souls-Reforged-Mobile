@@ -65,6 +65,9 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                             }
                             else ++netAnimRestarts;
                             if(ledger.consumed>=0&&n.layerId[l]==id)++netTriggerContinuations;
+                            n.playingTriggers[slot].sourceToken=token;
+                            if(pair&&n.playingTriggers[14].id==id)
+                                n.playingTriggers[14].sourceToken=token;
                             ledger.Consume(token);++netTriggersPlayed;
                             n.failedTrigger[l]=-1;n.triggerRetry[l]={};n.tokenRetry[l]={};
                             n.loopWatch[slot].Reset();

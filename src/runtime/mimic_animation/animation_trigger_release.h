@@ -28,6 +28,19 @@ constexpr int64_t SourceElapsedAt(int elapsed,int rate,int64_t ageMs){
     const int boundedRate=rate>=0&&rate<=4000?(rate>1000?1000:rate):1000;
     return int64_t(elapsed)+(ageMs>=0&&ageMs<=300?ageMs*boundedRate/1000:0);
 }
+// Initial one-shot alignment uses the measured source rate (up to 4x), unlike
+// release/replay freshness checks which deliberately extrapolate at no more
+// than 1x. Invalid rates fall back to normal playback speed.
+constexpr int64_t TriggerPhaseAt(int elapsed,int rate,int64_t ageMs){
+    if(elapsed<0||ageMs<0||ageMs>300||rate>4000)return -1;
+    const int boundedRate=rate<0?1000:rate;
+    return int64_t(elapsed)+ageMs*boundedRate/1000;
+}
+static_assert(TriggerPhaseAt(250,1000,50)==300);
+static_assert(TriggerPhaseAt(250,2000,50)==350);
+static_assert(TriggerPhaseAt(250,-1,50)==300);
+static_assert(TriggerPhaseAt(250,1000,301)==-1);
+static_assert(TriggerPhaseAt(-1,1000,50)==-1);
 constexpr bool SourceActionOpen(int elapsed,int duration,int state,int rate,int64_t ageMs){
     return ageMs>=0&&ageMs<=300&&elapsed>=0&&duration>35&&duration<=120000&&
         state>=0&&state<3&&SourceElapsedAt(elapsed,rate,ageMs)<duration-35;

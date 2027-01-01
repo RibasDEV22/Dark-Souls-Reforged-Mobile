@@ -1098,6 +1098,41 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         }
         return false;
     };
+    const auto alignTriggerPhase=[&](int slot,RemoteState::PlayingTrigger& action,
+                                     const Timeline& track,bool matches,bool pending){
+        if(action.sourceToken<0||track.token<0||action.phaseAlignedTrackToken==track.token||
+           !matches||pending||track.id!=action.id||track.loop||track.state<0||track.state>=3||
+           !track.clock||!network_animation::ActionSampleUsable(age))return;
+        const int layer=action.sourceLayer;
+        if(layer<0||layer>1)return;
+        const int iw=layer==0?108:111,base=layer==0?113:118;
+        if(snapshot[iw]!=action.id||snapshot[base+4]!=action.sourceToken||
+           snapshot[base+3]<0||(snapshot[base+3]&1)||snapshot[base+3]/2>=3||
+           !network_animation::SourceActionOpen(snapshot[base],snapshot[base+1],
+               snapshot[base+3]/2,snapshot[base+2],age))return;
+        const int64_t phaseMs=network_animation::TriggerPhaseAt(
+            snapshot[base],snapshot[base+2],age);
+        if(phaseMs<0)return;
+        const float sourceDuration=float(snapshot[base+1])*.001f;
+        if(!std::isfinite(sourceDuration)||sourceDuration<=.035f||
+           !std::isfinite(track.duration)||track.duration<=.035f||track.duration>120.f||
+           std::abs(track.duration-sourceDuration)>.075f||
+           !std::isfinite(track.time)||track.time<0.f||
+           !heap.Contains(track.clock,0x18)||Component(heap,entity)!=dc||Slots(heap,dc)!=ds)return;
+        // Re-read the exact allocation immediately before touching its clock:
+        // never seek a recycled track or an independently replaced clip.
+        const auto current=ReadTimeline(heap,dc,slot);
+        if(current.id!=action.id||current.token!=track.token||current.clock!=track.clock||
+           current.loop||current.state<0||current.state>=3||
+           !std::isfinite(current.time)||!std::isfinite(current.duration)||
+           std::abs(current.duration-track.duration)>.001f||
+           !heap.Contains(current.clock,0x18))return;
+        const float target=std::min(float(phaseMs)*.001f,current.duration-.035f);
+        // One forward snap per native track. Never rewind an animation that
+        // the recipient's graph has already advanced beyond the source phase.
+        if(target>current.time+.04f)Write(current.clock+0x14,target);
+        action.phaseAlignedTrackToken=current.token;
+    };
     const auto actionActive=[&](int slot){
         if(slot<0||slot>28)return false;
         auto& action=n.playingTriggers[slot];
@@ -1106,6 +1141,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const auto track=ReadTimeline(heap,dc,slot);
         const bool matches=heap.Read<int32_t>(record)==action.requested;
         const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
+        alignTriggerPhase(slot,action,track,matches,pending);
         const bool corroborated=sourceHandoff(slot,action);
         if(matches&&!pending&&track.id==action.id&&corroborated)
             action.sourceHandoffConfirmed=true;
@@ -1203,6 +1239,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 n.clips[14]=repair.id;n.clipLoop[14]=false;remoteWanted[index][14]=repair.id;
                 n.playingTriggers[14]={repair.id,repair.id,n.playingTriggers[0].deadline};
                 n.playingTriggers[14].sourceLayer=0;
+                n.playingTriggers[14].sourceToken=snapshot[117];
                 const auto ctl=Controller(heap,entity);
                 if(ctl&&heap.Read<uintptr_t>(ctl+8)==dc){
                     const uint64_t handle=uint64_t(uint32_t(repair.id))|(uint64_t(14)<<32);
@@ -1212,6 +1249,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             }else if(!pending&&(!live||upper.id==repair.id)){
                 if(submitClip(repair.id,14,1,false,false,n.playingTriggers[0].deadline)){
                     n.playingTriggers[14].sourceLayer=0;
+                    n.playingTriggers[14].sourceToken=snapshot[117];
                     repair={};++bodyPairRepairs;refreshActions();
                 }
                 else ++bodyPairRepairFailed;

@@ -60,6 +60,8 @@ struct RemoteState {
         bool sourceHandoffConfirmed=false;
         int sourceLayer=-1;
         network_animation::TriggerProgress progress{};
+        int sourceToken=-1;
+        int phaseAlignedTrackToken=-1;
     };
     Clock::time_point nextAnim{},nextManual{};
     std::array<Clock::time_point,29> clipRetry{};
