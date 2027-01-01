@@ -145,11 +145,6 @@ final class Strings {
         put("water_ultra", "Ultra", "Ultra", "Ultra", "Ultra", "Ultra", "Ultra", "Ультра", "最高", "울트라", "极高", "極高");
         put("enhanced_motion_blur_t", "Reforged Motion Blur", null, null, null, null, "Motion Blur Reforged");
         put("enhanced_motion_blur_n", "Subtle camera blur during turns. Low is recommended for mobile; higher presets add smoother samples. HUD stays sharp.", null, null, null, null, "Desfoque suave ao girar a câmera. Baixo é recomendado para mobile; presets superiores adicionam amostras mais suaves. HUD permanece nítido.");
-        put("enhanced_dof_focus_t", "DOF focus distance", null, null, null, null, "Distância de foco DOF");
-        put("enhanced_dof_focus_n", "Live launcher background-focus preset; native area settings remain active. Near blurs more of the background.", null, null, null, null, "Preset de foco do fundo do launcher, em tempo real; mantém os parâmetros nativos da área. Próximo desfoca mais do fundo.");
-        put("enhanced_focus_near", "Near", null, null, null, null, "Próximo");
-        put("enhanced_focus_mid", "Medium", null, null, null, null, "Médio");
-        put("enhanced_focus_far", "Far", null, null, null, null, "Distante");
         put("enhanced_unlit_test_t", "Unlit world test (experimental)", null, null, null, null, "Teste sem iluminação (experimental)");
         put("enhanced_unlit_test_n", "Bypasses lighting RGB on eligible world materials and shadow rendering. Texture selection is heuristic; some materials remain lit. Session only.", null, null, null, null, "Ignora a iluminação RGB de materiais compatíveis e a geração de sombras. Seleção de texturas experimental; alguns materiais continuam iluminados. Somente nesta sessão.");
         put("enhanced_visual_test_t", "Enhanced visual test", null, null, null, null, "Teste visual do Enhanced");
