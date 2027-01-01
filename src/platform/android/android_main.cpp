@@ -448,7 +448,6 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "enhanced_ao = 1\n"
                      "enhanced_ao_intensity = 100\n"
                     "enhanced_dof = 1\n"
-                    "enhanced_dof_focus = 1\n"
                     "esr_capture = 0\n"
                     "esr_temporal = 0\n"
                     "esr_quality = 0\n"
@@ -653,7 +652,6 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "enhanced_water_quality")) cfg->enhanced_water_quality = std::clamp(v, 0, 3);
              else if (!strcmp(key, "enhanced_phantom_quality")) cfg->enhanced_phantom_quality = std::clamp(v, 0, 4);
             else if (!strcmp(key, "enhanced_motion_blur")) cfg->enhanced_motion_blur = std::clamp(v, 0, 3);
-            else if (!strcmp(key, "enhanced_dof_focus")) cfg->enhanced_dof_focus = std::clamp(v, 0, 2);
             // enhanced_visual_test is session-only. Ignore legacy persisted debug values.
             else if (!strcmp(key, "fsr_sharpness")) {
                 const double x = atof(value);
