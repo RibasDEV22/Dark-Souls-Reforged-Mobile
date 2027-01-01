@@ -42,8 +42,8 @@ public final class MenuNavigationDynamicsTest {
         // A reversal built out of small movements cancels forward travel.
         d.begin(token(0),0,0,6000);d.move(0,25,6010);
         check(d.tick(6010)==MenuNavigationDynamics.DOWN);
-        d.move(0,23,6020);d.move(0,21,6030);
-        check(d.tick(6030)==0);d.move(0,12,6040);
+        d.move(0,23,6020);d.move(0,16,6030); // exceed the 4 dp reversal threshold
+        check(d.tick(6030)==0);d.move(0,10,6040);
         check(d.tick(6066)==MenuNavigationDynamics.UP);
         d.cancel();
         // A stationary finger cannot drain a long queue indefinitely.
