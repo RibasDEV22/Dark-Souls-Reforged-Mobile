@@ -1127,6 +1127,9 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
            !std::isfinite(current.time)||!std::isfinite(current.duration)||
            std::abs(current.duration-track.duration)>.001f||
            !heap.Contains(current.clock,0x18))return;
+        const auto currentRecord=ds+size_t(slot)*0xa8;
+        if(heap.Read<int32_t>(currentRecord)!=action.requested||
+           heap.Read<uint8_t>(currentRecord+0xa1))return;
         const float target=std::min(float(phaseMs)*.001f,current.duration-.035f);
         // One forward snap per native track. Never rewind an animation that
         // the recipient's graph has already advanced beyond the source phase.
