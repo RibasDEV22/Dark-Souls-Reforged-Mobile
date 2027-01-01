@@ -476,7 +476,19 @@ void EnsureAnimationUpdate(const Runtime& rt,const Heap& heap,uintptr_t local,ui
     std::array<int32_t,29> requestedSlots{};
     for(int slot=0;slot<29;++slot)
         requestedSlots[size_t(slot)]=heap.Read<int32_t>(ds+size_t(slot)*0xa8);
-    if(!network_animation::HasRequestedAnimation(requestedSlots))return;
+    bool animationWork=network_animation::HasRequestedAnimation(requestedSlots);
+    if(!animationWork){
+        // A native one-shot can clear its requested key before its resolved
+        // timeline has finished. Keep advancing that exact active graph so
+        // its terminal transition/blend can complete instead of freezing.
+        for(int slot=0;slot<29;++slot){
+            const auto track=ReadTimeline(heap,dc,slot);
+            if(track.id>=0&&track.state>=0&&track.state<3){
+                animationWork=true;break;
+            }
+        }
+    }
+    if(!animationWork)return;
     active.lastManualSourceTick=sourceTick;
     active.nextManual=now+std::chrono::milliseconds(16);
     if(manualTicks.load()==0)LOGI("PlayerMimic","animation component fallback begin step=%f",step);
