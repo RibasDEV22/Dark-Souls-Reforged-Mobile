@@ -19,6 +19,8 @@ struct RemoteAnimationProbe {
     std::array<int,2> trackId{-1,-1},trackToken{-1,-1},trackState{-1,-1},trackTimeMs{-1,-1},trackLoop{-1,-1};
     std::array<int,2> handleId{-1,-1},handleSlot{-1,-1};
     std::array<int,2> triggerId{-1,-1},triggerRequested{-1,-1},triggerRemainingMs{-1,-1},triggerSourceLayer{-1,-1};
+    std::array<int,2> triggerProgressToken{-1,-1},triggerProgressAgeMs{-1,-1},triggerProgressSampleAgeMs{-1,-1};
+    std::array<bool,2> triggerSourceHandoffConfirmed{},triggerProgressStalled{};
     uint32_t actionMask=0;
     int graphDecision=-1,nativeTickAgeMs=-1,localTickAgeMs=-1,graphIntervalMs=0,graphStepMilli=-1;
     uint64_t graphSourceTick=0,graphLastManualSourceTick=0;
@@ -109,10 +111,26 @@ void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,s
             probe.triggerId[size_t(layer)]=trigger.id;
             probe.triggerRequested[size_t(layer)]=trigger.requested;
             probe.triggerSourceLayer[size_t(layer)]=trigger.sourceLayer;
+            probe.triggerSourceHandoffConfirmed[size_t(layer)]=trigger.sourceHandoffConfirmed;
             if(trigger.deadline!=Clock::time_point{}){
                 const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(
                     trigger.deadline-now).count();
                 probe.triggerRemainingMs[size_t(layer)]=int(std::clamp<int64_t>(remaining,-60000,60000));
+            }
+            // TriggerProgress is advanced by the release policy only after the
+            // source handoff is corroborated. Expose its age and freshness,
+            // without changing any stop/release decision.
+            const auto& progress=trigger.progress;
+            const auto progressStamp=TickStamp();
+            if(progress.token>=0&&progress.since>=0&&progress.last>=0){
+                const auto age=progressStamp-progress.since;
+                const auto sampleAge=progressStamp-progress.last;
+                if(age>=0&&sampleAge>=0&&sampleAge<=150){
+                    probe.triggerProgressToken[size_t(layer)]=progress.token;
+                    probe.triggerProgressAgeMs[size_t(layer)]=int(std::clamp<int64_t>(age,0,60000));
+                    probe.triggerProgressSampleAgeMs[size_t(layer)]=int(std::clamp<int64_t>(sampleAge,0,60000));
+                    probe.triggerProgressStalled[size_t(layer)]=age>=200;
+                }
             }
         }
         if(probe.controllerBound){
@@ -745,6 +763,11 @@ std::string PassiveGraphStatus(){
                 "ms loop="+label(probe.trackLoop[layer])+
                 " · trigger="+label(probe.triggerId[layer])+"/"+label(probe.triggerRequested[layer])+
                 " deadline="+label(probe.triggerRemainingMs[layer])+"ms layer="+label(probe.triggerSourceLayer[layer])+
+                " handoff="+(probe.triggerSourceHandoffConfirmed[layer]?std::string("yes"):std::string("no"))+
+                " progress="+label(probe.triggerProgressAgeMs[layer])+"ms"+
+                " sample="+label(probe.triggerProgressSampleAgeMs[layer])+"ms"+
+                " token="+label(probe.triggerProgressToken[layer])+
+                (probe.triggerProgressStalled[layer]?std::string(" STALLED"):std::string(""))+
                 " · handle="+label(probe.handleId[layer])+"/"+label(probe.handleSlot[layer])+"]";
         }
         if(probe.graphUpdated!=Clock::time_point{}&&now-probe.graphUpdated<=std::chrono::seconds(3)){
