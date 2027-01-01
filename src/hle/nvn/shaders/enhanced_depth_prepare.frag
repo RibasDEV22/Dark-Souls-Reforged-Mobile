@@ -80,8 +80,11 @@ void main() {
         float c=abs(signedC);
         blur=centerColor;
         if(c>0.025) {
-            // Weighted disk: inner samples fill the gaps between outer taps.
-            highp vec2 r=t*(1.0+mix(7.0,13.0,proximity)*c);
+            // Keep the proven near-field radius response, but give fixed
+            // far-background defocus a substantially wider disk. This changes
+            // sample footprint only; the existing 24-tap budget is unchanged.
+            highp float radiusScale=signedC>0.0?16.0:mix(7.0,13.0,proximity);
+            highp vec2 r=t*(1.0+radiusScale*c);
             vec3 sum=centerColor*0.65;
             float total=0.65;
             // Fixed golden-angle disk: no sparse rings or directional spokes.
