@@ -4,6 +4,7 @@
 #include "runtime/mimic_motion/motion_engine.h"
 #include "runtime/mimic_animation/action_events.h"
 #include "runtime/mimic_animation/animation_timeline.h"
+#include "runtime/mimic_animation/animation_controller.h"
 #include "runtime/mimic_animation/pair_clip_policy.h"
 #include "runtime/mimic_animation/pair_alignment.h"
 #include "runtime/mimic_parry_policy.h"
@@ -930,6 +931,23 @@ int main(){
     CHECK(!CriticalTrackCandidate(9000,9000,2,true,false,.1f,2.f));
     CHECK(PhaseStep(.5f,1.f,-.2f,false,false)==.5f);
     CHECK(PhaseStep(.99f,1.f,.1f,true,false)==.99f);
+    using NativeTrack=dsr::player_mimic::animation::NativeTrackObservation;
+    const NativeTrack nativePrior{9000,3,17,2,.42f,1.2f,false};
+    CHECK(nativePrior.Valid());
+    auto nativeStable=nativePrior;nativeStable.time=.48f;
+    CHECK(nativeStable.Valid()&&!nativeStable.NewOccurrenceFrom(nativePrior));
+    auto nativeReplacement=nativePrior;nativeReplacement.id=9001;nativeReplacement.token=18;nativeReplacement.time=.02f;
+    CHECK(nativeReplacement.NewOccurrenceFrom(nativePrior));
+    auto nativeRestart=nativePrior;nativeRestart.time=.02f;
+    CHECK(nativeRestart.NewOccurrenceFrom(nativePrior));
+    auto nativeStateStart=nativePrior;nativeStateStart.state=1;nativeStateStart.time=.05f;
+    CHECK(nativeStateStart.NewOccurrenceFrom(nativePrior));
+    auto nativeLoopChange=nativePrior;nativeLoopChange.loop=true;
+    CHECK(nativeLoopChange.NewOccurrenceFrom(nativePrior));
+    auto nativeInvalid=nativePrior;nativeInvalid.slot=29;
+    CHECK(!nativeInvalid.Valid()&&!nativeInvalid.NewOccurrenceFrom(nativePrior));
+    nativeInvalid=nativePrior;nativeInvalid.token=-1;
+    CHECK(!nativeInvalid.Valid()&&!nativeInvalid.NewOccurrenceFrom(nativePrior));
     std::cout << "Mimic animation policy tests passed\n";
     return EXIT_SUCCESS;
 }
