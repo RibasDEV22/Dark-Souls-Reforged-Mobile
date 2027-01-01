@@ -111,10 +111,23 @@ constexpr bool PreferResolvedGripClip(int grip,int resolved,int requested,bool t
 constexpr int NativeTickGraceMs(int intervalMs){
     return std::clamp(intervalMs*3,50,200);
 }
+enum class ManualTickReadiness : uint8_t {
+    Ready,
+    NoSourceTick,
+    SourceTickAlreadyUsed,
+    NativeTickRecent
+};
+constexpr ManualTickReadiness ManualTickGate(int64_t now,int64_t lastRemote,int intervalMs,
+                                              uint64_t localTick,uint64_t lastManualTick){
+    if(localTick==0)return ManualTickReadiness::NoSourceTick;
+    if(localTick==lastManualTick)return ManualTickReadiness::SourceTickAlreadyUsed;
+    if(lastRemote>0&&now-lastRemote<NativeTickGraceMs(intervalMs))
+        return ManualTickReadiness::NativeTickRecent;
+    return ManualTickReadiness::Ready;
+}
 constexpr bool NeedsManualTick(int64_t now,int64_t lastRemote,int intervalMs,
                                uint64_t localTick,uint64_t lastManualTick){
-    return localTick!=0&&localTick!=lastManualTick&&
-           (lastRemote<=0||now-lastRemote>=NativeTickGraceMs(intervalMs));
+    return ManualTickGate(now,lastRemote,intervalMs,localTick,lastManualTick)==ManualTickReadiness::Ready;
 }
 // Protect only confirmed, currently owned base-layer requests; never
 // infer ownership from a historical trigger ID or an unverified track.

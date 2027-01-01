@@ -628,6 +628,11 @@ int main(){
     CHECK(NativeTickGraceMs(17)==51);
     CHECK(NativeTickGraceMs(33)==99);
     CHECK(NativeTickGraceMs(100)==200);
+    CHECK(ManualTickGate(100,80,17,0,0)==ManualTickReadiness::NoSourceTick);
+    CHECK(ManualTickGate(100,80,17,3,3)==ManualTickReadiness::SourceTickAlreadyUsed);
+    CHECK(ManualTickGate(100,80,17,3,2)==ManualTickReadiness::NativeTickRecent);
+    CHECK(ManualTickGate(140,80,17,3,2)==ManualTickReadiness::Ready);
+    CHECK(ManualTickGate(100,0,17,3,2)==ManualTickReadiness::Ready);
     CHECK(!NeedsManualTick(100,80,17,3,2));
     CHECK(NeedsManualTick(140,80,17,3,2));
     CHECK(!NeedsManualTick(140,80,17,3,3));

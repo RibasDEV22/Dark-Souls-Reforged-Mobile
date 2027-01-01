@@ -19,12 +19,53 @@ struct RemoteAnimationProbe {
     std::array<int,2> handleId{-1,-1},handleSlot{-1,-1};
     std::array<int,2> triggerId{-1,-1},triggerRequested{-1,-1},triggerRemainingMs{-1,-1},triggerSourceLayer{-1,-1};
     uint32_t actionMask=0;
-    Clock::time_point updated{};
+    int graphDecision=-1,nativeTickAgeMs=-1,localTickAgeMs=-1,graphIntervalMs=0,graphStepMilli=-1;
+    uint64_t graphSourceTick=0,graphLastManualSourceTick=0;
+    Clock::time_point graphUpdated{},updated{};
 };
 std::array<RemoteAnimationProbe,kNetPeers> remoteAnimationProbes{};
 std::mutex remoteAnimationProbeMutex;
 // Frame-thread throttle kept outside RemoteState so playback resets cannot erase it.
 std::array<Clock::time_point,kNetPeers> remoteAnimationProbeNext{};
+enum class RemoteGraphDecision : int {
+    GraphInvalid,HookUnavailable,SpawnGrace,NoSourceTick,SourceTickAlreadyUsed,
+    NativeTickRecent,ControllerInvalid,VTableMismatch,PoolInvalid,LocalTickStale,InvalidStep,ManualUpdate
+};
+const char* RemoteGraphDecisionName(int value){
+    switch(static_cast<RemoteGraphDecision>(value)){
+        case RemoteGraphDecision::GraphInvalid:return "graph-invalid";
+        case RemoteGraphDecision::HookUnavailable:return "hook-off";
+        case RemoteGraphDecision::SpawnGrace:return "spawn-grace";
+        case RemoteGraphDecision::NoSourceTick:return "no-source-tick";
+        case RemoteGraphDecision::SourceTickAlreadyUsed:return "source-tick-used";
+        case RemoteGraphDecision::NativeTickRecent:return "native-tick-recent";
+        case RemoteGraphDecision::ControllerInvalid:return "controller-invalid";
+        case RemoteGraphDecision::VTableMismatch:return "vtable-mismatch";
+        case RemoteGraphDecision::PoolInvalid:return "pool-invalid";
+        case RemoteGraphDecision::LocalTickStale:return "local-tick-stale";
+        case RemoteGraphDecision::InvalidStep:return "invalid-step";
+        case RemoteGraphDecision::ManualUpdate:return "manual-update";
+    }
+    return "unknown";
+}
+void RecordRemoteGraphDecision(size_t index,RemoteGraphDecision reason,int64_t stamp,int64_t lastRemote,
+                               int64_t lastLocal,int intervalMs,uint64_t sourceTick,
+                               uint64_t lastManualSourceTick,float step,Clock::time_point now){
+    if(index>=remoteAnimationProbes.size())return;
+    std::lock_guard lock(remoteAnimationProbeMutex);
+    auto& probe=remoteAnimationProbes[index];
+    if(probe.graphUpdated!=Clock::time_point{}&&
+       now-probe.graphUpdated<std::chrono::milliseconds(250))return;
+    probe.valid=true;
+    probe.graphDecision=static_cast<int>(reason);
+    probe.nativeTickAgeMs=lastRemote>0?int(std::clamp<int64_t>(stamp-lastRemote,-60000,60000)):-1;
+    probe.localTickAgeMs=lastLocal>0?int(std::clamp<int64_t>(stamp-lastLocal,-60000,60000)):-1;
+    probe.graphIntervalMs=intervalMs;
+    probe.graphStepMilli=std::isfinite(step)?int(std::lround(step*1000.f)):-1;
+    probe.graphSourceTick=sourceTick;
+    probe.graphLastManualSourceTick=lastManualSourceTick;
+    probe.graphUpdated=now;
+}
 void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,size_t index,
                                 const RemoteState& state,const NetState& snapshot,int64_t age,
                                 uint32_t actionMask,Clock::time_point now,bool passive){
@@ -511,23 +552,50 @@ RemoteGraph BindRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,u
 bool AdvanceRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t entity,
                         Clock::time_point spawned,size_t index,RemoteState& n,RemoteGraph graph,Clock::time_point now){
     const auto sc=graph.sc,dc=graph.dc,ss=graph.ss,ds=graph.ds;
-    if(!IsolatedAnimation(rt,heap,local,entity)||Component(heap,entity)!=dc||
-       Slots(heap,dc)!=ds){SuspendRemote(index);++netAnimUnavailable;return false;}
     const auto stamp=TickStamp(),lastTick=remoteLastTick[index].load();
-    const auto sourceTick=localTicks.load();
-    if(!updateHook.load()||now-spawned<std::chrono::milliseconds(500)||
-       !network_animation::NeedsManualTick(stamp,lastTick,localTickIntervalMs.load(),
-                                         sourceTick,n.lastManualSourceTick))return false;
+    const auto sourceTick=localTicks.load(),lastManualSourceTick=n.lastManualSourceTick;
+    const auto intervalMs=localTickIntervalMs.load();
+    auto lt=lastLocalTick.load();
+    float step=nativeStep.load();
+    const auto report=[&](RemoteGraphDecision reason){
+        RecordRemoteGraphDecision(index,reason,stamp,lastTick,lt,intervalMs,
+            sourceTick,lastManualSourceTick,step,now);
+    };
+    if(!IsolatedAnimation(rt,heap,local,entity)||Component(heap,entity)!=dc||
+       Slots(heap,dc)!=ds){
+        SuspendRemote(index);++netAnimUnavailable;report(RemoteGraphDecision::GraphInvalid);return false;
+    }
+    if(!updateHook.load()){report(RemoteGraphDecision::HookUnavailable);return false;}
+    if(now-spawned<std::chrono::milliseconds(500)){report(RemoteGraphDecision::SpawnGrace);return false;}
+    switch(network_animation::ManualTickGate(stamp,lastTick,intervalMs,sourceTick,lastManualSourceTick)){
+        case network_animation::ManualTickReadiness::NoSourceTick:
+            report(RemoteGraphDecision::NoSourceTick);return false;
+        case network_animation::ManualTickReadiness::SourceTickAlreadyUsed:
+            report(RemoteGraphDecision::SourceTickAlreadyUsed);return false;
+        case network_animation::ManualTickReadiness::NativeTickRecent:
+            report(RemoteGraphDecision::NativeTickRecent);return false;
+        case network_animation::ManualTickReadiness::Ready:
+            break;
+    }
     auto vt=heap.Read<uintptr_t>(dc);
-    if(!heap.Contains(dc,0x1a0)||!InRange(rt.main.base(),rt.main.size(),vt,0x100))return false;
-    uintptr_t update=0,play=0;memcpy(&update,reinterpret_cast<const void*>(vt+0xf8),8);memcpy(&play,reinterpret_cast<const void*>(vt+0x40),8);
-    if(update!=rt.main.Addr(kUpdateComponent)||play!=rt.main.Addr(kComponentPlay))return false;
+    if(!heap.Contains(dc,0x1a0)||!InRange(rt.main.base(),rt.main.size(),vt,0x100)){
+        report(RemoteGraphDecision::ControllerInvalid);return false;
+    }
+    uintptr_t update=0,play=0;
+    memcpy(&update,reinterpret_cast<const void*>(vt+0xf8),8);
+    memcpy(&play,reinterpret_cast<const void*>(vt+0x40),8);
+    if(update!=rt.main.Addr(kUpdateComponent)||play!=rt.main.Addr(kComponentPlay)){
+        report(RemoteGraphDecision::VTableMismatch);return false;
+    }
     auto pool=heap.Read<uintptr_t>(dc+0x10),mgr=heap.Read<uintptr_t>(ds+0x1310);
     if(!heap.Contains(pool,0xb4)||pool==heap.Read<uintptr_t>(sc+0x10)||!heap.Contains(mgr,0x38)||
         mgr==heap.Read<uintptr_t>(ss+0x1310)||!heap.Contains(heap.Read<uintptr_t>(pool+0x18),8)||
-        !heap.Contains(heap.Read<uintptr_t>(pool+0x20),0x48))return false;
-    auto lt=lastLocalTick.load();float step=nativeStep.load();
-    if(lt<=0||stamp-lt>100||!std::isfinite(step)||step<=0||step>2.f)return false;
+        !heap.Contains(heap.Read<uintptr_t>(pool+0x20),0x48)){
+        report(RemoteGraphDecision::PoolInvalid);return false;
+    }
+    lt=lastLocalTick.load();step=nativeStep.load();
+    if(lt<=0||stamp-lt>100){report(RemoteGraphDecision::LocalTickStale);return false;}
+    if(!std::isfinite(step)||step<=0||step>2.f){report(RemoteGraphDecision::InvalidStep);return false;}
     n.lastManualSourceTick=sourceTick;
     struct RemoteManualScope {
         RemoteManualScope(){remoteManual.store(true,std::memory_order_release);}
@@ -538,6 +606,7 @@ bool AdvanceRemoteGraph(const Runtime& rt,const Heap& heap,uintptr_t local,uintp
         Call(rt,kUpdateComponent,dc,step);
     }
     ++netManualUpdates;
+    report(RemoteGraphDecision::ManualUpdate);
     return true;
 }
 std::atomic<unsigned> passiveGraphTicks{0},nativeVisualMissing{0},nativeVisualSubmitted{0},nativeVisualRecovered{0},nativeVisualRejected{0};
@@ -663,6 +732,12 @@ std::string PassiveGraphStatus(){
                 " · trigger="+label(probe.triggerId[layer])+"/"+label(probe.triggerRequested[layer])+
                 " deadline="+label(probe.triggerRemainingMs[layer])+"ms layer="+label(probe.triggerSourceLayer[layer])+
                 " · handle="+label(probe.handleId[layer])+"/"+label(probe.handleSlot[layer])+"]";
+        }
+        if(probe.graphUpdated!=Clock::time_point{}&&now-probe.graphUpdated<=std::chrono::seconds(3)){
+            out+=" · graph="+std::string(RemoteGraphDecisionName(probe.graphDecision))+
+                " native="+label(probe.nativeTickAgeMs)+"ms local="+label(probe.localTickAgeMs)+"ms"+
+                " source="+std::to_string(probe.graphSourceTick)+"/"+std::to_string(probe.graphLastManualSourceTick)+
+                " interval="+label(probe.graphIntervalMs)+"ms step="+label(probe.graphStepMilli)+"ms";
         }
     }
     if(!reported)out+="\nEnhanced animation sync · aguardando amostra remota";
