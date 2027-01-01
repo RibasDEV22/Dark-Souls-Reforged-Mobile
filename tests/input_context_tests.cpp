@@ -5,7 +5,8 @@ int main(){
     dsr::menu_swipe::State s{};
     assert(Classify(s,true,false)==Kind::Gameplay);
     assert(Classify(s,false,false)==Kind::Unknown);
-    assert(Classify(s,true,false,true)==Kind::Fullscreen);
+    assert(Classify(s,true,false,true)==Kind::Gameplay); // known override wins over stale native menu evidence
+    assert(Classify(s,false,false,true)==Kind::Fullscreen); // native menu is fallback only when override is unknown
     s.words[0x11]=1;
     assert(Classify(s,true,false,true)==Kind::Partial);
     assert(Profile(s,false)==Navigation::Dialog);
