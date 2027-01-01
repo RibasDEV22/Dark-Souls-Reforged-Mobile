@@ -448,6 +448,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
                     "enhanced_ao = 1\n"
                      "enhanced_ao_intensity = 100\n"
                     "enhanced_dof = 1\n"
+                    "fxaa = 10\n"
                     "esr_capture = 0\n"
                     "esr_temporal = 0\n"
                     "esr_quality = 0\n"
@@ -620,7 +621,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
             else if (!strcmp(key, "mali_tile_turbo")) cfg->mali_tile_turbo = v != 0;
             else if (!strcmp(key, "late_depth")) cfg->late_depth = v != 0;
             else if (!strcmp(key, "sharp_hud")) cfg->sharp_hud = v != 0;
-            else if (!strcmp(key, "fxaa")) cfg->fxaa = std::clamp(v, 0, 9);
+            else if (!strcmp(key, "fxaa")) cfg->fxaa = std::clamp(v, 0, 10);
             else if (!strcmp(key, "fsr")) cfg->fsr = v != 0;
             else if (!strcmp(key, "fsr_half")) cfg->fsr_half = v != 0;
             else if (!strcmp(key, "rcas_only")) cfg->rcas_only = v != 0;

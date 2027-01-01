@@ -85,6 +85,7 @@
 #include "hle/nvn/enhanced_super_resolution/spatial_policy.h"
 #include "hle/nvn/enhanced_super_resolution/mobile_policy.h"
 #include "hle/nvn/enhanced_super_resolution/temporal_policy.h"
+#include "hle/nvn/enhanced_super_resolution/aa_policy.h"
 #include "hle/nvn/enhanced_frame_generation/mobile_budget.h"
 #include "hle/nvn/enhanced_rendering/native_render_profiler.h"
 #include "hle/nvn/enhanced_occlusion/policy.h"
@@ -11860,7 +11861,11 @@ uint32_t qn = 0;
     // Draw), and the sharp image is what is shown. One per frame image of the game (it shows 2-3 in turn).
     bool SharpPathEnabled() const {
         const auto& c = dsr::GetRuntime().config;
-        return sharp_w_ && (!adaptive_low_ || c.esr_quality || c.esr_capture || RepeatPresentationEnabled() || dsr::enhanced_rendering::LiveEffects(c) ||
+        // Adaptive output used to suppress the enlarged path when legacy AA was
+        // the only requested effect. That also bypassed the AA composite entirely.
+        return sharp_w_ && (!adaptive_low_ || c.esr_quality || c.esr_capture || c.esr_temporal>0 ||
+                            c.fxaa || c.fsr || c.rcas_only || c.color_grade || RepeatPresentationEnabled() ||
+                            dsr::enhanced_rendering::LiveEffects(c) ||
                             dsr::enhanced_rendering::RequestedDepthEffects(c));
     }
     void UpdateSharpDimensions() {
@@ -13398,6 +13403,17 @@ uint32_t qn = 0;
         Image* in = &src;
         if (depth_effects)
             if (Image* processed = EnhancedDepthEffects(src, depth_effects)) in = processed;
+        // Adaptive AA must use the dimensions of the actual sampled source image
+        // and the actual destination image, never render_scale or display metrics.
+        const bool aa_low_power = c.performance_mode || is_mali_ ||
+            props_.vendorID == 0x144D || strstr(props_.deviceName, "Xclipse") != nullptr;
+        const uint32_t aa_mode = dsr::hle::nvn::anti_aliasing::SelectMode(
+            c.fxaa, uint32_t(in->width), uint32_t(in->height),
+            uint32_t(dst.width), uint32_t(dst.height), aa_low_power);
+        if (c.fxaa == 10 && render_trace_.Active())
+            render_trace_.Event("aa adaptive selected=" + std::to_string(aa_mode) +
+                " source=" + std::to_string(in->width) + "x" + std::to_string(in->height) +
+                " output=" + std::to_string(dst.width) + "x" + std::to_string(dst.height), true);
         // The guest composite is display-referred; do not pretend it is HDR or grade arbitrary integer formats.
         const auto display_format = [](VkFormat f) {
             return f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_B8G8R8A8_UNORM ||
@@ -13434,7 +13450,7 @@ uint32_t qn = 0;
             const auto nf=dsr::GetNativeFxParameters();
             const float vivid=(nf.valid&16u)?std::clamp(nf.saturation,0.0f,1.0f):1.0f;
             const float glow=(nf.valid&4u)?std::clamp(std::max(nf.bloom_near_strength,nf.bloom_far_strength),0.0f,1.5f):1.0f;
-            const uint32_t selected_aa=uint32_t(std::clamp(c.fxaa,0,9));
+            const uint32_t selected_aa=aa_mode;
             const float spatial_aa=selected_aa?0.0f:esr::AAStrength(c.esr_aa);
             uint32_t push[19]={esr_fx,PostPerceptual(src.vk_format)?1u:0u,
                 FloatBits(1.f/dst.width),FloatBits(1.f/dst.height),
@@ -13496,7 +13512,7 @@ uint32_t qn = 0;
                     exposure = EnhancedExposure(*in);
                     if (!exposure) { effects &= ~uint32_t(dsr::enhanced_rendering::Exposure); LogOnce("enhanced_exposure_skip", "Enhanced adaptive brightness skipped: resources unavailable"); }
                 }
-                const uint32_t aa = effects == dsr::enhanced_rendering::VisualTest ? 0u : uint32_t(std::clamp(c.fxaa, 0, 9));
+                const uint32_t aa = effects == dsr::enhanced_rendering::VisualTest ? 0u : aa_mode;
                 const auto nf=dsr::GetNativeFxParameters();
                 const float vivid=(nf.valid&16u)?std::clamp(nf.saturation,0.0f,1.0f):1.0f;
                 const float glow=(nf.valid&4u)?std::clamp(std::max(nf.bloom_near_strength,nf.bloom_far_strength),0.0f,1.5f):1.0f;
@@ -13519,9 +13535,9 @@ uint32_t qn = 0;
             SharpBlit(*in, dst);
             return true;
         }
-        if (!aa_fused && c.fxaa) {
+        if (!aa_fused && aa_mode) {
             const uint32_t push[1] = {PostPerceptual(src.vk_format) ? 1u : 0u};
-            const int kind = ((c.fxaa-1)%3)>=1 ? kPostFxaaQuality : kPostFxaaFast; // compatibility fallback only
+            const int kind = ((aa_mode-1)%3)>=1 ? kPostFxaaQuality : kPostFxaaFast; // compatibility fallback only
             const bool tail = c.color_grade || ((c.fsr || c.rcas_only) && c.fsr_sharpness > 0.0f);
             // At native size with no sharpening/grading, FXAA already is the final picture.
             if (!tail && in->width == dst.width && in->height == dst.height &&

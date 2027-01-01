@@ -87,7 +87,7 @@ Change ApplySetting(RuntimeConfig& c, const std::string& k, const std::string& v
     else if (k == "enhanced_water_quality") c.enhanced_water_quality = std::clamp(i,0,3);
     else if (k == "enhanced_phantom_quality") c.enhanced_phantom_quality = std::clamp(i,0,4);
     else if (k == "enhanced_motion_blur") c.enhanced_motion_blur = std::clamp(i,0,3);
-    else if (k == "fxaa") c.fxaa = std::clamp(i,0,9);
+    else if (k == "fxaa") c.fxaa = std::clamp(i,0,10);
     else if (k == "fsr") c.fsr = b;
     else if (k == "rcas_only") c.rcas_only = b;
     else if (k == "fsr_half") c.fsr_half = b;

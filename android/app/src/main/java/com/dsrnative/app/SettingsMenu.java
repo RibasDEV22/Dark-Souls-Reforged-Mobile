@@ -922,11 +922,12 @@ public final class SettingsMenu {
         toggle("esr_capture", Strings.t("esr_capture_t"), Strings.t("esr_capture_n") + " " + Strings.t("graphics_live_note"), "1", "0", "0");
         section("Reforged Post-processing");
         choice("fxaa", Strings.t("enhanced_aa_t"), Strings.t("enhanced_aa_n") + " " + Strings.t("graphics_live_note"),
-                new String[]{"0","1","2","3","4","5","6","7","8","9"},
+                new String[]{"0","1","2","3","4","5","6","7","8","9","10"},
                 new String[]{Strings.t("off"),
                     "FXAA · "+Strings.t("water_low"), "FXAA · "+Strings.t("water_medium"), "FXAA · "+Strings.t("water_high"),
                     "Directional · "+Strings.t("water_low"), "Directional · "+Strings.t("water_medium"), "Directional · "+Strings.t("water_high"),
-                    "Hybrid · "+Strings.t("water_low"), "Hybrid · "+Strings.t("water_medium"), "Hybrid · "+Strings.t("water_high")}, "0");
+                    "Hybrid · "+Strings.t("water_low"), "Hybrid · "+Strings.t("water_medium"), "Hybrid · "+Strings.t("water_high"),
+                    Strings.t("aa_adaptive")}, "10");
         choice("shadow_quality", Strings.t("shq_t"), Strings.t("shq_n") + " " + Strings.t("changes_next"),
                 new String[] {"0", "1", "2", "3"},
                 new String[] {Strings.t("shq_off"), Strings.t("shq_low"), Strings.t("shq_med"), Strings.t("shq_high")}, "3");

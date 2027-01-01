@@ -41,7 +41,7 @@ final class GraphicsPackages {
         rule("astc_block","4","4|6|8");
         // Enhanced AA uses 0 = off, 1-3 = edge search, 4-6 = directional,
         // and 7-9 = hybrid. Keep the full enum when importing/exporting presets.
-        rule("fxaa","0","i:0:9");
+        rule("fxaa","10","i:0:10");
         for (String k : "mali_bc skip_prepass skip_hidden fps_counter".split(" "))
             rule(k,"0","0|1");
         rule("enhanced_phantom_quality","2","0|1|2|3|4");

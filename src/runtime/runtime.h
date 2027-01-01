@@ -91,7 +91,7 @@ struct RuntimeConfig {
     // Post-processing of the enlarged 3D picture (from pull request #47; turns the sharp-HUD image on by itself):
     // fxaa 0 = off, 1 = FXAA 3.11 fast (for Mali), 2 = quality; fsr = FSR 1 upscaling (EASU + RCAS sharpening) instead
     // of the bilinear enlargement.
-    int fxaa = 0; // Enhanced AA: 0 off, 1-3 edge search, 4-6 directional, 7-9 hybrid
+    int fxaa = 10; // Enhanced AA: 0 off, 1-9 fixed spatial modes, 10 resolution-adaptive
     bool fsr = false;
     // fsr_half: FSR 1 in half precision (colours and weights at 16 bits, positions at 32: up to twice as fast on
     // Mali and Adreno); 0 = the full-precision shaders.
