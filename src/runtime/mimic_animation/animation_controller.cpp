@@ -964,7 +964,10 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const auto& e=evidence[l];const int iw=l==0?108:111,b=l==0?113:118;
         if(ValidAction(e)&&snapshot[b]<0){
             snapshot[iw]=e[Clip];snapshot[iw+1]=e[Slot];snapshot[b]=e[Time]+e[Age];snapshot[b+1]=e[Duration];
-            snapshot[b+2]=-1;snapshot[b+3]=4;snapshot[b+4]=e[Token];++richRecovered;
+            // Preserve a captured action rate for phase alignment. Older
+            // journal entries use zero as "unknown", so retain the 1x fallback.
+            snapshot[b+2]=e[Rate]>0?e[Rate]:-1;
+            snapshot[b+3]=4;snapshot[b+4]=e[Token];++richRecovered;
         }
     }
     if(hints[0]<0&&snapshot[108]<0&&snapshot[111]<0&&snapshot[68]<0&&
