@@ -1078,8 +1078,10 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                     repeatSlot>=0,sourceActionStillOwns))return true;
                 continue; // a different still-open source action retains ownership
             }
+            const bool canonicalRepeat=canonicalRaw>=0&&canonicalRaw!=claim.requested&&
+                ExplicitSlotRepeat(hints[0],canonical);
             if((timed&&(snapshot[b+3]&1)&&snapshot[iw]>=0&&repeatSlot>=0)||
-               (!timed&&repeatSlot==canonical))return true;
+               (!timed&&canonicalRepeat))return true;
         }
         return false;
     };
