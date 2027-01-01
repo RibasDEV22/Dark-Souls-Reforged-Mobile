@@ -49,6 +49,17 @@ struct TriggerProgress {
         return now-since>=200;
     }
 };
+// A resolved one-shot may be retired as stranded only after its source has
+// handed the layer to a replacement and the exact destination clock stopped.
+// A deadline by itself is never enough to abandon a running action.
+inline bool StrandedTriggerEligible(bool owned,bool sameRequest,bool pending,
+                                    bool resolved,int state,bool loop,bool critical,
+                                    bool sourceHandoff,bool expired,float duration,float time){
+    return owned&&sameRequest&&!pending&&resolved&&state>=1&&state<3&&!loop&&
+        !critical&&sourceHandoff&&expired&&std::isfinite(duration)&&
+        duration>.035f&&duration<=120.f&&std::isfinite(time)&&time>=0.f&&
+        time<=duration+.25f;
+}
 // Destination clocks can reach their terminal frame without changing state.
 // Keep the tolerance tight: never treat a running loop or an invalid clock
 // as elapsed, and do not retire an action merely because its lease expired.

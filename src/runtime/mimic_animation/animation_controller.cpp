@@ -1082,13 +1082,22 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const auto track=ReadTimeline(heap,dc,slot);
         const bool matches=heap.Read<int32_t>(record)==action.requested;
         const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
-        if(matches&&!pending&&track.id==action.id&&sourceHandoff(slot,action))
+        const bool corroborated=sourceHandoff(slot,action);
+        if(matches&&!pending&&track.id==action.id&&corroborated)
             action.sourceHandoffConfirmed=true;
-        // The native clock may resolve late; do not mistake an absent
-        // timeline for an ended action. Limit stalled/looping actions.
         const bool resolved=track.id==action.id;
-        const bool overdue=now>=action.deadline+std::chrono::milliseconds(500);
-        return !overdue&&network_animation::ActionOwnsSlot(true,
+        const bool expired=now>=action.deadline;
+        const bool strandedEligible=network_animation::StrandedTriggerEligible(
+            true,matches,pending,resolved,track.state,track.loop,
+            hybrid_animation::CriticalClip(action.id),action.sourceHandoffConfirmed,
+            expired,track.duration,track.time);
+        const bool abandoned=strandedEligible&&
+            action.progress.Observe(track.token,track.time,TickStamp());
+        if(!strandedEligible)action.progress.Reset();
+        // A legitimate action remains authoritative while its native clock
+        // is progressing. Only a corroborated, stationary one-shot yields
+        // the layer to a replacement; wall-clock expiry alone cannot do so.
+        return !abandoned&&network_animation::ActionOwnsSlot(true,
             matches,pending,resolved,
             resolved&&TimelineEnded(track,action.sourceHandoffConfirmed),resolved&&track.loop,now<action.deadline);
     };
@@ -1485,9 +1494,10 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
         const bool expired=now>=trigger.deadline;
         auto& progress=n.playingTriggers[slot].progress;
         bool abandoned=false;
-        if(owned&&request==trigger.requested&&!pending&&track.id==trigger.id&&track.state>=1&&
-           track.state<3&&!track.loop&&!hybrid_animation::CriticalClip(trigger.id)&&expired&&corroborated&&
-           std::isfinite(track.duration)&&track.duration>.035f&&track.duration<=120.f&&track.time<=track.duration+.25f){
+        if(network_animation::StrandedTriggerEligible(owned,request==trigger.requested,
+            pending,track.id==trigger.id,track.state,track.loop,
+            hybrid_animation::CriticalClip(trigger.id),corroborated,expired,
+            track.duration,track.time)){
             abandoned=progress.Observe(track.token,track.time,TickStamp());
         }else progress.Reset();
         const auto decision=network_animation::TriggerRelease(owned,request==trigger.requested,

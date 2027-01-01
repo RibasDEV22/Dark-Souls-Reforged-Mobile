@@ -605,6 +605,15 @@ int main(){
     CHECK(!stranded.Observe(10,.31f,1310)); // allocation recycled
     CHECK(!stranded.Observe(10,.31f,1600)); // observation gap
     CHECK(!stranded.Observe(10,-1.f,1700)); // invalid clock
+    CHECK(StrandedTriggerEligible(true,true,false,true,2,false,false,true,true,1.f,.3f));
+    CHECK(!StrandedTriggerEligible(true,true,false,true,2,false,false,false,true,1.f,.3f));
+    CHECK(!StrandedTriggerEligible(true,true,false,true,2,false,false,true,false,1.f,.3f));
+    CHECK(!StrandedTriggerEligible(true,true,true,true,2,false,false,true,true,1.f,.3f));
+    CHECK(!StrandedTriggerEligible(true,false,false,true,2,false,false,true,true,1.f,.3f));
+    CHECK(!StrandedTriggerEligible(true,true,false,false,2,false,false,true,true,1.f,.3f));
+    CHECK(!StrandedTriggerEligible(true,true,false,true,2,true,false,true,true,1.f,.3f));
+    CHECK(!StrandedTriggerEligible(true,true,false,true,2,false,true,true,true,1.f,.3f));
+    CHECK(!StrandedTriggerEligible(true,true,false,true,3,false,false,true,true,1.f,.3f));
     CHECK(TriggerRelease(true,true,false,true,2,false,true,false,true)==TriggerReleaseDecision::Stop);
     CHECK(TriggerRelease(true,true,false,true,2,false,false,false,true)==TriggerReleaseDecision::Keep);
     CHECK(TriggerRelease(true,true,true,true,2,false,true,false,true)==TriggerReleaseDecision::Keep);
