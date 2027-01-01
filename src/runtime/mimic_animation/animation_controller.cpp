@@ -117,6 +117,17 @@ void RecordRemoteAnimationProbe(const Heap& heap,uintptr_t entity,uintptr_t dc,s
         }
     }
     std::lock_guard lock(remoteAnimationProbeMutex);
+    const auto& previous=remoteAnimationProbes[index];
+    // Animation samples refresh more often than some graph decisions. Preserve
+    // the independent watchdog record instead of erasing it with a fresh probe.
+    probe.graphDecision=previous.graphDecision;
+    probe.nativeTickAgeMs=previous.nativeTickAgeMs;
+    probe.localTickAgeMs=previous.localTickAgeMs;
+    probe.graphIntervalMs=previous.graphIntervalMs;
+    probe.graphStepMilli=previous.graphStepMilli;
+    probe.graphSourceTick=previous.graphSourceTick;
+    probe.graphLastManualSourceTick=previous.graphLastManualSourceTick;
+    probe.graphUpdated=previous.graphUpdated;
     remoteAnimationProbes[index]=probe;
 }
 // DS1 TAE keys: category*10000 + hand (3000/4000/5000) + action.

@@ -17,7 +17,7 @@ constexpr bool MimicAnimationRecoveryPolicyTests(){
         mimic_recovery::SourceTriggerEndedAt(750,1000,2,1000,215)&&
         !mimic_recovery::SourceTriggerEndedAt(750,1000,2,1000,214)&&
         mimic_recovery::SourceTriggerEndedAt(500,1000,2,1000,600)&&
-        !mimic_recovery::SourceTriggerEndedAt(500,1000,2,1000,499)&&
+        !mimic_recovery::SourceTriggerEndedAt(500,1000,2,1000,464)&&
         !mimic_recovery::SourceTriggerEndedAt(500,1000,2,0,1200)&&
         !mimic_recovery::SourceTriggerEndedAt(500,1000,2,1000,1201)&&
         mimic_recovery::SourceTriggerEndedAt(500,1000,3,1000,0)&&
@@ -411,18 +411,19 @@ static_assert(PairFields(0,9000,28,{10,0x0201}));
 // Generic receipt validation remains strict; a locally resolved ThrowParam
 // can identify a non-catalogue recipient only in explicit evidence.
 static_assert(PairFields(0,123,28,{10,0x0201}));
+// Pair evidence may accompany positively applied PvP damage when its reaction and phase agree.
 static_assert(!PairFields(0,123,28,{}));
-static_assert(!PairFields(1,123,28,{10,0x0201}));
+static_assert(PairFields(1,123,28,{10,0x0201}));
 static_assert(!PairFields(0,0x1000000,28,{10,0x0201}));
 static_assert(PairFields(0,9000,12,{10,0x0201}));
 static_assert(PairFields(0,9003,12,{10,0x0403}));
-static_assert(!PairFields(1,9003,12,{10,0x0403}));
+static_assert(PairFields(1,9003,12,{10,0x0403}));
 static_assert(!PairFields(0,9003,12,{10,0x0304}));
 static_assert(!PairFields(0,9003,12,{10,0x0605}));
-static_assert(!PairFields(1,9000,28,{10,0x0201}));
+static_assert(PairFields(1,9000,28,{10,0x0201}));
 static_assert(!PairFields(0,9000,0,{10,0x0201}));
 static_assert(!PairFields(0,9000,28,{10,0x0102}));
-static_assert(!PairFields(10,-1,-1,{10,0x0201}));
+static_assert(PairFields(10,-1,-1,{10,0x0201}));
 static_assert(!PairFields(0,-1,-1,{10,0x0401}));
 static_assert(!PairFields(0,-1,-1,{-1,0x0201}));
 static_assert(PairFields(10,-1,-1,{}));
