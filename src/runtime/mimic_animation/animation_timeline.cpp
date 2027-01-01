@@ -75,6 +75,17 @@ int32_t Locomotion(const Runtime& rt,const Heap& heap,uintptr_t component) {
     return Call<int32_t>(rt,kLocomotionId,component);
 }
 
+NativeTrackSnapshot ReadNativeTracks(const Heap& heap,uintptr_t actor){
+    NativeTrackSnapshot snapshot{};
+    const auto component=Component(heap,actor);
+    if(!component)return snapshot;
+    for(int slot=0;slot<29;++slot){
+        const auto track=ReadTimeline(heap,component,slot);
+        snapshot[size_t(slot)]={track.id,track.slot,track.token,track.state,
+            track.time,track.duration,track.loop};
+    }
+    return snapshot;
+}
 CriticalObservation ReadActiveCritical(const Heap& heap,uintptr_t actor){
     const auto component=Component(heap,actor),slots=Slots(heap,component);
     if(!slots)return {};
