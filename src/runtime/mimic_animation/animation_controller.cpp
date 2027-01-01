@@ -1462,7 +1462,7 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                 continue;
             }
             if(loop&&same&&!n.loopWatch[slot].Observe(id,false,matches&&
-                (heap.Read<uint8_t>(record+0xa1)||current.id<0),TickStamp()))continue;
+                (heap.Read<uint8_t>(record+0xa1)||current.id<0),TickStamp(),slot==0))continue;
             // One-shots are edge-triggered only from the timed layer path.
             // Never restart them from raw slot polling.
             if(!loop){n.stableSlots[slot]={};continue;}
@@ -1470,7 +1470,8 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
             --budget;
             if(submitClip(id,slot,-1,false,loop)){++netAnimSlotChanges;if(same&&loop)++netLoopRecoveries;}
             else n.failedClip[slot]=id;
-            n.clipRetry[slot]=now+std::chrono::milliseconds(750);
+            n.clipRetry[slot]=now+std::chrono::milliseconds(
+                network_animation::PersistentLoopRetryDelayMs(slot==0));
         }
         uint32_t protectedMask=0;
         for(int l=0;l<2;++l){

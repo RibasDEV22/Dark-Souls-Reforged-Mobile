@@ -689,6 +689,18 @@ int main(){
     CHECK(!watch.Observe(100,false,false,2801));
     CHECK(watch.Observe(100,false,false,2802));
     CHECK(!watch.Observe(200,false,false,2803));
+    LoopWatch baseWatch;
+    CHECK(!baseWatch.Observe(100,false,false,3000,true));
+    CHECK(!baseWatch.Observe(100,false,false,3419,true));
+    CHECK(baseWatch.Observe(100,false,false,3420,true));
+    CHECK(!baseWatch.Observe(100,true,false,3421,true));
+    CHECK(!baseWatch.Observe(100,false,false,3422,true));
+    CHECK(!baseWatch.Observe(100,false,false,4119,true));
+    CHECK(baseWatch.Observe(100,false,false,4122,true));
+    LoopWatch pendingBase;
+    CHECK(!pendingBase.Observe(100,false,true,5000,true));
+    CHECK(!pendingBase.Observe(100,false,true,6099,true));
+    CHECK(pendingBase.Observe(100,false,true,6100,true));
     CHECK(ConfirmedRepeatTrack(100,200,200,true,true,true));
     CHECK(ConfirmedRepeatTrack(100,-1,100,true,true,true));
     CHECK(!ConfirmedRepeatTrack(100,200,300,true,true,true));

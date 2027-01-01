@@ -87,11 +87,11 @@ constexpr bool CanRetireFromAbsence(bool fresh,bool absent){return fresh&&absent
 struct LoopWatch {
     int key=-1;
     int64_t since=-1;
-    bool Observe(int id,bool live,bool pending,int64_t now){
+    bool Observe(int id,bool live,bool pending,int64_t now,bool baseLayer=false){
         if(id!=key||live||now<since){key=id;since=-1;}
         if(live||id<0)return false;
         if(since<0)since=now;
-        return RecoverPersistentLoop(false,pending,now-since);
+        return RecoverPersistentLoopForLayer(false,pending,now-since,baseLayer);
     }
     void Reset(){key=-1;since=-1;}
 };
