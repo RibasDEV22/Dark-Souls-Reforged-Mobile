@@ -1123,7 +1123,10 @@ void TickRemote(const Runtime& rt,const Heap& heap,uintptr_t local,uintptr_t ent
                snapshot[base+3]/2,snapshot[base+2],age))return;
         const int64_t phaseMs=network_animation::TriggerPhaseAt(
             snapshot[base],snapshot[base+2],age);
-        if(phaseMs<0)return;
+        // The conservative replay-age gate may keep an old action eligible
+        // at 1x. Phase seeking must still reject it when the captured rate
+        // proves the source has already reached its terminal window.
+        if(phaseMs<0||phaseMs>=int64_t(snapshot[base+1])-35)return;
         const float sourceDuration=float(snapshot[base+1])*.001f;
         if(!std::isfinite(sourceDuration)||sourceDuration<=.035f||
            !std::isfinite(track.duration)||track.duration<=.035f||track.duration>120.f||
