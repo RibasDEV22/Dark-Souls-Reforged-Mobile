@@ -24,6 +24,46 @@ inline bool ReplayTrigger(const Heap& heap,size_t index,RemoteState& n,const Net
                     reserved[slot]=true;return true;
                 }
                 const bool duplicate=ledger.Seen(token)||(l==1&&sharedTrigger);
+                // Passive/native presentation can clear the remote writer's
+                // claims while preserving the token watermark. On return,
+                // re-adopt only the exact already-running native one-shot
+                // represented by the last consumed source token; never replay it.
+                const bool consumedInstance=ledger.Seen(token)||
+                    (l==1&&sharedTrigger&&n.triggers[0].Seen(v[117]));
+                if(duplicate&&consumedInstance&&n.playingTriggers[slot].id<0&&
+                   sampleAge>=0&&sampleAge<=300){
+                    const auto record=ds+size_t(slot)*0xa8;
+                    const int requested=heap.Read<int32_t>(record);
+                    const bool pending=heap.Read<uint8_t>(record+0xa1)!=0;
+                    const auto current=ReadTimeline(heap,dc,slot);
+                    const bool matches=requested==id||
+                        (requested==v[8+slot]&&triggerIds.Contains(requested));
+                    const bool alreadyRunning=!pending&&matches&&requested>=0&&
+                        current.id==id&&current.token>=0&&current.state>=1&&current.state<3&&
+                        !current.loop&&!SlotLoops(heap,ds,slot)&&!TimelineEnded(current)&&
+                        std::isfinite(current.time)&&std::isfinite(current.duration)&&
+                        current.duration>.035f&&current.duration<=120.f;
+                    if(alreadyRunning){
+                        auto& claim=n.playingTriggers[slot];
+                        claim={id,requested,now+std::chrono::milliseconds(250)};
+                        claim.sourceLayer=l;
+                        claim.sourceToken=token;
+                        // It was already advancing during passive ownership:
+                        // preserve its current phase instead of seeking again.
+                        claim.phaseAlignedSourceToken=token;
+                        claim.phaseAlignedTrackToken=current.token;
+                        n.clips[slot]=requested;n.clipLoop[slot]=false;
+                        remoteWanted[index][slot]=requested;
+                        n.layerId[l]=id;n.layerSlot[l]=slot;n.layerLoop[l]=false;
+                        n.layerCandidate[l]={};n.layerMissing[l]={};n.layerPendingSince[l]={};
+                        const int offset=network_animation::ActionControllerOffset(slot,l);
+                        const auto ctl=Controller(heap,entity);
+                        if(offset>=0&&ctl&&heap.Read<uintptr_t>(ctl+8)==dc)
+                            Write(ctl+size_t(offset),uint64_t(uint32_t(id))|
+                                (uint64_t(uint32_t(slot))<<32));
+                        if(!ledger.Seen(token))ledger.Consume(token);
+                    }
+                }
                 if(expired||duplicate){
                     // A paired upper action is represented by the lower
                     // writer only after that writer actually accepted it.
