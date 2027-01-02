@@ -88,7 +88,7 @@ float signedCircleOfConfusion(highp float z) {
         nearCoc=max(nearClipCoc,max(nearNative,0.24*closeRamp));
     } else {
         // Projection-independent fallback when native camera parameters cannot
-        // be validated. Keep the focus plane and protect the extreme near plane.
+        // be validated. Keep far focus separate and augment the near-clip response.
         farCoc=farFallback;
         highp float nearFallback=smoothstep(1.15,2.25,ratio)*
                                  (1.0-smoothstep(0.82,0.99,q));
