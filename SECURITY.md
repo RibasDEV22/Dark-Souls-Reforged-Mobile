@@ -12,7 +12,7 @@ The community keystore must remain private and backed up securely. Never commit 
 
 The launcher checks stable release metadata from the official GitHub repository and opens the release page on request. Players download the APK there and Android validates the package at installation. CI rejects APKs requesting package installation permissions.
 
-A future switch to a privately controlled certificate can affect in-place updates. Test save and settings backup and restoration before migrating existing installations.
+The community release certificate is part of the app's update identity. Do not replace it casually: a different signer can make in-place updates incompatible. Keep a secure backup of the original keystore and test save/settings restoration before any planned migration.
 
 ## Before publishing
 
