@@ -810,6 +810,41 @@ inline bool OfflineNpcReactionNodeClaims(const Heap& heap,uintptr_t actor,uintpt
     return handle!=0xffffffffu&&heap.Read<uint32_t>(node+0x24)==handle&&
         heap.Read<uintptr_t>(actor+0x3e8)==node&&heap.Read<uintptr_t>(node+8)==actor;
 }
+inline uintptr_t ResolveOfflineNpcDeferredHandle(const Runtime& rt,const Heap& heap,
+    const LivePlayerTable& live,uint32_t handle){
+    // Mirror FUN_7100323B58's manager group/index lookup, then validate that
+    // the resolved entry is the exact NPC actor whose handle was stored.
+    if(!live||handle==0xffffffffu||!heap.Contains(live.manager,0x68))return 0;
+    const uint32_t group=(handle>>14)&0x3fu,index=handle&0x3fffu;
+    const auto data=heap.Read<uintptr_t>(live.manager+8);
+    if(!heap.Contains(data,0x1c))return 0;
+    const int groups=heap.Read<int32_t>(data+0x18);
+    if(groups<0||groups>62||group>=uint32_t(groups+2))return 0;
+    const auto groupAddress=live.manager+0x430+size_t(group)*8;
+    if(!heap.Contains(groupAddress,sizeof(uintptr_t)))return 0;
+    const auto groupTable=heap.Read<uintptr_t>(groupAddress);
+    if(!heap.Contains(groupTable,0x10))return 0;
+    const int count=heap.Read<int32_t>(groupTable);
+    const auto entries=heap.Read<uintptr_t>(groupTable+8);
+    if(count<=0||count>2048||index>=uint32_t(count)||
+       !heap.Contains(entries,size_t(count)*0x38))return 0;
+    const auto entry=entries+size_t(index)*0x38;
+    const auto actor=heap.Read<uintptr_t>(entry);
+    if(!heap.Contains(actor,0x510)||actor==live.local||
+       heap.Read<uintptr_t>(actor)!=rt.main.Addr(kNpcVtable)||
+       heap.Read<uint32_t>(actor+8)!=handle)return 0;
+    const auto current=ReadLivePlayerTable(rt,heap);
+    if(!current||current.manager!=live.manager||current.entries!=live.entries||
+       current.local!=live.local||current.profile!=live.profile||
+       heap.Read<uintptr_t>(live.manager+8)!=data||
+       heap.Read<int32_t>(data+0x18)!=groups||
+       heap.Read<uintptr_t>(groupAddress)!=groupTable||
+       heap.Read<int32_t>(groupTable)!=count||
+       heap.Read<uintptr_t>(groupTable+8)!=entries||
+       heap.Read<uintptr_t>(entry)!=actor||
+       heap.Read<uint32_t>(actor+8)!=handle)return 0;
+    return actor;
+}
 inline bool OfflineDeferredNodeMatchesAttacker(const Runtime& rt,const Heap& heap,
     const LivePlayerTable& live,uintptr_t local,uintptr_t attacker,uintptr_t& nodeAddress){
     nodeAddress=0;
@@ -820,7 +855,7 @@ inline bool OfflineDeferredNodeMatchesAttacker(const Runtime& rt,const Heap& hea
     const auto partner=heap.Read<uint32_t>(node+0x24);
     const auto attackerHandle=heap.Read<uint32_t>(attacker+8);
     if(partner==0xffffffffu||partner!=attackerHandle||
-       animation::native_pair::ResolveEntityHandle(rt,heap,live,partner)!=attacker)return false;
+       ResolveOfflineNpcDeferredHandle(rt,heap,live,partner)!=attacker)return false;
     if(heap.Read<uintptr_t>(local+0x3e8)!=node||
        heap.Read<uintptr_t>(node+8)!=local||heap.Read<uint32_t>(node+0x24)!=partner||
        heap.Read<uint32_t>(attacker+8)!=attackerHandle)return false;
