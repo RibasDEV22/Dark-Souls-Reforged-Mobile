@@ -51,8 +51,12 @@ float signedCircleOfConfusion(highp float z) {
     // Fixed close focus plane: this far CoC uses only the captured world
     // depth and the DSRM-owned focusQ. Native farBegin/farEnd/farStrength,
     // native clip distances and foreground proximity never move or weaken it.
-    highp float farFallback=(1.0-smoothstep(0.25,0.95,ratio))*
-                            (1.0-smoothstep(0.025,0.075,q));
+    // Protect the playable near/mid scene: background defocus starts only
+    // below 0.60 of the fixed focus reciprocal-depth threshold and reaches
+    // full strength at 0.30. Larger q is nearer to the camera and stays sharp.
+    // Sky/clear depth is explicitly excluded.
+    highp float farFallback=sky(z)?0.0:
+        (1.0-smoothstep(0.30*pc.focusQ,0.60*pc.focusQ,q));
     highp float farCoc=0.0;
     highp float nearCoc=0.0;
     if(dofNative()) {
