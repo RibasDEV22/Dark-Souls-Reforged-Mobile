@@ -149,7 +149,7 @@ struct NativeContactScope {
         return nullptr;
     }
     static bool OfflineForwardMatches(uintptr_t v,uintptr_t a,uintptr_t payload){
-        for(auto* s=current;s;s->previous)
+        for(auto* s=current;s;s=s->previous)
             if(s->offlineForwardObservation&&s->key.Matches(v,a,payload))return true;
         return false;
     }
