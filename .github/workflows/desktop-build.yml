@@ -89,7 +89,7 @@ jobs:
           test -s "$exe"
           llvm-readobj --file-headers "$exe" > dist-desktop/PE-HEADERS.txt
           grep -q "COFF-x86-64" dist-desktop/PE-HEADERS.txt
-          sha256sum "$exe" > dist-desktop/SHA256SUMS.txt
+          (cd dist-desktop && sha256sum DSRM-Desktop.exe > SHA256SUMS.txt)
           {
             echo "Project: Dark Souls Reforged Mobile"
             echo "Platform: Windows x64"
