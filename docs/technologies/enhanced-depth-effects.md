@@ -10,6 +10,10 @@ The custom contact-shading approximation uses depth-relative curvature and persp
 
 The custom optical filter uses signed near/far circle-of-confusion estimates, native focal parameters when verified, and adjustable focus presets. A weighted disk filter adapts its sample budget to blur strength. Direction-aware depth rejection protects foreground/background boundaries and sky silhouettes. Supplemental near-surface and background tuning adapts the original effect to Reforged's visual direction without changing camera gameplay.
 
+### Background focus correction
+
+The fixed background focus plane uses a reciprocal-depth threshold of `0.035`, moving the far-background defocus boundary farther behind the playable near/mid scene while preserving the existing foreground response and blur sampling budget. This is a code-level tuning change; its visual result still requires an Android build and in-game validation.
+
 ### Shared mobile pipeline
 
 AO and DOF share reduced-resolution preparation and depth-aware full-resolution composition, avoiding independent full-resolution pipelines for every effect. AO-only preparation can avoid scene-color reads. Both effects operate before HUD composition on compatible frames. The implementation is not identical to the original pre-transparency AO pipeline. Visual quality and net GPU savings require device measurements.
