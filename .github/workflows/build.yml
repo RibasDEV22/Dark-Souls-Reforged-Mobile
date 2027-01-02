@@ -158,6 +158,31 @@ jobs:
           } > dist-apk/BUILD-INFO.txt
           (cd dist-apk && sha256sum DSRM-Android-arm64.apk > SHA256SUMS.txt)
 
+      - name: Restore the shared community signing keystore
+        shell: bash
+        env:
+          DSRM_PUBLIC_DEBUG_KEYSTORE_BASE64: ${{ secrets.DSRM_PUBLIC_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DSRM_PUBLIC_DEBUG_KEYSTORE_BASE64:-}" ]]; then
+            echo "::error::Missing Actions secret DSRM_PUBLIC_DEBUG_KEYSTORE_BASE64. Restore the existing shared community debug.keystore; do not generate a replacement certificate."
+            exit 1
+          fi
+
+          mkdir -p android
+          printf '%s' "$DSRM_PUBLIC_DEBUG_KEYSTORE_BASE64" | base64 --decode > android/debug.keystore
+          test -s android/debug.keystore
+
+          actual="$(keytool -exportcert -rfc -keystore android/debug.keystore -storepass android -alias androiddebugkey |
+            openssl x509 -noout -fingerprint -sha256 |
+            sed 's/.*=//; s/://g' | tr '[:upper:]' '[:lower:]')"
+          expected="53a1a386520c4e2bfedc703974d8864877277a9d2ff10700ef1c8284cbc4101f"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Signing certificate mismatch. Refusing to sign an APK with a different identity."
+            exit 1
+          fi
+          chmod 600 android/debug.keystore
+
       # Build outputs are Actions artifacts only. This workflow never creates a GitHub Release.
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
