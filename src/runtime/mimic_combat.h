@@ -64,6 +64,12 @@ constexpr uintptr_t OfflineNpcReactionVisualMode(uintptr_t mode){
 constexpr bool OfflineNpcReactionImpactAvailable(bool hasImpact,bool requireImpact){
     return hasImpact||!requireImpact;
 }
+constexpr bool OfflineDeferredReactionDispatchPolicy(bool deferredRequested,
+    bool storedContextValid,bool nativeNodeValid,bool attackerResolved,
+    bool competingPairOwned,bool alreadyPresented){
+    return deferredRequested&&storedContextValid&&nativeNodeValid&&attackerResolved&&
+        !competingPairOwned&&!alreadyPresented;
+}
 constexpr bool OfflineNpcReactionForwardPolicy(bool supportedBuild,bool offlineSession,
     bool npcAttacker,bool mimicVictim,bool registeredMimic,bool localPlayer,
     bool hasImpact,bool actionOwned,uintptr_t mode){

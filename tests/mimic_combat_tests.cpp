@@ -283,6 +283,13 @@ bool CombatStatePacketTests(){
     if(mcs::PutBalance(packet,{101,100,0,-1})||mcs::GetBalance(packet,0,balance))return false;
     return mcs::GetResource(packet,0,resource);
 }
+static_assert(OfflineDeferredReactionDispatchPolicy(true,true,true,true,false,false));
+static_assert(!OfflineDeferredReactionDispatchPolicy(false,true,true,true,false,false));
+static_assert(!OfflineDeferredReactionDispatchPolicy(true,false,true,true,false,false));
+static_assert(!OfflineDeferredReactionDispatchPolicy(true,true,false,true,false,false));
+static_assert(!OfflineDeferredReactionDispatchPolicy(true,true,true,false,false,false));
+static_assert(!OfflineDeferredReactionDispatchPolicy(true,true,true,true,true,false));
+static_assert(!OfflineDeferredReactionDispatchPolicy(true,true,true,true,false,true));
 static_assert(OfflineNpcReactionVisualMode(0)==1);
 static_assert(OfflineNpcReactionImpactAvailable(true,true));
 static_assert(!OfflineNpcReactionImpactAvailable(false,true));
@@ -313,6 +320,21 @@ bool NativeHitContextTests(){
         std::memcmp(context.Data(),source.data(),source.size())==0;
 }
 static_assert(sizeof(impact::NativeHitContext)==0x1B0);
+bool NativeDeferredReactionContextTests(){
+    alignas(16) std::array<std::byte,impact::kNativeHitContextBytes> descriptor{};
+    float request=1.f;std::memcpy(descriptor.data()+0x6c,&request,sizeof(request));
+    if(!impact::NativeDeferredReactionRequested(descriptor.data()))return false;
+    request=.99f;std::memcpy(descriptor.data()+0x6c,&request,sizeof(request));
+    if(impact::NativeDeferredReactionRequested(descriptor.data()))return false;
+    request=0.f;std::memcpy(descriptor.data()+0x6c,&request,sizeof(request));
+    if(impact::NativeDeferredReactionRequested(descriptor.data()))return false;
+    request=-1.f;std::memcpy(descriptor.data()+0x6c,&request,sizeof(request));
+    if(impact::NativeDeferredReactionRequested(descriptor.data()))return false;
+    request=std::numeric_limits<float>::infinity();
+    std::memcpy(descriptor.data()+0x6c,&request,sizeof(request));
+    if(impact::NativeDeferredReactionRequested(descriptor.data()))return false;
+    return !impact::NativeDeferredReactionRequested(nullptr);
+}
 constexpr bool ReceiptImpactTests(){
     impact::Feedback witness{};
     witness.stabilityBefore=witness.stabilityAfter=70;
@@ -340,6 +362,7 @@ static_assert(!impact::CrossedBalance(0,-20,100)&&!impact::CrossedBalance(10,1,1
 int main(){
     if(!CombatStatePacketTests())return 8;
     if(!NativeHitContextTests())return 9;
+    if(!NativeDeferredReactionContextTests())return 10;
     using namespace dsr::network_animation;
     std::array<int,123> snapshot{};snapshot.fill(-1);
     snapshot[1]=100;snapshot[57]=0;snapshot[8]=3000;

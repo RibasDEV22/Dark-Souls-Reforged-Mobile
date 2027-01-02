@@ -27,6 +27,15 @@ struct alignas(16) NativeHitContext {
     const void* Data()const{return captured?storage.data():nullptr;}
 };
 static_assert(alignof(NativeHitContext)>=16);
+// FUN_71002D8388 defers HitEffects/HitReaction when (int)descriptor[0x6C] >= 1.
+// The native descriptor stores this field as a float at byte offset 0x6C.
+inline bool NativeDeferredReactionRequested(const void* descriptor) noexcept {
+    if(!descriptor)return false;
+    float value=0.f;
+    std::memcpy(&value,static_cast<const std::byte*>(descriptor)+0x6c,sizeof(value));
+    return std::isfinite(value)&&value>=1.f&&value<=10000000.f&&
+        static_cast<int32_t>(value)>=1;
+}
 // This describes a confirmed local HP change. The amount is useful for
 // presentation intensity, but is not evidence of a particular reaction clip.
 enum class Route : uint8_t { Ordinary, Paired };

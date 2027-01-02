@@ -9,6 +9,7 @@
 namespace dsr::player_mimic::combat::authority {
 inline constexpr uint64_t kHitProcess=0x2d6b88,kHitApply=0x2d7adc,kSetHp=0x2cf8cc;
 inline constexpr uint64_t kHitEffects=0x2d85e0,kHitImpulse=0x2d9170,kHitReaction=0x2d9428;
+inline constexpr uint64_t kHitDeferredReaction=0x2d96b4,kHitDeferredReactionEnd=0x2d975c;
 inline constexpr uint64_t kPairContact=0x2d6364,kPairContactCaller=0x319454,kPairContactCallerEnd=0x319568;
 inline constexpr uint64_t kHitEligibility=0x2d5eec,kHitEligibilityEnd=0x2d6020,kNativeFactionAllows=0x378884;
 inline std::atomic<unsigned> factionHooks{0},factionAllowed{0},factionBlocked{0},factionNativeRejected{0};
@@ -112,6 +113,9 @@ inline std::atomic<unsigned> offlineNpcReactionObserved{0},offlineNpcReactionPre
 inline std::atomic<unsigned> offlineNpcReactionNoImpact{0},offlineNpcReactionModeBlocked{0};
 inline std::atomic<unsigned> offlineNpcReactionIdentityBlocked{0},offlineNpcReactionPostRejected{0};
 inline std::atomic<unsigned> offlineNpcReactionStoredContextMissing{0};
+inline std::atomic<unsigned> offlineNpcDeferredRequested{0},offlineNpcDeferredDispatched{0};
+inline std::atomic<unsigned> offlineNpcDeferredRejected{0},offlineNpcDeferredContextCleared{0};
+inline std::atomic<unsigned> deferredPresentationHooks{0};
 inline std::atomic<unsigned> pvpCalculated{0},pvpProduced{0},pvpProducerRejected{0},pvpNativeSuppressed{0},pvpConfirmedFallback{0};
 inline std::atomic<unsigned> pvpScopedAdmission{0},pvpPairAdmission{0},pvpIncomingNoHp{0},pvpOutgoingNoHp{0};
 // Authority is scoped to the actual native call stack, never a network
@@ -796,18 +800,30 @@ inline bool ResolveOfflineNpcReactionTarget(const Runtime& rt,const Heap& heap,
     out={source,live.local};
     return true;
 }
+inline bool OfflineNpcReactionNodeClaims(const Heap& heap,uintptr_t actor,uintptr_t partner){
+    if(!heap.Contains(actor,0x510)||!heap.Contains(partner,0x510))return false;
+    const auto node=animation::native_pair::ReadNode(heap,actor);
+    const auto handle=heap.Read<uint32_t>(partner+8);
+    return node.address&&handle!=0xffffffffu&&node.partner==handle;
+}
 inline bool OfflineNpcReactionActionOwned(const Heap& heap,uintptr_t local,
-    uintptr_t mimic,uintptr_t attacker,bool includeMimicCritical){
-    if(animation::native_pair::ReadNode(heap,local).address||
-       animation::native_pair::ReadNode(heap,mimic).address||
-       animation::native_pair::ReadNode(heap,attacker).address)return true;
-    if(animation::ReadActiveCritical(heap,local).Valid()||
-       animation::ReadActiveCritical(heap,attacker).Valid())return true;
-    return includeMimicCritical&&animation::ReadActiveCritical(heap,mimic).Valid();
+    uintptr_t mimic,uintptr_t attacker){
+    // Only the participating actors' real native partner handles count as
+    // ownership. A generic one-sided node or an ordinary attack clip is not
+    // enough to classify a hit as a backstab/paired action.
+    const bool paired=OfflineNpcReactionNodeClaims(heap,local,mimic)||
+        OfflineNpcReactionNodeClaims(heap,mimic,local)||
+        OfflineNpcReactionNodeClaims(heap,local,attacker)||
+        OfflineNpcReactionNodeClaims(heap,attacker,local)||
+        OfflineNpcReactionNodeClaims(heap,mimic,attacker)||
+        OfflineNpcReactionNodeClaims(heap,attacker,mimic);
+    return paired||animation::ReadActiveCritical(heap,local).Valid()||
+        animation::ReadActiveCritical(heap,mimic).Valid()||
+        animation::ReadActiveCritical(heap,attacker).Valid();
 }
 inline bool OfflineNpcReactionReady(const Runtime& rt,const Heap& heap,
     uintptr_t victim,uintptr_t attacker,const void* payload,uintptr_t mode,
-    OfflineNpcReactionTarget* resolved=nullptr,bool includeMimicCritical=true,bool requireImpact=true){
+    OfflineNpcReactionTarget* resolved=nullptr,bool requireImpact=true){
     if(!payload){++offlineNpcReactionIdentityBlocked;return false;}
     OfflineNpcReactionTarget target{};
     if(!ResolveOfflineNpcReactionTarget(rt,heap,victim,attacker,target)){
@@ -820,7 +836,7 @@ inline bool OfflineNpcReactionReady(const Runtime& rt,const Heap& heap,
     const bool registered=Registered(rt,heap,target.mimic,live.manager,live.entries,live.local,true)&&
         heap.Read<int32_t>(target.mimic.profile+0x10)==target.mimic.key;
     if(!registered){++offlineNpcReactionIdentityBlocked;return false;}
-    const bool actionOwned=OfflineNpcReactionActionOwned(heap,target.local,victim,attacker,includeMimicCritical);
+    const bool actionOwned=OfflineNpcReactionActionOwned(heap,target.local,victim,attacker);
     if(actionOwned)++offlineNpcReactionPairBlocked;
     const bool hasImpact=CalculatedWord(payload,0x18c)>0||CalculatedWord(payload,0x190)>0;
     if(requireImpact&&!hasImpact){++offlineNpcReactionNoImpact;return false;}
@@ -857,47 +873,107 @@ inline bool ForwardOfflineNpcReaction(const Runtime& rt,uintptr_t victim,uintptr
     if(!context.Valid())return false;
     Heap heap;
     OfflineNpcReactionTarget current{};
-    if(!OfflineNpcReactionReady(rt,heap,victim,attacker,context.Data(),mode,&current,false)||
+    if(!ResolveOfflineNpcReactionTarget(rt,heap,victim,attacker,current)||
        !SameOfflineNpcReactionTarget(initial,current))return false;
     const auto local=current.local;
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||live.local!=local||live.manager!=current.mimic.manager||
+       heap.Read<uintptr_t>(local+0x508)!=live.profile||
+       heap.Read<int32_t>(local+0x388)<=0||
+       heap.Read<uintptr_t>(local+0x268)!=0||
+       OfflineNpcReactionNodeClaims(heap,local,victim)||
+       OfflineNpcReactionNodeClaims(heap,victim,local))return false;
+
     const auto tracksBefore=animation::ReadNativeTracks(heap,local);
     const auto priorReaction=animation::ReadActiveCritical(heap,local);
     const int32_t hpBefore=heap.Read<int32_t>(local+0x388);
     const int32_t stabilityBefore=heap.Read<int32_t>(local+0x398);
     Binding localObservation{};
     localObservation.actor=local;
-    localObservation.profile=heap.Read<uintptr_t>(local+0x508);
+    localObservation.profile=live.profile;
     localObservation.manager=current.mimic.manager;
+
+    impact::Feedback processFeedback{};
+    impact::Feedback deferredFeedback{};
+    const bool deferredRequested=impact::NativeDeferredReactionRequested(context.Data());
+    if(deferredRequested)++offlineNpcDeferredRequested;
+
     {
-        // This scope observes the local player's own native result. It does
-        // not copy the Mimic's animation ID, slot, token or playback time.
-        NativeContactScope observation(local,attacker,context.Data(),localObservation,
+        // Let the player's own native Process path build its own stored
+        // context and native reaction prerequisites. The visual-only mode
+        // prevents a second HP/stability application and pair admission.
+        NativeContactScope processObservation(local,attacker,context.Data(),localObservation,
             true,false,priorReaction,false,false,true);
         IncomingPairScope visualOnly(local,attacker,true);
         dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitProcess)),
             local,attacker,reinterpret_cast<uintptr_t>(context.Data()),
             OfflineNpcReactionVisualMode(mode),arg5,arg6,arg7,arg8);
-        const auto tracksAfter=animation::ReadNativeTracks(heap,local);
-        unsigned newTracks=0;
-        for(size_t slot=0;slot<tracksAfter.size();++slot){
-            const auto& track=tracksAfter[slot];
-            if(!track.NewOccurrenceFrom(tracksBefore[slot]))continue;
-            ++newTracks;++offlineNpcReactionTracks;
-            LOGI("MimicCombat","offline local native reaction clip=%d slot=%d token=%d state=%d time=%.3f duration=%.3f loop=%d",
-                track.id,track.slot,track.token,track.state,track.time,track.duration,int(track.loop));
-        }
-        if(!newTracks)++offlineNpcReactionNoTrack;
-        const int32_t hpAfter=heap.Read<int32_t>(local+0x388);
-        const int32_t stabilityAfter=heap.Read<int32_t>(local+0x398);
-        if(hpAfter!=hpBefore||stabilityAfter!=stabilityBefore){
-            ++offlineNpcReactionSideEffects;
-            LOGE("MimicCombat","offline local visual hit changed gameplay state HP %d->%d stability %d->%d",
-                hpBefore,hpAfter,stabilityBefore,stabilityAfter);
-        }
-        ++offlineNpcReactionForwarded;
-        LOGI("MimicCombat","offline NPC impact forwarded to local native Process stages=%u newTracks=%u HP unchanged=%d stability unchanged=%d",
-            unsigned(observation.feedback.stages),newTracks,int(hpAfter==hpBefore),int(stabilityAfter==stabilityBefore));
+        processFeedback=processObservation.feedback;
     }
+
+    bool deferredDispatched=false;
+    if(deferredRequested){
+        const auto storedContext=heap.Read<uintptr_t>(local+0x268);
+        const auto node=animation::native_pair::ReadNode(heap,local);
+        const auto refreshed=ReadLivePlayerTable(rt,heap);
+        const uint32_t attackerHandle=heap.Read<uint32_t>(attacker+8);
+        const bool storedValid=impact::NativeHitContextPointerValid(storedContext)&&
+            heap.Contains(storedContext,impact::kNativeHitContextAllocationBytes,16)&&
+            impact::NativeDeferredReactionRequested(reinterpret_cast<const void*>(storedContext));
+        const bool nodeValid=node.address&&node.partner==attackerHandle&&
+            heap.Read<uintptr_t>(local+0x3e8)==node.address&&
+            heap.Read<uint32_t>(node.address+0x24)==attackerHandle;
+        const bool attackerResolved=refreshed&&refreshed.local==local&&
+            refreshed.manager==current.mimic.manager&&
+            animation::native_pair::ResolveEntityHandle(rt,heap,refreshed,node.partner)==attacker;
+        const bool competingPairOwned=OfflineNpcReactionNodeClaims(heap,local,victim)||
+            OfflineNpcReactionNodeClaims(heap,victim,local);
+        const bool canDispatch=OfflineDeferredReactionDispatchPolicy(
+            deferredRequested,storedValid,nodeValid,attackerResolved,
+            competingPairOwned,processFeedback.Dispatched(impact::Stage::Reaction));
+        if(canDispatch){
+            // FUN_71002D96B4 is the game's deferred continuation. It resolves
+            // the attacker from local+0x3E8, runs native HitEffects/HitReaction
+            // with local+0x268, then releases and clears that stored context.
+            NativeContactScope deferredObservation(local,attacker,
+                reinterpret_cast<const void*>(storedContext),localObservation,
+                true,false,priorReaction,false,false,true);
+            dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitDeferredReaction)),
+                local,0,0,0,0,arg6,arg7,arg8);
+            deferredFeedback=deferredObservation.feedback;
+            deferredDispatched=true;
+            ++offlineNpcDeferredDispatched;
+            if(heap.Read<uintptr_t>(local+0x268)==0)++offlineNpcDeferredContextCleared;
+        }else{
+            ++offlineNpcDeferredRejected;
+            LOGI("MimicCombat","offline deferred reaction not dispatched source=%d context=%d node=%d attacker=%d competingPair=%d alreadyPresented=%d",
+                current.mimic.key,int(storedValid),int(nodeValid),int(attackerResolved),
+                int(competingPairOwned),int(processFeedback.Dispatched(impact::Stage::Reaction)));
+        }
+    }
+
+    const auto tracksAfter=animation::ReadNativeTracks(heap,local);
+    unsigned newTracks=0;
+    for(size_t slot=0;slot<tracksAfter.size();++slot){
+        const auto& track=tracksAfter[slot];
+        if(!track.NewOccurrenceFrom(tracksBefore[slot]))continue;
+        ++newTracks;++offlineNpcReactionTracks;
+        LOGI("MimicCombat","offline local native reaction clip=%d slot=%d token=%d state=%d time=%.3f duration=%.3f loop=%d",
+            track.id,track.slot,track.token,track.state,track.time,track.duration,int(track.loop));
+    }
+    if(!newTracks)++offlineNpcReactionNoTrack;
+    const int32_t hpAfter=heap.Read<int32_t>(local+0x388);
+    const int32_t stabilityAfter=heap.Read<int32_t>(local+0x398);
+    if(hpAfter!=hpBefore||stabilityAfter!=stabilityBefore){
+        ++offlineNpcReactionSideEffects;
+        LOGE("MimicCombat","offline local visual hit changed gameplay state HP %d->%d stability %d->%d",
+            hpBefore,hpAfter,stabilityBefore,stabilityAfter);
+    }
+    const uint32_t stages=processFeedback.stages|deferredFeedback.stages;
+    ++offlineNpcReactionForwarded;
+    LOGI("MimicCombat","offline NPC impact forwarded to local native Process stages=%u deferredRequested=%d deferredDispatched=%d newTracks=%u HP unchanged=%d stability unchanged=%d",
+        stages,int(deferredRequested),int(deferredDispatched),newTracks,
+        int(hpAfter==hpBefore),int(stabilityAfter==stabilityBefore));
     return true;
 }
 inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t mode,
@@ -923,7 +999,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
         const bool offlineNpcSource=OfflineNpcReactionSourceCandidate(rt,heap,victim,attacker);
         OfflineNpcReactionTarget reactionTarget{};
         const bool forwardCandidate=offlineNpcSource&&
-            OfflineNpcReactionReady(rt,heap,victim,attacker,payload,mode,&reactionTarget,true,false);
+            OfflineNpcReactionReady(rt,heap,victim,attacker,payload,mode,&reactionTarget,false);
         if(forwardCandidate){
             ++offlineNpcReactionObserved;
             ++offlineNpcReactionCandidates;
@@ -936,20 +1012,24 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
                 original(IncomingPairScope::Matches(victim,attacker)?IncomingApplyMode(mode):mode);
                 sourceFeedback=sourceObservation.feedback;
             }
-            // FUN_71002D8388 stores a pointer at victim+0x268. The
-            // descriptor lives in the separately allocated 0x1B0-byte block;
-            // never copy from the actor field itself.
+            // FUN_71002D8388 defers reaction only when (int)descriptor[0x6C] >= 1.
+            // Copy the saved block in that case; otherwise preserve the final
+            // immediate descriptor passed through this Process invocation.
+            const bool sourceDeferred=impact::NativeDeferredReactionRequested(payload);
             impact::NativeHitContext reactionContext{};
-            const auto storedContext=heap.Read<uintptr_t>(victim+0x268);
-            const bool captured=impact::NativeHitContextPointerValid(storedContext)&&
-                heap.Contains(storedContext,impact::kNativeHitContextAllocationBytes,1)&&
-                reactionContext.Capture(reinterpret_cast<const void*>(storedContext));
+            bool captured=false;
+            if(sourceDeferred){
+                const auto storedContext=heap.Read<uintptr_t>(victim+0x268);
+                captured=impact::NativeHitContextPointerValid(storedContext)&&
+                    heap.Contains(storedContext,impact::kNativeHitContextAllocationBytes,16)&&
+                    reactionContext.Capture(reinterpret_cast<const void*>(storedContext));
+            }else captured=reactionContext.Capture(payload);
             if(!captured)++offlineNpcReactionStoredContextMissing;
-            LOGI("MimicCombat","offline NPC impact source=%d stages=%u critical=%d slot=%d token=%d damage=%d impact=%d snapshot=%d",
+            LOGI("MimicCombat","offline NPC impact source=%d stages=%u critical=%d slot=%d token=%d damage=%d impact=%d deferred=%d snapshot=%d",
                 reactionTarget.mimic.key,unsigned(sourceFeedback.stages),sourceFeedback.reactionTrack,
                 sourceFeedback.reactionSlot,sourceFeedback.reactionToken,
                 captured?CalculatedWord(reactionContext.Data(),0x18c):0,
-                captured?CalculatedWord(reactionContext.Data(),0x190):0,int(captured));
+                captured?CalculatedWord(reactionContext.Data(),0x190):0,int(sourceDeferred),int(captured));
             const bool forwarded=captured&&ForwardOfflineNpcReaction(rt,victim,attacker,reactionTarget,
                 reactionContext,mode,arg5,arg6,arg7,arg8);
             if(!forwarded){
@@ -1662,6 +1742,22 @@ inline void Install(Runtime& rt){
             if(observer&&Patch(rt,pc,uint64_t(target),observer))++presentationHooks;
         }
     }
+    // Deferred path from FUN_71002D96B4: the saved context is consumed here,
+    // which calls HitEffects and HitReaction after the original Process returned.
+    if(rt.main_nso.build_id_hex==player_reader::kSwitch100BuildId){
+        for(uint64_t pc=kHitDeferredReaction;pc<kHitDeferredReactionEnd;pc+=4){
+            if(!TextTarget(rt,rt.main.Addr(pc))||pc+4>rt.main_nso.image.size())break;
+            uint32_t op=0,pristine=0;
+            std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+            std::memcpy(&pristine,rt.main_nso.image.data()+pc,4);
+            if(op!=pristine||(op&0xfc000000u)!=0x94000000u)continue;
+            const auto target=int64_t(pc)+int64_t(static_cast<int32_t>(op<<6)>>6)*4;
+            const void* observer=nullptr;
+            if(target==int64_t(kHitEffects))observer=reinterpret_cast<const void*>(&Present<kHitEffects,impact::Stage::Effects>);
+            else if(target==int64_t(kHitReaction))observer=reinterpret_cast<const void*>(&Present<kHitReaction,impact::Stage::Reaction>);
+            if(observer&&Patch(rt,pc,uint64_t(target),observer))++deferredPresentationHooks;
+        }
+    }
     // Observe both native HP-setter call sites inside application, not globally.
     for(uint64_t pc=0x2d7adc;pc<0x2d807c;pc+=4){
         if(!TextTarget(rt,rt.main.Addr(pc)))break;
@@ -1692,7 +1788,8 @@ inline std::string StatusLine(){
         " · entradas "+std::to_string(processHits.load())+" · hits "+std::to_string(applyHits.load())+
         " · modo visual "+std::to_string(visualHits.load())+
         " · setters "+std::to_string(setterCalls.load())+" (hooks "+std::to_string(hpHooks.load())+"/2)"+
-        " · presentation hooks "+std::to_string(presentationHooks.load())+"/4"+
+        " · presentation hooks "+std::to_string(presentationHooks.load())+
+        " · deferred hooks "+std::to_string(deferredPresentationHooks.load())+"/2"+
         " · HP reduzido "+std::to_string(hpChanged.load())+" · HP inalterado "+std::to_string(hpUnchanged.load())+
         "\nOffline NPC → player nativo · candidatos "+std::to_string(offlineNpcReactionCandidates.load())+
         " · encaminhados "+std::to_string(offlineNpcReactionForwarded.load())+
@@ -1707,6 +1804,10 @@ inline std::string StatusLine(){
         " · identidade recusada "+std::to_string(offlineNpcReactionIdentityBlocked.load())+
         " · revalidação recusada "+std::to_string(offlineNpcReactionPostRejected.load())+
         " · contexto nativo ausente "+std::to_string(offlineNpcReactionStoredContextMissing.load())+
+        " · deferred pedidos "+std::to_string(offlineNpcDeferredRequested.load())+
+        " · despachados "+std::to_string(offlineNpcDeferredDispatched.load())+
+        " · recusados "+std::to_string(offlineNpcDeferredRejected.load())+
+        " · contexto liberado "+std::to_string(offlineNpcDeferredContextCleared.load())+
         " · side effects HP/equilíbrio "+std::to_string(offlineNpcReactionSideEffects.load())+
         "\nHit online · autoridade "+std::string(netEnabled.load()?(netHosting.load()?"host":"cliente local"):"sem sessão")+
         " · entradas "+std::to_string(hostProcessHits.load())+" · hits "+std::to_string(hostApplyHits.load())+
