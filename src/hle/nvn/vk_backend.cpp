@@ -7242,7 +7242,7 @@ uint32_t qn = 0;
           << " shadow_compare=" << c.shadow_compare << " unlit=" << unlit_frame_ << "\n"
           << "depth_requested=" << dsr::enhanced_rendering::RequestedDepthEffects(c)
           << " depth_replacement_armed=" << enhanced_depth_armed_
-          << " native_depth_state=" << dsr::NativeDepthFxState() << " depth_algorithm=7 fixed_far_focus_q=0.035\n"
+          << " native_depth_state=" << dsr::NativeDepthFxState() << " depth_algorithm=8 fixed_far_focus_q=0.010\n"
           << "No shader binaries, SPIR-V, textures, screenshots or memory dumps exported.\n"
           << "Resource addresses identify guest storage within this trace; uid/serial identify host images.\n"
           << "Draws and passes are queued work, not proof of successful GPU execution.\n"
@@ -13313,8 +13313,9 @@ uint32_t qn = 0;
             if (render_trace_.Active()) render_trace_.Event("enhanced_depth native_disabled state=" + std::to_string(native_state), true);
             return nullptr;
         }
-        // Fixed close focus plane. No runtime/UI preset can move it.
-        constexpr float q = 0.035f;
+        // Fixed background focus plane, moved behind the playable near/mid scene.
+        // Smaller reciprocal depth means farther from the camera.
+        constexpr float q = 0.010f;
         uint32_t half_push[19]={active,FloatBits(1.0f/w),FloatBits(1.0f/h),FloatBits(1.0f/src.width),FloatBits(1.0f/src.height),FloatBits(q),nf.valid,
             FloatBits(nf.clip_near),FloatBits(nf.clip_far),FloatBits(nf.far_begin),FloatBits(nf.far_end),FloatBits(nf.far_strength),
             FloatBits(nf.near_begin),FloatBits(nf.near_end),FloatBits(nf.near_strength),FloatBits(nf.ao_radius),FloatBits(nf.ao_bias),FloatBits(nf.ao_power),FloatBits(float(std::clamp(dsr::GetRuntime().config.enhanced_ao_intensity,0,200))*0.01f)};
