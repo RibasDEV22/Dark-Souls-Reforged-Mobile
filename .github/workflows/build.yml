@@ -2,6 +2,11 @@ name: Build DSRM APK
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "CMakeLists.txt"
+      - ".github/workflows/build.yml"
 
 permissions:
   contents: read
