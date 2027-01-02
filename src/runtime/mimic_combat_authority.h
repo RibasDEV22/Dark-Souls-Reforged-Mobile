@@ -108,6 +108,9 @@ inline std::atomic<unsigned> offlineNpcReactionCandidates{0},offlineNpcReactionF
 inline std::atomic<unsigned> offlineNpcReactionPairBlocked{0},offlineNpcReactionStages{0};
 inline std::atomic<unsigned> offlineNpcReactionTracks{0},offlineNpcReactionNoTrack{0};
 inline std::atomic<unsigned> offlineNpcReactionSideEffects{0};
+inline std::atomic<unsigned> offlineNpcReactionObserved{0},offlineNpcReactionPreflightRejected{0};
+inline std::atomic<unsigned> offlineNpcReactionNoImpact{0},offlineNpcReactionModeBlocked{0};
+inline std::atomic<unsigned> offlineNpcReactionIdentityBlocked{0},offlineNpcReactionPostRejected{0};
 inline std::atomic<unsigned> pvpCalculated{0},pvpProduced{0},pvpProducerRejected{0},pvpNativeSuppressed{0},pvpConfirmedFallback{0};
 inline std::atomic<unsigned> pvpScopedAdmission{0},pvpPairAdmission{0},pvpIncomingNoHp{0},pvpOutgoingNoHp{0};
 // Authority is scoped to the actual native call stack, never a network
@@ -803,26 +806,43 @@ inline bool OfflineNpcReactionActionOwned(const Heap& heap,uintptr_t local,
 }
 inline bool OfflineNpcReactionReady(const Runtime& rt,const Heap& heap,
     uintptr_t victim,uintptr_t attacker,const void* payload,uintptr_t mode,
-    OfflineNpcReactionTarget* resolved=nullptr,bool includeMimicCritical=true){
-    if(!payload)return false;
+    OfflineNpcReactionTarget* resolved=nullptr,bool includeMimicCritical=true,bool requireImpact=true){
+    if(!payload){++offlineNpcReactionIdentityBlocked;return false;}
     OfflineNpcReactionTarget target{};
-    if(!ResolveOfflineNpcReactionTarget(rt,heap,victim,attacker,target))return false;
+    if(!ResolveOfflineNpcReactionTarget(rt,heap,victim,attacker,target)){
+        ++offlineNpcReactionIdentityBlocked;return false;
+    }
     const auto live=ReadLivePlayerTable(rt,heap);
-    if(!live||live.local!=target.local||live.manager!=target.mimic.manager)return false;
+    if(!live||live.local!=target.local||live.manager!=target.mimic.manager){
+        ++offlineNpcReactionIdentityBlocked;return false;
+    }
     const bool registered=Registered(rt,heap,target.mimic,live.manager,live.entries,live.local,true)&&
         heap.Read<int32_t>(target.mimic.profile+0x10)==target.mimic.key;
+    if(!registered){++offlineNpcReactionIdentityBlocked;return false;}
     const bool actionOwned=OfflineNpcReactionActionOwned(heap,target.local,victim,attacker,includeMimicCritical);
     if(actionOwned)++offlineNpcReactionPairBlocked;
     const bool hasImpact=CalculatedWord(payload,0x18c)>0||CalculatedWord(payload,0x190)>0;
+    if(requireImpact&&!hasImpact){++offlineNpcReactionNoImpact;return false;}
+    if(mode&uintptr_t(1)){++offlineNpcReactionModeBlocked;return false;}
     const bool allowed=OfflineNpcReactionForwardPolicy(
         rt.main_nso.build_id_hex==player_reader::kSwitch100BuildId,
         !netEnabled.load()&&offlineBound.load()&&hasInstance.load(),
         heap.Read<uintptr_t>(attacker)==rt.main.Addr(kNpcVtable),
         heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable),
         registered,target.local==live.local&&heap.Read<uintptr_t>(target.local)==rt.main.Addr(kPlayerVtable),
-        hasImpact,actionOwned,mode);
+        hasImpact||!requireImpact,actionOwned,mode);
     if(allowed&&resolved)*resolved=target;
     return allowed;
+}
+inline bool OfflineNpcReactionSourceCandidate(const Runtime& rt,const Heap& heap,
+    uintptr_t victim,uintptr_t attacker){
+    if(netEnabled.load()||!offlineBound.load()||!hasInstance.load()||
+       !victim||!attacker||victim==attacker||
+       !heap.Contains(victim,0x510)||!heap.Contains(attacker,sizeof(uintptr_t))||
+       heap.Read<uintptr_t>(victim)!=rt.main.Addr(kPlayerVtable)||
+       heap.Read<uintptr_t>(attacker)!=rt.main.Addr(kNpcVtable))return false;
+    std::lock_guard lock(combatMutex);
+    return offlineBound.load()&&offlineTarget.actor==victim;
 }
 inline bool SameOfflineNpcReactionTarget(const OfflineNpcReactionTarget& a,
                                          const OfflineNpcReactionTarget& b){
@@ -899,28 +919,39 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     const auto authority=(eligible==HitAuthority::Blocked||payload)?eligible:HitAuthority::None;
     if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
     if(authority==HitAuthority::None){
+        const bool offlineNpcSource=OfflineNpcReactionSourceCandidate(rt,heap,victim,attacker);
         OfflineNpcReactionTarget reactionTarget{};
-        impact::NativeHitContext reactionContext{};
-        const bool forwardCandidate=OfflineNpcReactionReady(rt,heap,victim,attacker,payload,mode,
-            &reactionTarget,true)&&reactionContext.Capture(payload);
+        const bool forwardCandidate=offlineNpcSource&&
+            OfflineNpcReactionReady(rt,heap,victim,attacker,payload,mode,&reactionTarget,true,false);
         if(forwardCandidate){
+            ++offlineNpcReactionObserved;
             ++offlineNpcReactionCandidates;
             impact::Feedback sourceFeedback{};
             {
                 NativeContactScope sourceObservation(victim,attacker,payload,reactionTarget.mimic,true,
                     false,animation::ReadActiveCritical(heap,victim),false,true);
                 ++offlineNativeContacts;
+                // Let the Mimic finish its ordinary native hit processing first.
                 original(IncomingPairScope::Matches(victim,attacker)?IncomingApplyMode(mode):mode);
                 sourceFeedback=sourceObservation.feedback;
             }
-            LOGI("MimicCombat","offline NPC impact source=%d native stages=%u critical=%d slot=%d token=%d",
+            // Process/Apply may have finalized the calculated impact words or
+            // updated the descriptor. Snapshot the final native context now.
+            impact::NativeHitContext reactionContext{};
+            const bool captured=reactionContext.Capture(payload);
+            LOGI("MimicCombat","offline NPC impact source=%d stages=%u critical=%d slot=%d token=%d damage=%d impact=%d snapshot=%d",
                 reactionTarget.mimic.key,unsigned(sourceFeedback.stages),sourceFeedback.reactionTrack,
-                sourceFeedback.reactionSlot,sourceFeedback.reactionToken);
-            if(!ForwardOfflineNpcReaction(rt,victim,attacker,reactionTarget,reactionContext,
-                mode,arg5,arg6,arg7,arg8))
-                LOGI("MimicCombat","offline NPC impact source=%d local native forwarding skipped by refreshed identity/action guard",
+                sourceFeedback.reactionSlot,sourceFeedback.reactionToken,
+                CalculatedWord(payload,0x18c),CalculatedWord(payload,0x190),int(captured));
+            const bool forwarded=captured&&ForwardOfflineNpcReaction(rt,victim,attacker,reactionTarget,
+                reactionContext,mode,arg5,arg6,arg7,arg8);
+            if(!forwarded){
+                ++offlineNpcReactionPostRejected;
+                LOGI("MimicCombat","offline NPC impact source=%d local native forwarding rejected after source Process",
                     reactionTarget.mimic.key);
+            }
         }else{
+            if(offlineNpcSource)++offlineNpcReactionPreflightRejected;
             original(IncomingPairScope::Matches(victim,attacker)?IncomingApplyMode(mode):mode);
         }
         return;
@@ -1662,6 +1693,12 @@ inline std::string StatusLine(){
         " · tracks locais "+std::to_string(offlineNpcReactionTracks.load())+
         " · sem track imediato "+std::to_string(offlineNpcReactionNoTrack.load())+
         " · pares/ações preservados "+std::to_string(offlineNpcReactionPairBlocked.load())+
+        " · contatos detectados "+std::to_string(offlineNpcReactionObserved.load())+
+        " · preflight recusado "+std::to_string(offlineNpcReactionPreflightRejected.load())+
+        " · sem impacto final "+std::to_string(offlineNpcReactionNoImpact.load())+
+        " · modo visual já ativo "+std::to_string(offlineNpcReactionModeBlocked.load())+
+        " · identidade recusada "+std::to_string(offlineNpcReactionIdentityBlocked.load())+
+        " · revalidação recusada "+std::to_string(offlineNpcReactionPostRejected.load())+
         " · side effects HP/equilíbrio "+std::to_string(offlineNpcReactionSideEffects.load())+
         "\nHit online · autoridade "+std::string(netEnabled.load()?(netHosting.load()?"host":"cliente local"):"sem sessão")+
         " · entradas "+std::to_string(hostProcessHits.load())+" · hits "+std::to_string(hostApplyHits.load())+
