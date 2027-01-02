@@ -6,9 +6,14 @@
 #include <cmath>
 
 namespace dsr::player_mimic::combat::impact {
-// Ghidra's Switch 1.0.0 hit-context save routine copies exactly 0x1AA
-// bytes from the Process descriptor into the victim's native context.
+// FUN_71002D8388 allocates a 0x1B0-byte, 16-byte-aligned block,
+// stores its pointer at actor+0x268, then copies 0x1AA descriptor bytes.
 inline constexpr std::size_t kNativeHitContextBytes=0x1AA;
+inline constexpr std::size_t kNativeHitContextAllocationBytes=0x1B0;
+constexpr bool NativeHitContextPointerValid(uintptr_t address) noexcept {
+    return address!=0&&(address&uintptr_t(0xF))==0;
+}
+static_assert(kNativeHitContextBytes<=kNativeHitContextAllocationBytes);
 struct alignas(16) NativeHitContext {
     std::array<std::byte,kNativeHitContextBytes> storage{};
     bool captured=false;

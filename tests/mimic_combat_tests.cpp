@@ -299,6 +299,11 @@ static_assert(!OfflineNpcReactionForwardPolicy(true,true,true,true,true,false,tr
 static_assert(!OfflineNpcReactionForwardPolicy(true,true,true,true,true,true,false,false,0));
 static_assert(!OfflineNpcReactionForwardPolicy(true,true,true,true,true,true,true,true,0));
 static_assert(!OfflineNpcReactionForwardPolicy(true,true,true,true,true,true,true,false,1));
+static_assert(!impact::NativeHitContextPointerValid(0));
+static_assert(!impact::NativeHitContextPointerValid(0x1001));
+static_assert(impact::NativeHitContextPointerValid(0x1000));
+static_assert(impact::kNativeHitContextBytes==0x1AA);
+static_assert(impact::kNativeHitContextAllocationBytes==0x1B0);
 bool NativeHitContextTests(){
     alignas(16) std::array<std::byte,impact::kNativeHitContextBytes> source{};
     for(std::size_t i=0;i<source.size();++i)source[i]=std::byte((i*37u)&0xffu);

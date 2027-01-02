@@ -936,12 +936,13 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
                 original(IncomingPairScope::Matches(victim,attacker)?IncomingApplyMode(mode):mode);
                 sourceFeedback=sourceObservation.feedback;
             }
-            // FUN_71002D8388 saves the exact 0x1AA-byte hit descriptor at
-            // victim+0x268. Forward that native stored context, not the
-            // transient caller's pointer.
+            // FUN_71002D8388 stores a pointer at victim+0x268. The
+            // descriptor lives in the separately allocated 0x1B0-byte block;
+            // never copy from the actor field itself.
             impact::NativeHitContext reactionContext{};
-            const auto storedContext=victim+0x268;
-            const bool captured=heap.Contains(storedContext,impact::kNativeHitContextBytes,1)&&
+            const auto storedContext=heap.Read<uintptr_t>(victim+0x268);
+            const bool captured=impact::NativeHitContextPointerValid(storedContext)&&
+                heap.Contains(storedContext,impact::kNativeHitContextAllocationBytes,1)&&
                 reactionContext.Capture(reinterpret_cast<const void*>(storedContext));
             if(!captured)++offlineNpcReactionStoredContextMissing;
             LOGI("MimicCombat","offline NPC impact source=%d stages=%u critical=%d slot=%d token=%d damage=%d impact=%d snapshot=%d",

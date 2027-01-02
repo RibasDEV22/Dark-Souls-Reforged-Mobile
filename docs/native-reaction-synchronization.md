@@ -1,6 +1,6 @@
 # Native Reaction Synchronization
 
-**Status: offline NPC → Mimic → local-player native hit-context forwarding is implemented on Switch 1.0.0. Host policy/context tests and Android release build are pending in CI; in-game validation of reaction selection, unchanged HP/equilibrium, and paired-action preservation remains required.**
+**Status: correcting native saved-context pointer handling on Switch 1.0.0. Host policy/context tests and Android release build are pending in CI; in-game validation of reaction selection, unchanged HP/equilibrium, and paired-action preservation remains required.**
 
 ## 1. Goal
 
@@ -98,7 +98,7 @@ The offline path now handles a native NPC hit against the registered offline Pla
 
 1. The existing native `HitProcess` call on the Mimic runs once with its original flags and descriptor, preserving the Mimic's ordinary gameplay damage.
 2. Before the call, the hook validates actor identity and action ownership without assuming that the final impact words are already populated.
-3. After source processing, the hook copies the context the game saved at `Mimic + 0x268` (`0x1AA` bytes, matching the Switch 1.0.0 save routine). This is the native stored descriptor used by the deferred reaction path. The runtime then revalidates the Mimic binding, player table, local player, build, and offline-only session.
+3. After source processing, the hook reads the pointer stored at `Mimic + 0x268`. `FUN_71002D8388` allocates a separate `0x1B0`-byte block aligned to `0x10`, stores its address in that actor field, and copies `0x1AA` bytes of descriptor data into the pointed block. The runtime validates and dereferences that pointer, copies the descriptor, then revalidates the Mimic binding, player table, local player, build, and offline-only session. The actor field itself is only a pointer and must never be treated as inline descriptor bytes.
 4. The same native `HitProcess` entrypoint is called for the local player with the NPC attacker and copied impact context. The call uses `IncomingProcessMode(mode, false)`: bit 0 keeps it visual-only and prevents damage and native paired-action admission.
 5. The normal native `HitReaction` machinery selects a reaction using the local player's own runtime state. No Mimic clip ID, track, slot, token, phase, or playback time is copied.
 
