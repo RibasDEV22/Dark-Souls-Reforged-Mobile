@@ -284,6 +284,11 @@ bool CombatStatePacketTests(){
     if(mcs::PutBalance(packet,{101,100,0,-1})||mcs::GetBalance(packet,0,balance))return false;
     return mcs::GetResource(packet,0,resource);
 }
+static_assert(OfflineDeferredVisualMode(0,false)==0);
+static_assert(OfflineDeferredVisualMode(0,true)==1);
+static_assert(OfflineDeferredVisualMode(4,true)==5);
+static_assert(OfflineDeferredVisualMode(5,true)==5);
+static_assert(OfflineDeferredVisualMode(5,false)==5);
 static_assert(OfflineDeferredReactionDispatchPolicy(true,true,true,true,false,false));
 static_assert(!OfflineDeferredReactionDispatchPolicy(false,true,true,true,false,false));
 static_assert(!OfflineDeferredReactionDispatchPolicy(true,false,true,true,false,false));

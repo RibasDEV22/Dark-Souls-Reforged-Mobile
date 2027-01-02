@@ -148,6 +148,11 @@ struct NativeContactScope {
             if(!s->key.pairDispatch&&s->key.Matches(v,a,reinterpret_cast<uintptr_t>(payload))&&SameBinding(s->binding,b))return s;
         return nullptr;
     }
+    static bool OfflineForwardMatches(uintptr_t v,uintptr_t a,uintptr_t payload){
+        for(auto* s=current;s;s->previous)
+            if(s->offlineForwardObservation&&s->key.Matches(v,a,payload))return true;
+        return false;
+    }
     static void Presented(uintptr_t v,uintptr_t a,uintptr_t payload,impact::Stage stage){
         bool observedRead=false;
         animation::CriticalObservation observed{};
@@ -1723,6 +1728,27 @@ inline void Present(uintptr_t victim,uintptr_t attacker,uintptr_t payload,uintpt
     dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(Offset)),victim,attacker,payload,arg4,arg5,arg6,arg7,arg8);
     NativeContactScope::Presented(victim,attacker,payload,Stage);
 }
+inline bool DeferredVisualOnly(uintptr_t victim,uintptr_t attacker,uintptr_t payload){
+    return NativeContactScope::OfflineForwardMatches(victim,attacker,payload);
+}
+inline void PresentDeferredEffects(uintptr_t victim,uintptr_t attacker,uintptr_t payload,
+    uintptr_t arg4,uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
+    const auto& rt=GetRuntime();
+    const auto effectMode=OfflineDeferredVisualMode(arg4,
+        DeferredVisualOnly(victim,attacker,payload));
+    dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitEffects)),
+        victim,attacker,payload,effectMode,arg5,arg6,arg7,arg8);
+    NativeContactScope::Presented(victim,attacker,payload,impact::Stage::Effects);
+}
+inline void PresentDeferredReaction(uintptr_t victim,uintptr_t attacker,uintptr_t payload,
+    uintptr_t arg4,uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
+    const auto& rt=GetRuntime();
+    const auto reactionMode=OfflineDeferredVisualMode(arg5,
+        DeferredVisualOnly(victim,attacker,payload));
+    dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitReaction)),
+        victim,attacker,payload,arg4,reactionMode,arg6,arg7,arg8);
+    NativeContactScope::Presented(victim,attacker,payload,impact::Stage::Reaction);
+}
 inline bool Patch(Runtime& rt,uint64_t site,uint64_t target,const void* hook,bool tail=false){
     if(!site||!TextTarget(rt,rt.main.Addr(target)))return false;
     const uint32_t expected=(tail?0x14000000u:0x94000000u)|(uint32_t((int64_t(target)-int64_t(site))/4)&0x03ffffffu);
@@ -1808,8 +1834,8 @@ inline void Install(Runtime& rt){
             if(op!=pristine||(op&0xfc000000u)!=0x94000000u)continue;
             const auto target=int64_t(pc)+int64_t(static_cast<int32_t>(op<<6)>>6)*4;
             const void* observer=nullptr;
-            if(target==int64_t(kHitEffects))observer=reinterpret_cast<const void*>(&Present<kHitEffects,impact::Stage::Effects>);
-            else if(target==int64_t(kHitReaction))observer=reinterpret_cast<const void*>(&Present<kHitReaction,impact::Stage::Reaction>);
+            if(target==int64_t(kHitEffects))observer=reinterpret_cast<const void*>(&PresentDeferredEffects);
+            else if(target==int64_t(kHitReaction))observer=reinterpret_cast<const void*>(&PresentDeferredReaction);
             if(observer&&Patch(rt,pc,uint64_t(target),observer))++deferredPresentationHooks;
         }
     }

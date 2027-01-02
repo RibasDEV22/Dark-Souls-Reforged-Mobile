@@ -61,6 +61,11 @@ constexpr uintptr_t IncomingApplyMode(uintptr_t mode){return mode|uintptr_t(1);}
 constexpr uintptr_t OfflineNpcReactionVisualMode(uintptr_t mode){
     return IncomingProcessMode(mode,false);
 }
+// FUN_71002D96B4 hardcodes the deferred effect/reaction mode arguments.
+// Restore bit 0 only for a scoped visual-only local-player forward.
+constexpr uintptr_t OfflineDeferredVisualMode(uintptr_t nativeMode,bool visualOnly){
+    return visualOnly?(nativeMode|uintptr_t(1)):nativeMode;
+}
 constexpr bool OfflineNpcReactionImpactAvailable(bool hasImpact,bool requireImpact){
     return hasImpact||!requireImpact;
 }
