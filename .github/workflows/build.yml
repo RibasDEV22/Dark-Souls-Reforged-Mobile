@@ -6,49 +6,160 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: dsrm-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    name: Build Android APK
+    name: Build optimized Android ARM64 APK
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 100
+    env:
+      NDK_VERSION: 26.1.10909125
+      CMAKE_VERSION: 3.22.1
+      ANDROID_API: 34
     steps:
-      - name: Checkout main
+      - name: Checkout only Android/native build inputs
         uses: actions/checkout@v5
         with:
           ref: main
           fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            CMakeLists.txt
+            cmake
+            src
+            third_party
+            android
 
-      - name: Set up Java
+      - name: Confirm website is excluded from this build
+        run: |
+          set -euo pipefail
+          test ! -e docs
+          test -d android/app/src/main/assets
+
+      - name: Set up Java 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android build dependencies
+      - name: Install pinned Android toolchain
+        shell: bash
         run: |
+          set -euo pipefail
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "ndk;26.1.10909125" "cmake;3.22.1" "platforms;android-34" "build-tools;34.0.0"
+          "$SDKMANAGER" --install \
+            "ndk;$NDK_VERSION" \
+            "cmake;$CMAKE_VERSION" \
+            "platforms;android-$ANDROID_API" \
+            "build-tools;34.0.0"
+          test -f "$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake"
 
-      - name: Set up Gradle
+      - name: Cache Android native intermediates
+        uses: actions/cache@v4
+        with:
+          path: android/app/.cxx
+          key: dsrm-android-cxx-${{ runner.os }}-ndk-${{ env.NDK_VERSION }}-cmake-${{ env.CMAKE_VERSION }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'android/app/build.gradle') }}
+          restore-keys: |
+            dsrm-android-cxx-${{ runner.os }}-ndk-${{ env.NDK_VERSION }}-cmake-${{ env.CMAKE_VERSION }}-
+
+      - name: Set up Gradle with dependency/build cache
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+          cache-cleanup: on-success
 
-      - name: Download bundled GPU drivers
+      - name: Download and verify bundled GPU drivers
+        shell: bash
         run: |
-          mkdir -p android/app/src/main/assets/drivers
-          curl -fL --retry 3 -o android/app/src/main/assets/drivers/RADV_Xclipse_cc87fdf.zip https://github.com/JimVulkan/radv-xclipse/releases/download/v1.9.0/radv-xclipse-27.0.0-devel-cc87fdf.zip
-          curl -fL --retry 3 -o android/app/src/main/assets/drivers/PanVK-FristOneRR-V.3.7.0.zip https://github.com/FristOneRR/FristOneRR-Panvk-Driver/releases/download/v3.7.0/PanVK-FristOneRR-V.3.7.0.zip
+          set -euo pipefail
+          dest=android/app/src/main/assets/drivers
+          mkdir -p "$dest"
 
-      - name: Build APK
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 30 \
+            --output "$dest/RADV_Xclipse_cc87fdf.zip" \
+            https://github.com/JimVulkan/radv-xclipse/releases/download/v1.9.0/radv-xclipse-27.0.0-devel-cc87fdf.zip
+          echo "204e0201bc70b0476fa134ab642071e79d1a943b07af0434478179406de28a8f  $dest/RADV_Xclipse_cc87fdf.zip" | sha256sum --check -
+          unzip -tq "$dest/RADV_Xclipse_cc87fdf.zip"
+          unzip -p "$dest/RADV_Xclipse_cc87fdf.zip" NOTICE.txt > "$dest/RADV_Xclipse_cc87fdf.NOTICE.txt"
+
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 30 \
+            --output "$dest/PanVK-FristOneRR-V.3.7.0.zip" \
+            https://github.com/FristOneRR/FristOneRR-Panvk-Driver/releases/download/v3.7.0/PanVK-FristOneRR-V.3.7.0.zip
+          echo "6e9129a3b9db5204c315df2ba5836fb88dea063686a0d11426de992e9e2409c5  $dest/PanVK-FristOneRR-V.3.7.0.zip" | sha256sum --check -
+          unzip -tq "$dest/PanVK-FristOneRR-V.3.7.0.zip"
+          unzip -p "$dest/PanVK-FristOneRR-V.3.7.0.zip" LICENSE-Mesa.txt > "$dest/PanVK-FristOneRR-V.3.7.0.LICENSE.txt"
+
+      - name: Build Release APK with native link-time optimization
         working-directory: android
-        run: gradle assembleRelease --no-daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle assembleRelease \
+            --build-cache \
+            --parallel \
+            --max-workers=2 \
+            --stacktrace \
+            -PdsrIpo=true
 
-      - name: Publish APK artifact
+      - name: Verify APK, ABI, signature and bundled assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          test -s "$apk"
+
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/dsrm-apk-badging.txt"
+          grep -q "native-code: 'arm64-v8a'" "$RUNNER_TEMP/dsrm-apk-badging.txt"
+
+          python3 - "$apk" <<'PY'
+          import sys, zipfile
+          apk_path = sys.argv[1]
+          with zipfile.ZipFile(apk_path) as archive:
+              names = set(archive.namelist())
+              assert "classes.dex" in names, "APK has no DEX bytecode"
+              assert "lib/arm64-v8a/libdsr.so" in names, "ARM64 native runtime is missing"
+              assert any(n.startswith("lib/arm64-v8a/") and n.endswith(".so") for n in names)
+              assert not any(n.startswith("lib/") and n.endswith(".so") and not n.startswith("lib/arm64-v8a/") for n in names), "Unexpected ABI packaged"
+              for asset in (
+                  "assets/drivers/RADV_Xclipse_cc87fdf.zip",
+                  "assets/drivers/RADV_Xclipse_cc87fdf.NOTICE.txt",
+                  "assets/drivers/PanVK-FristOneRR-V.3.7.0.zip",
+                  "assets/drivers/PanVK-FristOneRR-V.3.7.0.LICENSE.txt",
+              ):
+                  assert asset in names, f"Missing packaged asset: {asset}"
+              assert not any(n.startswith("docs/") for n in names), "Website documentation leaked into APK"
+          print("APK structure, ARM64-only native libraries and driver notices verified")
+          PY
+
+      - name: Stage artifact and generate checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist-apk/DSRM-Android-arm64.apk
+          cp "$RUNNER_TEMP/dsrm-apk-badging.txt" dist-apk/Android-package-info.txt
+          {
+            echo "Project: Dark Souls Reforged Mobile"
+            echo "Platform: Android ARM64 (arm64-v8a)"
+            echo "Configuration: Release"
+            echo "Native optimization: CMake IPO/LTO enabled"
+            echo "Commit: $GITHUB_SHA"
+            echo "Run: $GITHUB_RUN_ID"
+          } > dist-apk/BUILD-INFO.txt
+          (cd dist-apk && sha256sum DSRM-Android-arm64.apk > SHA256SUMS.txt)
+
+      # Build outputs are Actions artifacts only. This workflow never creates a GitHub Release.
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DSRM-APK
-          path: android/app/build/outputs/apk/release/app-release.apk
+          name: DSRM-APK-Android-arm64-${{ github.run_number }}
+          path: dist-apk/
           if-no-files-found: error
           retention-days: 30
+          compression-level: 0
