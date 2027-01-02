@@ -48,5 +48,8 @@ jobs:
       - name: Compile runtime and combat test suites
         run: cmake --build build-host --target dsr_tests mimic_combat_tests --parallel 2
 
-      - name: Run runtime and combat test suites
-        run: ctest --test-dir build-host -R '^(dsr_tests|mimic_combat_tests) --output-on-failure
+      - name: Run runtime regression tests
+        run: ctest --test-dir build-host -R dsr_tests --output-on-failure
+
+      - name: Run combat policy tests through CTest
+        run: ctest --test-dir build-host -R mimic_combat_tests --output-on-failure
