@@ -44,3 +44,9 @@ jobs:
 
       - name: Compile native host runtime
         run: cmake --build build-host --target dsr_dryrun --parallel 2
+
+      - name: Compile runtime and combat test suites
+        run: cmake --build build-host --target dsr_tests mimic_combat_tests --parallel 2
+
+      - name: Run runtime and combat test suites
+        run: ctest --test-dir build-host -R '^(dsr_tests|mimic_combat_tests) --output-on-failure
