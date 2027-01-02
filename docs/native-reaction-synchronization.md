@@ -1,6 +1,6 @@
 # Native Reaction Synchronization
 
-**Status: initial diagnostic foundation and all-slot observer committed; ARM64 release build and extended host regression suite passed. Runtime validation and full reaction synchronization remain pending.**
+**Status: offline NPC → Mimic → local-player native hit-context forwarding is implemented on Switch 1.0.0. Host policy/context tests and Android release build are pending in CI; in-game validation of reaction selection, unchanged HP/equilibrium, and paired-action preservation remains required.**
 
 ## 1. Goal
 
@@ -92,7 +92,23 @@ The useful shared philosophy from `mimic_animation/pair_alignment.h` and the pai
 
 Reaction synchronization is not identical to transform alignment. It must additionally handle native track identity, one-shot lifecycle, animation ownership, interruptions and possible engine-side prerequisites for hit reactions. Do not assume the Pair Alignment payload or smoothing policy can be copied directly.
 
-## 5. Offline Mimic playback experiment
+## 5. Offline NPC-to-Mimic native reaction forwarding
+
+The offline path now handles a native NPC hit against the registered offline PlayerMimic:
+
+1. The existing native `HitProcess` call on the Mimic runs once with its original flags and descriptor, preserving the Mimic's ordinary gameplay damage.
+2. Before that call, the hook copies the native impact context (`0x1AA` bytes, matching the Switch 1.0.0 save routine) so source processing cannot invalidate the forwarded snapshot.
+3. After source processing, the runtime revalidates the Mimic binding, player table, local player, build, and offline-only session.
+4. The same native `HitProcess` entrypoint is called for the local player with the NPC attacker and copied impact context. The call uses `IncomingProcessMode(mode, false)`: bit 0 keeps it visual-only and prevents damage and native paired-action admission.
+5. The normal native `HitReaction` machinery selects a reaction using the local player's own runtime state. No Mimic clip ID, track, slot, token, phase, or playback time is copied.
+
+Forwarding is skipped when the hit is already visual-only, no positive damage/impact value is present, the source binding is stale, or a native pair/critical-action ownership check is active on the participating actors. In particular, active native pair nodes and critical actions on the local player or NPC attacker prevent the forwarded contact from competing with a backstab or another paired sequence. The nested `Apply` path inherits the visual-only scope, so it does not become an independent HP authority.
+
+Diagnostics distinguish candidates, forwarded native calls, reaction-stage callbacks, newly observed local tracks, missing immediate tracks, pair/action guard skips, and any unexpected HP/equilibrium change. A new track is only evidence that the local engine created playback; it is never copied from the Mimic.
+
+**Runtime validation still required:** verify on Switch 1.0.0 that an NPC hit causes the local player to choose its own expected native reaction, while HP/equilibrium remain unchanged by the forwarded visual call. Then test ordinary attacks, repeated hits, death/terminal hits, and especially every paired/backstab phase. Confirm that paired actions continue through their original native path with the forwarding guard active.
+
+## 6. Offline Mimic playback experiment
 
 The offline path is a possible sandbox for learning whether broader native animation playback can reproduce reactions. Current offline replay restrictions must be inventoried rather than removed indiscriminately. Relevant restrictions include animation-key filtering (`OfflineAttackKey`), the source timelines/layers sampled by `ReplayAnimations()`, slot and resource validation, command-age checks, one-shot/token deduplication, overlay handling, and native controller/paired-action arbitration.
 
@@ -108,7 +124,7 @@ An experimental playback policy may broaden which **verified and valid** native 
 
 Removing `OfflineAttackKey` alone may not be sufficient if source capture still samples only selected timelines/layers. Conversely, sampling more layers without preserving ownership rules can cause locomotion, interaction, stop or unrelated state commands to compete with reactions. Inventory and test each gate independently.
 
-## 6. Existing code areas to investigate
+## 7. Existing code areas to investigate
 
 - `src/runtime/mimic_animation/animation_controller.cpp` — offline replay, native playback requests, layer arbitration and paired/native ownership.
 - `src/runtime/mimic_animation/animation_timeline.*` — native track observation and timeline capture.
@@ -122,7 +138,7 @@ Removing `OfflineAttackKey` alone may not be sufficient if source capture still 
 
 Existing reaction-related fields or receipts are not proof that the full native reaction has been observed or can be reproduced. Trace the complete path from artificial impact through native track selection, capture, publication, receipt and local playback before deciding whether any existing field can be reused.
 
-## 7. Authority and safety invariants
+## 8. Authority and safety invariants
 
 - Damage/HP/stamina and gameplay outcomes remain governed by existing combat authority.
 - A visual reaction message cannot apply damage, confirm a hit, open a riposte window or establish parry success.
@@ -132,7 +148,7 @@ Existing reaction-related fields or receipts are not proof that the full native 
 - Keep actor identity, session/map epoch, freshness, deduplication and resource validation at both publication and receive boundaries.
 - Do not change the existing 123-word snapshot or add protocol fields until a concrete need is demonstrated and compatibility is assessed.
 
-## 8. Investigation and test plan
+## 9. Investigation and test plan
 
 1. Trace an artificial hit delivered to an offline Mimic and determine whether native reaction selection actually occurs.
 2. Identify the exact native track/slot transition that proves a new reaction began; distinguish it from unrelated action changes.
@@ -143,7 +159,7 @@ Existing reaction-related fields or receipts are not proof that the full native 
 7. Only after local playback is reliable, prototype bounded publication and receiver validation over the existing transport.
 8. Run two-device tests across latency/jitter, different frame rates, reconnects, map transitions, actor respawn and duplicate/out-of-order samples.
 
-## 9. Initial implementation checkpoint
+## 10. Initial implementation checkpoint
 
 The first implementation slice is now present on main:
 
@@ -156,7 +172,7 @@ The first implementation slice is now present on main:
 
 The initial diagnostic slice and the all-29-slot snapshot passed an ARM64 release build through GitLab, including native C++ compilation and APK signature/alignment checks. The resulting APK was approximately 24 MB. GitHub Actions run #916 passed the extended host regression suite, including the Mimic animation policy tests and isolated Mimic combat authority tests. This work does not force a clip, widen the attack whitelist, change HP/damage authority, or modify the network protocol. A Reaction stage call is evidence that the native reaction routine ran; a new resolved track is stronger evidence of playback, but device testing is still required to confirm visible pose progression.
 
-## 10. Open questions
+## 11. Open questions
 
 - Does artificial damage currently invoke the same native reaction-selection path as a normal hit?
 - Which verified native hook/track boundary exposes the selected victim reaction?
@@ -165,7 +181,7 @@ The initial diagnostic slice and the all-29-slot snapshot passed an ARM64 releas
 - What is the correct source of playback phase when the source and destination native tracks have different start times or durations?
 - How should interrupted, blended, late-starting and zero-damage reactions be represented?
 
-## 11. Scope and status
+## 12. Scope and status
 
 This is a design record, not an implementation specification with all native offsets or a finalized wire protocol. It does not claim complete animation coverage, successful reaction playback, two-device validation or production readiness. The immediate objective is to prove the native observation and local playback boundaries offline before introducing network synchronization.
 

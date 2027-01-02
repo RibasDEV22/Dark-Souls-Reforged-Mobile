@@ -2,9 +2,26 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cmath>
 
 namespace dsr::player_mimic::combat::impact {
+// Ghidra's Switch 1.0.0 hit-context save routine copies exactly 0x1AA
+// bytes from the Process descriptor into the victim's native context.
+inline constexpr std::size_t kNativeHitContextBytes=0x1AA;
+struct alignas(16) NativeHitContext {
+    std::array<std::byte,kNativeHitContextBytes> storage{};
+    bool captured=false;
+    bool Capture(const void* source){
+        if(!source)return false;
+        std::memcpy(storage.data(),source,storage.size());
+        captured=true;
+        return true;
+    }
+    bool Valid()const{return captured;}
+    const void* Data()const{return captured?storage.data():nullptr;}
+};
+static_assert(alignof(NativeHitContext)>=16);
 // This describes a confirmed local HP change. The amount is useful for
 // presentation intensity, but is not evidence of a particular reaction clip.
 enum class Route : uint8_t { Ordinary, Paired };

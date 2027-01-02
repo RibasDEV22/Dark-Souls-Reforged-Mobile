@@ -54,6 +54,19 @@ constexpr uintptr_t IncomingProcessMode(uintptr_t mode,bool admitPair){
     return admitPair?mode&~uintptr_t(1):mode|uintptr_t(1);
 }
 constexpr uintptr_t IncomingApplyMode(uintptr_t mode){return mode|uintptr_t(1);}
+// Offline NPC -> Mimic forwarding reuses native Process in the same
+// visual-only mode used for remote incoming hits. Bit 0 suppresses both HP
+// damage and native pair admission; the local actor still chooses its own
+// native reaction from the received impact context.
+constexpr uintptr_t OfflineNpcReactionVisualMode(uintptr_t mode){
+    return IncomingProcessMode(mode,false);
+}
+constexpr bool OfflineNpcReactionForwardPolicy(bool supportedBuild,bool offlineSession,
+    bool npcAttacker,bool mimicVictim,bool registeredMimic,bool localPlayer,
+    bool hasImpact,bool actionOwned,uintptr_t mode){
+    return supportedBuild&&offlineSession&&npcAttacker&&mimicVictim&&registeredMimic&&
+        localPlayer&&hasImpact&&!actionOwned&&(mode&uintptr_t(1))==0;
+}
 // A paired native call may contain ordinary Apply callbacks. Publish only
 // the residual confirmed loss not already published by those callbacks.
 constexpr int32_t ConfirmedPairResidual(int32_t before,int32_t after,int32_t accounted){

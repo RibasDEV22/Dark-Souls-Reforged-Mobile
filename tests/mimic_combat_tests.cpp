@@ -283,6 +283,27 @@ bool CombatStatePacketTests(){
     if(mcs::PutBalance(packet,{101,100,0,-1})||mcs::GetBalance(packet,0,balance))return false;
     return mcs::GetResource(packet,0,resource);
 }
+static_assert(OfflineNpcReactionVisualMode(0)==1);
+static_assert(OfflineNpcReactionVisualMode(2)==3);
+static_assert(OfflineNpcReactionForwardPolicy(true,true,true,true,true,true,true,false,0));
+static_assert(!OfflineNpcReactionForwardPolicy(false,true,true,true,true,true,true,false,0));
+static_assert(!OfflineNpcReactionForwardPolicy(true,false,true,true,true,true,true,false,0));
+static_assert(!OfflineNpcReactionForwardPolicy(true,true,false,true,true,true,true,false,0));
+static_assert(!OfflineNpcReactionForwardPolicy(true,true,true,false,true,true,true,false,0));
+static_assert(!OfflineNpcReactionForwardPolicy(true,true,true,true,false,true,true,false,0));
+static_assert(!OfflineNpcReactionForwardPolicy(true,true,true,true,true,false,true,false,0));
+static_assert(!OfflineNpcReactionForwardPolicy(true,true,true,true,true,true,false,false,0));
+static_assert(!OfflineNpcReactionForwardPolicy(true,true,true,true,true,true,true,true,0));
+static_assert(!OfflineNpcReactionForwardPolicy(true,true,true,true,true,true,true,false,1));
+bool NativeHitContextTests(){
+    alignas(16) std::array<std::byte,impact::kNativeHitContextBytes> source{};
+    for(std::size_t i=0;i<source.size();++i)source[i]=std::byte((i*37u)&0xffu);
+    impact::NativeHitContext context{};
+    if(context.Valid()||context.Data()||!context.Capture(source.data())||!context.Valid()||!context.Data())return false;
+    return (reinterpret_cast<uintptr_t>(context.Data())&0xfu)==0&&
+        std::memcmp(context.Data(),source.data(),source.size())==0;
+}
+static_assert(sizeof(impact::NativeHitContext)==0x1B0);
 constexpr bool ReceiptImpactTests(){
     impact::Feedback witness{};
     witness.stabilityBefore=witness.stabilityAfter=70;
@@ -309,6 +330,7 @@ static_assert(impact::CrossedBalance(10,0,100)&&impact::CrossedBalance(10,-50,10
 static_assert(!impact::CrossedBalance(0,-20,100)&&!impact::CrossedBalance(10,1,100));
 int main(){
     if(!CombatStatePacketTests())return 8;
+    if(!NativeHitContextTests())return 9;
     using namespace dsr::network_animation;
     std::array<int,123> snapshot{};snapshot.fill(-1);
     snapshot[1]=100;snapshot[57]=0;snapshot[8]=3000;
