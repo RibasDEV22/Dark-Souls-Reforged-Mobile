@@ -2,7 +2,7 @@
 
 **Beyond the Remaster.**
 
-Dark Souls: Reforged Mobile is an unofficial Android-focused enhancement project built on [kvse's dsr-native compatibility foundation](https://github.com/kvse/dsr-native). It runs the original ARM64 game rather than recreating it, then adds Reforged rendering, mobile controls, performance tooling and an independent multiplayer stack. It is not an official port, remaster or new game.
+Dark Souls: Reforged Mobile (DSRM) is an independently developed, unofficial Android-focused enhancement project built on [kvse's dsr-native compatibility foundation](https://github.com/kvse/dsr-native). It runs the original ARM64 game rather than recreating it, then adds its own Reforged rendering systems, mobile controls, performance tooling and multiplayer stack. The DSRM core implementation and Android application source are publicly maintained in this repository, alongside the project's documentation and release materials. It is not an official port, remaster or new game.
 
 > **Development status matters.** This repository documents the project and its technology; it does not guarantee that every development feature is present in the latest public APK. Check [Releases](https://github.com/RibasDEV22/Dark-Souls-Reforged-Mobile/releases) for the exact contents of each build.
 
@@ -126,7 +126,7 @@ Dedicated website pages: [EFG](https://ribasdev22.github.io/Dark-Souls-Reforged-
 
 ## Credits, game data and project status
 
-Reforged Mobile is independently developed by RibasDEV22 and builds on the native compatibility work of **kvse's dsr-native**. This public repository contains the website, release-facing material and documentation; the core implementation is maintained in a separate private development repository. AI-assisted development has been used extensively.
+Reforged Mobile is independently developed and maintained by **RibasDEV22**. Its native compatibility foundation builds on the work of **kvse's dsr-native**, while DSRM's core implementation, Android application, rendering systems, mobile tooling and multiplayer code are publicly available in this repository. This repository is the canonical public source-code location for DSRM, as well as its documentation and release-facing project material. DSRM is a distinct, independently developed project; it should not be confused with the original dsr-native repository or the unrelated Dark Souls Reforged PC modification. AI-assisted development has been used extensively.
 
 You must provide your own legally obtained game data. This project does not distribute game files, console keys or proprietary game assets. Back up personal saves before testing experimental multiplayer or runtime features.
 
