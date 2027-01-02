@@ -6,6 +6,7 @@ on:
     paths:
       - 'src/runtime/mimic_combat.h'
       - 'src/runtime/mimic_combat_authority.h'
+      - 'src/platform/graphics_host.h'
       - 'tests/mimic_combat_tests.cpp'
       - '.github/workflows/mimic-combat-tests.yml'
   workflow_dispatch:
