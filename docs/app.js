@@ -24,8 +24,8 @@ const accessibilityText = [
   ['img[src="assets/touch.jpg"]','alt','Touch controls editor','Editor de controles touch'],
   ['img[src="assets/rooms.jpg"]','alt','Room creation screen','Tela de criação de sala'],
   ['img[src="assets/lobby.jpg"]','alt','Multiplayer lobby','Lobby multiplayer'],
-  ['meta[name="description"]','content','Dark Souls: Reforged Mobile for Android. Enhanced graphics, touch controls and experimental multiplayer. Global services temporarily offline; expected return January 1, 2027.','Dark Souls: Reforged Mobile para Android. Gráficos Enhanced, controles touch e multiplayer experimental. Serviços globais temporariamente offline; previsão de retorno em 1º de janeiro de 2027.'],
-  ['meta[property="og:description"]','content','The Return of Lordran: global multiplayer hosting update, community milestone and expected return.','The Return of Lordran: aviso da hospedagem multiplayer global, marco da comunidade e previsão de retorno.']
+  ['meta[name="description"]','content','Dark Souls: Reforged Mobile for Android. Enhanced graphics, touch controls and experimental multiplayer. Global multiplayer is back online.','Dark Souls: Reforged Mobile para Android. Gráficos Enhanced, controles touch e multiplayer experimental. O multiplayer global está de volta.'],
+  ['meta[property="og:description"]','content','The Return of Lordran: global multiplayer is back online.','The Return of Lordran: aviso da hospedagem multiplayer global, marco da comunidade e previsão de retorno.']
 ];
 function localizeExtra(lang){
   for(const [selector,attribute,en,pt] of accessibilityText){
@@ -162,16 +162,5 @@ loadVideo.addEventListener('click',async()=>{
 // Show the separate Phase 3B recording only when its MP4 is actually available.
 (async()=>{const v=$('#mimic-video'),pending=$('#mimic-pending');if(!v||!pending)return;const src='assets/playermimic-offline.mp4';try{const r=await fetch(src,{method:'HEAD'});if(!r.ok||!(r.headers.get('content-type')||'').includes('video/'))return;v.src=src;v.hidden=false;v.closest('.mimic-media').hidden=false;pending.hidden=true;v.addEventListener('error',()=>{v.hidden=true;pending.hidden=false;const p=pending.querySelector('p');p.dataset.en='Could not load the recording.';p.dataset.pt='Não foi possível carregar a gravação.';p.textContent=p.dataset[language]});}catch{}})();
 
-// The countdown is a calendar reference, not a live server health check.
-(function initReturnCountdown(){
- const panel=document.getElementById('return-countdown'), note=document.getElementById('return-clock-note');
- if(!panel||!note)return;
- const target=Date.UTC(2027,0,1,0,0,0);
- function tick(){const left=Math.max(0,Math.ceil((target-Date.now())/1000));
-  if(!left){panel.hidden=true;note.dataset.en='The calendar reset date has arrived. Global availability is still awaiting confirmation.';note.dataset.pt='A data de renovação chegou. A disponibilidade global ainda aguarda confirmação.';note.textContent=note.dataset[language];return false;}
-  const values={days:Math.floor(left/86400),hours:Math.floor(left/3600)%24,minutes:Math.floor(left/60)%60,seconds:left%60};
-  for(const [key,value] of Object.entries(values))document.getElementById('return-'+key).textContent=String(value).padStart(2,'0');
-  panel.hidden=false;return true;
- }
- if(tick()){const interval=setInterval(()=>{if(!tick())clearInterval(interval)},1000);}
-})();
+// Global multiplayer restoration notice; no client-side countdown is required.
+;
