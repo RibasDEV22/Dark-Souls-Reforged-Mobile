@@ -21,7 +21,7 @@ jobs:
   combat-policies:
     name: Compile and run combat policy tests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Checkout main
         uses: actions/checkout@v5
@@ -37,3 +37,9 @@ jobs:
 
       - name: Run combat policy tests
         run: "$RUNNER_TEMP/mimic-combat-tests"
+
+      - name: Configure host runtime
+        run: cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compile native host runtime
+        run: cmake --build build-host --target dsr_dryrun --parallel 2
