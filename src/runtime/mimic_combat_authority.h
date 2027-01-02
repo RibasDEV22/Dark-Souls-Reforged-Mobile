@@ -116,6 +116,7 @@ inline std::atomic<unsigned> offlineNpcReactionStoredContextMissing{0};
 inline std::atomic<unsigned> offlineNpcDeferredRequested{0},offlineNpcDeferredDispatched{0};
 inline std::atomic<unsigned> offlineNpcDeferredRejected{0},offlineNpcDeferredContextCleared{0};
 inline std::atomic<unsigned> offlineNpcSourceDeferredDispatched{0},offlineNpcSourceDeferredRejected{0};
+inline std::atomic<unsigned> onlineNpcReactionCandidates{0},onlineNpcReactionDispatched{0},onlineNpcReactionRejected{0},onlineNpcReactionNoTrack{0},onlineNpcReactionSideEffects{0};
 inline std::atomic<unsigned> offlineNpcEquilibriumGated{0},offlineNpcEquilibriumGateUnavailable{0};
 inline std::atomic<unsigned> deferredPresentationHooks{0};
 inline std::atomic<unsigned> pvpCalculated{0},pvpProduced{0},pvpProducerRejected{0},pvpNativeSuppressed{0},pvpConfirmedFallback{0};
@@ -1068,6 +1069,112 @@ inline bool ForwardOfflineNpcReaction(const Runtime& rt,uintptr_t victim,uintptr
         int(hpAfter==hpBefore),int(stabilityAfter==stabilityBefore));
     return true;
 }
+
+struct OnlineNpcReactionTarget { Binding mimic{}; };
+inline bool ResolveOnlineNpcReactionTarget(const Runtime& rt,const Heap& heap,
+    uintptr_t victim,uintptr_t attacker,OnlineNpcReactionTarget& out){
+    if(rt.main_nso.build_id_hex!=player_reader::kSwitch100BuildId||!netEnabled.load()||
+       !victim||!attacker||victim==attacker||!heap.Contains(victim,0x510)||
+       !heap.Contains(attacker,0x510)||
+       heap.Read<uintptr_t>(victim)!=rt.main.Addr(kPlayerVtable)||
+       heap.Read<uintptr_t>(attacker)!=rt.main.Addr(kNpcVtable))return false;
+    const auto live=ReadLivePlayerTable(rt,heap);
+    if(!live||victim==live.local||!heap.Contains(live.local,0x510)||
+       !heap.Contains(live.profile,0x640)||heap.Read<int32_t>(victim+0x388)<=0||
+       heap.Read<int32_t>(live.local+0x388)<=0)return false;
+    Binding binding{};
+    {
+        std::lock_guard lock(combatMutex);
+        if(!netEnabled.load())return false;
+        for(const auto& candidate:targets)if(candidate.actor==victim){binding=candidate;break;}
+    }
+    if(binding.actor!=victim||binding.manager!=live.manager||!LiveOnlineBinding(binding)||
+       !Registered(rt,heap,binding,live.manager,live.entries,live.local,false)||
+       !heap.Contains(binding.profile,0x640)||heap.Read<int32_t>(binding.profile+0x10)!=binding.key)
+        return false;
+    const auto current=ReadLivePlayerTable(rt,heap);
+    if(!current||current.local!=live.local||current.manager!=live.manager||
+       current.entries!=live.entries||current.profile!=live.profile||!LiveOnlineBinding(binding)||
+       heap.Read<uintptr_t>(current.entries+binding.slot*0x38)!=victim||
+       heap.Read<uintptr_t>(victim+0x508)!=binding.profile||
+       heap.Read<int32_t>(victim+0x500)!=binding.key)return false;
+    out={binding};return true;
+}
+inline bool SameOnlineNpcReactionTarget(const OnlineNpcReactionTarget& a,
+                                        const OnlineNpcReactionTarget& b){return SameBinding(a.mimic,b.mimic);}
+inline bool ProcessOnlineNpcReaction(const Runtime& rt,uintptr_t victim,uintptr_t attacker,
+    void* payload,uintptr_t mode,uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8,
+    const OnlineNpcReactionTarget& initial){
+    if(!payload)return false;
+    Heap heap;OnlineNpcReactionTarget current{};
+    if(!ResolveOnlineNpcReactionTarget(rt,heap,victim,attacker,current)||
+       !SameOnlineNpcReactionTarget(initial,current))return false;
+    if(OfflineNpcReactionNodeClaims(heap,victim,attacker)||
+       OfflineNpcReactionNodeClaims(heap,attacker,victim)||
+       animation::ReadActiveCritical(heap,victim).Valid())return false;
+    const auto tracksBefore=animation::ReadNativeTracks(heap,victim);
+    const auto priorReaction=animation::ReadActiveCritical(heap,victim);
+    const int32_t hpBefore=heap.Read<int32_t>(victim+0x388),stabilityBefore=heap.Read<int32_t>(victim+0x398);
+    const bool deferredRequested=impact::NativeDeferredReactionRequested(payload);
+    impact::Feedback processFeedback{},deferredFeedback{};
+    {
+        NativeContactScope observation(victim,attacker,payload,current.mimic,true,false,
+            priorReaction,false,false,false);
+        IncomingPairScope visualOnly(victim,attacker,true);
+        dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitProcess)),
+            victim,attacker,reinterpret_cast<uintptr_t>(payload),
+            IncomingProcessMode(mode,false),arg5,arg6,arg7,arg8);
+        processFeedback=observation.feedback;
+    }
+    bool deferredDispatched=false;
+    if(deferredRequested&&!processFeedback.Dispatched(impact::Stage::Reaction)){
+        const auto storedContext=heap.Read<uintptr_t>(victim+0x268);
+        const auto refreshed=ReadLivePlayerTable(rt,heap);uintptr_t node=0;
+        const bool storedValid=impact::NativeHitContextPointerValid(storedContext)&&
+            heap.Contains(storedContext,impact::kNativeHitContextAllocationBytes,16)&&
+            heap.Read<uintptr_t>(victim+0x268)==storedContext&&
+            impact::NativeDeferredReactionRequested(reinterpret_cast<const void*>(storedContext));
+        const bool attackerResolved=refreshed&&refreshed.manager==current.mimic.manager&&
+            OfflineDeferredNodeMatchesNpcAttacker(rt,heap,refreshed,victim,attacker,node);
+        const bool pairOwned=OfflineNpcReactionNodeClaims(heap,victim,attacker)||
+            OfflineNpcReactionNodeClaims(heap,attacker,victim);
+        const bool actionActive=animation::ReadActiveCritical(heap,victim).Valid();
+        if(storedValid&&attackerResolved&&!pairOwned&&!actionActive){
+            NativeContactScope deferredObservation(victim,attacker,
+                reinterpret_cast<const void*>(storedContext),current.mimic,true,false,
+                animation::ReadActiveCritical(heap,victim),false,false,false);
+            dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitDeferredReaction)),
+                victim,0,0,0,0,arg6,arg7,arg8);
+            deferredFeedback=deferredObservation.feedback;
+            deferredDispatched=true;++onlineNpcReactionDispatched;
+        }else{
+            ++onlineNpcReactionRejected;
+            LOGI("MimicCombat","online Mimic deferred reaction rejected key=%d context=%d attacker=%d pair=%d action=%d",
+                current.mimic.key,int(storedValid),int(attackerResolved),int(pairOwned),int(actionActive));
+        }
+    }
+    OnlineNpcReactionTarget after{};
+    if(!ResolveOnlineNpcReactionTarget(rt,heap,victim,attacker,after)||
+       !SameOnlineNpcReactionTarget(initial,after))return true;
+    const auto tracksAfter=animation::ReadNativeTracks(heap,victim);unsigned newTracks=0;
+    for(size_t slot=0;slot<tracksAfter.size();++slot)if(tracksAfter[slot].NewOccurrenceFrom(tracksBefore[slot])){
+        ++newTracks;
+        LOGI("MimicCombat","online Mimic native reaction key=%d clip=%d slot=%d token=%d state=%d time=%.3f duration=%.3f",
+            current.mimic.key,tracksAfter[slot].id,tracksAfter[slot].slot,tracksAfter[slot].token,
+            tracksAfter[slot].state,tracksAfter[slot].time,tracksAfter[slot].duration);
+    }
+    if(!newTracks)++onlineNpcReactionNoTrack;
+    const int32_t hpAfter=heap.Read<int32_t>(victim+0x388),stabilityAfter=heap.Read<int32_t>(victim+0x398);
+    if(hpAfter!=hpBefore||stabilityAfter!=stabilityBefore){
+        ++onlineNpcReactionSideEffects;
+        LOGE("MimicCombat","online visual NPC hit changed replica state key=%d HP %d->%d stability %d->%d",
+            current.mimic.key,hpBefore,hpAfter,stabilityBefore,stabilityAfter);
+    }
+    LOGI("MimicCombat","online NPC impact key=%d role=%d stages=%u deferred=%d dispatched=%d tracks=%u HP unchanged=%d stability unchanged=%d",
+        current.mimic.key,int(current.mimic.role),unsigned(processFeedback.stages|deferredFeedback.stages),
+        int(deferredRequested),int(deferredDispatched),newTracks,int(hpAfter==hpBefore),int(stabilityAfter==stabilityBefore));
+    return true;
+}
 inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t mode,
                     uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
     const auto& rt=GetRuntime();
@@ -1088,6 +1195,12 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     const auto authority=(eligible==HitAuthority::Blocked||payload)?eligible:HitAuthority::None;
     if(authority==HitAuthority::Blocked){++invasionBlocked;return;}
     if(authority==HitAuthority::None){
+        OnlineNpcReactionTarget onlineNpcTarget{};
+        if(ResolveOnlineNpcReactionTarget(rt,heap,victim,attacker,onlineNpcTarget)){
+            ++onlineNpcReactionCandidates;
+            if(ProcessOnlineNpcReaction(rt,victim,attacker,payload,mode,arg5,arg6,arg7,arg8,onlineNpcTarget))return;
+            ++onlineNpcReactionRejected;
+        }
         const bool offlineNpcSource=OfflineNpcReactionSourceCandidate(rt,heap,victim,attacker);
         OfflineNpcReactionTarget reactionTarget{};
         const bool forwardCandidate=offlineNpcSource&&
@@ -1997,6 +2110,11 @@ inline std::string StatusLine(){
          " · bloqueios de equilíbrio "+std::to_string(offlineNpcEquilibriumGated.load())+
          " · gate indisponível "+std::to_string(offlineNpcEquilibriumGateUnavailable.load())+
         " · side effects HP/equilíbrio "+std::to_string(offlineNpcReactionSideEffects.load())+
+        "\nNPC → Mimic online · candidatos "+std::to_string(onlineNpcReactionCandidates.load())+
+        " · deferred nativo "+std::to_string(onlineNpcReactionDispatched.load())+
+        " · recusados "+std::to_string(onlineNpcReactionRejected.load())+
+        " · sem track "+std::to_string(onlineNpcReactionNoTrack.load())+
+        " · side effects HP/equilíbrio "+std::to_string(onlineNpcReactionSideEffects.load())+
         "\nHit online · autoridade "+std::string(netEnabled.load()?(netHosting.load()?"host":"cliente local"):"sem sessão")+
         " · entradas "+std::to_string(hostProcessHits.load())+" · hits "+std::to_string(hostApplyHits.load())+
         " · HP reduzido "+std::to_string(hostHpChanged.load())+" · HP inalterado "+std::to_string(hostHpUnchanged.load())+
