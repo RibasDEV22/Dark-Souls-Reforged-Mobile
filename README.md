@@ -132,4 +132,12 @@ You must provide your own legally obtained game data. This project does not dist
 
 Reforged Mobile is not affiliated with or endorsed by FromSoftware, Bandai Namco or Nintendo. All trademarks and original game assets belong to their respective owners.
 
-The long-term intention is to make original source contributions available for credited reuse, subject to upstream permissions and applicable licensing. No public source-release date or reuse license is promised by this statement.
+## License and reuse
+
+Original DSRM materials in this repository are licensed under the **PolyForm Noncommercial License 1.0.0**. You may use, modify and redistribute those materials only for permitted noncommercial purposes. Commercial use requires separate prior written permission from the relevant copyright holder.
+
+When redistributing any covered material, include the complete license text (or its official URL) and preserve the `Required Notice:` line in [LICENSE](LICENSE), together with all applicable upstream copyright and author notices. The required notice identifies DSRM and its DSRM-Core origin; do not remove or misrepresent third-party attribution.
+
+This license does **not** grant rights to Dark Souls game files, proprietary assets, trademarks, or third-party components. Such materials remain subject to their respective owners' terms and licenses. The PolyForm Noncommercial License is not an OSI-approved Open Source license because it restricts commercial use.
+
+See the complete [LICENSE](LICENSE) and the [official PolyForm text](https://polyformproject.org/licenses/noncommercial/1.0.0).
