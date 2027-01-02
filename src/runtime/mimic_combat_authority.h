@@ -1091,6 +1091,9 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
             ++offlineNpcReactionObserved;
             ++offlineNpcReactionCandidates;
             impact::Feedback sourceFeedback{};
+            // Snapshot the deferred branch before native Process can mutate
+            // or recycle the caller's descriptor.
+            const bool sourceDeferred=impact::NativeDeferredReactionRequested(payload);
             {
                 NativeContactScope sourceObservation(victim,attacker,payload,reactionTarget.mimic,true,
                     false,animation::ReadActiveCritical(heap,victim),false,true);
@@ -1102,7 +1105,6 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
             // FUN_71002D8388 defers reaction only when (int)descriptor[0x6C] >= 1.
             // Copy the saved block in that case; otherwise preserve the final
             // immediate descriptor passed through this Process invocation.
-            const bool sourceDeferred=impact::NativeDeferredReactionRequested(payload);
             impact::NativeHitContext reactionContext{};
             bool captured=false;
             uintptr_t storedSourceContext=0;
