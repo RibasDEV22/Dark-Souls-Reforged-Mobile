@@ -1662,15 +1662,11 @@ inline void Apply(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t ar
                 worldFlags|worldFlagsBefore));
         const bool recoverOffline=invasion::RecoverPlayerHit(valid&&!nativePairDamage,
             hit.scope.setterCalled,before,after,damage,hpFlags,targetFlags,worldFlags);
-        bool artificialHp=false;
         if(recoverOffline){
             const bool terminal=damage>=before&&hit.scope.deferReplica&&StageTerminal(heap,accepted);
             Call(rt,kSetHp,victim,terminal?1:damage>=before?0:before-damage);
             after=terminal?0:heap.Read<int32_t>(victim+0x388);
-            if(after<before){
-                ++pvpRecovery;
-                artificialHp=true;
-            }
+            if(after<before)++pvpRecovery;
         }
         // Stability is calculated from the validated contact, independently
         // of which peer later applies the authoritative HP change.
