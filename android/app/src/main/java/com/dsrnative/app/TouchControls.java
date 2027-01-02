@@ -343,11 +343,10 @@ public final class TouchControls extends View implements InputManager.InputDevic
                 case B: return "b";
                 case X: return "x";
                 case Y: return "y";
-                // Prefer the action-specific artwork when the selected skin provides it.
-                // Older custom skins keep working through their original shoulder-image names.
-                case L: return sSkin.containsKey("defend") ? "defend" : "l";
-                case R: return sSkin.containsKey("attack") ? "attack" : "r";
-                case ZL: return sSkin.containsKey("parry") ? "parry" : "zl";
+                // Legacy keeps Switch control artwork; action artwork belongs to Mobile Experience.
+                case L: return "l";
+                case R: return "r";
+                case ZL: return "zl";
                 case ZR: return "zr";
                 case MINUS: return "minus";
                 case PLUS: return "plus";
