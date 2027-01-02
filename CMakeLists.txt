@@ -147,6 +147,13 @@ if(ANDROID)
         # linker for its temporary ARMv7 test, even when the real target is
         # ARM64. Avoid that host-side probe and enable the NDK-supported mode.
         target_compile_options(dsrcore PRIVATE -flto=thin)
+        # abi.S accesses dsr_host_x18 through a TLSDESC relocation. ThinLTO
+        # cannot see references made only from assembly and may internalize the
+        # C++ definition, leaving the final ARM64 link with an undefined symbol.
+        # Keep the owning translation unit as a regular ELF object; the rest of
+        # dsrcore remains eligible for ThinLTO.
+        set_source_files_properties(src/arch/arch.cpp PROPERTIES
+            COMPILE_OPTIONS "-fno-lto")
         target_compile_options(dsr PRIVATE -flto=thin)
         target_link_options(dsr PRIVATE -flto=thin)
         message(STATUS "dsr: Android ThinLTO enabled with NDK Clang/LLD")
