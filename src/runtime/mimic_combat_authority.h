@@ -1749,14 +1749,15 @@ inline void PresentDeferredReaction(uintptr_t victim,uintptr_t attacker,uintptr_
         victim,attacker,payload,arg4,reactionMode,arg6,arg7,arg8);
     NativeContactScope::Presented(victim,attacker,payload,impact::Stage::Reaction);
 }
-inline void PreserveOfflineForwardEquilibrium(uintptr_t actor,uintptr_t attacker,
+inline void SuppressOfflineForwardEquilibrium(uintptr_t actor,uintptr_t attacker,
     int32_t amount,uint32_t nativeGate,uint32_t stateGate){
     const auto& rt=GetRuntime();
     const bool visualOnly=NativeContactScope::OfflineForwardActorsMatch(actor,attacker);
-    const auto equilibriumGate=OfflineForwardEquilibriumGate(stateGate,visualOnly);
+    const auto forwardedAmount=OfflineForwardEquilibriumAmount(amount,visualOnly);
+    const auto forwardedPartner=OfflineForwardEquilibriumPartner(attacker,visualOnly);
     if(visualOnly)++offlineNpcEquilibriumGated;
     dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitEquilibrium)),
-        actor,attacker,static_cast<uint32_t>(amount),nativeGate,equilibriumGate,0,0,0);
+        actor,forwardedPartner,static_cast<uint32_t>(forwardedAmount),nativeGate,stateGate,0,0,0);
 }
 inline bool Patch(Runtime& rt,uint64_t site,uint64_t target,const void* hook,bool tail=false){
     if(!site||!TextTarget(rt,rt.main.Addr(target)))return false;
@@ -1864,7 +1865,7 @@ inline void Install(Runtime& rt){
         }
         if(candidates==1)
             equilibriumGateHook=Patch(rt,site,kHitEquilibrium,
-                reinterpret_cast<const void*>(&PreserveOfflineForwardEquilibrium));
+                reinterpret_cast<const void*>(&SuppressOfflineForwardEquilibrium));
         if(candidates!=1||!equilibriumGateHook.load())
             LOGW("MimicCombat","native equilibrium gate hook unavailable candidates=%u",candidates);
     }

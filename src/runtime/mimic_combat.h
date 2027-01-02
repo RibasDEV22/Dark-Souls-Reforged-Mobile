@@ -66,10 +66,13 @@ constexpr uintptr_t OfflineNpcReactionVisualMode(uintptr_t mode){
 constexpr uintptr_t OfflineDeferredReactionMode(uintptr_t nativeMode,bool visualOnly){
     return visualOnly?(nativeMode|uintptr_t(1)):nativeMode;
 }
-// FUN_71002D9A68 has a separate equilibrium gate. Preserve its native value
-// for all callers and set bit 0 only while forwarding a visual-only local hit.
-constexpr uint32_t OfflineForwardEquilibriumGate(uint32_t nativeGate,bool visualOnly){
-    return visualOnly?(nativeGate|uint32_t(1)):nativeGate;
+// FUN_71002D9A68 has two gameplay-update branches. During a visual-only
+// forward, remove both positive accumulation and the attacker-dependent path.
+constexpr int32_t OfflineForwardEquilibriumAmount(int32_t amount,bool visualOnly){
+    return visualOnly?0:amount;
+}
+constexpr uintptr_t OfflineForwardEquilibriumPartner(uintptr_t partner,bool visualOnly){
+    return visualOnly?uintptr_t(0):partner;
 }
 constexpr bool OfflineNpcReactionImpactAvailable(bool hasImpact,bool requireImpact){
     return hasImpact||!requireImpact;
