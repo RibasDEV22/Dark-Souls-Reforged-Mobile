@@ -3,6 +3,7 @@
 #include "runtime/mimic_impact.h"
 #include "runtime/mimic_combat_guard.h"
 #include "runtime/mimic_parry_policy.h"
+#include <limits>
 using namespace dsr::player_mimic::combat;
 static_assert(parry::NewCandidate({1,1,20,false,true},{2,2,21,false,true}));
 static_assert(!parry::NewCandidate({1,1,20,false,true},{1,1,20,false,true}));
