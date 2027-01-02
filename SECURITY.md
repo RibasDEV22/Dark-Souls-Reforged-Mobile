@@ -4,9 +4,9 @@ DSRM is an unofficial community project. Keep Google Play Protect enabled. Do no
 
 ## Build identity
 
-GitHub Actions builds a non-debuggable community APK with `assembleRelease` and the legacy public test key. CI verifies the certificate, records the APK SHA-256, and assigns an increasing version code. It uploads a build artifact for review. Publishing an official GitHub release is a separate action.
+GitHub Actions builds a non-debuggable community APK with `assembleRelease`, signed with the project's original community release keystore. The keystore and its credentials are supplied through the protected Actions secrets `DSRM_RELEASE_KEYSTORE_BASE64`, `DSRM_RELEASE_STORE_PASSWORD`, `DSRM_RELEASE_KEY_ALIAS` and `DSRM_RELEASE_KEY_PASSWORD`. The registered `DSRM_RELEASE_CERT_SHA256` repository variable pins the expected certificate. CI rejects the Android debug certificate and verifies the final APK signer before uploading the APK as an Actions artifact. Publishing an official GitHub release is a separate action.
 
-Anyone with the public test key can sign an APK with the same identity. Compare the exact APK against the SHA-256 published through the project's official GitHub release. A privately controlled signing key is required for the Android signature to authenticate the maintainer.
+The community keystore must remain private and backed up securely. Never commit it or print its contents or passwords in logs. A build must fail closed when the original key or its registered fingerprint is unavailable; it must never silently fall back to a debug keystore or generate a replacement key.
 
 ## Updates
 
