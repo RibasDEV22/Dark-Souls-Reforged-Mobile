@@ -1,17 +1,3 @@
-# The desktop executable and shared object runtime are both eligible for LTO.
-# Keep this opt-in so local/debug builds retain fast incremental compilation.
-if(DSR_ENABLE_IPO)
-    include(CheckIPOSupported)
-    check_ipo_supported(RESULT DSR_DESKTOP_IPO_OK
-        OUTPUT DSR_DESKTOP_IPO_REASON LANGUAGES C CXX)
-    if(NOT DSR_DESKTOP_IPO_OK)
-        message(FATAL_ERROR "DSRM Desktop IPO/LTO is unavailable: ${DSR_DESKTOP_IPO_REASON}")
-    endif()
-    set_property(TARGET dsrm_desktop_core dsrm_desktop
-        PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-    message(STATUS "dsr desktop: interprocedural optimization enabled")
-endif()
-
 # Native Win64 development runtime, using the shared HLE/NVN object library.
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|X86_64)$")
     message(FATAL_ERROR "DSRM Desktop currently targets Windows x86-64")
@@ -148,3 +134,17 @@ install(DIRECTORY "${CMAKE_BINARY_DIR}/generated/" DESTINATION shaders COMPONENT
         FILES_MATCHING PATTERN "*.spv")
 install(FILES "${dynarmic_SOURCE_DIR}/LICENSE.txt" DESTINATION licenses
         RENAME Dynarmic-LICENSE.txt COMPONENT DesktopRuntime)
+
+# The desktop executable and shared object runtime are both eligible for LTO.
+# Keep this opt-in so local/debug builds retain fast incremental compilation.
+if(DSR_ENABLE_IPO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT DSR_DESKTOP_IPO_OK
+        OUTPUT DSR_DESKTOP_IPO_REASON LANGUAGES C CXX)
+    if(NOT DSR_DESKTOP_IPO_OK)
+        message(FATAL_ERROR "DSRM Desktop IPO/LTO is unavailable: ${DSR_DESKTOP_IPO_REASON}")
+    endif()
+    set_property(TARGET dsrm_desktop_core dsrm_desktop
+        PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+    message(STATUS "dsr desktop: interprocedural optimization enabled")
+endif()
