@@ -27,7 +27,6 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
           sparse-checkout: |
-            CMakeLists.txt
             cmake
             src
             third_party
