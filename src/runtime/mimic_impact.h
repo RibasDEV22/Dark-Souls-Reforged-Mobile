@@ -36,6 +36,17 @@ inline bool NativeDeferredReactionRequested(const void* descriptor) noexcept {
     return std::isfinite(value)&&value>=1.f&&value<=10000000.f&&
         static_cast<int32_t>(value)>=1;
 }
+// FUN_71002D9428 only calls the native receiver when any of descriptor[0..3]
+// is positive. Mirror that native gate before sending a contact to the local actor.
+inline bool NativeHitReactionInputsPresent(const void* descriptor) noexcept {
+    if(!descriptor)return false;
+    for(std::size_t i=0;i<4;++i){
+        float value=0.f;
+        std::memcpy(&value,static_cast<const std::byte*>(descriptor)+i*sizeof(float),sizeof(value));
+        if(std::isfinite(value)&&value>0.f)return true;
+    }
+    return false;
+}
 // This describes a confirmed local HP change. The amount is useful for
 // presentation intensity, but is not evidence of a particular reaction clip.
 enum class Route : uint8_t { Ordinary, Paired };

@@ -323,6 +323,11 @@ bool NativeHitContextTests(){
 static_assert(sizeof(impact::NativeHitContext)==0x1B0);
 bool NativeDeferredReactionContextTests(){
     alignas(16) std::array<std::byte,impact::kNativeHitContextBytes> descriptor{};
+    if(impact::NativeHitReactionInputsPresent(descriptor.data()))return false;
+    float positiveInput=.25f;std::memcpy(descriptor.data()+sizeof(float)*2,&positiveInput,sizeof(positiveInput));
+    if(!impact::NativeHitReactionInputsPresent(descriptor.data()))return false;
+    positiveInput=-.25f;std::memcpy(descriptor.data()+sizeof(float)*2,&positiveInput,sizeof(positiveInput));
+    if(impact::NativeHitReactionInputsPresent(descriptor.data()))return false;
     float request=1.f;std::memcpy(descriptor.data()+0x6c,&request,sizeof(request));
     if(!impact::NativeDeferredReactionRequested(descriptor.data()))return false;
     request=.99f;std::memcpy(descriptor.data()+0x6c,&request,sizeof(request));

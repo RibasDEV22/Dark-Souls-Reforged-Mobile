@@ -870,7 +870,7 @@ inline bool SameOfflineNpcReactionTarget(const OfflineNpcReactionTarget& a,
 inline bool ForwardOfflineNpcReaction(const Runtime& rt,uintptr_t victim,uintptr_t attacker,
     const OfflineNpcReactionTarget& initial,const impact::NativeHitContext& context,
     uintptr_t mode,uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
-    if(!context.Valid())return false;
+    if(!context.Valid()||!impact::NativeHitReactionInputsPresent(context.Data()))return false;
     Heap heap;
     OfflineNpcReactionTarget current{};
     if(!ResolveOfflineNpcReactionTarget(rt,heap,victim,attacker,current)||
@@ -1030,7 +1030,9 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
                 sourceFeedback.reactionSlot,sourceFeedback.reactionToken,
                 captured?CalculatedWord(reactionContext.Data(),0x18c):0,
                 captured?CalculatedWord(reactionContext.Data(),0x190):0,int(sourceDeferred),int(captured));
-            const bool forwarded=captured&&ForwardOfflineNpcReaction(rt,victim,attacker,reactionTarget,
+            const bool reactionInputs=captured&&impact::NativeHitReactionInputsPresent(reactionContext.Data());
+            if(captured&&!reactionInputs)++offlineNpcReactionNoImpact;
+            const bool forwarded=reactionInputs&&ForwardOfflineNpcReaction(rt,victim,attacker,reactionTarget,
                 reactionContext,mode,arg5,arg6,arg7,arg8);
             if(!forwarded){
                 ++offlineNpcReactionPostRejected;
