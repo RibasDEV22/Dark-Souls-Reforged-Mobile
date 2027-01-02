@@ -8,13 +8,13 @@
 // in each local world. No forced HP writes or global protection overrides.
 namespace dsr::player_mimic::combat::authority {
 inline constexpr uint64_t kHitProcess=0x2d6b88,kHitApply=0x2d7adc,kSetHp=0x2cf8cc;
-inline constexpr uint64_t kHitEffects=0x2d85e0,kHitImpulse=0x2d9170,kHitReaction=0x2d9428;
+inline constexpr uint64_t kHitEffects=0x2d85e0,kHitImpulse=0x2d9170,kHitReaction=0x2d9428,kHitEquilibrium=0x2d9a68;
 inline constexpr uint64_t kHitDeferredReaction=0x2d96b4,kHitDeferredReactionEnd=0x2d975c;
 inline constexpr uint64_t kPairContact=0x2d6364,kPairContactCaller=0x319454,kPairContactCallerEnd=0x319568;
 inline constexpr uint64_t kHitEligibility=0x2d5eec,kHitEligibilityEnd=0x2d6020,kNativeFactionAllows=0x378884;
 inline std::atomic<unsigned> factionHooks{0},factionAllowed{0},factionBlocked{0},factionNativeRejected{0};
 inline constexpr uint64_t kNpcVtable=0x1b02148,kPlayerVtable=0x1b02b20;
-inline std::atomic<bool> processHook{false},applyHook{false};
+inline std::atomic<bool> processHook{false},applyHook{false},equilibriumGateHook{false};
 inline std::atomic<bool> pairProcessApplyHook{false};
 inline std::atomic<unsigned> processDirectCandidates{0},processTailCandidates{0},processTailSites{0};
 inline std::atomic<unsigned> pairAdmissions{0},pairAdmitted{0},pairApplyVisual{0};
@@ -115,6 +115,7 @@ inline std::atomic<unsigned> offlineNpcReactionIdentityBlocked{0},offlineNpcReac
 inline std::atomic<unsigned> offlineNpcReactionStoredContextMissing{0};
 inline std::atomic<unsigned> offlineNpcDeferredRequested{0},offlineNpcDeferredDispatched{0};
 inline std::atomic<unsigned> offlineNpcDeferredRejected{0},offlineNpcDeferredContextCleared{0};
+inline std::atomic<unsigned> offlineNpcEquilibriumGated{0},offlineNpcEquilibriumGateUnavailable{0};
 inline std::atomic<unsigned> deferredPresentationHooks{0};
 inline std::atomic<unsigned> pvpCalculated{0},pvpProduced{0},pvpProducerRejected{0},pvpNativeSuppressed{0},pvpConfirmedFallback{0};
 inline std::atomic<unsigned> pvpScopedAdmission{0},pvpPairAdmission{0},pvpIncomingNoHp{0},pvpOutgoingNoHp{0};
@@ -151,6 +152,11 @@ struct NativeContactScope {
     static bool OfflineForwardMatches(uintptr_t v,uintptr_t a,uintptr_t payload){
         for(auto* s=current;s;s=s->previous)
             if(s->offlineForwardObservation&&s->key.Matches(v,a,payload))return true;
+        return false;
+    }
+    static bool OfflineForwardActorsMatch(uintptr_t v,uintptr_t a){
+        for(auto* s=current;s;s=s->previous)
+            if(s->offlineForwardObservation&&s->key.victim==v&&s->key.attacker==a&&v&&a)return true;
         return false;
     }
     static void Presented(uintptr_t v,uintptr_t a,uintptr_t payload,impact::Stage stage){
@@ -885,6 +891,7 @@ inline bool OfflineNpcReactionActionOwned(const Heap& heap,uintptr_t local,
 inline bool OfflineNpcReactionReady(const Runtime& rt,const Heap& heap,
     uintptr_t victim,uintptr_t attacker,const void* payload,uintptr_t mode,
     OfflineNpcReactionTarget* resolved=nullptr,bool requireImpact=true){
+    if(!equilibriumGateHook.load()){++offlineNpcEquilibriumGateUnavailable;return false;}
     if(!payload){++offlineNpcReactionIdentityBlocked;return false;}
     OfflineNpcReactionTarget target{};
     if(!ResolveOfflineNpcReactionTarget(rt,heap,victim,attacker,target)){
@@ -931,7 +938,8 @@ inline bool SameOfflineNpcReactionTarget(const OfflineNpcReactionTarget& a,
 inline bool ForwardOfflineNpcReaction(const Runtime& rt,uintptr_t victim,uintptr_t attacker,
     const OfflineNpcReactionTarget& initial,const impact::NativeHitContext& context,
     uintptr_t mode,uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
-    if(!context.Valid()||!impact::NativeHitReactionInputsPresent(context.Data()))return false;
+    if(!equilibriumGateHook.load()||!context.Valid()||
+       !impact::NativeHitReactionInputsPresent(context.Data()))return false;
     Heap heap;
     OfflineNpcReactionTarget current{};
     if(!ResolveOfflineNpcReactionTarget(rt,heap,victim,attacker,current)||
@@ -961,8 +969,9 @@ inline bool ForwardOfflineNpcReaction(const Runtime& rt,uintptr_t victim,uintptr
 
     {
         // Let the player's own native Process path build its own stored
-        // context and native reaction prerequisites. The visual-only mode
-        // prevents a second HP/stability application and pair admission.
+        // context and native reaction prerequisites. Visual-only mode
+        // prevents HP application and pair admission; the scoped equilibrium
+        // hook below handles HitReaction's separate balance update gate.
         NativeContactScope processObservation(local,attacker,context.Data(),localObservation,
             true,false,priorReaction,false,false,true);
         IncomingPairScope visualOnly(local,attacker,true);
@@ -1731,23 +1740,23 @@ inline void Present(uintptr_t victim,uintptr_t attacker,uintptr_t payload,uintpt
 inline bool DeferredVisualOnly(uintptr_t victim,uintptr_t attacker,uintptr_t payload){
     return NativeContactScope::OfflineForwardMatches(victim,attacker,payload);
 }
-inline void PresentDeferredEffects(uintptr_t victim,uintptr_t attacker,uintptr_t payload,
-    uintptr_t arg4,uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
-    const auto& rt=GetRuntime();
-    const auto effectMode=OfflineDeferredVisualMode(arg4,
-        DeferredVisualOnly(victim,attacker,payload));
-    dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitEffects)),
-        victim,attacker,payload,effectMode,arg5,arg6,arg7,arg8);
-    NativeContactScope::Presented(victim,attacker,payload,impact::Stage::Effects);
-}
 inline void PresentDeferredReaction(uintptr_t victim,uintptr_t attacker,uintptr_t payload,
     uintptr_t arg4,uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
     const auto& rt=GetRuntime();
-    const auto reactionMode=OfflineDeferredVisualMode(arg5,
+    const auto reactionMode=OfflineDeferredReactionMode(arg5,
         DeferredVisualOnly(victim,attacker,payload));
     dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitReaction)),
         victim,attacker,payload,arg4,reactionMode,arg6,arg7,arg8);
     NativeContactScope::Presented(victim,attacker,payload,impact::Stage::Reaction);
+}
+inline void PreserveOfflineForwardEquilibrium(uintptr_t actor,uintptr_t attacker,
+    int32_t amount,uint32_t nativeGate,uint32_t stateGate){
+    const auto& rt=GetRuntime();
+    const bool visualOnly=NativeContactScope::OfflineForwardActorsMatch(actor,attacker);
+    const auto equilibriumGate=OfflineForwardEquilibriumGate(stateGate,visualOnly);
+    if(visualOnly)++offlineNpcEquilibriumGated;
+    dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitEquilibrium)),
+        actor,attacker,static_cast<uint32_t>(amount),nativeGate,equilibriumGate,0,0,0);
 }
 inline bool Patch(Runtime& rt,uint64_t site,uint64_t target,const void* hook,bool tail=false){
     if(!site||!TextTarget(rt,rt.main.Addr(target)))return false;
@@ -1823,8 +1832,8 @@ inline void Install(Runtime& rt){
             if(observer&&Patch(rt,pc,uint64_t(target),observer))++presentationHooks;
         }
     }
-    // Deferred path from FUN_71002D96B4: the saved context is consumed here,
-    // which calls HitEffects and HitReaction after the original Process returned.
+    // Deferred path from FUN_71002D96B4: keep HitEffects' actor-state
+    // argument untouched, while restoring visual-only mode to HitReaction.
     if(rt.main_nso.build_id_hex==player_reader::kSwitch100BuildId){
         for(uint64_t pc=kHitDeferredReaction;pc<kHitDeferredReactionEnd;pc+=4){
             if(!TextTarget(rt,rt.main.Addr(pc))||pc+4>rt.main_nso.image.size())break;
@@ -1834,10 +1843,30 @@ inline void Install(Runtime& rt){
             if(op!=pristine||(op&0xfc000000u)!=0x94000000u)continue;
             const auto target=int64_t(pc)+int64_t(static_cast<int32_t>(op<<6)>>6)*4;
             const void* observer=nullptr;
-            if(target==int64_t(kHitEffects))observer=reinterpret_cast<const void*>(&PresentDeferredEffects);
+            if(target==int64_t(kHitEffects))observer=reinterpret_cast<const void*>(&Present<kHitEffects,impact::Stage::Effects>);
             else if(target==int64_t(kHitReaction))observer=reinterpret_cast<const void*>(&PresentDeferredReaction);
             if(observer&&Patch(rt,pc,uint64_t(target),observer))++deferredPresentationHooks;
         }
+    }
+    // HitReaction calls FUN_71002D9A68 once. Its final argument is a separate
+    // equilibrium gate derived from actor state, not HitReaction's mode bit.
+    // Only this exact call site is wrapped for an active local forward.
+    if(rt.main_nso.build_id_hex==player_reader::kSwitch100BuildId){
+        uint64_t site=0;unsigned candidates=0;
+        for(uint64_t pc=kHitReaction;pc<kHitDeferredReaction;pc+=4){
+            if(!TextTarget(rt,rt.main.Addr(pc))||pc+4>rt.main_nso.image.size())break;
+            uint32_t op=0,pristine=0;
+            std::memcpy(&op,reinterpret_cast<const void*>(rt.main.Addr(pc)),4);
+            std::memcpy(&pristine,rt.main_nso.image.data()+pc,4);
+            if(op!=pristine||(op&0xfc000000u)!=0x94000000u)continue;
+            const auto target=int64_t(pc)+int64_t(static_cast<int32_t>(op<<6)>>6)*4;
+            if(target==int64_t(kHitEquilibrium)){site=pc;++candidates;}
+        }
+        if(candidates==1)
+            equilibriumGateHook=Patch(rt,site,kHitEquilibrium,
+                reinterpret_cast<const void*>(&PreserveOfflineForwardEquilibrium));
+        if(candidates!=1||!equilibriumGateHook.load())
+            LOGW("MimicCombat","native equilibrium gate hook unavailable candidates=%u",candidates);
     }
     // Observe both native HP-setter call sites inside application, not globally.
     for(uint64_t pc=0x2d7adc;pc<0x2d807c;pc+=4){
@@ -1889,6 +1918,8 @@ inline std::string StatusLine(){
         " · despachados "+std::to_string(offlineNpcDeferredDispatched.load())+
         " · recusados "+std::to_string(offlineNpcDeferredRejected.load())+
         " · contexto liberado "+std::to_string(offlineNpcDeferredContextCleared.load())+
+         " · bloqueios de equilíbrio "+std::to_string(offlineNpcEquilibriumGated.load())+
+         " · gate indisponível "+std::to_string(offlineNpcEquilibriumGateUnavailable.load())+
         " · side effects HP/equilíbrio "+std::to_string(offlineNpcReactionSideEffects.load())+
         "\nHit online · autoridade "+std::string(netEnabled.load()?(netHosting.load()?"host":"cliente local"):"sem sessão")+
         " · entradas "+std::to_string(hostProcessHits.load())+" · hits "+std::to_string(hostApplyHits.load())+

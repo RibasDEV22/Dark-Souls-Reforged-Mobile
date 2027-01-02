@@ -61,10 +61,15 @@ constexpr uintptr_t IncomingApplyMode(uintptr_t mode){return mode|uintptr_t(1);}
 constexpr uintptr_t OfflineNpcReactionVisualMode(uintptr_t mode){
     return IncomingProcessMode(mode,false);
 }
-// FUN_71002D96B4 hardcodes the deferred effect/reaction mode arguments.
+// FUN_71002D96B4 hardcodes the deferred HitReaction mode argument.
 // Restore bit 0 only for a scoped visual-only local-player forward.
-constexpr uintptr_t OfflineDeferredVisualMode(uintptr_t nativeMode,bool visualOnly){
+constexpr uintptr_t OfflineDeferredReactionMode(uintptr_t nativeMode,bool visualOnly){
     return visualOnly?(nativeMode|uintptr_t(1)):nativeMode;
+}
+// FUN_71002D9A68 has a separate equilibrium gate. Preserve its native value
+// for all callers and set bit 0 only while forwarding a visual-only local hit.
+constexpr uint32_t OfflineForwardEquilibriumGate(uint32_t nativeGate,bool visualOnly){
+    return visualOnly?(nativeGate|uint32_t(1)):nativeGate;
 }
 constexpr bool OfflineNpcReactionImpactAvailable(bool hasImpact,bool requireImpact){
     return hasImpact||!requireImpact;
