@@ -142,13 +142,14 @@ if(ANDROID)
     target_include_directories(dsr PRIVATE ${ANDROID_NDK}/sources/android/native_app_glue)
     target_link_libraries(dsr PRIVATE dsrcore adrenotools android log aaudio mediandk z)
     if(DSR_ENABLE_IPO)
-        include(CheckIPOSupported)
-        check_ipo_supported(RESULT DSR_IPO_OK OUTPUT DSR_IPO_REASON LANGUAGES C CXX)
-        if(NOT DSR_IPO_OK)
-            message(FATAL_ERROR "DSR_ENABLE_IPO unsupported: ${DSR_IPO_REASON}")
-        endif()
-        set_property(TARGET dsrcore dsr PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-        message(STATUS "dsr: experimental IPO enabled")
+        # Android NDK Clang uses LLD and supports ThinLTO directly. CMake's
+        # CheckIPOSupported probe incorrectly selects the obsolete GNU gold
+        # linker for its temporary ARMv7 test, even when the real target is
+        # ARM64. Avoid that host-side probe and enable the NDK-supported mode.
+        target_compile_options(dsrcore PRIVATE -flto=thin)
+        target_compile_options(dsr PRIVATE -flto=thin)
+        target_link_options(dsr PRIVATE -flto=thin)
+        message(STATUS "dsr: Android ThinLTO enabled with NDK Clang/LLD")
     endif()
     # Keep ANativeActivity_onCreate exported from the glue.
     target_link_options(dsr PRIVATE -u ANativeActivity_onCreate)
