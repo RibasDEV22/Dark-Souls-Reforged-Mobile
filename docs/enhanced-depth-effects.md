@@ -42,3 +42,7 @@ Far-field CoC now depends only on the DSRM-fixed reciprocal-depth focus plane (f
 
 ## Revision 9 — protect the playable near/mid scene
 The previous fixed reciprocal-depth focusQ of 0.035 allowed player-depth pixels to enter the far blur ramp. Move the DSRM-owned focusQ to 0.010 and narrow the far-field onset to 0.30–0.60 of that fixed value. Since q=1-z grows toward the camera, pixels at or above 0.60*focusQ remain sharp; blur ramps only behind that boundary. Sky/clear-depth pixels are explicitly excluded. The stronger 16× gather radius and 1.0 CoC ceiling remain unchanged for genuinely distant background. Native near-field occluder blur and the game's DOF enable remain unchanged. Visual calibration still requires device testing.
+
+
+## Revision 10 — farther focus and progressive background ramp
+The fixed reciprocal-depth focus threshold moves from 0.010 to 0.004 to keep the playable near/mid scene sharp and defer background defocus farther into the distance. The far-field transition now spans 0.18–0.90 of focusQ and uses a progressive ease-in power curve (1.65), instead of a single smoothstep edge. This gives a longer, gradual build-up toward full far CoC while retaining sky rejection, the existing 16× blur gather, native DOF enable authority, and the separate foreground-occluder path. Reciprocal depth is still only a proxy for distance; validate the ramp visually in gameplay because exact camera-space distance is not reconstructed.
