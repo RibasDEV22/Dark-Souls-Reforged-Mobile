@@ -111,6 +111,7 @@ inline std::atomic<unsigned> offlineNpcReactionSideEffects{0};
 inline std::atomic<unsigned> offlineNpcReactionObserved{0},offlineNpcReactionPreflightRejected{0};
 inline std::atomic<unsigned> offlineNpcReactionNoImpact{0},offlineNpcReactionModeBlocked{0};
 inline std::atomic<unsigned> offlineNpcReactionIdentityBlocked{0},offlineNpcReactionPostRejected{0};
+inline std::atomic<unsigned> offlineNpcReactionStoredContextMissing{0};
 inline std::atomic<unsigned> pvpCalculated{0},pvpProduced{0},pvpProducerRejected{0},pvpNativeSuppressed{0},pvpConfirmedFallback{0};
 inline std::atomic<unsigned> pvpScopedAdmission{0},pvpPairAdmission{0},pvpIncomingNoHp{0},pvpOutgoingNoHp{0};
 // Authority is scoped to the actual native call stack, never a network
@@ -935,14 +936,19 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
                 original(IncomingPairScope::Matches(victim,attacker)?IncomingApplyMode(mode):mode);
                 sourceFeedback=sourceObservation.feedback;
             }
-            // Process/Apply may have finalized the calculated impact words or
-            // updated the descriptor. Snapshot the final native context now.
+            // FUN_71002D8388 saves the exact 0x1AA-byte hit descriptor at
+            // victim+0x268. Forward that native stored context, not the
+            // transient caller's pointer.
             impact::NativeHitContext reactionContext{};
-            const bool captured=reactionContext.Capture(payload);
+            const auto storedContext=victim+0x268;
+            const bool captured=heap.Contains(storedContext,impact::kNativeHitContextBytes,1)&&
+                reactionContext.Capture(reinterpret_cast<const void*>(storedContext));
+            if(!captured)++offlineNpcReactionStoredContextMissing;
             LOGI("MimicCombat","offline NPC impact source=%d stages=%u critical=%d slot=%d token=%d damage=%d impact=%d snapshot=%d",
                 reactionTarget.mimic.key,unsigned(sourceFeedback.stages),sourceFeedback.reactionTrack,
                 sourceFeedback.reactionSlot,sourceFeedback.reactionToken,
-                CalculatedWord(payload,0x18c),CalculatedWord(payload,0x190),int(captured));
+                captured?CalculatedWord(reactionContext.Data(),0x18c):0,
+                captured?CalculatedWord(reactionContext.Data(),0x190):0,int(captured));
             const bool forwarded=captured&&ForwardOfflineNpcReaction(rt,victim,attacker,reactionTarget,
                 reactionContext,mode,arg5,arg6,arg7,arg8);
             if(!forwarded){
@@ -1699,6 +1705,7 @@ inline std::string StatusLine(){
         " · modo visual já ativo "+std::to_string(offlineNpcReactionModeBlocked.load())+
         " · identidade recusada "+std::to_string(offlineNpcReactionIdentityBlocked.load())+
         " · revalidação recusada "+std::to_string(offlineNpcReactionPostRejected.load())+
+        " · contexto nativo ausente "+std::to_string(offlineNpcReactionStoredContextMissing.load())+
         " · side effects HP/equilíbrio "+std::to_string(offlineNpcReactionSideEffects.load())+
         "\nHit online · autoridade "+std::string(netEnabled.load()?(netHosting.load()?"host":"cliente local"):"sem sessão")+
         " · entradas "+std::to_string(hostProcessHits.load())+" · hits "+std::to_string(hostApplyHits.load())+
