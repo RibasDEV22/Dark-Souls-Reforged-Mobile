@@ -802,9 +802,30 @@ inline bool ResolveOfflineNpcReactionTarget(const Runtime& rt,const Heap& heap,
 }
 inline bool OfflineNpcReactionNodeClaims(const Heap& heap,uintptr_t actor,uintptr_t partner){
     if(!heap.Contains(actor,0x510)||!heap.Contains(partner,0x510))return false;
-    const auto node=animation::native_pair::ReadNode(heap,actor);
+    const auto node=heap.Read<uintptr_t>(actor+0x3e8);
+    if(!heap.Contains(node,0xb0)||heap.Read<uintptr_t>(node+8)!=actor)return false;
+    const auto state=heap.Read<uint8_t>(node+0x20);
+    if(state<1||state>6)return false;
     const auto handle=heap.Read<uint32_t>(partner+8);
-    return node.address&&handle!=0xffffffffu&&node.partner==handle;
+    return handle!=0xffffffffu&&heap.Read<uint32_t>(node+0x24)==handle&&
+        heap.Read<uintptr_t>(actor+0x3e8)==node&&heap.Read<uintptr_t>(node+8)==actor;
+}
+inline bool OfflineDeferredNodeMatchesAttacker(const Runtime& rt,const Heap& heap,
+    const LivePlayerTable& live,uintptr_t local,uintptr_t attacker,uintptr_t& nodeAddress){
+    nodeAddress=0;
+    if(!live||live.local!=local||!heap.Contains(local,0x510)||
+       !heap.Contains(attacker,0x510))return false;
+    const auto node=heap.Read<uintptr_t>(local+0x3e8);
+    if(!heap.Contains(node,0xb0)||heap.Read<uintptr_t>(node+8)!=local)return false;
+    const auto partner=heap.Read<uint32_t>(node+0x24);
+    const auto attackerHandle=heap.Read<uint32_t>(attacker+8);
+    if(partner==0xffffffffu||partner!=attackerHandle||
+       animation::native_pair::ResolveEntityHandle(rt,heap,live,partner)!=attacker)return false;
+    if(heap.Read<uintptr_t>(local+0x3e8)!=node||
+       heap.Read<uintptr_t>(node+8)!=local||heap.Read<uint32_t>(node+0x24)!=partner||
+       heap.Read<uint32_t>(attacker+8)!=attackerHandle)return false;
+    nodeAddress=node;
+    return true;
 }
 inline bool OfflineNpcReactionActionOwned(const Heap& heap,uintptr_t local,
     uintptr_t mimic,uintptr_t attacker){
@@ -914,18 +935,15 @@ inline bool ForwardOfflineNpcReaction(const Runtime& rt,uintptr_t victim,uintptr
     bool deferredDispatched=false;
     if(deferredRequested){
         const auto storedContext=heap.Read<uintptr_t>(local+0x268);
-        const auto node=animation::native_pair::ReadNode(heap,local);
         const auto refreshed=ReadLivePlayerTable(rt,heap);
-        const uint32_t attackerHandle=heap.Read<uint32_t>(attacker+8);
+        uintptr_t localNode=0;
         const bool storedValid=impact::NativeHitContextPointerValid(storedContext)&&
             heap.Contains(storedContext,impact::kNativeHitContextAllocationBytes,16)&&
             impact::NativeDeferredReactionRequested(reinterpret_cast<const void*>(storedContext));
-        const bool nodeValid=node.address&&node.partner==attackerHandle&&
-            heap.Read<uintptr_t>(local+0x3e8)==node.address&&
-            heap.Read<uint32_t>(node.address+0x24)==attackerHandle;
         const bool attackerResolved=refreshed&&refreshed.local==local&&
             refreshed.manager==current.mimic.manager&&
-            animation::native_pair::ResolveEntityHandle(rt,heap,refreshed,node.partner)==attacker;
+            OfflineDeferredNodeMatchesAttacker(rt,heap,refreshed,local,attacker,localNode);
+        const bool nodeValid=localNode!=0;
         const bool competingPairOwned=OfflineNpcReactionNodeClaims(heap,local,victim)||
             OfflineNpcReactionNodeClaims(heap,victim,local);
         const bool canDispatch=OfflineDeferredReactionDispatchPolicy(
