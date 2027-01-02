@@ -118,6 +118,7 @@ inline std::atomic<unsigned> offlineNpcDeferredRejected{0},offlineNpcDeferredCon
 inline std::atomic<unsigned> offlineNpcSourceDeferredDispatched{0},offlineNpcSourceDeferredRejected{0};
 inline std::atomic<unsigned> onlineNpcReactionCandidates{0},onlineNpcReactionDispatched{0},onlineNpcReactionRejected{0},onlineNpcReactionNoTrack{0},onlineNpcReactionSideEffects{0};
 inline std::atomic<unsigned> offlineNpcEquilibriumGated{0},offlineNpcEquilibriumGateUnavailable{0};
+inline std::atomic<unsigned> onlineNpcEquilibriumGated{0},onlineNpcEquilibriumGateUnavailable{0};
 inline std::atomic<unsigned> deferredPresentationHooks{0};
 inline std::atomic<unsigned> pvpCalculated{0},pvpProduced{0},pvpProducerRejected{0},pvpNativeSuppressed{0},pvpConfirmedFallback{0};
 inline std::atomic<unsigned> pvpScopedAdmission{0},pvpPairAdmission{0},pvpIncomingNoHp{0},pvpOutgoingNoHp{0};
@@ -131,13 +132,16 @@ struct NativeContactScope {
     impact::Feedback feedback{};
     uintptr_t recoveredProfile=0;
     bool impactCaptured=false,impactJournaled=false,ordinaryImpactAllowed=false,offlineObservation=false,offlineForwardObservation=false;
+    bool suppressEquilibriumObservation=false;
     NativeContactScope* previous=nullptr;
     static inline thread_local NativeContactScope* current=nullptr;
     NativeContactScope(uintptr_t v,uintptr_t a,const void* payload,const Binding& b,bool enabled,bool pairDispatch=false,
-                       animation::CriticalObservation prior={},bool ordinaryImpact=false,bool offline=false,bool offlineForward=false):
+                       animation::CriticalObservation prior={},bool ordinaryImpact=false,bool offline=false,
+                       bool offlineForward=false,bool suppressEquilibrium=false):
         key{enabled?v:0,enabled?a:0,reinterpret_cast<uintptr_t>(payload),pairDispatch},
         binding(b),priorReaction(prior),ordinaryImpactAllowed(ordinaryImpact),offlineObservation(offline),
-        offlineForwardObservation(offlineForward),previous(current){current=this;}
+        offlineForwardObservation(offlineForward),suppressEquilibriumObservation(suppressEquilibrium),
+        previous(current){current=this;}
     ~NativeContactScope(){current=previous;}
     NativeContactScope(const NativeContactScope&)=delete;
     NativeContactScope& operator=(const NativeContactScope&)=delete;
@@ -151,9 +155,21 @@ struct NativeContactScope {
             if(!s->key.pairDispatch&&s->key.Matches(v,a,reinterpret_cast<uintptr_t>(payload))&&SameBinding(s->binding,b))return s;
         return nullptr;
     }
+    static bool VisualOnlyMatches(uintptr_t v,uintptr_t a,uintptr_t payload){
+        for(auto* s=current;s;s=s->previous)
+            if((s->offlineForwardObservation||s->suppressEquilibriumObservation)&&
+               s->key.Matches(v,a,payload))return true;
+        return false;
+    }
     static bool OfflineForwardMatches(uintptr_t v,uintptr_t a,uintptr_t payload){
         for(auto* s=current;s;s=s->previous)
             if(s->offlineForwardObservation&&s->key.Matches(v,a,payload))return true;
+        return false;
+    }
+    static bool VisualOnlyEquilibriumMatches(uintptr_t v,uintptr_t a){
+        for(auto* s=current;s;s=s->previous)
+            if((s->offlineForwardObservation||s->suppressEquilibriumObservation)&&
+               s->key.victim==v&&s->key.attacker==a&&v&&a)return true;
         return false;
     }
     static bool OfflineForwardActorsMatch(uintptr_t v,uintptr_t a){
@@ -339,10 +355,29 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
     }
     const bool aLocal=attacker==local,vLocal=victim==local;
     const auto localRole=online?invasion::localRole.load():invasion::Role::Host;
+    const bool reservedVictim=ReservedActor(rt,heap,victim);
+    const bool victimNeedsBinding=RequiresReplicaBinding(vLocal,reservedVictim,v.actor!=0);
+    bool victimBindingValid=false;
+    if(victimNeedsBinding){
+        victimBindingValid=v.actor&&Registered(rt,heap,v,manager,entries,local,vOffline)&&
+            FreshBinding(v)&&(vOffline||LiveOnlineBinding(v))&&
+            heap.Read<int32_t>(v.profile+0x10)==v.key;
+        if(!victimBindingValid){
+            if(v.actor)++identityRejected;
+            else ++unboundHits;
+            ++guardUnbound;
+            return HitAuthority::Blocked;
+        }
+    }
     if(!aLocal&&!Registered(rt,heap,a,manager,entries,local,aOffline)){
         if(a.actor)++identityRejected;
         else if(reserved)++unboundHits;
-        if(reserved||a.actor){++guardUnbound;return HitAuthority::Blocked;}
+        const bool boundMimicVictim=victimBindingValid&&table==rt.main.Addr(kPlayerVtable);
+        const bool npcAttacker=heap.Read<uintptr_t>(attacker)==rt.main.Addr(kNpcVtable);
+        if(reserved||a.actor||
+           RejectUnboundPlayerSource(aLocal,a.actor!=0,boundMimicVictim,npcAttacker)){
+            ++guardUnbound;return HitAuthority::Blocked;
+        }
         return HitAuthority::None;
     }
     if((!aLocal&&MarkedTerminal(heap,attacker))||(!vLocal&&MarkedTerminal(heap,victim)))return HitAuthority::Blocked;
@@ -368,7 +403,7 @@ inline HitAuthority Eligible(const Runtime& rt,const Heap& heap,uintptr_t victim
         else ++pvpPairAdmission;
     }
     const auto aRole=aLocal?localRole:a.role;
-    const bool vReplica=!vLocal&&table==rt.main.Addr(kPlayerVtable)&&Registered(rt,heap,v,manager,entries,local,vOffline);
+    const bool vReplica=!vLocal&&table==rt.main.Addr(kPlayerVtable)&&victimBindingValid;
     const auto target=table==rt.main.Addr(kNpcVtable)?invasion::Target::Npc:
                       (vLocal||vReplica)?invasion::Target::Player:invasion::Target::Other;
     const auto vRole=vLocal?localRole:v.role;
@@ -1031,6 +1066,7 @@ inline bool ForwardOfflineNpcReaction(const Runtime& rt,uintptr_t victim,uintptr
             NativeContactScope deferredObservation(local,attacker,
                 reinterpret_cast<const void*>(storedContext),localObservation,
                 true,false,priorReaction,false,false,true);
+            IncomingPairScope visualOnly(local,attacker,true);
             dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitDeferredReaction)),
                 local,0,0,0,0,arg6,arg7,arg8);
             deferredFeedback=deferredObservation.feedback;
@@ -1109,9 +1145,22 @@ inline bool ProcessOnlineNpcReaction(const Runtime& rt,uintptr_t victim,uintptr_
     Heap heap;OnlineNpcReactionTarget current{};
     if(!ResolveOnlineNpcReactionTarget(rt,heap,victim,attacker,current)||
        !SameOnlineNpcReactionTarget(initial,current))return false;
-    if(OfflineNpcReactionNodeClaims(heap,victim,attacker)||
-       OfflineNpcReactionNodeClaims(heap,attacker,victim)||
-       animation::ReadActiveCritical(heap,victim).Valid())return false;
+    const bool pairOwned=OfflineNpcReactionNodeClaims(heap,victim,attacker)||
+        OfflineNpcReactionNodeClaims(heap,attacker,victim);
+    const bool actionActive=animation::ReadActiveCritical(heap,victim).Valid();
+    if(pairOwned||actionActive){
+        ++onlineNpcReactionRejected;
+        LOGI("MimicCombat","online NPC reaction kept native action key=%d pair=%d action=%d",
+            current.mimic.key,int(pairOwned),int(actionActive));
+        return true;
+    }
+    if(!equilibriumGateHook.load()){
+        ++onlineNpcEquilibriumGateUnavailable;
+        ++onlineNpcReactionRejected;
+        LOGW("MimicCombat","online NPC reaction skipped: native equilibrium guard unavailable key=%d",
+            current.mimic.key);
+        return true;
+    }
     const auto tracksBefore=animation::ReadNativeTracks(heap,victim);
     const auto priorReaction=animation::ReadActiveCritical(heap,victim);
     const int32_t hpBefore=heap.Read<int32_t>(victim+0x388),stabilityBefore=heap.Read<int32_t>(victim+0x398);
@@ -1119,7 +1168,7 @@ inline bool ProcessOnlineNpcReaction(const Runtime& rt,uintptr_t victim,uintptr_
     impact::Feedback processFeedback{},deferredFeedback{};
     {
         NativeContactScope observation(victim,attacker,payload,current.mimic,true,false,
-            priorReaction,false,false,false);
+            priorReaction,false,false,false,true);
         IncomingPairScope visualOnly(victim,attacker,true);
         dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitProcess)),
             victim,attacker,reinterpret_cast<uintptr_t>(payload),
@@ -1142,7 +1191,8 @@ inline bool ProcessOnlineNpcReaction(const Runtime& rt,uintptr_t victim,uintptr_
         if(storedValid&&attackerResolved&&!pairOwned&&!actionActive){
             NativeContactScope deferredObservation(victim,attacker,
                 reinterpret_cast<const void*>(storedContext),current.mimic,true,false,
-                animation::ReadActiveCritical(heap,victim),false,false,false);
+                animation::ReadActiveCritical(heap,victim),false,false,false,true);
+            IncomingPairScope visualOnly(victim,attacker,true);
             dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitDeferredReaction)),
                 victim,0,0,0,0,arg6,arg7,arg8);
             deferredFeedback=deferredObservation.feedback;
@@ -1198,8 +1248,9 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
         OnlineNpcReactionTarget onlineNpcTarget{};
         if(ResolveOnlineNpcReactionTarget(rt,heap,victim,attacker,onlineNpcTarget)){
             ++onlineNpcReactionCandidates;
-            if(ProcessOnlineNpcReaction(rt,victim,attacker,payload,mode,arg5,arg6,arg7,arg8,onlineNpcTarget))return;
-            ++onlineNpcReactionRejected;
+            if(!ProcessOnlineNpcReaction(rt,victim,attacker,payload,mode,arg5,arg6,arg7,arg8,onlineNpcTarget))
+                ++onlineNpcReactionRejected;
+            return;
         }
         const bool offlineNpcSource=OfflineNpcReactionSourceCandidate(rt,heap,victim,attacker);
         OfflineNpcReactionTarget reactionTarget{};
@@ -1352,7 +1403,7 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
     const bool entityContact=authority!=HitAuthority::Offline&&accepted.actor==attacker&&
         heap.Read<uintptr_t>(victim)==rt.main.Addr(kNpcVtable);
     const bool admitEntityVisual=entityContact&&CanAdmitPair(rt,heap,accepted,victim,attacker,payload,arg5,false,true);
-    IncomingPairScope scope(victim,attacker,admitPair);
+    IncomingPairScope scope(victim,attacker,ScopePvpVisualFallback(incomingPvp,outgoingPvp));
     PairAnimationScope animationScope((canAdmit||admitEntityVisual)?accepted.actor:0);
     PairDamageScope damage((outgoingPvp||incomingPvp)?victim:0,(outgoingPvp||incomingPvp)?attacker:0,canAdmit);
     damage.localIncoming=incomingPvp;
@@ -1926,7 +1977,7 @@ inline void Present(uintptr_t victim,uintptr_t attacker,uintptr_t payload,uintpt
     NativeContactScope::Presented(victim,attacker,payload,Stage);
 }
 inline bool DeferredVisualOnly(uintptr_t victim,uintptr_t attacker,uintptr_t payload){
-    return NativeContactScope::OfflineForwardMatches(victim,attacker,payload);
+    return NativeContactScope::VisualOnlyMatches(victim,attacker,payload);
 }
 inline void PresentDeferredReaction(uintptr_t victim,uintptr_t attacker,uintptr_t payload,
     uintptr_t arg4,uintptr_t arg5,uintptr_t arg6,uintptr_t arg7,uintptr_t arg8){
@@ -1937,13 +1988,16 @@ inline void PresentDeferredReaction(uintptr_t victim,uintptr_t attacker,uintptr_
         victim,attacker,payload,arg4,reactionMode,arg6,arg7,arg8);
     NativeContactScope::Presented(victim,attacker,payload,impact::Stage::Reaction);
 }
-inline void SuppressOfflineForwardEquilibrium(uintptr_t actor,uintptr_t attacker,
+inline void SuppressVisualOnlyEquilibrium(uintptr_t actor,uintptr_t attacker,
     int32_t amount,uint32_t nativeGate,uint32_t stateGate){
     const auto& rt=GetRuntime();
-    const bool visualOnly=NativeContactScope::OfflineForwardActorsMatch(actor,attacker);
-    const auto forwardedAmount=OfflineForwardEquilibriumAmount(amount,visualOnly);
-    const auto forwardedPartner=OfflineForwardEquilibriumPartner(attacker,visualOnly);
-    if(visualOnly)++offlineNpcEquilibriumGated;
+    const bool visualOnly=NativeContactScope::VisualOnlyEquilibriumMatches(actor,attacker);
+    const auto forwardedAmount=VisualOnlyEquilibriumAmount(amount,visualOnly);
+    const auto forwardedPartner=VisualOnlyEquilibriumPartner(attacker,visualOnly);
+    if(visualOnly){
+        if(NativeContactScope::OfflineForwardActorsMatch(actor,attacker))++offlineNpcEquilibriumGated;
+        else ++onlineNpcEquilibriumGated;
+    }
     dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitEquilibrium)),
         actor,forwardedPartner,static_cast<uint32_t>(forwardedAmount),nativeGate,stateGate,0,0,0);
 }
@@ -2053,7 +2107,7 @@ inline void Install(Runtime& rt){
         }
         if(candidates==1)
             equilibriumGateHook=Patch(rt,site,kHitEquilibrium,
-                reinterpret_cast<const void*>(&SuppressOfflineForwardEquilibrium));
+                reinterpret_cast<const void*>(&SuppressVisualOnlyEquilibrium));
         if(candidates!=1||!equilibriumGateHook.load())
             LOGW("MimicCombat","native equilibrium gate hook unavailable candidates=%u",candidates);
     }
@@ -2115,6 +2169,8 @@ inline std::string StatusLine(){
         " · recusados "+std::to_string(onlineNpcReactionRejected.load())+
         " · sem track "+std::to_string(onlineNpcReactionNoTrack.load())+
         " · side effects HP/equilíbrio "+std::to_string(onlineNpcReactionSideEffects.load())+
+        " · gate equilíbrio "+std::to_string(onlineNpcEquilibriumGated.load())+
+        " · gate indisponível "+std::to_string(onlineNpcEquilibriumGateUnavailable.load())+
         "\nHit online · autoridade "+std::string(netEnabled.load()?(netHosting.load()?"host":"cliente local"):"sem sessão")+
         " · entradas "+std::to_string(hostProcessHits.load())+" · hits "+std::to_string(hostApplyHits.load())+
         " · HP reduzido "+std::to_string(hostHpChanged.load())+" · HP inalterado "+std::to_string(hostHpUnchanged.load())+

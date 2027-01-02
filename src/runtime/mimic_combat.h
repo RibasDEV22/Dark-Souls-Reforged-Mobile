@@ -54,6 +54,26 @@ constexpr uintptr_t IncomingProcessMode(uintptr_t mode,bool admitPair){
     return admitPair?mode&~uintptr_t(1):mode|uintptr_t(1);
 }
 constexpr uintptr_t IncomingApplyMode(uintptr_t mode){return mode|uintptr_t(1);}
+// A replica must remain bound before either side of a remote PvP contact can
+// treat it as a player target. Reserved Mimic keys also identify stale slots.
+constexpr bool RequiresReplicaBinding(bool localActor,bool reservedMimic,bool hasBinding){
+    return !localActor&&(reservedMimic||hasBinding);
+}
+// Keep nested Apply presentation-only if a PvP binding disappears mid-Process,
+// in either local-to-replica or replica-to-local direction.
+constexpr bool ScopePvpVisualFallback(bool incomingPvp,bool outgoingPvp){
+    return incomingPvp||outgoingPvp;
+}
+constexpr bool RejectUnboundPlayerSource(bool attackerLocal,bool attackerHasBinding,
+                                         bool victimBoundReplica,bool attackerNpc){
+    return !attackerLocal&&!attackerHasBinding&&victimBoundReplica&&!attackerNpc;
+}
+constexpr int32_t VisualOnlyEquilibriumAmount(int32_t amount,bool visualOnly){
+    return visualOnly?0:amount;
+}
+constexpr uintptr_t VisualOnlyEquilibriumPartner(uintptr_t partner,bool visualOnly){
+    return visualOnly?uintptr_t(0):partner;
+}
 // Offline NPC -> Mimic forwarding reuses native Process in the same
 // visual-only mode used for remote incoming hits. Bit 0 suppresses both HP
 // damage and native pair admission; the local actor still chooses its own
@@ -69,10 +89,10 @@ constexpr uintptr_t OfflineDeferredReactionMode(uintptr_t nativeMode,bool visual
 // FUN_71002D9A68 has two gameplay-update branches. During a visual-only
 // forward, remove both positive accumulation and the attacker-dependent path.
 constexpr int32_t OfflineForwardEquilibriumAmount(int32_t amount,bool visualOnly){
-    return visualOnly?0:amount;
+    return VisualOnlyEquilibriumAmount(amount,visualOnly);
 }
 constexpr uintptr_t OfflineForwardEquilibriumPartner(uintptr_t partner,bool visualOnly){
-    return visualOnly?uintptr_t(0):partner;
+    return VisualOnlyEquilibriumPartner(partner,visualOnly);
 }
 constexpr bool OfflineNpcReactionImpactAvailable(bool hasImpact,bool requireImpact){
     return hasImpact||!requireImpact;

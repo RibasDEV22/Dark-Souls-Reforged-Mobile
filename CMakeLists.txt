@@ -173,6 +173,14 @@ if(NOT ANDROID)
     target_link_libraries(dsr_tests PRIVATE dsrcore pthread)
     enable_testing()
     add_test(NAME dsr_tests COMMAND dsr_tests)
+
+    # Keep combat authority, PvP direction, and native-impact policies in the
+    # normal host test suite instead of relying on an ad-hoc workflow step.
+    add_executable(mimic_combat_tests tests/mimic_combat_tests.cpp)
+    target_include_directories(mimic_combat_tests PRIVATE src)
+    target_compile_options(mimic_combat_tests PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+    add_test(NAME mimic_combat_tests COMMAND mimic_combat_tests)
+
     add_executable(vesper_shader_tests tests/vesper_shader_tests.cpp src/hle/nvn/shader/translator.cpp)
     target_include_directories(vesper_shader_tests PRIVATE src third_party/spirv)
     target_link_libraries(vesper_shader_tests PRIVATE pthread)

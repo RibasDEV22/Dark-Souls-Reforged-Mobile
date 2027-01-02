@@ -109,6 +109,23 @@ static_assert(IncomingProcessMode(7,false)==7);
 // Legacy visual-only helpers remain for unverified contact paths.
 static_assert(IncomingApplyMode(IncomingProcessMode(7,true))==7);
 static_assert(IncomingApplyMode(0)==1);
+static_assert(RequiresReplicaBinding(false,true,false));
+static_assert(RequiresReplicaBinding(false,false,true));
+static_assert(!RequiresReplicaBinding(true,true,true));
+static_assert(!RequiresReplicaBinding(false,false,false));
+static_assert(ScopePvpVisualFallback(true,false));
+static_assert(ScopePvpVisualFallback(false,true));
+static_assert(!ScopePvpVisualFallback(false,false));
+static_assert(RejectUnboundPlayerSource(false,false,true,false));
+static_assert(!RejectUnboundPlayerSource(false,false,true,true));
+static_assert(!RejectUnboundPlayerSource(true,false,true,false));
+static_assert(!RejectUnboundPlayerSource(false,true,true,false));
+static_assert(!RejectUnboundPlayerSource(false,false,false,false));
+static_assert(VisualOnlyEquilibriumAmount(12,true)==0);
+static_assert(VisualOnlyEquilibriumAmount(-4,true)==0);
+static_assert(VisualOnlyEquilibriumAmount(12,false)==12);
+static_assert(VisualOnlyEquilibriumPartner(0x1234,true)==0);
+static_assert(VisualOnlyEquilibriumPartner(0x1234,false)==0x1234);
 // Pair damage is a native observed delta; a nested Apply must not be
 // reported twice, and an invalid health sample never authorizes damage.
 static_assert(ConfirmedPairResidual(100,60,0)==40);
