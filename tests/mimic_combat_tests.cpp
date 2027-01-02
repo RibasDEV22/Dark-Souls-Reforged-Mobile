@@ -328,6 +328,9 @@ bool NativeHitContextTests(){
 static_assert(sizeof(impact::NativeHitContext)==0x1B0);
 bool NativeDeferredReactionContextTests(){
     alignas(16) std::array<std::byte,impact::kNativeHitContextBytes> descriptor{};
+    float nonFinite=std::numeric_limits<float>::quiet_NaN();
+    for(std::size_t i=0;i<4;++i)
+        std::memcpy(descriptor.data()+i*sizeof(float),&nonFinite,sizeof(nonFinite));
     if(impact::NativeHitReactionInputsPresent(descriptor.data()))return false;
     float positiveInput=.25f;std::memcpy(descriptor.data()+sizeof(float)*2,&positiveInput,sizeof(positiveInput));
     if(!impact::NativeHitReactionInputsPresent(descriptor.data()))return false;
@@ -340,6 +343,9 @@ bool NativeDeferredReactionContextTests(){
     request=0.f;std::memcpy(descriptor.data()+0x6c,&request,sizeof(request));
     if(impact::NativeDeferredReactionRequested(descriptor.data()))return false;
     request=-1.f;std::memcpy(descriptor.data()+0x6c,&request,sizeof(request));
+    if(impact::NativeDeferredReactionRequested(descriptor.data()))return false;
+    request=std::numeric_limits<float>::quiet_NaN();
+    std::memcpy(descriptor.data()+0x6c,&request,sizeof(request));
     if(impact::NativeDeferredReactionRequested(descriptor.data()))return false;
     request=std::numeric_limits<float>::infinity();
     std::memcpy(descriptor.data()+0x6c,&request,sizeof(request));
