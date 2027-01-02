@@ -79,7 +79,7 @@ A device satisfying the baseline requirements is not guaranteed to support every
 
 ## Current service notice
 
-As of **December 29, 2026**, global matchmaking and rooms are temporarily unavailable following the hosting suspension announced on **December 12, 2026**. The project website carries the current notice and expected restoration window; that date is not a guarantee of service availability. Offline play and local-network features do not depend on global matchmaking.
+As of **January 2, 2027**, global multiplayer has returned. Nexus room discovery and global matchmaking are available again. Multiplayer features and world synchronization remain experimental, and session quality depends on compatible client builds and network conditions. Offline play and LAN remain available independently of the global service.
 
 - [Read the live project notice](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/#return)
 - [Project website](https://ribasdev22.github.io/Dark-Souls-Reforged-Mobile/)
