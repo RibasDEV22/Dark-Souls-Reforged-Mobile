@@ -284,6 +284,10 @@ bool CombatStatePacketTests(){
     return mcs::GetResource(packet,0,resource);
 }
 static_assert(OfflineNpcReactionVisualMode(0)==1);
+static_assert(OfflineNpcReactionImpactAvailable(true,true));
+static_assert(!OfflineNpcReactionImpactAvailable(false,true));
+static_assert(OfflineNpcReactionImpactAvailable(false,false));
+static_assert(OfflineNpcReactionImpactAvailable(true,false));
 static_assert(OfflineNpcReactionVisualMode(2)==3);
 static_assert(OfflineNpcReactionForwardPolicy(true,true,true,true,true,true,true,false,0));
 static_assert(!OfflineNpcReactionForwardPolicy(false,true,true,true,true,true,true,false,0));

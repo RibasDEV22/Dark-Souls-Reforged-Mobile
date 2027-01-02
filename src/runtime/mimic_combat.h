@@ -61,6 +61,9 @@ constexpr uintptr_t IncomingApplyMode(uintptr_t mode){return mode|uintptr_t(1);}
 constexpr uintptr_t OfflineNpcReactionVisualMode(uintptr_t mode){
     return IncomingProcessMode(mode,false);
 }
+constexpr bool OfflineNpcReactionImpactAvailable(bool hasImpact,bool requireImpact){
+    return hasImpact||!requireImpact;
+}
 constexpr bool OfflineNpcReactionForwardPolicy(bool supportedBuild,bool offlineSession,
     bool npcAttacker,bool mimicVictim,bool registeredMimic,bool localPlayer,
     bool hasImpact,bool actionOwned,uintptr_t mode){

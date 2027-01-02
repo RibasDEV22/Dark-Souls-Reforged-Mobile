@@ -97,14 +97,14 @@ Reaction synchronization is not identical to transform alignment. It must additi
 The offline path now handles a native NPC hit against the registered offline PlayerMimic:
 
 1. The existing native `HitProcess` call on the Mimic runs once with its original flags and descriptor, preserving the Mimic's ordinary gameplay damage.
-2. Before the call, the hook validates the offline actor identity and action ownership, without assuming the final impact words are already populated.
-3. After source processing, the hook copies the final native impact context (`0x1AA` bytes, matching the Switch 1.0.0 save routine), then revalidates the Mimic binding, player table, local player, build, and offline-only session.
+2. Before that call, the hook copies the native impact context (`0x1AA` bytes, matching the Switch 1.0.0 save routine) so source processing cannot invalidate the forwarded snapshot.
+3. After source processing, the runtime revalidates the Mimic binding, player table, local player, build, and offline-only session.
 4. The same native `HitProcess` entrypoint is called for the local player with the NPC attacker and copied impact context. The call uses `IncomingProcessMode(mode, false)`: bit 0 keeps it visual-only and prevents damage and native paired-action admission.
 5. The normal native `HitReaction` machinery selects a reaction using the local player's own runtime state. No Mimic clip ID, track, slot, token, phase, or playback time is copied.
 
-Forwarding is skipped when the hit is already visual-only, the post-Process context still has no positive damage/impact value, the source binding is stale, or a native pair/critical-action ownership check is active on the participating actors. In particular, active native pair nodes and critical actions on the local player or NPC attacker prevent the forwarded contact from competing with a backstab or another paired sequence. The nested `Apply` path inherits the visual-only scope, so it does not become an independent HP authority.
+Forwarding is skipped when the hit is already visual-only, no positive damage/impact value is present, the source binding is stale, or a native pair/critical-action ownership check is active on the participating actors. In particular, active native pair nodes and critical actions on the local player or NPC attacker prevent the forwarded contact from competing with a backstab or another paired sequence. The nested `Apply` path inherits the visual-only scope, so it does not become an independent HP authority.
 
-Diagnostics distinguish detected offline NPC contacts, preflight rejections, missing final impact values, visual-only source modes, identity/action guard rejections, forwarded native calls, reaction-stage callbacks, newly observed local tracks, and any unexpected HP/equilibrium change. A new track is only evidence that the local engine created playback; it is never copied from the Mimic.
+Diagnostics distinguish candidates, forwarded native calls, reaction-stage callbacks, newly observed local tracks, missing immediate tracks, pair/action guard skips, and any unexpected HP/equilibrium change. A new track is only evidence that the local engine created playback; it is never copied from the Mimic.
 
 **Runtime validation still required:** verify on Switch 1.0.0 that an NPC hit causes the local player to choose its own expected native reaction, while HP/equilibrium remain unchanged by the forwarded visual call. Then test ordinary attacks, repeated hits, death/terminal hits, and especially every paired/backstab phase. Confirm that paired actions continue through their original native path with the forwarding guard active.
 

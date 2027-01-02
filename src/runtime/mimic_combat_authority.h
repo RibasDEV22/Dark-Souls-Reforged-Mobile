@@ -830,7 +830,7 @@ inline bool OfflineNpcReactionReady(const Runtime& rt,const Heap& heap,
         heap.Read<uintptr_t>(attacker)==rt.main.Addr(kNpcVtable),
         heap.Read<uintptr_t>(victim)==rt.main.Addr(kPlayerVtable),
         registered,target.local==live.local&&heap.Read<uintptr_t>(target.local)==rt.main.Addr(kPlayerVtable),
-        hasImpact||!requireImpact,actionOwned,mode);
+        OfflineNpcReactionImpactAvailable(hasImpact,requireImpact),actionOwned,mode);
     if(allowed&&resolved)*resolved=target;
     return allowed;
 }
