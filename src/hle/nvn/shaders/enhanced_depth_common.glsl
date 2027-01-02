@@ -61,6 +61,10 @@ float signedCircleOfConfusion(highp float z) {
     highp float farFallback=sky(z)?0.0:pow(farProgress,1.65);
     highp float farCoc=0.0;
     highp float nearCoc=0.0;
+    // q approaches 1.0 as geometry reaches the camera's near clip plane.
+    // Keep a separate near-clip response: the previous fallback guard faded
+    // near CoC to zero exactly for camera-blocking surfaces.
+    highp float nearClipCoc=0.24*smoothstep(0.82,0.99,q);
     if(dofNative()) {
         highp float distance=dofDistance(z);
         // Fixed background CoC: deliberately independent from every native
@@ -81,14 +85,14 @@ float signedCircleOfConfusion(highp float z) {
         highp float nearStart=max(0.65*clipScale,pc.clipNear*2.5);
         highp float nearEnd=max(3.0*clipScale,nearStart+0.5*clipScale);
         highp float closeRamp=1.0-smoothstep(nearStart,nearEnd,distance);
-        nearCoc=max(nearNative,0.24*closeRamp);
+        nearCoc=max(nearClipCoc,max(nearNative,0.24*closeRamp));
     } else {
         // Projection-independent fallback when native camera parameters cannot
         // be validated. Keep the focus plane and protect the extreme near plane.
         farCoc=farFallback;
         highp float nearFallback=smoothstep(1.15,2.25,ratio)*
                                  (1.0-smoothstep(0.82,0.99,q));
-        nearCoc=0.24*nearFallback;
+        nearCoc=max(nearClipCoc,0.24*nearFallback);
     }
     farCoc=clamp(farCoc,0.0,1.0);
     nearCoc=clamp(nearCoc,0.0,0.72);
