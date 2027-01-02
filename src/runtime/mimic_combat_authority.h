@@ -911,7 +911,12 @@ inline bool OfflineNpcReactionActionOwned(const Heap& heap,uintptr_t local,
 inline bool OfflineNpcReactionReady(const Runtime& rt,const Heap& heap,
     uintptr_t victim,uintptr_t attacker,const void* payload,uintptr_t mode,
     OfflineNpcReactionTarget* resolved=nullptr,bool requireImpact=true){
-    if(!equilibriumGateHook.load()){++offlineNpcEquilibriumGateUnavailable;return false;}
+    // Source-side native continuation does not touch local gameplay state.
+    // The equilibrium gate is required only for the separate visual-only
+    // forwarding into the real local player.
+    if(requireImpact&&!equilibriumGateHook.load()){
+        ++offlineNpcEquilibriumGateUnavailable;return false;
+    }
     if(!payload){++offlineNpcReactionIdentityBlocked;return false;}
     OfflineNpcReactionTarget target{};
     if(!ResolveOfflineNpcReactionTarget(rt,heap,victim,attacker,target)){
