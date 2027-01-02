@@ -115,6 +115,7 @@ inline std::atomic<unsigned> offlineNpcReactionIdentityBlocked{0},offlineNpcReac
 inline std::atomic<unsigned> offlineNpcReactionStoredContextMissing{0};
 inline std::atomic<unsigned> offlineNpcDeferredRequested{0},offlineNpcDeferredDispatched{0};
 inline std::atomic<unsigned> offlineNpcDeferredRejected{0},offlineNpcDeferredContextCleared{0};
+inline std::atomic<unsigned> offlineNpcSourceDeferredDispatched{0},offlineNpcSourceDeferredRejected{0};
 inline std::atomic<unsigned> offlineNpcEquilibriumGated{0},offlineNpcEquilibriumGateUnavailable{0};
 inline std::atomic<unsigned> deferredPresentationHooks{0};
 inline std::atomic<unsigned> pvpCalculated{0},pvpProduced{0},pvpProducerRejected{0},pvpNativeSuppressed{0},pvpConfirmedFallback{0};
@@ -873,6 +874,25 @@ inline bool OfflineDeferredNodeMatchesAttacker(const Runtime& rt,const Heap& hea
     nodeAddress=node;
     return true;
 }
+inline bool OfflineDeferredNodeMatchesNpcAttacker(const Runtime& rt,const Heap& heap,
+    const LivePlayerTable& live,uintptr_t actor,uintptr_t attacker,uintptr_t& nodeAddress){
+    nodeAddress=0;
+    if(!live||!actor||actor==live.local||!heap.Contains(actor,0x510)||
+       !heap.Contains(attacker,0x510)||
+       heap.Read<uintptr_t>(actor)!=rt.main.Addr(kPlayerVtable)||
+       heap.Read<uintptr_t>(attacker)!=rt.main.Addr(kNpcVtable))return false;
+    const auto node=heap.Read<uintptr_t>(actor+0x3e8);
+    if(!heap.Contains(node,0xb0)||heap.Read<uintptr_t>(node+8)!=actor)return false;
+    const auto partner=heap.Read<uint32_t>(node+0x24);
+    const auto attackerHandle=heap.Read<uint32_t>(attacker+8);
+    if(partner==0xffffffffu||partner!=attackerHandle||
+       ResolveOfflineNpcDeferredHandle(rt,heap,live,partner)!=attacker)return false;
+    if(heap.Read<uintptr_t>(actor+0x3e8)!=node||
+       heap.Read<uintptr_t>(node+8)!=actor||heap.Read<uint32_t>(node+0x24)!=partner||
+       heap.Read<uint32_t>(attacker+8)!=attackerHandle)return false;
+    nodeAddress=node;
+    return true;
+}
 inline bool OfflineNpcReactionActionOwned(const Heap& heap,uintptr_t local,
     uintptr_t mimic,uintptr_t attacker){
     // Only the participating actors' real native partner handles count as
@@ -1085,18 +1105,66 @@ inline void Process(uintptr_t victim,uintptr_t attacker,void* payload,uintptr_t 
             const bool sourceDeferred=impact::NativeDeferredReactionRequested(payload);
             impact::NativeHitContext reactionContext{};
             bool captured=false;
+            uintptr_t storedSourceContext=0;
             if(sourceDeferred){
-                const auto storedContext=heap.Read<uintptr_t>(victim+0x268);
-                captured=impact::NativeHitContextPointerValid(storedContext)&&
-                    heap.Contains(storedContext,impact::kNativeHitContextAllocationBytes,16)&&
-                    reactionContext.Capture(reinterpret_cast<const void*>(storedContext));
+                storedSourceContext=heap.Read<uintptr_t>(victim+0x268);
+                captured=impact::NativeHitContextPointerValid(storedSourceContext)&&
+                    heap.Contains(storedSourceContext,impact::kNativeHitContextAllocationBytes,16)&&
+                    reactionContext.Capture(reinterpret_cast<const void*>(storedSourceContext));
             }else captured=reactionContext.Capture(payload);
             if(!captured)++offlineNpcReactionStoredContextMissing;
-            LOGI("MimicCombat","offline NPC impact source=%d stages=%u critical=%d slot=%d token=%d damage=%d impact=%d deferred=%d snapshot=%d",
+
+            // Process can leave the Mimic's native descriptor queued without
+            // reaching HitReaction. Resume that exact continuation on the
+            // Mimic before handing the immutable descriptor to the local path.
+            bool sourceDeferredDispatched=false;
+            if(sourceDeferred&&captured&&!sourceFeedback.Dispatched(impact::Stage::Reaction)){
+                const auto refreshed=ReadLivePlayerTable(rt,heap);
+                uintptr_t sourceNode=0;
+                const bool storedValid=impact::NativeHitContextPointerValid(storedSourceContext)&&
+                    heap.Contains(storedSourceContext,impact::kNativeHitContextAllocationBytes,16)&&
+                    heap.Read<uintptr_t>(victim+0x268)==storedSourceContext&&
+                    impact::NativeDeferredReactionRequested(reinterpret_cast<const void*>(storedSourceContext));
+                const bool attackerResolved=refreshed&&refreshed.manager==reactionTarget.mimic.manager&&
+                    OfflineDeferredNodeMatchesNpcAttacker(rt,heap,refreshed,victim,attacker,sourceNode);
+                const bool competingPairOwned=OfflineNpcReactionNodeClaims(heap,victim,reactionTarget.local)||
+                    OfflineNpcReactionNodeClaims(heap,reactionTarget.local,victim);
+                const bool sourceActionActive=animation::ReadActiveCritical(heap,victim).Valid();
+                if(storedValid&&attackerResolved&&!competingPairOwned&&!sourceActionActive){
+                    const auto sourceTracksBefore=animation::ReadNativeTracks(heap,victim);
+                    const auto sourcePrior=animation::ReadActiveCritical(heap,victim);
+                    NativeContactScope sourceDeferredObservation(victim,attacker,
+                        reinterpret_cast<const void*>(storedSourceContext),reactionTarget.mimic,
+                        true,false,sourcePrior,false,true,false);
+                    dsr_guest_call8(reinterpret_cast<const void*>(rt.main.Addr(kHitDeferredReaction)),
+                        victim,0,0,0,0,arg6,arg7,arg8);
+                    sourceFeedback.stages|=sourceDeferredObservation.feedback.stages;
+                    const auto sourceTracksAfter=animation::ReadNativeTracks(heap,victim);
+                    for(size_t slot=0;slot<sourceTracksAfter.size();++slot){
+                        const auto& track=sourceTracksAfter[slot];
+                        if(!track.NewOccurrenceFrom(sourceTracksBefore[slot]))continue;
+                        ++offlineNpcReactionTracks;
+                        LOGI("MimicCombat","offline Mimic deferred native reaction clip=%d slot=%d token=%d state=%d time=%.3f duration=%.3f",
+                            track.id,track.slot,track.token,track.state,track.time,track.duration);
+                    }
+                    sourceDeferredDispatched=true;
+                    ++offlineNpcSourceDeferredDispatched;
+                    LOGI("MimicCombat","offline Mimic native deferred reaction dispatched source=%d stages=%u contextCleared=%d",
+                        reactionTarget.mimic.key,unsigned(sourceDeferredObservation.feedback.stages),
+                        int(heap.Read<uintptr_t>(victim+0x268)==0));
+                }else{
+                    ++offlineNpcSourceDeferredRejected;
+                    LOGI("MimicCombat","offline Mimic deferred reaction rejected source=%d context=%d attacker=%d competingPair=%d action=%d",
+                        reactionTarget.mimic.key,int(storedValid),int(attackerResolved),
+                        int(competingPairOwned),int(sourceActionActive));
+                }
+            }
+            LOGI("MimicCombat","offline NPC impact source=%d stages=%u critical=%d slot=%d token=%d damage=%d impact=%d deferred=%d snapshot=%d sourceDeferred=%d",
                 reactionTarget.mimic.key,unsigned(sourceFeedback.stages),sourceFeedback.reactionTrack,
                 sourceFeedback.reactionSlot,sourceFeedback.reactionToken,
                 captured?CalculatedWord(reactionContext.Data(),0x18c):0,
-                captured?CalculatedWord(reactionContext.Data(),0x190):0,int(sourceDeferred),int(captured));
+                captured?CalculatedWord(reactionContext.Data(),0x190):0,int(sourceDeferred),int(captured),
+                int(sourceDeferredDispatched));
             const bool reactionInputs=captured&&impact::NativeHitReactionInputsPresent(reactionContext.Data());
             if(captured&&!reactionInputs)++offlineNpcReactionNoImpact;
             const bool forwarded=reactionInputs&&ForwardOfflineNpcReaction(rt,victim,attacker,reactionTarget,
