@@ -1,7 +1,6 @@
 name: Desktop Build (Windows x64)
 
-# Explicit dispatch only during the foundation work. No Android jobs, tests,
-# builds on push, public release, or game files in the artifact.
+# Manual CI build only. The result is an Actions artifact, never a GitHub Release.
 on:
   workflow_dispatch:
 
@@ -9,20 +8,45 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-build-${{ github.ref }}
-  cancel-in-progress: true
+  group: dsrm-desktop-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   windows-x64:
+    name: Build optimized Windows x64 executable
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - name: Configure Git line endings for MSYS2
+        run: git config --global core.autocrlf input
+
+      - name: Checkout only desktop/native build inputs
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            CMakeLists.txt
+            cmake
+            src
+            third_party
+            docs/desktop
+
+      - name: Confirm website is excluded from this build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s docs/desktop/README.md
+          test ! -e docs/index.html
+          test ! -e docs/assets
+
       - name: Install native CLANG64 toolchain
         uses: msys2/setup-msys2@v2
         with:
           msystem: CLANG64
-          update: true
+          update: false
+          cache: true
           install: >-
             mingw-w64-clang-x86_64-clang
             mingw-w64-clang-x86_64-cmake
@@ -32,25 +56,57 @@ jobs:
             mingw-w64-clang-x86_64-boost
             mingw-w64-clang-x86_64-winpthreads
             git
-      - name: Configure Windows Release
-        shell: msys2 {0}
-        run: |
-          cmake -S . -B build-desktop -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-      - name: Compile native Windows runtime
-        shell: msys2 {0}
-        # Ninja continues independent compile jobs after an error so one run
-        # reports more portability blockers. A failed build still exits nonzero.
-        run: cmake --build build-desktop --target dsrm_desktop --parallel 4 -- -k 0
-      - name: Package shared shaders and executable
-        shell: msys2 {0}
-        run: |
-          cmake --install build-desktop --prefix "${PWD}/dist-desktop" --component DesktopRuntime
-          cp docs/desktop/README.md dist-desktop/README.md
-      - uses: actions/upload-artifact@v4
+
+      - name: Cache pinned Dynarmic source
+        uses: actions/cache@v4
         with:
-          name: DSRM-Desktop-Windows-x64
+          path: build-desktop/_deps
+          key: dsrm-desktop-deps-windows-clang64-dynarmic-a41c380246d3d9f9874f0f792d234dc0cc17c180
+
+      - name: Configure optimized Windows Release
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-desktop -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DDSR_ENABLE_IPO=ON
+
+      - name: Compile Windows runtime with parallel native LTO
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake --build build-desktop --target dsrm_desktop --parallel 4
+
+      - name: Package and validate Windows executable
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake --install build-desktop --prefix "$PWD/dist-desktop" --component DesktopRuntime
+          cp docs/desktop/README.md dist-desktop/README.md
+          exe=dist-desktop/DSRM-Desktop.exe
+          test -s "$exe"
+          llvm-readobj --file-headers "$exe" > dist-desktop/PE-HEADERS.txt
+          grep -q "COFF-x86-64" dist-desktop/PE-HEADERS.txt
+          sha256sum "$exe" > dist-desktop/SHA256SUMS.txt
+          {
+            echo "Project: Dark Souls Reforged Mobile"
+            echo "Platform: Windows x64"
+            echo "Configuration: Release"
+            echo "Native optimization: CMake IPO/LTO enabled"
+            echo "Commit: $GITHUB_SHA"
+            echo "Run: $GITHUB_RUN_ID"
+            echo "Compiler: $(clang++ --version | head -n 1)"
+          } > dist-desktop/BUILD-INFO.txt
+
+      # Build outputs are Actions artifacts only. This workflow never creates a GitHub Release.
+      - name: Upload Windows executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DSRM-Desktop-Windows-x64-${{ github.run_number }}
           path: dist-desktop/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
+          compression-level: 1
