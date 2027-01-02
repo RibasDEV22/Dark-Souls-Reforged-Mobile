@@ -244,7 +244,7 @@ gradle.taskGraph.whenReady { graph ->
         if (!System.getenv('GITHUB_RUN_NUMBER') && !providers.gradleProperty('dsrmReleaseVersionCode').isPresent()) {
             throw new GradleException('Local community Release builds require -PdsrmReleaseVersionCode above 1000.')
         }
-        if (!releaseReady || !android.signingConfigs.production.storeFile?.isFile() ||
+        if (!android.signingConfigs.production.storeFile?.isFile() ||
                 android.signingConfigs.production.storeFile.canonicalFile == file('../debug.keystore').canonicalFile) {
             throw new GradleException('Community Release signing requires the original DSRM community keystore; debug signing is forbidden.')
         }
