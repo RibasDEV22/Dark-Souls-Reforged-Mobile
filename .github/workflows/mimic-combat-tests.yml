@@ -1,0 +1,55 @@
+name: Mimic Combat Policy Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/runtime/mimic_combat.h'
+      - 'src/runtime/mimic_combat_authority.h'
+      - 'src/platform/graphics_host.h'
+      - 'tests/mimic_combat_tests.cpp'
+      - '.github/workflows/mimic-combat-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mimic-combat-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  combat-policies:
+    name: Compile and run combat policy tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Compile combat policy tests
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror -I src \
+            tests/mimic_combat_tests.cpp \
+            -o "$RUNNER_TEMP/mimic-combat-tests"
+
+      - name: Run combat policy tests
+        run: "$RUNNER_TEMP/mimic-combat-tests"
+
+      - name: Configure host runtime
+        run: cmake -S . -B build-host -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compile native host runtime
+        run: cmake --build build-host --target dsr_dryrun --parallel 2
+
+      - name: Compile runtime and combat test suites
+        run: cmake --build build-host --target dsr_tests mimic_combat_tests --parallel 2
+
+      - name: Run runtime regression tests
+        run: ctest --test-dir build-host -R dsr_tests --output-on-failure
+
+      - name: Run combat policy tests through CTest
+        run: ctest --test-dir build-host -R mimic_combat_tests --output-on-failure

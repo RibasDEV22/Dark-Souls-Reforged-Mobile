@@ -1,0 +1,38 @@
+name: Temporary build retention
+on:
+  workflow_run:
+    workflows: ["**"]
+    types: [in_progress, completed]
+permissions:
+  actions: write
+concurrency:
+  group: temporary-build-retention
+  cancel-in-progress: false
+jobs:
+  prune:
+    if: ${{ github.event.workflow_run.name != 'Temporary build retention' && (contains(github.event.workflow_run.name, 'Build') || contains(github.event.workflow_run.name, 'build')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Retain ten newest runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          runs=$(gh api --paginate "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?per_page=100" --jq '.workflow_runs[] | {id,created_at,status}' | jq -s 'sort_by(.created_at,.id) | reverse | .[10:] | reverse | .[] | select(.status == "completed") | .id')
+          while IFS= read -r id; do
+            [[ -z "$id" ]] && continue
+            # Another retention worker can remove this run after the listing.
+            # A 404 therefore means the desired state has already been reached.
+            output=$(gh api --method DELETE --silent "repos/$REPO/actions/runs/$id" 2>&1) || {
+              if grep -qiE 'Not Found|HTTP 404' <<< "$output"; then
+                echo "Run $id was already removed; skipping"
+                continue
+              fi
+              echo "$output" >&2
+              exit 1
+            }
+            echo "Deleted old workflow run $id"
+          done <<< "$runs"

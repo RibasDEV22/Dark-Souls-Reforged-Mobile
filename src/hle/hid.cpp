@@ -1,0 +1,233 @@
+// nn::hid — one virtual controller fed by the platform layer (dsr::input). It is reported both as
+// player 1 (Pro Controller style) and as the handheld console, whichever the game polls.
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+
+#include "common/log.h"
+#include <mutex>
+
+#include "hle/input.h"
+#include "runtime/input_context.h"
+#include "hle/os/os.h"
+#include "hle/registry.h"
+
+namespace dsr::input {
+namespace {
+std::mutex g_mutex;
+PadState g_state;
+uint64_t g_touch_buttons = 0, g_menu_buttons = 0;
+bool g_touch_legacy_mode = true;
+uint32_t g_menu_token=0;
+float g_touch_lx = 0, g_touch_ly = 0, g_touch_rx = 0, g_touch_ry = 0;
+#if defined(DSR_X64_GUEST_BACKEND)
+bool g_desktop_mouse_ready=false,g_desktop_mouse_active=false;
+float g_mouse_dx=0,g_mouse_dy=0;
+#endif
+int32_t ToStick(float v) { return int32_t(std::lround(std::max(-1.0f, std::min(1.0f, v)) * 32767.0f)); }
+// Touch camera (swipe mode): the game's pad code turns a stick into value * 2 / 65535 with no limit (main+0x81a698,
+// 1.0.0), so a value past full tilt may turn the camera faster than a stick can. Up to 6x full tilt, touch only.
+constexpr float kTouchCameraMax = 6.0f;
+int32_t ToStickWide(float v) {
+    return int32_t(std::lround(std::max(-kTouchCameraMax, std::min(kTouchCameraMax, v)) * 32767.0f));
+}
+}  // namespace
+void SetPad(const PadState& s) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_state = s;
+}
+void SetTouchLegacyMode(bool enabled) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_touch_legacy_mode = enabled;
+}
+void SetTouch(uint64_t buttons, float lx, float ly, float rx, float ry, uint64_t menuButtons, uint32_t menuToken) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_touch_buttons = buttons;
+    g_menu_buttons=menuButtons & (kA|kB|kUp|kDown|kLeft|kRight);
+    g_menu_token=menuToken;
+    g_touch_lx = lx;
+    g_touch_ly = ly;
+    g_touch_rx = rx;
+    g_touch_ry = ry;
+}
+std::atomic<bool> g_touch_swipe{true};  // touch_camera_mode defaults to swipe
+void SetTouchSwipe(bool on) { g_touch_swipe = on; }
+bool TouchSwipeActive() {
+    if (!g_touch_swipe.load(std::memory_order_relaxed)) return false;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    return !input_context::SuppressCamera(input_context::Current(),g_menu_token) &&
+           (g_touch_rx != 0.0f || g_touch_ry != 0.0f);
+}
+#if defined(DSR_X64_GUEST_BACKEND)
+void SetDesktopMouseHookReady(bool ready) {
+    std::lock_guard lock(g_mutex);g_desktop_mouse_ready=ready;
+    g_mouse_dx=g_mouse_dy=0;
+}
+bool DesktopMouseHookReady(){std::lock_guard lock(g_mutex);return g_desktop_mouse_ready;}
+void SetDesktopMouseActive(bool active){
+    std::lock_guard lock(g_mutex);
+    if(g_desktop_mouse_active!=active){g_mouse_dx=g_mouse_dy=0;g_desktop_mouse_active=active;}
+}
+void AddDesktopMouseCounts(float dx,float dy){
+    std::lock_guard lock(g_mutex);
+    if(!g_desktop_mouse_active||!g_desktop_mouse_ready||!std::isfinite(dx)||!std::isfinite(dy))return;
+    g_mouse_dx=std::clamp(g_mouse_dx+dx,-2048.0f,2048.0f);
+    g_mouse_dy=std::clamp(g_mouse_dy+dy,-2048.0f,2048.0f);
+}
+bool ConsumeDesktopMouse(float& dx,float& dy){
+    std::lock_guard lock(g_mutex);
+    dx=g_mouse_dx;dy=g_mouse_dy;g_mouse_dx=g_mouse_dy=0;
+    return g_desktop_mouse_active&&g_desktop_mouse_ready&&!input_context::Menu(input_context::Current());
+}
+#endif
+PadState GetPad(int64_t* sampling) {
+    if (sampling) *sampling = dsr::hle::os::NowNs() / 4'000'000;  // ~250 Hz sampling counter
+    std::lock_guard<std::mutex> lk(g_mutex);
+    PadState s = g_state;
+    const auto context=input_context::Current();
+    // Legacy virtual gamepad is a global game input source, just like a
+    // physical controller. Only the experimental Mobile Experience delegates
+    // touch ownership to the native UI context policy.
+    if(g_touch_legacy_mode || input_context::TouchGameplayInputAllowed(context))
+        s.buttons |= g_touch_buttons;
+    if(input_context::ValidGesture(context,g_menu_token)) {
+        s.buttons |= g_menu_buttons & (kA|kB);  // preserve the native menu's selected confirm button
+        if(!(s.buttons&(kUp|kDown|kLeft|kRight)))
+            s.buttons |= g_menu_buttons & (kUp|kDown|kLeft|kRight);
+    }
+    // A large native interface owns the full surface. Do not let a movement
+    // finger that was already held before the menu opened keep moving the player.
+    if ((g_touch_legacy_mode || !input_context::MajorUi(context)) &&
+        (g_touch_lx != 0 || g_touch_ly != 0)) {
+        s.lx = ToStick(g_touch_lx);
+        s.ly = ToStick(g_touch_ly);
+    }
+    if (!input_context::SuppressCamera(context,g_menu_token) && (g_touch_rx != 0 || g_touch_ry != 0)) {
+        s.rx = ToStickWide(g_touch_rx);
+        s.ry = ToStickWide(g_touch_ry);
+    }
+    return s;
+}
+}  // namespace dsr::input
+
+namespace {
+constexpr uint32_t kOk = 0;
+constexpr uint32_t kNpadNo1 = 0, kNpadHandheld = 0x20;
+constexpr uint32_t kStyleFullKey = 1u << 0, kStyleHandheld = 1u << 1;
+
+// NpadFullKeyState / NpadHandheldState / NpadJoyDualState share this layout (0x28 bytes).
+struct NpadState {
+    int64_t sampling_number;
+    uint64_t buttons;
+    int32_t lx, ly, rx, ry;
+    uint32_t attributes;  // bit0 IsConnected
+    uint32_t reserved;
+};
+static_assert(sizeof(NpadState) == 0x28, "NpadState layout");
+
+void FillNpad(NpadState* out, uint32_t id) {
+    memset(out, 0, sizeof(*out));
+    if (id != kNpadNo1 && id != kNpadHandheld) return;
+    dsr::input_context::Observe();
+    dsr::input::PadState s = dsr::input::GetPad(&out->sampling_number);
+    // Diagnostics: first poll, and button changes as the game sees them (first 40).
+    static std::atomic<bool> first{true};
+    static std::atomic<uint64_t> last{0};
+    static std::atomic<int> changes{0};
+    if (first.exchange(false)) LOGI("hid", "game polls controller (npad id 0x%x)", id);
+    if (s.buttons != last.exchange(s.buttons) && changes.fetch_add(1) < 40)
+        LOGI("hid", "game sees buttons 0x%llx (npad id 0x%x)", (unsigned long long)s.buttons, id);
+    out->buttons = s.buttons;
+    out->lx = s.lx;
+    out->ly = s.ly;
+    out->rx = s.rx;
+    out->ry = s.ry;
+    out->attributes = 1;
+}
+
+uint32_t g_npad_no1 = kNpadNo1;
+uint32_t g_npad_handheld = kNpadHandheld;
+}  // namespace
+
+HLE_DATA(_ZN2nn3hid6NpadId3No1E, g_npad_no1);
+HLE_DATA(_ZN2nn3hid6NpadId8HandheldE, g_npad_handheld);
+
+HLE_FUNC(_ZN2nn3hid14InitializeNpadEv, void, hid_InitializeNpad, ()) {}
+HLE_FUNC(_ZN2nn3hid18InitializeKeyboardEv, void, hid_InitializeKeyboard, ()) {}
+HLE_FUNC(_ZN2nn3hid18InitializeDebugPadEv, void, hid_InitializeDebugPad, ()) {}
+HLE_FUNC(_ZN2nn3hid24SetSupportedNpadStyleSetENS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE, void,
+         hid_SetSupportedNpadStyleSet, (uint32_t)) {}
+HLE_FUNC(_ZN2nn3hid22SetSupportedNpadIdTypeEPKjm, void, hid_SetSupportedNpadIdType, (const uint32_t*, size_t)) {}
+HLE_FUNC(_ZN2nn3hid18SetNpadJoyHoldTypeENS0_15NpadJoyHoldTypeE, void, hid_SetNpadJoyHoldType, (int)) {}
+HLE_FUNC(_ZN2nn3hid15GetNpadStyleSetERKj, uint32_t, hid_GetNpadStyleSet, (const uint32_t* id)) {
+    return *id == kNpadNo1 ? kStyleFullKey : *id == kNpadHandheld ? kStyleHandheld : 0;
+}
+HLE_FUNC(_ZN2nn3hid12GetNpadStateEPNS0_16NpadFullKeyStateERKj, void, hid_GetNpadFullKey,
+         (NpadState * out, const uint32_t* id)) {
+    FillNpad(out, *id);
+}
+HLE_FUNC(_ZN2nn3hid12GetNpadStateEPNS0_17NpadHandheldStateERKj, void, hid_GetNpadHandheld,
+         (NpadState * out, const uint32_t* id)) {
+    FillNpad(out, *id);
+}
+HLE_FUNC(_ZN2nn3hid12GetNpadStateEPNS0_16NpadJoyDualStateERKj, void, hid_GetNpadJoyDual,
+         (NpadState * out, const uint32_t* id)) {
+    FillNpad(out, *id);
+}
+HLE_FUNC(_ZN2nn3hid16GetKeyboardStateEPNS0_13KeyboardStateE, void, hid_GetKeyboardState, (void* out)) {
+    memset(out, 0, 0x30);
+}
+HLE_FUNC(_ZN2nn3hid16GetDebugPadStateEPNS0_13DebugPadStateE, void, hid_GetDebugPadState, (void* out)) {
+    memset(out, 0, 0x20);
+}
+
+// ---- six-axis (unused by this game's controls; report a resting sensor) ----------------------------
+HLE_FUNC(_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE,
+         int, hid_GetSixAxisSensorHandles, (uint32_t * handles, int count, const uint32_t*, uint32_t)) {
+    for (int i = 0; i < count; i++) handles[i] = 0;
+    return count;
+}
+HLE_FUNC(_ZN2nn3hid18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE, void, hid_StartSixAxisSensor, (const void*)) {}
+HLE_FUNC(_ZN2nn3hid21GetSixAxisSensorStateEPNS0_18SixAxisSensorStateERKNS0_19SixAxisSensorHandleE, void,
+         hid_GetSixAxisSensorState, (void* out, const void*)) {
+    memset(out, 0, 0x60);
+}
+HLE_FUNC(_ZNK2nn3hid18SixAxisSensorState13GetQuaternionEPNS_4util4neon12Vector4fTypeE, void,
+         hid_SixAxisGetQuaternion, (const void*, float* q)) {
+    q[0] = q[1] = q[2] = 0.0f;
+    q[3] = 1.0f;
+}
+
+// ---- vibration (accepted, not forwarded yet) --------------------------------------------------------
+HLE_FUNC(_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE,
+         int, hid_GetVibrationDeviceHandles, (uint32_t * handles, int count, const uint32_t*, uint32_t)) {
+    for (int i = 0; i < count; i++) handles[i] = uint32_t(i);
+    return count;
+}
+HLE_FUNC(_ZN2nn3hid25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE, void, hid_InitializeVibrationDevice,
+         (const void*)) {}
+HLE_FUNC(_ZN2nn3hid22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21VibrationDeviceHandleE, void,
+         hid_GetVibrationDeviceInfo, (uint32_t * info, const void*)) {
+    info[0] = 1;  // VibrationDeviceType_LinearResonantActuator
+    info[1] = 0;
+}
+HLE_FUNC(_ZN2nn3hid18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE, void,
+         hid_SendVibrationValue, (const void*, const void*)) {}
+HLE_FUNC(_ZN2nn3hid23GetActualVibrationValueEPNS0_14VibrationValueERKNS0_21VibrationDeviceHandleE, void,
+         hid_GetActualVibrationValue, (float* v, const void*)) {
+    v[0] = 0.0f;
+    v[1] = 160.0f;
+    v[2] = 0.0f;
+    v[3] = 320.0f;
+}
+
+// Controller applet: pretend the user confirmed one player.
+HLE_FUNC(_ZN2nn3hid21ShowControllerSupportEPNS0_27ControllerSupportResultInfoERKNS0_20ControllerSupportArgE, uint32_t,
+         hid_ShowControllerSupport, (uint8_t * result, const void*)) {
+    if (result) {
+        result[0] = 1;                       // playerCount
+        memcpy(result + 4, &kNpadNo1, 4);    // selectedId
+    }
+    return kOk;
+}

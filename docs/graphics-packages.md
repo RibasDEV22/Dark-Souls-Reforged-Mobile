@@ -1,0 +1,9 @@
+# Reforged optimization packages (v1)
+
+In Graphics → Optimization packages, import JSON, settings-style TXT, or ZIP. Export JSON/TXT for settings only, ZIP for the same preset, or ZIP with the currently selected external Vulkan driver. A plain supported ARM64 driver ZIP is also accepted. No driver is executed during import; selection takes effect on restart. Native drivers are executable code, and the confirmation is not a guarantee of authenticity or GPU compatibility.
+
+JSON uses format dsrm.graphics, version 1, graphics (key/value map), and optional device metadata. Flat JSON maps and key = value text are accepted. ZIP contains graphics.json (or graphics.txt/settings.txt) and optionally drivers/<selected driver>.zip or .so. Only one external driver per package. Built-in driver names remain references to installed assets. Unavailable driver references are rejected. Graphics values use an explicit allowlist and range validation. Unknown keys are ignored; invalid recognized values reject the import. Saves, game paths, developer access and multiplayer are excluded.
+
+Imports show a preview, preserve unrelated settings, and create a local undo snapshot for the changed settings. Live settings use the native apply path; other changes need restart. Imported driver files are staged and not deliberately overwritten on name collision. Device metadata contains manufacturer, model, Android/API, SoC (Android 12+), RAM, ABI, app version and running driver, not unique identifiers. No custom shaders or arbitrary executable payloads other than the explicitly selected Vulkan driver are supported in v1.
+
+Manual verification: round trip JSON and TXT, partial preset, package with bundled driver, package with external driver, raw driver ZIP, missing driver, unsafe archive paths, unsupported keys, invalid range, cancellation, rollback and restart. Test on ARM64 Android devices for actual Vulkan compatibility.

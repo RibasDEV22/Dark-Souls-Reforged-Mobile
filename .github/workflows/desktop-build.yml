@@ -1,0 +1,56 @@
+name: Desktop Build (Windows x64)
+
+# Explicit dispatch only during the foundation work. No Android jobs, tests,
+# builds on push, public release, or game files in the artifact.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native CLANG64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-vulkan-headers
+            mingw-w64-clang-x86_64-shaderc
+            mingw-w64-clang-x86_64-boost
+            mingw-w64-clang-x86_64-winpthreads
+            git
+      - name: Configure Windows Release
+        shell: msys2 {0}
+        run: |
+          cmake -S . -B build-desktop -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+      - name: Compile native Windows runtime
+        shell: msys2 {0}
+        # Ninja continues independent compile jobs after an error so one run
+        # reports more portability blockers. A failed build still exits nonzero.
+        run: cmake --build build-desktop --target dsrm_desktop --parallel 4 -- -k 0
+      - name: Package shared shaders and executable
+        shell: msys2 {0}
+        run: |
+          cmake --install build-desktop --prefix "${PWD}/dist-desktop" --component DesktopRuntime
+          cp docs/desktop/README.md dist-desktop/README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DSRM-Desktop-Windows-x64
+          path: dist-desktop/
+          if-no-files-found: error
+          retention-days: 14
